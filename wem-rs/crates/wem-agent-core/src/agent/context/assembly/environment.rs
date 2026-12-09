@@ -24,6 +24,9 @@ pub struct EnvironmentSnapshot {
     /// 由会话在名单变化时写入：空闲待任务的成员该被释放，这件事要在模型
     /// 准备再派活时自然出现在环境里，而不是靠一条打断它的通知
     pub agents: String,
+    /// 全局助手会话（桌面端 ✦ 入口）：界面概念，业务翻译成一条环境事实传进来，
+    /// 具体说什么话由 PromptText 决定
+    pub global_assistant: bool,
 }
 
 /// 采集环境快照（git 状态 + 工作目录；IDE 部分由调用方从 UserContext 填充）
@@ -32,6 +35,7 @@ pub(crate) async fn collect_environment(
     working_dir: &std::path::Path,
     user_context: &UserContext,
     agents: String,
+    global_assistant: bool,
 ) -> EnvironmentSnapshot {
     // 采集与缓存策略都在探针实现里（业务）；这里只做异步包装
     //（探针可能跑子进程，不占 runtime 线程）
@@ -48,6 +52,7 @@ pub(crate) async fn collect_environment(
 
         ide_context: user_context.ide_context.clone(),
         agents,
+        global_assistant,
     }
 }
 

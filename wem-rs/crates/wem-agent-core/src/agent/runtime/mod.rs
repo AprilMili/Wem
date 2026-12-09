@@ -14,10 +14,14 @@
 //!
 //! 数据侧账本在 agent::session，上下文组装在 agent::context——本域只管「跑起来」。
 
+pub use model_router::ModelRouter;
+pub use model_router::{RouteFailure, TurnModel};
+
 pub mod agent;
 pub mod checkpoint;
 pub mod error;
 pub mod loop_runner;
+pub mod model_router;
 pub mod resources;
 pub mod tool_batch;
 pub mod tool_gate;

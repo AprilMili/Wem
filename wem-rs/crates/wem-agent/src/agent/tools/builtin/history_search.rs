@@ -232,7 +232,7 @@ fn head_clip(text: &str, max_chars: usize) -> String {
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
-        crate::agent::tool_source::ToolSource::builtin("history"),
+        crate::agent::tools::tool_source::ToolSource::builtin("history"),
         std::sync::Arc::new(HistorySearch),
     );
 }

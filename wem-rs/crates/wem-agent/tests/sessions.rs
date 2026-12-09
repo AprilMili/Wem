@@ -12,8 +12,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
+use wem_agent::agent::endpoints::ModelRegistry;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
-use wem_agent_core::model::ModelRegistry;
 use wem_agent_core::provider::{
     GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
     ProviderError,
@@ -191,10 +191,10 @@ fn build_hub_with_models(
     limits: wem_agent::agent::context::ContextLimits,
 ) -> Arc<SessionRegistry> {
     isolate_data_root();
-    let mut info = wem_agent_core::model::ProviderInfo::blank("mock");
+    let mut info = wem_agent::agent::endpoints::ProviderInfo::blank("mock");
     info.models = models
         .iter()
-        .map(|id| wem_agent_core::model::ModelInfo::Detailed {
+        .map(|id| wem_agent::agent::endpoints::ModelInfo::Detailed {
             id: (*id).to_string(),
             vision: false,
             ctx,
@@ -523,7 +523,9 @@ fn new_session(hub: &Arc<SessionRegistry>, dir: &std::path::Path) -> String {
 /// 收事件直到收口信号 RunSettled（失败路径同样发它，Error 只带原因）；
 /// 返回 (是否见工具完成, 全文, 是否见错误)
 async fn drain_until_settled(
-    events: &mut tokio::sync::broadcast::Receiver<wem_agent::agent::event_stream::SequencedUpdate>,
+    events: &mut tokio::sync::broadcast::Receiver<
+        wem_agent::agent::events::event_stream::SequencedUpdate,
+    >,
     timeout_secs: u64,
 ) -> (bool, String, Option<String>) {
     let mut tool_done = false;
@@ -552,7 +554,7 @@ async fn drain_until_settled(
 fn session_events(
     hub: &SessionRegistry,
     id: &str,
-) -> tokio::sync::broadcast::Receiver<wem_agent::agent::event_stream::SequencedUpdate> {
+) -> tokio::sync::broadcast::Receiver<wem_agent::agent::events::event_stream::SequencedUpdate> {
     hub.get_event_sender(id)
         .expect("session events")
         .subscribe()

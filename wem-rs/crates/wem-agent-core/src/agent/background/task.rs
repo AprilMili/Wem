@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::agent::tool_source::ToolSource;
+use crate::agent::tools::tool_source::ToolSource;
 
 /// 受管对象所属的域。shell 的后台命令是执行域内置形态，来源对象自带
 /// ToolSource。子 Agent 本体不属于这里（会话域管理），没有第三种域。

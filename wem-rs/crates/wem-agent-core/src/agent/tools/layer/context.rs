@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::agent::events::AgentUpdate;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::permission::Clearance;
-use crate::agent::question::{Question, QuestionReply};
+use crate::agent::tools::question::{Question, QuestionReply};
 
 use tokio_util::sync::CancellationToken;
 

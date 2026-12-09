@@ -77,10 +77,11 @@ impl Session {
     ///（对齐桌面端 fs:readdir 的行为）；一层最多 200 条
     pub async fn list_files(&self, subdir: Option<&str>) -> Result<Vec<FileEntry>, String> {
         let runtime = self.runtime();
-        let wd = {
-            let rt = runtime.lock().await;
-            rt.config.working_dir.clone()
-        };
+        let _ = &runtime;
+        let wd = self
+            .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+            .map(|config| config.working_dir)
+            .unwrap_or_default();
         let wd = tokio::fs::canonicalize(&wd)
             .await
             .map_err(|e| format!("读取工作目录失败：{e}"))?;
@@ -386,7 +387,9 @@ impl Session {
 
         // 路由：policy.compact_model 优先（provider 成对换；对齐后台压缩的路由），
         // 未配置或查不到回退会话当前模型
-        let agent_config = runtime.lock().await.config.clone();
+        let agent_config = self
+            .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+            .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
         let session_model = agent_config.model.clone();
         let compact_model = cm.lock().await.policy().compact_model.clone();
         let generation = (agent_config.temperature, agent_config.thinking.clone());
@@ -456,7 +459,7 @@ mod tests {
         let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
             SessionRegistryConfig::default(),
-            wem_agent_core::model::ModelRegistry::empty(),
+            crate::agent::endpoints::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         );

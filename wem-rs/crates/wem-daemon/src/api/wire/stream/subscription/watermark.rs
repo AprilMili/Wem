@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use wem_agent::agent::SessionRegistry;
-use wem_agent::agent::event_stream::SequencedUpdate;
+use wem_agent::agent::events::event_stream::SequencedUpdate;
 
 // ─── 水位 ───────────────────────────────────────────────────────
 
@@ -75,8 +75,8 @@ pub(super) async fn resume_or_snapshot(
 #[cfg(test)]
 mod tests {
     use super::SnapshotWatermark;
-    use wem_agent::agent::event_stream::SequencedUpdate;
     use wem_agent::agent::events::AgentUpdate;
+    use wem_agent::agent::events::event_stream::SequencedUpdate;
 
     fn stream_event(epoch: &str, seq: u64) -> SequencedUpdate {
         SequencedUpdate {

@@ -17,7 +17,7 @@ use super::{
     spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec},
 };
 use crate::agent::permission::ToolVerdict;
-use crate::agent::tool_source::ToolSource;
+use crate::agent::tools::tool_source::ToolSource;
 
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
 /// 由类型约束强制交出对应事实面。

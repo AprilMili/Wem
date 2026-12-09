@@ -10,6 +10,7 @@
 
 pub mod builtin;
 pub(crate) mod capabilities;
+pub mod hint;
 pub mod mcp;
 pub(crate) mod shared;
 
@@ -17,6 +18,8 @@ pub(crate) use capabilities::{ToolCapabilities, ToolContextCapabilities};
 pub(crate) use shared::{paths, source_disclosure};
 
 pub use wem_agent_core::agent::tools::*;
+// 工具域三件在新家：question（一问一答）、tool_source（来源身份）、tool_stats（调用统计）
+pub use wem_agent_core::agent::tools::{question, tool_source, tool_stats};
 
 // 外部来源挂在会话层：daemon 的 mcp_align 与配置校验按原路径从这里取
 pub use mcp::{McpRegistry, McpServerConfig};
@@ -94,11 +97,16 @@ mod tests {
     fn optional_sources_are_discoverable_but_not_declared_by_default() {
         let registry = assembled_registry();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
+        // 来源没启用 → 工具面不给它候选；内核只按名单吸附
+        let names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
+            crate::agent::AgentKind::Main,
+            &[],
+            &registry,
+        );
         let set = AgentToolSet::resolve(
             &registry,
-            &registry.all_names(),
-            &[],
-            &[],
+            &names,
+            "",
             crate::agent::context::ContextPolicy::default().tool_schema_budget,
         );
 

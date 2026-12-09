@@ -15,7 +15,7 @@
 //!   通道停泊在这里、订阅不断，下次有人来按需重建并认领
 //! - 崩溃中断：轮次边界不写日志，按消息序列尾部推断
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::config::AgentConfig;
 use crate::agent::context::{ContextLimits, ContextPolicy};
-use crate::agent::event_stream::AgentEventStream;
+use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::settings::AgentSettings;
 use crate::repo::agent_repo::main_agent_key;
 
@@ -152,7 +152,7 @@ impl SessionRegistry {
         Self::assemble(
             None,
             SessionRegistryConfig::default(),
-            wem_agent_core::model::ModelRegistry::empty(),
+            crate::agent::endpoints::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         )
@@ -164,7 +164,7 @@ impl SessionRegistry {
     pub fn with_db(
         db: crate::repo::Db,
         config: SessionRegistryConfig,
-        registry: wem_agent_core::model::ModelRegistry,
+        registry: crate::agent::endpoints::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
@@ -174,7 +174,7 @@ impl SessionRegistry {
     fn assemble(
         db: Option<crate::repo::Db>,
         config: SessionRegistryConfig,
-        registry: wem_agent_core::model::ModelRegistry,
+        registry: crate::agent::endpoints::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
@@ -193,7 +193,7 @@ impl SessionRegistry {
             models: Arc::new(std::sync::RwLock::new(registry)),
             tools: Arc::new(tools),
             hooks: Arc::new(std::sync::RwLock::new(hooks)),
-            stats: Arc::new(crate::agent::tool_stats::AgentStats::new()),
+            stats: Arc::new(crate::agent::tools::tool_stats::AgentStats::new()),
             global_policy: config.global_policy,
             context_limits: Arc::new(std::sync::RwLock::new(config.context_limits)),
             max_sub_agents: Arc::new(std::sync::RwLock::new(config.max_sub_agents)),
@@ -297,6 +297,14 @@ impl SessionRegistry {
         let artifacts =
             Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&id));
         let snapshots = Arc::new(crate::agent::sessions::SnapshotStore::new(&id));
+        // 逐 agent 的活配置表：本轮先写入主 agent 的配置，路由器与会话共享同一份
+        let configs = crate::agent::endpoints::assembly::new_configs();
+        configs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(main_agent_id.clone(), config.clone());
+        // 已启用的可选来源：会话级、与工具面共享同一份
+        let enabled_sources = Arc::new(RwLock::new(config.enabled_sources.clone()));
         let deps = self.deps.runtime_deps(
             Arc::new(event_tx.clone()),
             self.deps.main_persist_fn(main_agent_id.clone(), id.clone()),
@@ -306,9 +314,18 @@ impl SessionRegistry {
             artifacts.clone(),
             snapshots.clone(),
             session_cancel.clone(),
+            &configs,
+            &main_agent_id,
+            &config,
+            enabled_sources.clone(),
         );
+        let window = {
+            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
+            registry.resolve_window(&config.model).1
+        };
         let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(
-            config.clone(),
+            config.context_policy.clone(),
+            window,
             &self.deps.global_policy,
             viewed,
             session_cancel.clone(),
@@ -316,6 +333,8 @@ impl SessionRegistry {
         )));
         let session = Arc::new(Session::new(super::session::SessionInit {
             id: id.clone(),
+            configs,
+            enabled_sources,
             folder,
             session_cancel,
             main_runtime,
@@ -832,7 +851,7 @@ impl SessionRegistry {
             .to_string()
     }
 
-    pub fn stats(&self) -> crate::agent::tool_stats::StatsSnapshot {
+    pub fn stats(&self) -> crate::agent::tools::tool_stats::StatsSnapshot {
         self.deps.stats.snapshot()
     }
 }
@@ -887,11 +906,13 @@ mod tests {
             })
             .expect("create session");
 
-        let runtime = mgr.get_session(&id).unwrap().runtime();
-        let rt = runtime.lock().await;
-        assert!(rt.config.is_global);
-        assert_eq!(rt.config.working_dir, wem_layout::assistant_working_dir());
-        drop(rt);
+        let config = mgr
+            .get_session(&id)
+            .unwrap()
+            .config_of(&crate::repo::agent_repo::main_agent_key(&id))
+            .expect("主 agent 配置在表里");
+        assert!(config.is_global);
+        assert_eq!(config.working_dir, wem_layout::assistant_working_dir());
         // 锚点目录确实落盘
         assert!(wem_layout::assistant_working_dir().is_dir());
 
@@ -902,9 +923,12 @@ mod tests {
                 ..Default::default()
             })
             .expect("create folder session");
-        let proj_rt = mgr.get_session(&proj).unwrap().runtime();
-        let pr = proj_rt.lock().await;
-        assert!(!pr.config.working_dir.as_os_str().is_empty());
+        let proj_config = mgr
+            .get_session(&proj)
+            .unwrap()
+            .config_of(&crate::repo::agent_repo::main_agent_key(&proj))
+            .expect("主 agent 配置在表里");
+        assert!(!proj_config.working_dir.as_os_str().is_empty());
     }
 
     #[tokio::test]
@@ -918,21 +942,24 @@ mod tests {
             })
             .expect("create session");
 
-        let runtime = mgr.get_session(&id).unwrap().runtime();
-        assert_eq!(runtime.lock().await.config.allowed_tools, expected);
+        let config = mgr
+            .get_session(&id)
+            .unwrap()
+            .config_of(&crate::repo::agent_repo::main_agent_key(&id))
+            .expect("主 agent 配置在表里");
+        assert_eq!(config.allowed_tools, expected);
     }
 
     #[test]
     fn agent_communication_tools_are_role_directional() {
         use crate::agent::tools::ToolSurface;
         let mgr = SessionRegistry::new();
-        let main_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+        let main_names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
             crate::agent::AgentKind::Main,
             &[],
             &mgr.deps.tools,
         );
-        let main =
-            crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &main_names, &[], &[], 0);
+        let main = crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &main_names, "", 0);
         assert!(main.contains("send_to_sub_agent"));
         assert!(!main.contains("send_to_main"));
         assert!(main.contains("release_agent"));
@@ -960,13 +987,13 @@ mod tests {
                 .any(|source_id| source_id.as_str().starts_with("runtime:"))
         );
 
-        let sub_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+        let sub_names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
             crate::agent::AgentKind::Sub,
             &[],
             &mgr.deps.tools,
         );
         let sub =
-            crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &sub_names, &[], &[], 0);
+            crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &sub_names, "sub-1", 0);
         assert!(sub.contains("send_to_main"));
         assert!(!sub.contains("send_to_sub_agent"));
         assert!(!sub.contains("release_agent"));
@@ -983,13 +1010,12 @@ mod tests {
         use crate::agent::tools::ToolSurface;
         let mgr = SessionRegistry::new();
         let stale = vec!["file_read".to_string(), "file_write".to_string()];
-        let names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+        let names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
             crate::agent::AgentKind::Sub,
             &stale,
             &mgr.deps.tools,
         );
-        let set =
-            crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &names, &stale, &[], 0);
+        let set = crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &names, "", 0);
         assert!(
             set.contains("read_file"),
             "旧名 file_read 应归一为 read_file"
@@ -1110,7 +1136,7 @@ mod tests {
         SessionRegistry::with_db(
             crate::repo::init_memory_db(),
             SessionRegistryConfig::default(),
-            wem_agent_core::model::ModelRegistry::empty(),
+            crate::agent::endpoints::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         )

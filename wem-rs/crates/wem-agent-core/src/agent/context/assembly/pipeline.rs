@@ -27,7 +27,11 @@ pub(crate) async fn preview(
 ) -> Result<ContextPreview, String> {
     let PreviewRequest {
         user_context,
-        agent_config,
+        working_dir,
+        model: _,
+        agent_id,
+        system_prompt_override,
+        context_policy,
         tools,
         tool_names,
         context_budget,
@@ -35,13 +39,14 @@ pub(crate) async fn preview(
 
     let mut environment_section = String::new();
     let mut inject: Vec<LedgerMessage> = Vec::new();
-    let preview_policy = cm.policy_for(&agent_config);
+    let preview_policy = cm.policy_for(context_policy.as_ref());
     if preview_policy.include_environment {
         let env = collect_environment(
             cm.probe(),
-            &agent_config.working_dir,
+            &working_dir,
             &user_context,
             cm.agent_roster(),
+            cm.global_assistant(),
         )
         .await;
         match cm.environment_delta_for_preview(&env) {
@@ -59,16 +64,12 @@ pub(crate) async fn preview(
     candidate_messages.extend(inject);
     let folder_doc = match cm.cached_folder_doc() {
         Some(document) => document.to_string(),
-        None => {
-            super::folder_doc::load(&agent_config.working_dir, cm.probe(), cm.prompt().as_ref())
-                .await
-        }
+        None => super::folder_doc::load(&working_dir, cm.probe(), cm.prompt().as_ref()).await,
     };
     let latest_tools = crate::agent::tools::AgentToolSet::resolve(
         &tools,
         &tool_names,
-        &agent_config.allowed_tools,
-        &agent_config.enabled_sources,
+        &agent_id,
         preview_policy.tool_schema_budget,
     );
     // 声明面（Provider 的 tools 参数）按最新解析结果——运行中新装的工具立即
@@ -79,10 +80,10 @@ pub(crate) async fn preview(
         .unwrap_or_else(|| latest_tools.clone());
     let system = super::system::assemble(
         &guide_tools,
-        &agent_config.working_dir,
-        agent_config.system_prompt_override.as_deref(),
+        &working_dir,
+        system_prompt_override.as_deref(),
         &folder_doc,
-        agent_config.is_global,
+        cm.global_assistant(),
         cm.prompt().as_ref(),
     );
     let context = composer::compose(
@@ -106,7 +107,11 @@ pub(crate) async fn assemble(
 ) -> Result<ModelContext, String> {
     let AssembleRequest {
         user_context,
-        agent_config,
+        working_dir,
+        model,
+        agent_id,
+        system_prompt_override,
+        context_policy,
         tools,
         tool_names,
         provider,
@@ -115,7 +120,7 @@ pub(crate) async fn assemble(
 
     // 模型或策略切换后，旧摘要基于的是另一套运行配置，不能进入本 Step。
     // 必须在消费 pending 之前比较，否则刚切换后的第一个 Step 会误应用旧结果。
-    cm.observe_run_identity(&agent_config.model, agent_config.context_policy.as_ref());
+    cm.observe_run_identity(&model, context_policy.as_ref());
 
     // ── ⓪ step 边界应用：后台压缩的就绪结果 ──────────────────────
     // 摘要完成于任意时刻，但落 boundary + 折叠必须等配对完整的安全边界
@@ -135,9 +140,10 @@ pub(crate) async fn assemble(
     if cm.policy().include_environment {
         let env = collect_environment(
             cm.probe(),
-            &agent_config.working_dir,
+            &working_dir,
             &user_context,
             cm.agent_roster(),
+            cm.global_assistant(),
         )
         .await;
         match cm.observe_environment(&env) {
@@ -153,12 +159,11 @@ pub(crate) async fn assemble(
 
     // system：静态模板（override 或默认结构）+ 文件夹说明书 + 初始环境段。
     // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
-    let folder_doc = cm.folder_doc(&agent_config.working_dir).await.to_string();
+    let folder_doc = cm.folder_doc(&working_dir).await.to_string();
     let latest_tools = crate::agent::tools::AgentToolSet::resolve(
         &tools,
         &tool_names,
-        &agent_config.allowed_tools,
-        &agent_config.enabled_sources,
+        &agent_id,
         cm.policy().tool_schema_budget,
     );
     // 压缩（含步骤开头应用的后台压缩结果）是「可以动前缀」的时机：
@@ -169,10 +174,10 @@ pub(crate) async fn assemble(
     let guide_tools = cm.guide_tools(&latest_tools);
     let mut system = super::system::assemble(
         &guide_tools,
-        &agent_config.working_dir,
-        agent_config.system_prompt_override.as_deref(),
+        &working_dir,
+        system_prompt_override.as_deref(),
         &folder_doc,
-        agent_config.is_global,
+        cm.global_assistant(),
         cm.prompt().as_ref(),
     );
     // 摘要请求现算现用：复用「当前」system + 工具定义的前缀（缓存按前缀
@@ -259,10 +264,10 @@ pub(crate) async fn assemble(
                 cm.refresh_guide_tools(&latest_tools);
                 system = super::system::assemble(
                     &latest_tools,
-                    &agent_config.working_dir,
-                    agent_config.system_prompt_override.as_deref(),
+                    &working_dir,
+                    system_prompt_override.as_deref(),
                     &folder_doc,
-                    agent_config.is_global,
+                    cm.global_assistant(),
                     cm.prompt().as_ref(),
                 );
             }
@@ -310,7 +315,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use crate::agent::config::AgentConfig;
     use crate::agent::context::ContextPolicy;
     use crate::agent::context::UserContext;
     use crate::agent::ledger::MessageSender;
@@ -434,15 +438,16 @@ mod tests {
         // 空目录即可：文件夹说明书读不到就当没有。目录活到本函数末尾，组装全在
         // 这期间跑完
         let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let config = AgentConfig {
-            working_dir: working_dir.path().to_path_buf(),
-            ..Default::default()
-        };
+        let working_dir_path = working_dir.path().to_path_buf();
         let assembled = tokio::time::timeout(
             Duration::from_secs(20),
             cm.assemble(AssembleRequest {
                 user_context: UserContext::default(),
-                agent_config: config,
+                working_dir: working_dir_path,
+                model: String::new(),
+                agent_id: String::new(),
+                system_prompt_override: None,
+                context_policy: None,
                 tools: Arc::new(ToolRegistry::new()),
                 tool_names: Vec::new(),
                 provider,

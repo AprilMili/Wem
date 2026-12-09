@@ -7,8 +7,8 @@
 
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::ledger::LedgerMessage;
-use wem_agent::agent::question::Question;
 use wem_agent::agent::sessions::session::{AgentView, SessionView};
+use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::config::AgentConfig;
@@ -421,8 +421,10 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
     }
 }
 
-pub(crate) fn stats_view(snapshot: &wem_agent::agent::tool_stats::StatsSnapshot) -> StatsSnapshot {
-    let wem_agent::agent::tool_stats::StatsSnapshot {
+pub(crate) fn stats_view(
+    snapshot: &wem_agent::agent::tools::tool_stats::StatsSnapshot,
+) -> StatsSnapshot {
+    let wem_agent::agent::tools::tool_stats::StatsSnapshot {
         total_steps,
         total_tokens_in,
         total_tokens_out,

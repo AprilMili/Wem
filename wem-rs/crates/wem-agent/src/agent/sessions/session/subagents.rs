@@ -204,7 +204,9 @@ impl Session {
         let (config, initial_context, checkpointed) = match origin {
             // 白纸：只给任务书
             SpawnOrigin::Fresh => {
-                let mut config = main_runtime.lock().await.config.clone();
+                let mut config = self
+                    .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+                    .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
                 config.allowed_tools = narrow(config.allowed_tools)?;
                 config.system_prompt_override =
                     Some(self.deps.prompt.sub_agent_identity(MAIN_AGENT_ID, task));
@@ -213,13 +215,17 @@ impl Session {
             // 复制：全量继承调用方此刻的上下文——不裁历史、不重排、不换前缀
             // （与主 agent 逐字节相同才吃得到前缀缓存），任务书接在末尾
             SpawnOrigin::Copy => {
-                let mut cp = main_runtime.lock().await.checkpoint().await;
-                cp.config.allowed_tools = narrow(cp.config.allowed_tools)?;
-                cp.config.system_prompt_override =
+                let main_config = self
+                    .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+                    .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
+                let mut config = main_config.clone();
+                config.allowed_tools = narrow(config.allowed_tools)?;
+                config.system_prompt_override =
                     Some(self.deps.prompt.copy_identity(MAIN_AGENT_ID, task));
+                let cp = main_runtime.lock().await.checkpoint().await;
                 let mut context = cp.context.clone();
                 context.push(initial_message.clone());
-                (cp.config.clone(), context, Some(cp))
+                (config, context, Some(cp))
             }
         };
         let event_tx = self.new_member_stream(&agent_id);
@@ -236,12 +242,17 @@ impl Session {
                     self.artifacts.clone(),
                     self.snapshots.clone(),
                     self.session_cancel.clone(),
+                    &self.configs,
+                    &crate::repo::agent_repo::main_agent_key(&self.id),
+                    &config,
+                    self.enabled_sources.clone(),
                 );
                 Arc::new(Mutex::new(AgentRuntime::from_checkpoint(
                     cp,
                     main_runtime.lock().await.permission.clone(),
                     self.session_cancel.clone(),
                     deps,
+                    config.context_policy.clone(),
                 )))
             }
             None => Arc::new(Mutex::new(
@@ -261,6 +272,12 @@ impl Session {
             Some(work_lease),
         )
         .await;
+
+        // 活的逐 agent 配置表：派发即登记（路由与投影按 id 读得到）
+        self.configs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(agent_id.clone(), config.clone());
 
         // 登记：成员表 + agents 表
         let summary = crate::text::truncate_chars(task.trim(), 80);
@@ -321,13 +338,26 @@ impl Session {
             self.artifacts.clone(),
             self.snapshots.clone(),
             self.session_cancel.clone(),
+            &self.configs,
+            &crate::repo::agent_repo::main_agent_key(&self.id),
+            &config,
+            self.enabled_sources.clone(),
         );
         // 权限继承：运行时规则（审批沉淀）随主 agent 走，子 agent 与主共用同一引擎
         let permission = self.runtime().lock().await.permission.clone();
+        // 活的逐 agent 配置表：唤醒重建同样登记，路由与投影按 id 读得到
+        self.configs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(agent_id.clone(), config.clone());
         AgentRuntime::new_sub(
             agent_id,
             MAIN_AGENT_ID.to_string(),
-            config,
+            config.context_policy.clone(),
+            {
+                let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
+                registry.resolve_window(&config.model).1
+            },
             permission,
             &self.deps.global_policy,
             initial_context,
@@ -575,6 +605,9 @@ impl Session {
         self.ensure_sub_pool_slot("fork", false).await?;
         // 克隆主 runtime 状态，改身份成子 agent（id/parent；恢复侧恒为 Sub）。
         // 工具筛选策略原样继承，子角色排除项由 Step 组装统一应用。
+        let main_config = self
+            .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+            .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
         let mut cp = main_runtime.lock().await.checkpoint().await;
         cp.id = agent_id.clone();
         cp.parent = MAIN_AGENT_ID.to_string();
@@ -588,6 +621,10 @@ impl Session {
             self.artifacts.clone(),
             self.snapshots.clone(),
             self.session_cancel.clone(),
+            &self.configs,
+            &crate::repo::agent_repo::main_agent_key(&self.id),
+            &main_config,
+            self.enabled_sources.clone(),
         );
         // fork 与 spawn 共用主 agent 那一个权限引擎（构造时交出，不是构造后覆盖）
         let runtime = Arc::new(Mutex::new(AgentRuntime::from_checkpoint(
@@ -595,6 +632,7 @@ impl Session {
             main_runtime.lock().await.permission.clone(),
             self.session_cancel.clone(),
             deps,
+            main_config.context_policy.clone(),
         )));
         let prepared_run = AgentRuntime::prepare_run(
             runtime.clone(),
@@ -603,6 +641,12 @@ impl Session {
             Some(work_lease),
         )
         .await;
+
+        // fork 同样登记活配置：路由按 id 读得到这一份
+        self.configs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(agent_id.clone(), main_config.clone());
 
         let session = self.clone();
         run_detached("fork 提交", async move {
@@ -616,7 +660,7 @@ impl Session {
                         origin_session: &session.id,
                         name: "",
                         summary: "fork 自主 agent",
-                        config: &cp.config,
+                        config: &main_config,
                         initial_messages: &cp.context,
                         started_at: &started_at,
                     },

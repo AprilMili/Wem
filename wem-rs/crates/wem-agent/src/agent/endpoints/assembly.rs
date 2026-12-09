@@ -5,11 +5,111 @@
 //! 再组装成路由表。配置文件的读取与热重载在 daemon 层；
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+use crate::agent::endpoints::declaration::ProviderInfo;
+use crate::agent::endpoints::registry::ModelRegistry;
 use crate::agent::settings::AgentSettings;
 
 use wem_agent_core::agent::prompt_text::PromptText;
-use wem_agent_core::model::{ModelRegistry, ProviderInfo};
+use wem_agent_core::agent::runtime::{ModelRouter, RouteFailure, TurnModel};
 use wem_agent_core::provider::ProviderConfig;
+
+/// 内核的问路口：拿端点注册表回答「这一轮用哪个模型」。
+/// 注册表热重载是原地换内容（同一把锁），所以这里持一份 Arc 就够，
+/// 换档后下一次问就是新表
+pub struct RegisteredRouter {
+    registry: Arc<RwLock<ModelRegistry>>,
+    /// 逐 agent 的活配置（主 agent 的键是 MAIN_AGENT_ID）。路由按身份回答
+    /// 「这一轮用哪个模型」时读它；会话侧与这张表是同一份 Arc
+    configs: AgentConfigTable,
+    /// 主 agent 在表里的键（业务约定：main_agent_key(会话 id)）。内核传空串
+    /// 表示「主 agent」，这里换成表里的键
+    main_key: String,
+}
+
+/// 逐 agent 的活配置表：会话创建/派发时写入，`/model`、`/thinking` 与配置
+/// 更新处改写；路由与界面投影都读它
+pub type AgentConfigTable = Arc<RwLock<HashMap<String, crate::agent::config::AgentConfig>>>;
+
+/// 空表（装配点建会话时调用一次，之后与 Session 共享同一份）
+pub fn new_configs() -> AgentConfigTable {
+    Arc::new(RwLock::new(HashMap::new()))
+}
+
+impl RegisteredRouter {
+    pub fn new(
+        registry: Arc<RwLock<ModelRegistry>>,
+        configs: AgentConfigTable,
+        main_key: String,
+    ) -> Self {
+        Self {
+            registry,
+            configs,
+            main_key,
+        }
+    }
+
+    /// 某个 agent 的当前配置（None = 表里没有：调用方按「空配置」处理）
+    pub fn config_of(&self, agent_id: &str) -> Option<crate::agent::config::AgentConfig> {
+        self.configs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_id)
+            .cloned()
+    }
+}
+
+impl ModelRouter for RegisteredRouter {
+    fn resolve(&self, agent_id: &str) -> Result<TurnModel, RouteFailure> {
+        let key = if agent_id.is_empty() {
+            self.main_key.as_str()
+        } else {
+            agent_id
+        };
+        let config = self.config_of(key).unwrap_or_default();
+        let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+        // 空串落默认模型的判据在注册表；失败路径带着 requested 与窗口回去
+        let (requested, requested_window) = registry.resolve_window(&config.model);
+        let requested = requested.to_string();
+        match registry.resolve_route(&requested, config.temperature, config.thinking.as_deref()) {
+            Ok((model, provider)) => {
+                let window = registry.context_budget(&model);
+                Ok(TurnModel {
+                    model,
+                    provider,
+                    window,
+                })
+            }
+            Err(message) => Err(RouteFailure {
+                requested,
+                window: requested_window,
+                message,
+            }),
+        }
+    }
+
+    fn fallback(&self, agent_id: &str) -> Option<TurnModel> {
+        let key = if agent_id.is_empty() {
+            self.main_key.as_str()
+        } else {
+            agent_id
+        };
+        let config = self.config_of(key).unwrap_or_default();
+        let fb_model = config.fallback_model.clone()?;
+        let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+        let (model, provider) = registry
+            .resolve_route(&fb_model, config.temperature, config.thinking.as_deref())
+            .ok()?;
+        let window = registry.context_budget(&model);
+        Some(TurnModel {
+            model,
+            provider,
+            window,
+        })
+    }
+}
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
@@ -113,7 +213,8 @@ fn apply_generation_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_agent_core::model::ModelInfo;
+    use crate::agent::endpoints::declaration::ModelInfo;
+    use wem_agent_core::provider::WireApi;
 
     fn settings() -> AgentSettings {
         AgentSettings::default()
@@ -124,7 +225,7 @@ mod tests {
             id: "deepseek".into(),
             name: "DeepSeek".into(),
             base_url: "https://api.deepseek.com".into(),
-            wire: wem_agent_core::model::WireApi::Responses,
+            wire: WireApi::Responses,
             api_key: None,
             env_key: Some("DEEPSEEK_API_KEY".into()),
             reasoning_effort: None,

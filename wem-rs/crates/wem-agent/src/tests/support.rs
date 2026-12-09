@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use wem_agent_core::agent::question::{Question, QuestionReply, QuestionResolution};
 use wem_agent_core::agent::runtime::ExecutionResources;
+use wem_agent_core::agent::tools::question::{Question, QuestionReply, QuestionResolution};
 use wem_agent_core::agent::tools::{
     AskSink, EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, Tool, ToolContext,
     ToolEnv, ToolIdent, ToolRegistry, ToolResources, ToolResult,
@@ -123,10 +123,9 @@ pub(crate) fn test_ctx_with(
     // 上下文里挂着落盘的工具产物与会写穿的文件追踪器，两个都落在数据根下
     init_test_data_root();
     let session_id = unique_session_id("test");
-    let progress: Arc<dyn EventSink> = Arc::new(crate::agent::event_stream::AgentEventStream::new(
-        session_id.clone(),
-        "main",
-    ));
+    let progress: Arc<dyn EventSink> = Arc::new(
+        crate::agent::events::event_stream::AgentEventStream::new(session_id.clone(), "main"),
+    );
     let execution = test_execution(&session_id);
     let visible_sources: std::collections::HashSet<String> = sources
         .source_ids()

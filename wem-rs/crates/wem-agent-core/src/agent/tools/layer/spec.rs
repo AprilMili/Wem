@@ -1,6 +1,6 @@
 //! 工具的模型可见规格与所属应用。
 
-use crate::agent::tool_source::ToolSource;
+use crate::agent::tools::tool_source::ToolSource;
 use crate::provider::ToolDef;
 use serde::{Deserialize, Serialize};
 

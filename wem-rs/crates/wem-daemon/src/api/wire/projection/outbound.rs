@@ -4,8 +4,8 @@
 
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::ledger::LedgerMessage;
-use wem_agent::agent::question::Question;
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
+use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::audio::{ActiveBackend, AudioStatus, TranscribeSegment};
@@ -518,8 +518,10 @@ fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEnt
 // ─── 统计、会话列表与任务输出 ───────────────────────────────────
 
 /// 统计快照 → 线上快照：工具累计在线上是三元组（名, 调用数, 失败数）。
-pub(crate) fn stats_view(snapshot: &wem_agent::agent::tool_stats::StatsSnapshot) -> StatsSnapshot {
-    let wem_agent::agent::tool_stats::StatsSnapshot {
+pub(crate) fn stats_view(
+    snapshot: &wem_agent::agent::tools::tool_stats::StatsSnapshot,
+) -> StatsSnapshot {
+    let wem_agent::agent::tools::tool_stats::StatsSnapshot {
         total_steps,
         total_tokens_in,
         total_tokens_out,

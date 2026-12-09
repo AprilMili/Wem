@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::agent::AgentKind;
 use crate::agent::context::estimate_tool;
-use crate::agent::tool_source::ToolSource;
+use crate::agent::tools::tool_source::ToolSource;
 use crate::provider::ToolDef;
 
 use super::registry::{ToolEntry, ToolRegistry};
@@ -57,49 +57,48 @@ pub struct AgentToolSet {
 }
 
 impl AgentToolSet {
+    /// 名单即候选：调用方（业务 ToolSurface）已经决定「这个 agent 这一步能看到
+    /// 哪些工具」，这里只做吸附——不存在的名字剔除并留痕（子 agent 名字写错会
+    /// 静默变成「能力缺失」，不报就查不出来），可选来源按 schema 预算决定进不进
     pub fn resolve(
         registry: &ToolRegistry,
         names: &[String],
-        named: &[String],
-        enabled_sources: &[String],
+        agent_id: &str,
         schema_budget: u32,
     ) -> Self {
-        // 两份名单都按注册表别名归一到规范名：旧写法（file_read 之类）要能命中
-        let named = registry.canonicalize_names(named);
-        let candidates: BTreeMap<String, ToolEntry> = registry
-            .canonicalize_names(names)
-            .into_iter()
-            .filter_map(|name| registry.get(&name).map(|entry| (name, entry)))
-            .collect();
-
         let mut discoverable_sources = BTreeSet::new();
         let mut selected: BTreeMap<String, ToolEntry> = BTreeMap::new();
-        let mut optional_sources: BTreeMap<String, Vec<&ToolEntry>> = BTreeMap::new();
-        for (name, entry) in &candidates {
+        let mut optional_sources: BTreeMap<String, Vec<ToolEntry>> = BTreeMap::new();
+        // 名字按注册表别名归一到规范名：旧写法（file_read 之类）要能命中
+        for name in registry.canonicalize_names(names) {
+            let Some(entry) = registry.get(&name) else {
+                tracing::warn!(tool = %name, agent = %agent_id, "工具名未注册，已剔除");
+                continue;
+            };
             let Some(source) = entry.source.as_ref() else {
                 selected.insert(name.clone(), entry.clone());
                 continue;
             };
             let source_key = source.as_str().to_string();
             discoverable_sources.insert(source_key.clone());
-            // 可选来源只有被「点名启用」才进候选：enabled_sources 里点了这个来源，
-            // 或者白名单里点了它的某个 operation。「白名单非空就全部候选」是把
-            // 「点名」当成了「开了开关」：谁的白名单里有个别的工具，所有可选
-            // 来源都会被拉进声明面
-            let is_named = named.iter().any(|a| a == name);
-            if is_core_source(&source_key)
-                || is_named
-                || enabled_sources.iter().any(|enabled| enabled == &source_key)
-            {
-                if is_core_source(&source_key) {
-                    selected.insert(name.clone(), entry.clone());
-                } else {
-                    optional_sources.entry(source_key).or_default().push(entry);
-                }
+            // 核心来源直接进声明面；其余（可选来源）按 budget 决定，进不进的
+            // 候选资格已由业务名单决定
+            if is_core_source(&source_key) {
+                selected.insert(name.clone(), entry.clone());
+            } else {
+                optional_sources.entry(source_key).or_default().push(entry);
             }
         }
         // 没装成的来源没有工具条目，但目录查询要能问到它为什么不可用：
         // 可发现 = 有工具条目，或安装方交代过它没装成
+        // （按注册表全量算：目录查询要能问到「没进本步名单」的来源）
+        for name in registry.all_names() {
+            if let Some(entry) = registry.get(&name) {
+                if let Some(source) = entry.source.as_ref() {
+                    discoverable_sources.insert(source.as_str().to_string());
+                }
+            }
+        }
         discoverable_sources.extend(
             registry
                 .source_failures()
@@ -230,7 +229,7 @@ mod tests {
     #[test]
     fn empty_names_resolve_to_an_empty_set() {
         let registry = crate::tests::probe_registry();
-        let set = AgentToolSet::resolve(&registry, &[], &[], &[], 0);
+        let set = AgentToolSet::resolve(&registry, &[], "", 0);
         assert!(set.defs().is_empty());
     }
 
@@ -238,7 +237,7 @@ mod tests {
     #[test]
     fn names_are_the_authority() {
         let registry = crate::tests::probe_registry();
-        let set = AgentToolSet::resolve(&registry, &s(&["read_file", "grep"]), &[], &[], 0);
+        let set = AgentToolSet::resolve(&registry, &s(&["read_file", "grep"]), "", 0);
         let names: Vec<&str> = set.defs().iter().map(|def| def.name.as_str()).collect();
         assert_eq!(names, vec!["grep", "read_file"]);
     }
@@ -247,7 +246,7 @@ mod tests {
     #[test]
     fn unknown_names_are_silently_dropped() {
         let registry = crate::tests::probe_registry();
-        let set = AgentToolSet::resolve(&registry, &s(&["read_file", "nope"]), &[], &[], 0);
+        let set = AgentToolSet::resolve(&registry, &s(&["read_file", "nope"]), "", 0);
         assert!(set.contains("read_file"));
         assert!(!set.contains("nope"));
     }
@@ -258,42 +257,33 @@ mod tests {
     #[test]
     fn stale_names_are_canonicalized_before_matching() {
         let registry = crate::tests::probe_registry();
-        let set = AgentToolSet::resolve(&registry, &s(&["read"]), &[], &[], 0);
+        let set = AgentToolSet::resolve(&registry, &s(&["read"]), "", 0);
         assert!(set.contains("read_file"), "别名要归一成规范名");
     }
 
-    /// 点名只决定可选来源是否进声明面，不放宽名单：名单里没有的工具，
-    /// 点名也拉不进来
+    /// 名单即候选：只有出现在名单里的工具才可能进声明面（业务决定候选，
+    /// 内核不额外放宽）
     #[test]
-    fn named_operations_only_choose_among_the_given_names() {
+    fn only_names_in_the_list_can_be_declared() {
         let registry = crate::tests::probe_registry();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
-        let set = AgentToolSet::resolve(
-            &registry,
-            &s(&["read_file"]),
-            &s(&["mcp__demo__probe"]),
-            &[],
-            0,
-        );
+        let set = AgentToolSet::resolve(&registry, &s(&["read_file"]), "", 0);
         assert!(!set.contains("mcp__demo__probe"));
 
-        let set = AgentToolSet::resolve(
-            &registry,
-            &s(&["read_file", "mcp__demo__probe"]),
-            &s(&["mcp__demo__probe"]),
-            &[],
-            0,
-        );
+        let set = AgentToolSet::resolve(&registry, &s(&["read_file", "mcp__demo__probe"]), "", 0);
         assert!(set.contains("mcp__demo__probe"));
     }
 
-    /// 可选来源默认只可发现、不声明：名单给了它（比如名单是注册表全量）也一样
+    /// 可选来源在候选名单里时按预算决定：默认可发现，也有 budget=0（不限）进声明面
     #[test]
-    fn unnamed_optional_sources_stay_discoverable_only() {
+    fn optional_source_in_the_candidate_list_is_discoverable() {
         let registry = crate::tests::probe_registry();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
-        let set = AgentToolSet::resolve(&registry, &registry.all_names(), &[], &[], 0);
-        assert!(!set.contains("mcp__demo__probe"));
+        let set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
+        assert!(
+            set.contains("mcp__demo__probe"),
+            "候选名单里的可选来源进声明面"
+        );
         assert!(set.discoverable_source_ids().contains("mcp:demo"));
     }
 
@@ -301,7 +291,7 @@ mod tests {
     fn agent_tool_set_is_a_snapshot() {
         let registry = crate::tests::probe_registry();
         let generation = registry.generation();
-        let set = AgentToolSet::resolve(&registry, &registry.all_names(), &[], &[], 0);
+        let set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         assert_eq!(set.generation(), generation);
         assert!(set.contains("read_file"));
 
@@ -313,38 +303,28 @@ mod tests {
     #[test]
     fn next_resolution_sees_runtime_tool_changes() {
         let registry = ToolRegistry::new();
-        let first = AgentToolSet::resolve(&registry, &registry.all_names(), &[], &[], 0);
+        let first = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         assert!(!first.contains("live_probe"));
 
         registry.register_runtime(Arc::new(LiveProbe));
-        let next = AgentToolSet::resolve(&registry, &registry.all_names(), &[], &[], 0);
+        let next = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         assert!(next.contains("live_probe"));
     }
 
+    /// 未注册的工具名（拼错 / 已下架）剔除；名单写错不再静默
     #[test]
-    fn enabled_sources_and_explicit_operations_are_declared() {
+    fn unknown_names_are_dropped_loudly() {
         let registry = crate::tests::probe_registry();
-        crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
-        let enabled =
-            AgentToolSet::resolve(&registry, &registry.all_names(), &[], &s(&["mcp:demo"]), 0);
-        assert!(enabled.contains("mcp__demo__probe"));
-
-        let explicit = AgentToolSet::resolve(
-            &registry,
-            &registry.all_names(),
-            &s(&["mcp__demo__probe"]),
-            &[],
-            0,
-        );
-        assert!(explicit.contains("mcp__demo__probe"));
+        let set = AgentToolSet::resolve(&registry, &s(&["read_file", "nope"]), "sub-1", 0);
+        assert!(set.contains("read_file"));
+        assert!(!set.contains("nope"));
     }
 
     #[test]
     fn optional_sources_are_deferred_when_schema_budget_is_exceeded() {
         let registry = crate::tests::probe_registry();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
-        let set =
-            AgentToolSet::resolve(&registry, &registry.all_names(), &[], &s(&["mcp:demo"]), 1);
+        let set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 1);
 
         assert!(set.contains("read_file"), "核心工具不受可选来源预算影响");
         assert!(!set.contains("mcp__demo__probe"));

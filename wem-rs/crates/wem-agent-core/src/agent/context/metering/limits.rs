@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 /// None 或 0 表示采用当前模型声明的上下文窗口；配置值大于模型窗口时，
 /// 实际仍按模型窗口执行。两类 Agent 分别计算自己的有效额度。
 ///
-/// 随 AgentConfig 落进 agents 表，所以字段名是持久形状的一部分。
+/// 随会话配置落进 agents 表，所以字段名是持久形状的一部分。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContextLimits {

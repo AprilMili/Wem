@@ -14,18 +14,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::context::{ContextCompactor, ContextLimits, ContextPolicy, ContextProjector};
 
+use crate::agent::endpoints::{AgentConfigTable, ModelRegistry, RegisteredRouter};
 use crate::agent::hook::HookEngine;
 use crate::agent::ledger::{InputPersistFn, PersistFn};
 use crate::agent::prompt_text::PromptText;
 use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::resources::ExecutionResources;
-use crate::agent::tool_stats::AgentStats;
+use crate::agent::tools::tool_stats::AgentStats;
 use crate::agent::tools::{
     EventSink, HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
     HistorySearchHit as ToolHistorySearchHit, ToolRegistry,
 };
 use crate::repo::Db;
-use wem_agent_core::model::ModelRegistry;
 
 use super::agent_message_log::{AgentMessageLog, MessageRecord, MessageSearchHit};
 use crate::agent::ledger::InputCommand;
@@ -214,9 +214,28 @@ impl SessionDeps {
         artifacts: Arc<dyn crate::agent::tools::ArtifactStore>,
         edit_snapshots: Arc<dyn crate::agent::tools::EditSnapshotStore>,
         session_cancel: CancellationToken,
+        configs: &AgentConfigTable,
+        main_config_key: &str,
+        agent_config: &crate::agent::config::AgentConfig,
+        enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
     ) -> RuntimeDeps {
+        let global_policy = &self.global_policy;
+        let policy = agent_config
+            .context_policy
+            .clone()
+            .unwrap_or_else(|| global_policy.clone());
+        let compact_provider = compact_provider_of(&self.models, &policy, agent_config);
         RuntimeDeps {
-            models: self.models.clone(),
+            router: Arc::new(RegisteredRouter::new(
+                self.models.clone(),
+                configs.clone(),
+                main_config_key.to_string(),
+            )),
+            compact_provider,
+            working_dir: agent_config.working_dir.clone(),
+            budget_tokens: agent_config.budget_tokens,
+            allowed_tools: agent_config.allowed_tools.clone(),
+            system_prompt_override: agent_config.system_prompt_override.clone(),
             tools: self.tools.clone(),
             context_limits: self.context_limits.clone(),
             execution,
@@ -226,12 +245,10 @@ impl SessionDeps {
             stats: self.stats.clone(),
             sink,
             projector: Arc::new(ContextProjector),
-            transform: Arc::new(ContextCompactor::new(
-                self.models.clone(),
-                persist_fn.clone(),
-                session_cancel,
-            )),
-            surface: Arc::new(crate::agent::sessions::agent_tools::SessionToolSurface),
+            transform: Arc::new(ContextCompactor::new(persist_fn.clone(), session_cancel)),
+            surface: Arc::new(
+                crate::agent::sessions::agent_tools::SessionToolSurface::new(enabled_sources),
+            ),
             prompt: self.prompt.clone(),
             probe: self.probe.clone(),
             sensitive_files: vec![wem_layout::CONFIG_FILE_NAME.to_string()],
@@ -242,10 +259,70 @@ impl SessionDeps {
     }
 }
 
+/// 压缩模型用的 provider：配了 compact_model 就按它路由（provider 必须与模型
+/// 成对——沿用本轮的 provider 调别家模型只会反复 400）；选不到 = None，沿用本轮
+fn compact_provider_of(
+    models: &std::sync::Arc<std::sync::RwLock<ModelRegistry>>,
+    policy: &ContextPolicy,
+    agent_config: &crate::agent::config::AgentConfig,
+) -> Option<Arc<dyn wem_agent_core::provider::Provider>> {
+    let model = policy.compact_model.as_deref()?;
+    let registry = models.read().unwrap_or_else(|e| e.into_inner());
+    registry
+        .resolve_route(
+            model,
+            agent_config.temperature,
+            agent_config.thinking.as_deref(),
+        )
+        .ok()
+        .map(|(_, provider)| provider)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::ledger::LedgerMessage;
+
+    /// 配了 compact_model 就按它路由（provider 与模型成对）；没配 = None
+    #[test]
+    fn compact_model_switches_the_compaction_provider() {
+        use wem_agent_core::provider::{Provider, ProviderConfig};
+
+        let compact_provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(
+            wem_agent_core::provider::api::chat::ChatClient::new(ProviderConfig::default()),
+        );
+        let routed = compact_provider.clone();
+        let registry = ModelRegistry::from_providers_with(
+            vec![(
+                ProviderConfig::default(),
+                crate::agent::endpoints::ProviderInfo {
+                    models: vec![crate::agent::endpoints::ModelInfo::Id("cheap-1".into())],
+                    ..crate::agent::endpoints::ProviderInfo::blank("mock")
+                },
+            )],
+            "cheap-1".into(),
+            std::sync::Arc::new(move |_: &ProviderConfig| routed.clone()),
+        )
+        .expect("测试注册表");
+        let models = std::sync::Arc::new(std::sync::RwLock::new(registry));
+
+        let mut config = crate::agent::config::AgentConfig::default();
+        let mut policy = ContextPolicy::default();
+        policy.compact_model = Some("cheap-1".into());
+        config.context_policy = Some(policy.clone());
+
+        let chosen = compact_provider_of(&models, &policy, &config).expect("配了就有 provider");
+        assert!(
+            std::sync::Arc::ptr_eq(&chosen, &compact_provider),
+            "压缩用的必须是 compact_model 自己的 provider，而非本轮 provider"
+        );
+
+        let none = ContextPolicy::default();
+        assert!(
+            compact_provider_of(&models, &none, &config).is_none(),
+            "没配 compact_model 就不另造 provider（沿用本轮）"
+        );
+    }
 
     #[test]
     fn history_query_resolves_the_log_by_agent_id() {

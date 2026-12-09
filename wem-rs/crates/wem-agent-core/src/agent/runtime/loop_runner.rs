@@ -95,11 +95,10 @@ struct StepInput {
 
 /// 一个 Turn 固定的模型路由与生成配置。Turn 内的所有 Step 共用；
 /// 外部修改会话模型或思考档位只影响下一个 Turn。
-struct TurnModel {
+struct Turn {
     model: String,
     provider: Option<Arc<dyn crate::provider::Provider>>,
     context_budget: u32,
-    agent_config: crate::agent::config::AgentConfig,
 }
 
 /// LLM 单次响应的解析结果
@@ -183,33 +182,22 @@ impl AgentLoop {
 
     /// 在 Turn 开始时冻结 Provider、模型、上下文窗口和生成参数。
     /// 运行期间修改会话配置，只影响下一个 Turn。
-    async fn resolve_turn_model(&self) -> TurnModel {
-        let agent_config = {
-            let rt = self.runtime.lock().await;
-            rt.config.clone()
-        };
-        let (model, provider, model_window) = {
-            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
-            // 空串落默认模型的判据走注册表的单一帮手，窗口顺带取回：
-            // 路由失败时窗口按 requested 算（config.model 可能是空串或
-            // 未注册名，一律落回全局默认——与成功路径同源）
-            let (requested, requested_window) = registry.resolve_window(&agent_config.model);
-            let requested = requested.to_string();
-            match registry.resolve_route(
-                &requested,
-                agent_config.temperature,
-                agent_config.thinking.as_deref(),
-            ) {
-                Ok((model, provider)) => {
-                    let context_budget = registry.context_budget(&model);
-                    (model, Some(provider), context_budget)
-                }
-                Err(error) => {
-                    // 路由失败的原因要留痕：模型未注册 / provider 消失，
-                    // 下游 generate_model_output 报「模型未注册」时能对上因
-                    tracing::warn!(model = %agent_config.model, %error, "模型路由失败");
-                    (requested, None, requested_window)
-                }
+    async fn resolve_turn_model(&self) -> Turn {
+        let (model, provider, model_window) = match self
+            .deps
+            .router
+            .resolve(self.agent_id.as_deref().unwrap_or(""))
+        {
+            Ok(route) => (route.model, Some(route.provider), route.window),
+            Err(failure) => {
+                // 路由失败的原因要留痕：模型未注册 / provider 消失，
+                // 下游 generate_model_output 报「模型未注册」时能对上因
+                tracing::warn!(
+                    model = %failure.requested,
+                    %failure.message,
+                    "模型路由失败"
+                );
+                (failure.requested, None, failure.window)
             }
         };
         let context_budget = {
@@ -228,11 +216,10 @@ impl AgentLoop {
                 &limits,
             )
         };
-        TurnModel {
+        Turn {
             model,
             provider,
             context_budget,
-            agent_config,
         }
     }
 
@@ -349,12 +336,8 @@ impl AgentLoop {
 
     /// 每一步：取走运行中新到的输入，组装上下文，让模型输出，再按输出执行工具或
     /// 收尾。不限步数，靠「模型不再调用工具」结束；几条连续出错的保护记在 LoopState
-    async fn step_loop(
-        &self,
-        phase: &mut LoopPhase,
-        turn: &mut TurnModel,
-    ) -> Result<(), AgentError> {
-        let mut state = LoopState::new(self.runtime.lock().await.config.budget_tokens);
+    async fn step_loop(&self, phase: &mut LoopPhase, turn: &mut Turn) -> Result<(), AgentError> {
+        let mut state = LoopState::new(self.deps.budget_tokens);
         loop {
             if self.cancel.is_cancelled() {
                 return self.finish_cancelled(phase).await;
@@ -436,7 +419,7 @@ impl AgentLoop {
     async fn generate_with_recovery(
         &self,
         input: &StepInput,
-        turn: &TurnModel,
+        turn: &Turn,
         state: &mut LoopState,
     ) -> Result<ModelOutput, AgentError> {
         let first = match self.generate_model_output(input).await {
@@ -523,7 +506,7 @@ impl AgentLoop {
         &self,
         output: &ModelOutput,
         input: &StepInput,
-        turn: &TurnModel,
+        _turn: &Turn,
         state: &mut LoopState,
     ) -> Result<(), AgentError> {
         let reported = output.usage.as_ref().copied().filter(has_any);
@@ -545,7 +528,11 @@ impl AgentLoop {
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
         self.deps
             .transform
-            .schedule(&self.context_manager, &input.provider, &turn.agent_config)
+            .schedule(
+                &self.context_manager,
+                &input.provider,
+                self.deps.compact_provider.as_ref(),
+            )
             .await;
         Ok(())
     }
@@ -585,7 +572,7 @@ impl AgentLoop {
     async fn try_to_finish(
         &self,
         phase: &mut LoopPhase,
-        turn: &mut TurnModel,
+        turn: &mut Turn,
         state: &mut LoopState,
     ) -> Result<bool, AgentError> {
         if self.needs_report_nudge(state).await? {
@@ -650,10 +637,7 @@ impl AgentLoop {
         if !hooks.has_hooks_for(crate::agent::hook::HookEvent::Stop) {
             return Ok(false);
         }
-        let cwd = {
-            let runtime = self.runtime.lock().await;
-            runtime.config.working_dir.to_string_lossy().into_owned()
-        };
+        let cwd = self.deps.working_dir.to_string_lossy().into_owned();
         let payload = serde_json::json!({
             "event": "stop",
             "session_id": self.scope_id,
@@ -734,16 +718,10 @@ impl AgentLoop {
     /// 准备一步 LLM 调用的输入。上下文怎么组装、超限怎么压、token 怎么
     /// 计量，全部委托 ContextManager（见 context 模块）；这里只做两件事：
     /// 按模型名查 provider、把组装产物转成 StepInput。
-    async fn prepare_step(&self, turn_model: &TurnModel) -> Result<StepInput, AgentError> {
-        let agent_config = turn_model.agent_config.clone();
-        let enabled_sources = {
-            let runtime = self.runtime.lock().await;
-            runtime.config.enabled_sources.clone()
-        };
-        let mut assemble_config = agent_config;
-        // 模型路由和生成参数按 Turn 冻结；工具披露面是每 Step 重新解析的
-        // 运行能力，source_set_enabled 后下一 Step 立即生效。
-        assemble_config.enabled_sources = enabled_sources;
+    async fn prepare_step(&self, turn_model: &Turn) -> Result<StepInput, AgentError> {
+        // 每步要的逐 agent 值全在 RuntimeDeps 里（业务构造时从该 agent 的配置取）；
+        // 工具披露面是每 Step 重新解析的运行能力，来源开关后下一 Step 立即生效
+        let context_policy = self.runtime.lock().await.context_policy.clone();
         // 用户上下文归 ContextManager（环境层），不挂 AgentRuntime
         let user_context = self.context_manager.lock().await.user_context().clone();
         let model = turn_model.model.clone();
@@ -762,7 +740,7 @@ impl AgentLoop {
             } else {
                 crate::agent::AgentKind::Main
             },
-            &assemble_config.allowed_tools,
+            &self.deps.allowed_tools,
             &self.deps.tools,
         );
         // 上下文只有一个出口：统一走组装器。模型未注册时 provider 为 None，
@@ -773,7 +751,11 @@ impl AgentLoop {
             .await
             .assemble(AssembleRequest {
                 user_context,
-                agent_config: assemble_config,
+                working_dir: self.deps.working_dir.clone(),
+                model: turn_model.model.clone(),
+                agent_id: self.agent_id.clone().unwrap_or_default(),
+                system_prompt_override: self.deps.system_prompt_override.clone(),
+                context_policy,
                 tools: self.deps.tools.clone(),
                 tool_names,
                 provider: provider.clone(),
@@ -797,7 +779,11 @@ impl AgentLoop {
         // 触发点 2（assemble 出口估算）：冷启动首步没有真实 usage 时的兜底信号
         self.deps
             .transform
-            .schedule(&self.context_manager, &provider, &turn_model.agent_config)
+            .schedule(
+                &self.context_manager,
+                &provider,
+                self.deps.compact_provider.as_ref(),
+            )
             .await;
 
         Ok(StepInput {
@@ -1088,7 +1074,7 @@ impl AgentLoop {
         &self,
         run: RunEnded,
         state: AgentRunState,
-        record: fn(&crate::agent::tool_stats::AgentStats),
+        record: fn(&crate::agent::tools::tool_stats::AgentStats),
     ) {
         let outcome = run.outcome;
         if let Err(error) = self.persist(HistoryWrite::RunEnded { run }) {
@@ -1120,8 +1106,10 @@ impl AgentLoop {
             },
             AgentRunState::Settled,
             match outcome {
-                RunOutcome::Cancelled => crate::agent::tool_stats::AgentStats::record_cancelled,
-                _ => crate::agent::tool_stats::AgentStats::record_completed,
+                RunOutcome::Cancelled => {
+                    crate::agent::tools::tool_stats::AgentStats::record_cancelled
+                }
+                _ => crate::agent::tools::tool_stats::AgentStats::record_completed,
             },
         )
         .await;
@@ -1162,24 +1150,19 @@ impl AgentLoop {
 
     /// 备选模型的 StepInput（容灾切备用）。无备选、备选未注册、或当前
     /// 已是备选时返回 None——同一份组装产物复用，不重新组装
-    async fn fallback_input(&self, input: &StepInput, turn_model: &TurnModel) -> Option<StepInput> {
-        let fb_model = turn_model.agent_config.fallback_model.clone()?;
-        if fb_model == input.model {
+    async fn fallback_input(&self, input: &StepInput, turn_model: &Turn) -> Option<StepInput> {
+        let _ = turn_model;
+        // 备选模型由业务配置（ModelRouter::fallback）；已是备选则不再切
+        let route = self
+            .deps
+            .router
+            .fallback(self.agent_id.as_deref().unwrap_or(""))?;
+        if route.model == input.model {
             return None;
         }
-        let (model, provider) = {
-            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
-            registry
-                .resolve_route(
-                    &fb_model,
-                    turn_model.agent_config.temperature,
-                    turn_model.agent_config.thinking.as_deref(),
-                )
-                .ok()?
-        };
         Some(StepInput {
-            model,
-            provider: Some(provider),
+            model: route.model,
+            provider: Some(route.provider),
             context: input.context.clone(),
         })
     }
@@ -1205,7 +1188,7 @@ impl AgentLoop {
                 at: crate::agent::time::now_iso(),
             },
             AgentRunState::Error,
-            crate::agent::tool_stats::AgentStats::record_error,
+            crate::agent::tools::tool_stats::AgentStats::record_error,
         )
         .await;
         err
@@ -1215,7 +1198,7 @@ impl AgentLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::config::AgentConfig;
+
     use crate::agent::context::{ContextLimits, ContextPolicy, ContextProjector};
     use crate::agent::hook::HookEngine;
     use crate::agent::inbox::{DeliveryTiming, InboundSource};
@@ -1223,12 +1206,12 @@ mod tests {
     use crate::agent::permission::PermissionEngine;
     use crate::agent::runtime::tool_gate::ToolGate;
     use crate::agent::runtime::{AgentRuntime, ExecutionResources};
-    use crate::agent::tool_stats::AgentStats;
+    use crate::agent::tools::tool_stats::AgentStats;
     use crate::agent::tools::{
         EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, ToolRegistry, ToolResult,
     };
-    use crate::model::{ModelInfo, ModelRegistry, ProviderInfo};
-    use crate::provider::{GenerationEventStream, Provider, ProviderConfig, ProviderError};
+
+    use crate::provider::{GenerationEventStream, ProviderError};
     use crate::tests::{NoCompaction, ScriptedProvider, call_stream, reply_stream};
 
     #[test]
@@ -1347,22 +1330,16 @@ mod tests {
         crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let provider = Arc::new(ScriptedProvider::new(script));
-        let mut info = ProviderInfo::blank("mock");
-        info.models = vec![ModelInfo::Detailed {
-            id: "mock-1".to_string(),
-            vision: false,
-            ctx: None,
-        }];
-        let registry = ModelRegistry::from_providers_with(
-            vec![(ProviderConfig::default(), info)],
-            "mock-1".to_string(),
-            Arc::new(move |_: &ProviderConfig| provider.clone() as Arc<dyn Provider>),
-        )
-        .expect("装配测试用的模型登记表");
+        let router = crate::tests::TestRouter::with("mock-1", provider);
         let recorder = Arc::new(RecordingSink::default());
         let sink: Arc<dyn EventSink> = recorder.clone();
         let deps = RuntimeDeps {
-            models: Arc::new(std::sync::RwLock::new(registry)),
+            router: Arc::new(router),
+            compact_provider: None,
+            working_dir: dir.path().to_path_buf(),
+            budget_tokens: None,
+            allowed_tools: Vec::new(),
+            system_prompt_override: None,
             tools: Arc::new(ToolRegistry::new()),
             context_limits: Arc::new(std::sync::RwLock::new(ContextLimits::default())),
             execution: Arc::new(ExecutionResources::new_for_test()),
@@ -1382,10 +1359,8 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         let runtime = Arc::new(Mutex::new(AgentRuntime::new(
-            AgentConfig {
-                working_dir: dir.path().to_path_buf(),
-                ..AgentConfig::default()
-            },
+            Some(crate::agent::context::ContextPolicy::default()),
+            None,
             &ContextPolicy::default(),
             Vec::new(),
             tokio_util::sync::CancellationToken::new(),

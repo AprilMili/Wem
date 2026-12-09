@@ -46,7 +46,7 @@ pub fn register(registry: &ToolRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tool_source::ToolSource;
+    use crate::agent::tools::tool_source::ToolSource;
     use crate::agent::tools::{ToolHandler, ToolOrigin};
 
     /// 注册结果：每一种工具落到各自的能力面（Plain / Fs / Shell）与来源

@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use wem_agent::agent::endpoints::{ModelInfo, ModelRegistry, ProviderInfo};
 use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
-use wem_agent_core::model::{ModelInfo, ModelRegistry, ProviderInfo, WireApi};
+use wem_agent_core::provider::WireApi;
 use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
 

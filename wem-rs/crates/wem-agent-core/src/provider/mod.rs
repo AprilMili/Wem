@@ -20,13 +20,14 @@
 //! - provider / event / error / config / tool_def — 对外说的话，一个概念一个文件：
 //!   Provider trait、生成事件、错误与三家共用的构造入口、构造参数、工具声明
 //!
-//! 本模块只收「已解析的输入」（ProviderConfig / ProviderInfo），不认识产品配置
+//! 本模块只收「已解析的输入」（ProviderConfig），不认识产品配置
 //! （wem.json、AgentSettings）；从配置到输入的过程在产品侧装配（agent::endpoints）。
 
 pub mod api;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod factory;
 pub mod http;
 mod provider;
 pub mod retry;
@@ -34,11 +35,13 @@ pub mod stream;
 pub mod tool_def;
 
 pub use config::ProviderConfig;
+pub use config::{WireApi, normalize_model};
 pub use error::{
     ProviderError, api_error, api_error_with_retry_after, network_error, rate_limit_error,
     response_retry_after,
 };
 pub use event::{GenerationEvent, GenerationEventStream};
+pub use factory::{ProviderFactory, WireFactory, build_provider};
 pub use provider::Provider;
 pub use stream::{AssistantReply, GenerationStream, ToolCall};
 pub use tool_def::ToolDef;

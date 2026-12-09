@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::context::ContextPolicy;
+use wem_agent_core::agent::context::ContextPolicy;
 
 /// Agent 配置（描述「干活的人」的能力：模型/工具/工作目录）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

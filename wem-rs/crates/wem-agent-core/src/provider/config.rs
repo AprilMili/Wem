@@ -1,6 +1,52 @@
 //! ProviderConfig — Provider 的完整构造参数（每个 Turn 开始时解析一次）
 
-use crate::model::endpoint::WireApi;
+use serde::{Deserialize, Serialize};
+
+// ─── 协议族 ───────────────────────────────────────────────────
+
+/// Provider 使用的 wire 协议。Wem 多协议（非单协议收敛）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireApi {
+    /// OpenAI Chat Completions（/chat/completions）—— glm/deepseek/kimi/qwen/openrouter/ollama
+    Chat,
+    /// Anthropic Messages（/v1/messages）—— Claude
+    AnthropicMessages,
+    /// OpenAI Responses（/responses）—— deepseek 默认
+    Responses,
+}
+
+impl WireApi {
+    pub const ALL: [WireApi; 3] = [
+        WireApi::Chat,
+        WireApi::Responses,
+        WireApi::AnthropicMessages,
+    ];
+
+    /// 线上的名字（= serde 名）。展示层要这个名字，且必须与序列化一致
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WireApi::Chat => "chat",
+            WireApi::Responses => "responses",
+            WireApi::AnthropicMessages => "anthropic_messages",
+        }
+    }
+
+    /// 名字 → 变体（表单读回时用）
+    pub fn from_str_name(name: &str) -> Option<Self> {
+        WireApi::ALL.into_iter().find(|w| w.as_str() == name)
+    }
+}
+
+/// 规范化模型名：剥离上下文标注后缀（[1M]/[200k] 等，展示约定，API 只认纯名；
+/// deepseek Responses 端点带标注直接 400）。三协议统一在请求前剥离，
+/// 能力查询同样按剥离后形态比对。
+pub fn normalize_model(name: &str) -> String {
+    match name.find('[') {
+        Some(idx) if name.ends_with(']') => name[..idx].to_string(),
+        _ => name.to_string(),
+    }
+}
 
 /// 三个 wire 实现共用的构造参数。
 #[derive(Debug, Clone)]

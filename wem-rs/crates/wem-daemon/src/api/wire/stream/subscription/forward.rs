@@ -6,7 +6,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use wem_agent::agent::SessionRegistry;
-use wem_agent::agent::event_stream::SequencedUpdate;
+use wem_agent::agent::events::event_stream::SequencedUpdate;
 use wem_protocol::wire::rpc::notifications;
 
 use super::watermark::SnapshotWatermark;
@@ -155,8 +155,8 @@ mod tests {
     use crate::tests::hub_with_db;
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
-    use wem_agent::agent::event_stream::SequencedUpdate;
     use wem_agent::agent::events::AgentUpdate;
+    use wem_agent::agent::events::event_stream::SequencedUpdate;
     use wem_protocol::wire::agent::event::AgentStreamEvent;
 
     fn stream_event(epoch: &str, seq: u64) -> SequencedUpdate {

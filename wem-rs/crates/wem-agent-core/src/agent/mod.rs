@@ -6,22 +6,21 @@
 //!   结果配对；具体工具与 mcp 客户端在 wem-agent
 //! - context — 装配域：组装/压缩/计量
 //! - events — 内核事件：一条更新 AgentUpdate + 循环阶段；出线形状由 daemon 投影
-//! - permission — 权限引擎；tool_stats — 工具调用统计
-//! - ledger / question — 共用件：账本消息与写入形状、提问的一问一答
-//! - tool_source — 工具来源的身份（builtin: / mcp:）
+//! - permission — 权限引擎
+//! - ledger — 共用件：账本消息与写入形状
 //! - time — 时间戳字符串
 //! - context::assembly::probe — 环境探针接口（实现住业务）
 //! - background — 后台作业框架：登记、终态、输出预算、通知、交接；起与停在业务
 //! - hook — 生命周期钩子：在固定时机起用户脚本，拿结论收紧动作
-//! - event_stream — 单个 agent 的实时事件流（EventSink 的实现）
+//! 工具域的三件随工具走：tools::question（一问一答）、tools::tool_source
+//!（来源身份 builtin: / mcp:）、tools::tool_stats（调用统计）；事件流在
+//! events::event_stream（EventSink 的实现）
 //!
 //! 会话层与应用层（sessions / settings / endpoints / message_index）在 wem-agent。
 
 pub mod background;
-pub mod config;
 pub mod context;
 pub(crate) mod estimate;
-pub mod event_stream;
 pub mod events;
 pub mod hook;
 pub mod inbox;
@@ -30,11 +29,8 @@ pub mod ledger;
 pub mod permission;
 pub use kind::AgentKind;
 pub mod prompt_text;
-pub mod question;
 pub mod runtime;
 pub mod time;
-pub mod tool_source;
-pub mod tool_stats;
 pub mod tools;
 
 pub use runtime::{AgentRuntime, PendingInteraction};

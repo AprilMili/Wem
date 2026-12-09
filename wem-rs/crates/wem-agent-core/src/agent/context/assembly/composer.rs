@@ -120,13 +120,7 @@ mod tests {
         registry: &crate::agent::tools::ToolRegistry,
     ) -> crate::agent::tools::AgentToolSet {
         crate::tests::install_optional_source(registry, "demo", "mcp__demo__probe");
-        crate::agent::tools::AgentToolSet::resolve(
-            registry,
-            &registry.all_names(),
-            &[],
-            &["mcp:demo".to_string()],
-            0,
-        )
+        crate::agent::tools::AgentToolSet::resolve(registry, &registry.all_names(), "", 0)
     }
 
     // ─── 前缀缓存的三条不变量 ─────────────────────────────────────
@@ -295,13 +289,8 @@ mod tests {
     #[test]
     fn compose_folders_sources_into_one_context() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        let tool_set = crate::agent::tools::AgentToolSet::resolve(
-            &registry,
-            &registry.all_names(),
-            &[],
-            &[],
-            0,
-        );
+        let tool_set =
+            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let text = "1234567890".to_string();
         let assistant = LedgerMessage::assistant(text.clone());
         let context = compose(
@@ -323,13 +312,8 @@ mod tests {
     #[test]
     fn artifact_reference_survives_context_constraint() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        let tool_set = crate::agent::tools::AgentToolSet::resolve(
-            &registry,
-            &registry.all_names(),
-            &[],
-            &[],
-            0,
-        );
+        let tool_set =
+            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let call = LedgerMessage::assistant_blocks(
             crate::agent::ledger::MessageSender::new(
                 crate::agent::ledger::MessageSender::ASSISTANT,

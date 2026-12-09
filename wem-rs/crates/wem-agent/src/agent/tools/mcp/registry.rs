@@ -13,8 +13,8 @@ use std::sync::{Arc, RwLock};
 
 use tokio::sync::{Mutex, mpsc};
 
-use crate::agent::tool_source::ToolSource;
 use crate::agent::tools::registry::{ToolOrigin, ToolRegistry};
+use crate::agent::tools::tool_source::ToolSource;
 
 use super::capabilities::{self, Catalog};
 use super::transport::{McpChangeHandler, McpServiceHandle, McpTimeouts};

@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::question::{Question, QuestionOption, QuestionReply, QuestionResolution};
+use crate::agent::tools::question::{Question, QuestionOption, QuestionReply, QuestionResolution};
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// auto_resolution_ms 的合法区间（与 Codex 对齐：1-4 分钟）
@@ -205,14 +205,14 @@ fn encode_answers(questions: &[Question], reply: &QuestionReply) -> String {
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
-        crate::agent::tool_source::ToolSource::builtin("interaction"),
+        crate::agent::tools::tool_source::ToolSource::builtin("interaction"),
         std::sync::Arc::new(AskUser),
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::question::QuestionAnswer;
+    use crate::agent::tools::question::QuestionAnswer;
     use crate::tests;
 
     use super::*;

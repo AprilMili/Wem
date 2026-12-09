@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::model::endpoint::normalize_model;
+use crate::provider::config::normalize_model;
 use crate::vocabulary::content::ContentBlock;
 use crate::vocabulary::role::Role;
 

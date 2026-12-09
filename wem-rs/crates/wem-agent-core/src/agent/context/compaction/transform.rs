@@ -5,15 +5,14 @@
 //! 压不动警告、provider 报超长后的就地恢复。装配期应用待应用的压缩结果仍归
 //! pipeline（assemble 开头），不经过这里。
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use crate::model::ModelRegistry;
 use crate::provider::Provider;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::background::{BackgroundCompactJob, schedule_compact};
-use crate::agent::config::AgentConfig;
+
 use crate::agent::context::ContextManager;
 use crate::agent::ledger::PersistFn;
 
@@ -26,7 +25,7 @@ pub trait ContextTransform: Send + Sync {
         &self,
         context: &Arc<Mutex<ContextManager>>,
         run_provider: &Option<Arc<dyn Provider>>,
-        agent_config: &AgentConfig,
+        compact_provider: Option<&Arc<dyn Provider>>,
     );
 
     /// 装配出口：压不动的警告取一次（取走即清）
@@ -43,19 +42,13 @@ pub trait ContextTransform: Send + Sync {
 /// 默认实现。后台摘要任务挂作用域级令牌：轮级 abort 不取消——压缩是维护任务
 /// 不属执行，已发出的请求跑完不浪费；作用域销毁才取消
 pub struct ContextCompactor {
-    models: Arc<RwLock<ModelRegistry>>,
     persist: PersistFn,
     scope_cancel: CancellationToken,
 }
 
 impl ContextCompactor {
-    pub fn new(
-        models: Arc<RwLock<ModelRegistry>>,
-        persist: PersistFn,
-        scope_cancel: CancellationToken,
-    ) -> Self {
+    pub fn new(persist: PersistFn, scope_cancel: CancellationToken) -> Self {
         Self {
-            models,
             persist,
             scope_cancel,
         }
@@ -71,7 +64,7 @@ impl ContextTransform for ContextCompactor {
         &self,
         context: &Arc<Mutex<ContextManager>>,
         run_provider: &Option<Arc<dyn Provider>>,
-        agent_config: &AgentConfig,
+        compact_provider: Option<&Arc<dyn Provider>>,
     ) {
         let Some(run_provider) = run_provider.clone() else {
             return;
@@ -83,20 +76,10 @@ impl ContextTransform for ContextCompactor {
         // compact_model 优先：provider 必须跟着模型一起换——模型与 provider
         // 是注册表里成对的路由信息，沿用本轮的 provider 调别家模型只会
         // 反复 400（无限重试烧钱）。查不到回退本轮正在用的模型
-        let provider = match compact_model {
-            Some(m) => {
-                let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
-                registry
-                    .resolve_route(
-                        &m,
-                        agent_config.temperature,
-                        agent_config.thinking.as_deref(),
-                    )
-                    .map(|(_, provider)| provider)
-                    .unwrap_or(run_provider)
-            }
-            None => run_provider,
-        };
+        // 压缩模型由业务在装配时选好（compact_provider）；没配 = 沿用本轮 provider。
+        // provider 必须与模型成对：沿用本轮的 provider 调别家模型只会反复 400
+        let provider = compact_provider.cloned().unwrap_or(run_provider);
+        let _ = compact_model;
         schedule_compact(
             context,
             BackgroundCompactJob {
@@ -188,11 +171,7 @@ mod tests {
             }
             Ok(())
         });
-        let compactor = ContextCompactor::new(
-            Arc::new(RwLock::new(ModelRegistry::empty())),
-            persist,
-            CancellationToken::new(),
-        );
+        let compactor = ContextCompactor::new(persist, CancellationToken::new());
         (compactor, compacts)
     }
 

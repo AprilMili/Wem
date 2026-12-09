@@ -315,8 +315,8 @@ impl DaemonApi for MemoryDaemon {
 /// 就地补一次——这个接口对象一端说线上话，另一端认内核的提问词汇
 fn question_reply(
     reply: &wem_protocol::wire::agent::event::QuestionReply,
-) -> wem_agent::agent::question::QuestionReply {
-    use wem_agent::agent::question::{QuestionAnswer, QuestionReply, QuestionResolution};
+) -> wem_agent::agent::tools::question::QuestionReply {
+    use wem_agent::agent::tools::question::{QuestionAnswer, QuestionReply, QuestionResolution};
     use wem_protocol::wire::agent::event::QuestionResolution as WireResolution;
 
     QuestionReply {

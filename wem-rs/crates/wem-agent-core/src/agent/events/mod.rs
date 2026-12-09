@@ -4,6 +4,7 @@
 //! wem-protocol 的 AgentEvent。投影在 daemon（api/wire/stream/projection.rs）：
 //! 内核多加一种更新，那边的 match 先编译不过。
 
+pub mod event_stream;
 mod loop_phase;
 mod update;
 

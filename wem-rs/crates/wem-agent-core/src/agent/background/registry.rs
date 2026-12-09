@@ -417,7 +417,7 @@ mod tests {
     fn open_kind_is_tracked_on_record() {
         let (reg, _sink) = test_registry();
         let kind = BackgroundKind::new(
-            crate::agent::tool_source::ToolSource::builtin("indexer"),
+            crate::agent::tools::tool_source::ToolSource::builtin("indexer"),
             "build",
         );
         let mut spec = spawn_spec("build code index");
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(
             row.kind
                 .source()
-                .map(crate::agent::tool_source::ToolSource::as_str),
+                .map(crate::agent::tools::tool_source::ToolSource::as_str),
             Some("builtin:indexer")
         );
         assert_eq!(row.kind, kind);

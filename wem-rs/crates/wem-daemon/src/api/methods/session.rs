@@ -275,15 +275,15 @@ pub(crate) async fn resolve_question(params: &Value, state: &WsState) -> Result<
 /// 线上叫法不进内核——边界的参数翻译只在这一处发生
 fn question_reply(
     reply: &wem_protocol::wire::agent::event::QuestionReply,
-) -> wem_agent::agent::question::QuestionReply {
-    use wem_agent::agent::question::QuestionResolution;
+) -> wem_agent::agent::tools::question::QuestionReply {
+    use wem_agent::agent::tools::question::QuestionResolution;
     use wem_protocol::wire::agent::event::QuestionResolution as WireResolution;
 
-    wem_agent::agent::question::QuestionReply {
+    wem_agent::agent::tools::question::QuestionReply {
         answers: reply
             .answers
             .iter()
-            .map(|answer| wem_agent::agent::question::QuestionAnswer {
+            .map(|answer| wem_agent::agent::tools::question::QuestionAnswer {
                 id: answer.id.clone(),
                 selected: answer.selected.clone(),
                 custom: answer.custom.clone(),

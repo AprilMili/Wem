@@ -35,7 +35,7 @@ use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::model::endpoint::normalize_model;
+use crate::provider::config::normalize_model;
 use crate::vocabulary::content::ContentBlock;
 use crate::vocabulary::role::Role;
 

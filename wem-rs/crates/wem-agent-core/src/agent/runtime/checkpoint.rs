@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::agent::AgentKind;
-use crate::agent::config::AgentConfig;
+
 use crate::agent::context::ContextPolicy;
 use crate::agent::context::UserContext;
 use crate::agent::ledger::LedgerMessage;
@@ -39,7 +39,6 @@ pub struct SubAgentCheckpoint {
     /// fork 出生的子 agent 恒以主 agent 为 parent。导出侧（主 agent 自身
     /// parent = None）无值可搬，fork 落新身份时统一覆写（见复制 agent 的造人路径）
     pub parent: String,
-    pub config: AgentConfig,
     pub context: Vec<LedgerMessage>,
     pub policy: ContextPolicy,
     pub user_context: UserContext,
@@ -55,7 +54,6 @@ impl AgentRuntime {
             // 主 agent 的 parent 恒 None，这里无值可导；id/parent 都是
             // fork 落新身份时覆写的字段，占位即可
             parent: String::new(),
-            config: self.config.clone(),
             context: cm.checkpoint_messages(),
             policy: cm.policy().clone(),
             user_context: cm.user_context().clone(),
@@ -74,13 +72,13 @@ impl AgentRuntime {
         permission: Arc<Mutex<PermissionEngine>>,
         scope_cancel: tokio_util::sync::CancellationToken,
         deps: RuntimeDeps,
+        context_policy: Option<crate::agent::context::ContextPolicy>,
     ) -> Self {
         let model_window = deps
-            .models
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .resolve_window(&cp.config.model)
-            .1;
+            .router
+            .resolve(&cp.id)
+            .ok()
+            .and_then(|route| route.window);
         let context_budget = {
             let limits = deps
                 .context_limits
@@ -100,7 +98,7 @@ impl AgentRuntime {
             AgentKind::Sub,
             cp.id,
             Some(cp.parent),
-            cp.config,
+            context_policy,
             permission,
             Arc::new(Mutex::new(cm)),
             scope_cancel,

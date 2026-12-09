@@ -672,7 +672,18 @@ const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &[RETURN_CHANNEL];
 /// - 子 agent：正向清单 ∩ 注册表，再按白名单（spawn 的 tools 参数 narrow 后）
 ///   收窄；白名单里点名可选来源的 operation（MCP 工具按需授予）是清单之外
 ///   唯一的开口
-pub(crate) struct SessionToolSurface;
+#[derive(Default)]
+pub(crate) struct SessionToolSurface {
+    /// 已启用的可选来源 id（会话级；`source_set_enabled` 写它）。
+    /// 来源开不开是产品配置，内核不认识这个概念——它只看到这份名单
+    enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
+}
+
+impl SessionToolSurface {
+    pub(crate) fn new(enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>) -> Self {
+        Self { enabled_sources }
+    }
+}
 
 impl crate::agent::tools::ToolSurface for SessionToolSurface {
     fn names(
@@ -682,11 +693,33 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
         registry: &crate::agent::tools::ToolRegistry,
     ) -> Vec<String> {
         let all = registry.all_names();
+        let enabled = self
+            .enabled_sources
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let allowed_canonical = registry.canonicalize_names(allowed);
+        // 候选资格：无来源（运行时注入）/ 核心来源 / 已启用来源 / 白名单点名。
+        // 名单之外的一切都进不了声明面——预算只决定可选来源进不进
+        let candidate = |name: &str| -> bool {
+            match registry.get(name).and_then(|entry| entry.source) {
+                None => true,
+                Some(source) => {
+                    crate::agent::tools::is_core_source(source.as_str())
+                        || enabled.iter().any(|id| id == source.as_str())
+                        || allowed_canonical.iter().any(|candidate| candidate == name)
+                }
+            }
+        };
+        let keep = |names: Vec<String>| -> Vec<String> {
+            names.into_iter().filter(|name| candidate(name)).collect()
+        };
         match kind {
-            crate::agent::AgentKind::Main => all
-                .into_iter()
-                .filter(|name| !MAIN_AGENT_EXCLUDED_TOOLS.contains(&name.as_str()))
-                .collect(),
+            crate::agent::AgentKind::Main => keep(
+                all.into_iter()
+                    .filter(|name| !MAIN_AGENT_EXCLUDED_TOOLS.contains(&name.as_str()))
+                    .collect(),
+            ),
             crate::agent::AgentKind::Sub => {
                 let base: Vec<String> = SUB_AGENT_TOOLS
                     .iter()
@@ -694,7 +727,7 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
                     .map(|name| (*name).to_string())
                     .collect();
                 if allowed.is_empty() {
-                    return base;
+                    return keep(base);
                 }
                 let allowed = registry.canonicalize_names(allowed);
                 let mut names: Vec<String> = base
@@ -720,7 +753,7 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
                         names.push(name.clone());
                     }
                 }
-                names
+                keep(names)
             }
         }
     }

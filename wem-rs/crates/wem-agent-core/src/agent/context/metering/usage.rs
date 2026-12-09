@@ -320,7 +320,7 @@ mod tests {
     fn context_of(entries: Vec<ContextEntry>) -> ModelContext {
         ModelContext {
             system: String::new(),
-            tool_set: AgentToolSet::resolve(&ToolRegistry::new(), &[], &[], &[], 0),
+            tool_set: AgentToolSet::resolve(&ToolRegistry::new(), &[], "", 0),
             entries,
         }
     }

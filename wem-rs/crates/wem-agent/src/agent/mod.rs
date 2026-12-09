@@ -6,6 +6,7 @@
 //! 内核（领域与执行）在 wem-agent-core；这里把它的模块按原路径再导出，
 //! daemon / TUI 的引用零改动。
 
+pub mod config;
 pub mod endpoints;
 pub mod folder;
 pub mod message_index;
@@ -17,9 +18,11 @@ pub mod tasks;
 pub mod tools;
 
 // 内核按原路径转出：wem_agent::agent::{context, runtime, tools, ...}
+// （工具域三件与事件流按新家转出：agent::tools::{question, tool_source, tool_stats}、
+// agent::events::event_stream——原路径不留别名）
 pub use wem_agent_core::agent::{
-    AgentKind, AgentRuntime, PendingInteraction, background, config, context, event_stream, events,
-    hook, inbox, ledger, permission, prompt_text, question, runtime, tool_source, tool_stats,
+    AgentKind, AgentRuntime, PendingInteraction, background, context, events, hook, inbox, ledger,
+    permission, prompt_text, runtime,
 };
 // daemon / TUI 从这里拿的入口（其余类型的正确入口：crate 内走 sessions:: 全路径，
 // 客户端走 wem-protocol）

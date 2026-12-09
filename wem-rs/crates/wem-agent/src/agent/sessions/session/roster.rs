@@ -291,7 +291,10 @@ impl Session {
         };
         let (agent_config, context_manager) = {
             let runtime = runtime.lock().await;
-            (runtime.config.clone(), runtime.context_manager.clone())
+            (
+                self.config_of(agent_id).unwrap_or_default(),
+                runtime.context_manager.clone(),
+            )
         };
         let (model, model_window) = {
             let registry = self
@@ -320,15 +323,18 @@ impl Session {
         };
         let cm = context_manager.lock().await;
         let user_context = cm.user_context().clone();
-        let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
-            kind,
-            &agent_config.allowed_tools,
-            &self.deps.tools,
-        );
+        let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            self.enabled_sources.clone(),
+        )
+        .names(kind, &agent_config.allowed_tools, &self.deps.tools);
         let crate::agent::context::ContextPreview { context, usage } = cm
             .preview(crate::agent::context::PreviewRequest {
                 user_context,
-                agent_config,
+                working_dir: agent_config.working_dir.clone(),
+                model: agent_config.model.clone(),
+                agent_id: agent_id.to_string(),
+                system_prompt_override: agent_config.system_prompt_override.clone(),
+                context_policy: agent_config.context_policy.clone(),
                 tools: self.deps.tools.clone(),
                 tool_names,
                 context_budget,
@@ -415,7 +421,7 @@ impl Session {
                         None => (None, None),
                     };
                     (
-                        rt.config.clone(),
+                        self.config_of(agent_id).unwrap_or_default(),
                         rt.state,
                         rt.context_manager.clone(),
                         pending_approval,
@@ -480,7 +486,12 @@ impl Session {
         }
         let (main_status, main_config_model) = {
             let rt = main_runtime.lock().await;
-            (rt.state.as_str().to_string(), rt.config.model.clone())
+            (
+                rt.state.as_str().to_string(),
+                self.config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+                    .map(|c| c.model)
+                    .unwrap_or_default(),
+            )
         };
         let main_model = self.effective_model(&main_config_model);
         let mut sub_agents = Vec::new();
@@ -491,7 +502,10 @@ impl Session {
             let (runtime_status, config_model) = match &m.runtime {
                 Some(rt) => {
                     let rt = rt.lock().await;
-                    (rt.state.as_str().to_string(), rt.config.model.clone())
+                    (
+                        rt.state.as_str().to_string(),
+                        self.config_of(&m.id).map(|c| c.model).unwrap_or_default(),
+                    )
                 }
                 None => ("hibernated".to_string(), self.stored_agent_model(&m.id)),
             };
@@ -638,13 +652,17 @@ mod tests {
         let snap = mgr.session_snapshot(&id).await.expect("会话应可快照");
         assert_eq!(snap.main_agent.config.model, "m-a");
         // 运行期改配置（等价 set_model 的效果）→ 快照跟着变
-        mgr.get_session(&id)
-            .unwrap()
-            .runtime()
-            .lock()
-            .await
-            .config
-            .model = "m-b".into();
+        {
+            let session = mgr.get_session(&id).unwrap();
+            let key = crate::repo::agent_repo::main_agent_key(&id);
+            let mut config = session.config_of(&key).expect("主 agent 配置在表里");
+            config.model = "m-b".into();
+            session
+                .configs
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, config);
+        }
         let snap = mgr.session_snapshot(&id).await.unwrap();
         assert_eq!(snap.main_agent.config.model, "m-b");
     }
@@ -698,7 +716,7 @@ mod tests {
         let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
             SessionRegistryConfig::default(),
-            wem_agent_core::model::ModelRegistry::empty(),
+            crate::agent::endpoints::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         );

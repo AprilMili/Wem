@@ -12,7 +12,6 @@ use crate::vocabulary::{ProviderMessage, Usage};
 use futures::stream;
 use tokio::sync::Mutex;
 
-use crate::agent::config::AgentConfig;
 use crate::agent::context::{ContextManager, ContextTransform};
 use crate::agent::tools::context::ToolContext;
 
@@ -206,7 +205,7 @@ impl ContextTransform for NoCompaction {
         &self,
         _context: &Arc<Mutex<ContextManager>>,
         _run_provider: &Option<Arc<dyn Provider>>,
-        _agent_config: &AgentConfig,
+        _compact_provider: Option<&Arc<dyn Provider>>,
     ) {
     }
 
@@ -230,7 +229,7 @@ impl ContextTransform for NoCompaction {
 
 /// 一组探针：文件读/写、搜索、shell、时间（名字与别名按装配后的样子）
 pub(crate) fn probe_registry() -> crate::agent::tools::ToolRegistry {
-    use crate::agent::tool_source::ToolSource;
+    use crate::agent::tools::tool_source::ToolSource;
     let registry = crate::agent::tools::ToolRegistry::new();
     registry.register_fs(ProbeReadFile);
     registry.register_fs(ProbeWriteFile);
@@ -740,6 +739,54 @@ impl crate::agent::context::EnvironmentProbe for TestProbe {
 
     fn git_status(&self, _: &std::path::Path) -> (Option<String>, u32) {
         (None, 0)
+    }
+}
+
+/// 模型路由替身：按名字给预先造好的 provider；窗口按需给。
+/// 空表 = 任何路由都报「未注册」（与空注册表同义）
+#[derive(Default)]
+pub(crate) struct TestRouter {
+    routes: std::collections::HashMap<String, Arc<dyn crate::provider::Provider>>,
+    default_model: String,
+    window: Option<u32>,
+}
+
+impl TestRouter {
+    pub(crate) fn empty() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn with(model: &str, provider: Arc<dyn crate::provider::Provider>) -> Self {
+        let mut routes = std::collections::HashMap::new();
+        routes.insert(model.to_string(), provider);
+        Self {
+            routes,
+            default_model: model.to_string(),
+            window: None,
+        }
+    }
+}
+
+impl crate::agent::runtime::ModelRouter for TestRouter {
+    fn resolve(
+        &self,
+        _: &str,
+    ) -> Result<crate::agent::runtime::TurnModel, crate::agent::runtime::RouteFailure> {
+        match self.routes.iter().next() {
+            Some((model, provider)) => Ok(crate::agent::runtime::TurnModel {
+                model: model.clone(),
+                provider: provider.clone(),
+                window: self.window,
+            }),
+            None => Err(crate::agent::runtime::RouteFailure {
+                requested: self.default_model.clone(),
+                window: self.window,
+                message: format!(
+                    "模型 '{}' 未注册（无对应 provider 端点）",
+                    self.default_model
+                ),
+            }),
+        }
     }
 }
 

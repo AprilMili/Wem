@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
+use wem_agent::agent::endpoints::ModelRegistry;
 use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 use wem_agent::agent::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::repo::Db;
-use wem_agent_core::model::ModelRegistry;
 use wem_protocol::settings::Config;
 
 use crate::DaemonState;

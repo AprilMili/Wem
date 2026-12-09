@@ -8,7 +8,7 @@ use serde_json::json;
 use tokio::sync::broadcast;
 
 use wem_agent::agent::SessionRegistry;
-use wem_agent::agent::event_stream::SequencedUpdate;
+use wem_agent::agent::events::event_stream::SequencedUpdate;
 use wem_agent::agent::events::{AgentUpdate, LoopPhase};
 use wem_agent_core::vocabulary::Usage;
 use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent, Phase, UsageReport};
@@ -274,7 +274,7 @@ mod tests {
     use super::{agent_event, usage_report};
     use wem_agent::agent::events::{AgentUpdate, LoopPhase};
     use wem_agent::agent::ledger::MessageKind;
-    use wem_agent::agent::question::{Question, QuestionOption};
+    use wem_agent::agent::tools::question::{Question, QuestionOption};
     use wem_agent_core::vocabulary::Usage;
     use wem_protocol::wire::agent::event::AgentEvent;
 

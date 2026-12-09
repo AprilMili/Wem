@@ -2,14 +2,13 @@
 //!
 //! 模块只收「已经合流好的构造参数」（ProviderConfig），按 wire 分发到具体实现。
 //! 从产品配置到这些参数的读取与合流不在这层——那是产品侧装配的事
-//! （core 的 agent::endpoints），provider 模块不认识配置格式与全局设置。
-//! 模型名怎么找到这份配置、声明了多大上下文窗口，是 registry 的事。
+//! （wem-agent 的 agent::endpoints），provider 模块不认识配置格式与全局设置。
+//! 模型名怎么找到这份配置、声明了多大上下文窗口，是产品侧路由表的事。
 
 use std::sync::Arc;
 
-use crate::model::endpoint::WireApi;
 use crate::provider::api::{anthropic, chat, responses};
-use crate::provider::{Provider, ProviderConfig};
+use crate::provider::{Provider, ProviderConfig, WireApi};
 
 /// 造法：一份端点配置 → 一个模型实现。装配时交进登记表；生产用 WireFactory
 /// 按协议现造，测试给一个按脚本吐事件的假实现（闭包直接就是造法）

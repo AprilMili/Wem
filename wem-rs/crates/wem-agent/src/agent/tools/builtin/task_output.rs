@@ -12,7 +12,7 @@ use crate::agent::tools::{
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
-        crate::agent::tool_source::ToolSource::builtin("tasks"),
+        crate::agent::tools::tool_source::ToolSource::builtin("tasks"),
         std::sync::Arc::new(TaskOutput::default()),
     );
 }

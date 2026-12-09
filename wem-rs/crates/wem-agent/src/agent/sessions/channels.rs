@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use tokio::sync::broadcast;
 
-use crate::agent::event_stream::AgentEventStream;
+use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::sessions::MAIN_AGENT_ID;
 
 /// 元数据通道的容量：一次名册、队列或工具面变化发一条信号，转发任务收到就重推全量，

@@ -7,11 +7,11 @@ use crate::agent::context::UserContext;
 use crate::agent::permission::ApprovalDecision;
 use crate::agent::runtime::AgentRunState;
 
-use crate::agent::question::{QuestionReply, QuestionResolution};
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::sessions::types::{
     ResolvePermissionError, ResolveQuestionError, UpdateContextError,
 };
+use crate::agent::tools::question::{QuestionReply, QuestionResolution};
 
 use super::state::Session;
 

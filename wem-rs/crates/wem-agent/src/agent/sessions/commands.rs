@@ -219,7 +219,7 @@ impl SessionRegistry {
     pub async fn resolve_question(
         &self,
         id: &str,
-        reply: crate::agent::question::QuestionReply,
+        reply: crate::agent::tools::question::QuestionReply,
     ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
         let session = self
             .commands()
@@ -272,7 +272,7 @@ impl SessionRegistry {
         &self,
         id: &str,
         agent_id: &str,
-    ) -> Option<broadcast::Receiver<crate::agent::event_stream::SequencedUpdate>> {
+    ) -> Option<broadcast::Receiver<crate::agent::events::event_stream::SequencedUpdate>> {
         let stream = self
             .commands()
             .load(id)
@@ -401,7 +401,7 @@ impl SessionRegistry {
     pub fn get_event_sender(
         &self,
         id: &str,
-    ) -> Option<crate::agent::event_stream::AgentEventStream> {
+    ) -> Option<crate::agent::events::event_stream::AgentEventStream> {
         self.get_session(id).map(|s| s.event_sender())
     }
 
@@ -413,7 +413,7 @@ impl SessionRegistry {
         agent_id: &str,
         epoch: &str,
         seq: u64,
-    ) -> Option<Vec<crate::agent::event_stream::SequencedUpdate>> {
+    ) -> Option<Vec<crate::agent::events::event_stream::SequencedUpdate>> {
         self.get_session(id)?
             .agent_stream(agent_id)
             .await?

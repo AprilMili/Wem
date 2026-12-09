@@ -374,7 +374,6 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use wem_agent_core::agent::config::AgentConfig;
     use wem_agent_core::agent::context::{
         ContextManager, ContextPolicy, ContextProject, PreviewRequest,
     };
@@ -405,10 +404,11 @@ mod tests {
             .expect("tokio runtime")
             .block_on(cm.preview(PreviewRequest {
                 user_context: Default::default(),
-                agent_config: AgentConfig {
-                    working_dir: std::path::PathBuf::from("/tmp/wem-test"),
-                    ..Default::default()
-                },
+                working_dir: std::path::PathBuf::from("/tmp/wem-test"),
+                model: String::new(),
+                agent_id: String::new(),
+                system_prompt_override: None,
+                context_policy: None,
                 tools: Arc::clone(registry),
                 tool_names: registry.all_names(),
                 context_budget: 1_000_000,
@@ -451,6 +451,7 @@ mod tests {
             permission_mode: "bypass",
             ide_context: Some("<wem_context source=\"ide\">active_file: a.rs</wem_context>".into()),
             agents: "1/10（1 idle 2m）".into(),
+            global_assistant: false,
         };
         let block = DefaultPrompt.environment_block(&snapshot);
         assert!(

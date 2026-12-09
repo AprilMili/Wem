@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use crate::agent::config::AgentConfig;
 use crate::agent::context::ContextPolicy;
 use crate::agent::ledger::LedgerMessage;
 use crate::vocabulary::Usage;
@@ -27,8 +26,16 @@ use crate::agent::tools::sanitize_transferred_messages;
 pub struct AssembleRequest {
     /// 用户上下文（打开的文档 / IDE 集成状态；环境层的文档来源）
     pub user_context: UserContext,
-    /// agent 配置（含工具筛选策略和 prompt 覆盖）
-    pub agent_config: AgentConfig,
+    /// 工作目录（文件夹事实、AGENTS.md 查找、权限引擎的工作根）
+    pub working_dir: std::path::PathBuf,
+    /// 本轮模型名（只用于身份观察，路由本身走 ModelRouter）
+    pub model: String,
+    /// 本步属于哪个 agent（空串 = 主 agent；未注册工具名的告警用它定位）
+    pub agent_id: String,
+    /// 角色定义的客户端覆盖（None = 用默认身份段）
+    pub system_prompt_override: Option<String>,
+    /// 会话级上下文策略覆盖（None = 用全局默认）
+    pub context_policy: Option<ContextPolicy>,
     /// 进程级工具箱，本 Step 从这里解析出 AgentToolSet
     pub tools: Arc<ToolRegistry>,
     /// 本 Step 的工具名单（业务装配的产物，见 ToolSurface）
@@ -44,7 +51,11 @@ pub struct AssembleRequest {
 /// 但不执行压缩、不修改环境基线、不调用模型。
 pub struct PreviewRequest {
     pub user_context: UserContext,
-    pub agent_config: AgentConfig,
+    pub working_dir: std::path::PathBuf,
+    pub model: String,
+    pub agent_id: String,
+    pub system_prompt_override: Option<String>,
+    pub context_policy: Option<ContextPolicy>,
     pub tools: Arc<ToolRegistry>,
     pub tool_names: Vec<String>,
     pub context_budget: u32,
@@ -111,6 +122,8 @@ struct PendingCompact {
 pub struct ContextManager {
     /// 全局默认策略。会话移除 override 后必须回到这份基线。
     default_policy: ContextPolicy,
+    /// 全局助手会话这条环境事实（由装配方把界面概念翻译进来；身份文案在 PromptText）
+    global_assistant: bool,
     /// 当前生效策略（会话 override 或全局默认）。
     policy: ContextPolicy,
     context_budget: u32,
@@ -176,6 +189,7 @@ impl ContextManager {
     ) -> Self {
         Self {
             default_policy: policy.clone(),
+            global_assistant: false,
             policy,
             context_budget,
             usage: ContextUsage::default(),
@@ -612,11 +626,21 @@ impl ContextManager {
         self.environment_delta(next)
     }
 
-    pub fn policy_for(&self, agent_config: &AgentConfig) -> ContextPolicy {
-        agent_config
-            .context_policy
-            .clone()
+    /// 这个 agent 的策略：会话覆盖（None = 用全局默认）
+    pub fn policy_for(&self, override_policy: Option<&ContextPolicy>) -> ContextPolicy {
+        override_policy
+            .cloned()
             .unwrap_or_else(|| self.default_policy.clone())
+    }
+
+    /// 全局助手会话这条事实（界面概念，由装配方翻译进来）：system 的身份段
+    /// 据此选角色，具体说什么话仍由 PromptText 决定
+    pub fn global_assistant(&self) -> bool {
+        self.global_assistant
+    }
+
+    pub fn set_global_assistant(&mut self, global_assistant: bool) {
+        self.global_assistant = global_assistant;
     }
 }
 
@@ -638,6 +662,7 @@ mod tests {
                 permission_mode: "bypass",
                 ide_context: Some("active_file=session.rs".into()),
                 agents: String::new(),
+                global_assistant: false,
             }
         }
         let mut cm = cm_with(ContextPolicy::default());
@@ -671,14 +696,14 @@ mod tests {
         let mut cm = cm_with(ContextPolicy::default());
         let registry = crate::agent::tools::ToolRegistry::new();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
-        let base = AgentToolSet::resolve(&registry, &registry.all_names(), &[], &[], 0);
-        let with_optional = AgentToolSet::resolve(
-            &registry,
-            &registry.all_names(),
-            &[],
-            &["mcp:demo".to_string()],
-            0,
-        );
+        // 名单即候选：base 是可选工具不在名单里的那份，with_optional 是名单全量
+        let without_optional: Vec<String> = registry
+            .all_names()
+            .into_iter()
+            .filter(|name| name != "mcp__demo__probe")
+            .collect();
+        let base = AgentToolSet::resolve(&registry, &without_optional, "", 0);
+        let with_optional = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         assert!(with_optional.contains("mcp__demo__probe"));
         assert_eq!(cm.guide_tools(&base).defs().len(), base.defs().len());
         assert_eq!(
@@ -834,7 +859,7 @@ mod tests {
         });
         cm.reestimate(&ModelContext {
             system: String::new(),
-            tool_set: AgentToolSet::resolve(&ToolRegistry::new(), &[], &[], &[], 0),
+            tool_set: AgentToolSet::resolve(&ToolRegistry::new(), &[], "", 0),
             entries: Vec::new(),
         });
         cm.record_compact_effect();
@@ -856,11 +881,11 @@ mod tests {
         let preview = cm
             .preview(crate::agent::context::PreviewRequest {
                 user_context: Default::default(),
-                agent_config: AgentConfig {
-                    model: "test".into(),
-                    working_dir: working_dir.path().to_path_buf(),
-                    ..Default::default()
-                },
+                working_dir: working_dir.path().to_path_buf(),
+                model: "test".into(),
+                agent_id: String::new(),
+                system_prompt_override: None,
+                context_policy: None,
                 tools: Arc::new(tools),
                 tool_names,
                 context_budget: 1_000,

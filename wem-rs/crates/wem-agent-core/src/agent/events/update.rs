@@ -16,7 +16,7 @@ use crate::vocabulary::Usage;
 
 use crate::agent::context::CompactStatus;
 use crate::agent::ledger::{MessageKind, RunOutcome};
-use crate::agent::question::Question;
+use crate::agent::tools::question::Question;
 use crate::vocabulary::ToolArtifactRef;
 
 use super::LoopPhase;

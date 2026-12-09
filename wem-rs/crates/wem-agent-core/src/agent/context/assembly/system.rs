@@ -14,7 +14,7 @@ pub(crate) fn assemble(
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
     folder_doc: &str,
-    is_global: bool,
+    global_assistant: bool,
     prompt: &dyn crate::agent::prompt_text::PromptText,
 ) -> String {
     let tool_guides = tools.prompts();
@@ -24,7 +24,7 @@ pub(crate) fn assemble(
     // 仍由系统追加精简版——子 agent 与自定义身份都适用
     let (identity, rules) = match system_prompt_override.filter(|s| !s.trim().is_empty()) {
         Some(ov) => (ov.trim().to_string(), prompt.sub_agent_rules()),
-        None if is_global => (
+        None if global_assistant => (
             prompt.assistant_identity(working_dir),
             prompt.assistant_rules(),
         ),
@@ -35,7 +35,7 @@ pub(crate) fn assemble(
         parts.push(prompt.tools_section(&tool_guides));
     }
     parts.push(rules);
-    // 安全段与角色定义分离：AgentConfig.system_prompt_override 是协议级字段，
+    // 安全段与角色定义分离：system_prompt_override 是协议级字段，
     // 主 agent 被客户端覆写时也不该静默失去安全底线
     parts.push(prompt.safety());
     if !folder_doc.is_empty() {
@@ -53,8 +53,7 @@ mod tests {
         crate::agent::tools::AgentToolSet::resolve(
             &tools,
             &tools.all_names(),
-            &[],
-            &[],
+            "",
             crate::agent::context::ContextPolicy::default().tool_schema_budget,
         )
     }

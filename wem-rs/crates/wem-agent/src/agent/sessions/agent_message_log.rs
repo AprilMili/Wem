@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use wem_agent_core::vocabulary::ContentBlock;
 
-use crate::agent::event_stream::{ToolCallBodies, ToolCallLedger, ToolDeclaration, ToolResultBody};
+use crate::agent::events::event_stream::{
+    ToolCallBodies, ToolCallLedger, ToolDeclaration, ToolResultBody,
+};
 use crate::agent::ledger::{HistoryWrite, InputCommand, LedgerMessage};
 use crate::repo::Db;
 

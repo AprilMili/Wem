@@ -288,13 +288,8 @@ mod tests {
             result_message(&[("t2", &body)]),
         ];
         let registry = crate::agent::tools::ToolRegistry::new();
-        let tool_set = crate::agent::tools::AgentToolSet::resolve(
-            &registry,
-            &registry.all_names(),
-            &[],
-            &[],
-            0,
-        );
+        let tool_set =
+            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let context = compose(
             CompositionInput {
                 messages,

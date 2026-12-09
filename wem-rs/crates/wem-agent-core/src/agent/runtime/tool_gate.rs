@@ -1,4 +1,4 @@
-//! 工具执行门 — 一次工具调用的唯一入口
+//! 工具执行门 — 一次工具调用的唯一入口。
 //!
 //! ToolGate 是 ToolRunner 的实现：循环只经 trait 交一批调用、拿回每条一个结果，
 //! 认识 AgentToolSet / Clearance / ToolContext / PermissionEngine 的只有这里。
@@ -23,6 +23,9 @@
 //! 工具本体（Tool trait）只在 crate 内可见：crate 外拿到的只是注册表与规格，
 //! 连调 execute 的名字都没有；crate 内靠 Clearance 兜。行为面由 tests 的
 //! denied_calls_never_reach_the_tool_body 钉住。
+//!
+//! 名字纠错（别名、编辑距离、最近邻建议）在业务侧（wem-agent 的 tools::hint）：
+//! 内核只报「工具名不存在」，不猜模型想写什么。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -39,8 +42,8 @@ use crate::agent::events::AgentUpdate;
 use crate::agent::permission::{
     ApprovalDecision, Clearance, Decision, DecisionReason, PermissionEngine, ToolFacts,
 };
-use crate::agent::question::{Question, QuestionReply, QuestionResolution};
 use crate::agent::runtime::AgentRunState;
+use crate::agent::tools::question::{Question, QuestionReply, QuestionResolution};
 use crate::agent::tools::result::spill_limit_chars;
 use crate::agent::tools::{
     AgentToolSet, EventSink, ToolContext, ToolEntry, ToolEnv, ToolIdent, ToolResources, ToolResult,
@@ -98,8 +101,6 @@ impl ToolCallOutcome {
         }
     }
 }
-
-// ─── 判定结果 ──────────────────────────────────────────────────
 
 /// 一次调用判定的去向。能不能跑只在这里出结论，执行阶段照着它走
 enum Scheduled<'a> {
@@ -163,9 +164,89 @@ impl ClearedCall<'_> {
     }
 }
 
-// ─── 几处小工具 ────────────────────────────────────────────────
+/// 一句话截断（审计摘要用）：按字符，超出加省略号
+fn brief(text: &str, limit: usize) -> String {
+    let mut out: String = text.chars().take(limit).collect();
+    if text.chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
 
-/// 几处纠正说明合成一句，用分号隔开
+impl ToolGate {
+    /// 构造工具执行上下文。凭据是构造前提——拿不到权限门的放行，就造不出上下文
+    async fn build_tool_context(
+        &self,
+        working_dir: &std::path::Path,
+        scope_id: &str,
+        call_id: String,
+        clearance: Clearance,
+        tool_set: &AgentToolSet,
+    ) -> ToolContext {
+        let snap = self.context_manager.lock().await.snapshot();
+        let scope_cancel = self.runtime.lock().await.scope_cancel.clone();
+        ToolContext {
+            ident: ToolIdent {
+                call_id,
+                scope_id: scope_id.to_string(),
+                agent_id: self.agent_name(),
+            },
+            env: ToolEnv {
+                working_dir: working_dir.to_path_buf(),
+                cancel: self.cancel.clone(),
+                scope_cancel,
+                context_used: snap.used,
+                context_max: snap.max,
+            },
+            resources: ToolResources {
+                sources: self.deps.tools.clone(),
+                history: self.deps.history.clone(),
+                visible_sources: std::sync::Arc::new(tool_set.discoverable_source_ids()),
+                active_sources: std::sync::Arc::new(tool_set.source_ids()),
+                deferred_sources: std::sync::Arc::new(
+                    tool_set.deferred_source_ids().iter().cloned().collect(),
+                ),
+                file_tracker: self.deps.execution.file_tracker.clone(),
+                ask: std::sync::Arc::new(LoopAskSink {
+                    runtime: self.runtime.clone(),
+                    sink: self.deps.sink.clone(),
+                    cancel: self.cancel.clone(),
+                }),
+                snapshot: {
+                    // 快照出口：本轮首次编辑时开点、同文件只存一次——存的是
+                    // 「本轮起点」的原文（撤销语义 = 退回本轮之前）。开不了点、
+                    // 存不进都静默放弃：快照是安全带，不能阻塞编辑本身
+                    let store = self.deps.edit_snapshots.clone();
+                    let state = self.snapshot_state.clone();
+                    std::sync::Arc::new(move |path: &std::path::Path| {
+                        let Ok(mut guard) = state.lock() else { return };
+                        if guard.is_none() {
+                            match store.open_point() {
+                                Some(point) => {
+                                    *guard = Some((point, std::collections::HashSet::new()))
+                                }
+                                None => return,
+                            }
+                        }
+                        let Some((point, seen)) = guard.as_mut() else {
+                            return;
+                        };
+                        if !seen.insert(path.to_path_buf()) {
+                            return;
+                        }
+                        store.save_file(point, path);
+                    })
+                },
+            },
+            capabilities: self.deps.execution.capabilities.clone(),
+            artifacts: self.deps.artifact_store.clone(),
+            progress: self.deps.sink.clone(),
+            clearance,
+        }
+    }
+}
+
+/// 几处纠正说明合成一句，用分号隔开（名字纠正与参数修复各一声）
 fn merge_notes(first: Option<String>, second: Option<String>) -> Option<String> {
     match (first, second) {
         (Some(first), Some(second)) => Some(format!("{first}；{second}")),
@@ -191,10 +272,9 @@ fn shares_a_path(a: &ClearedCall<'_>, b: &ClearedCall<'_>) -> bool {
         .any(|path| b.footprint.paths.contains(path))
 }
 
-/// 被拒绝、工具不存在、参数无效的调用各回一条结果。名字写错时附最近邻的建议：
-/// read、read_file 这类近似名是模型的常见失误，让模型下一步就能自纠，而不是接着猜
-fn refusal_outcomes(scheduled: &[Scheduled<'_>], tool_set: &AgentToolSet) -> Vec<ToolCallOutcome> {
-    let available = available_tools(tool_set);
+/// 被拒绝、工具不存在、参数无效的调用各回一条结果。名字写错时只说「不存在」——
+/// 纠正与建议是业务的事（wem-agent 的 tools::hint），内核不猜
+fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutcome> {
     scheduled
         .iter()
         .filter_map(|item| {
@@ -207,34 +287,12 @@ fn refusal_outcomes(scheduled: &[Scheduled<'_>], tool_set: &AgentToolSet) -> Vec
                 return None;
             };
             let (result, summary) = match refusal {
-                // 措辞必须说「这个工具不存在」。
-                // 说成「当前步骤不可用」，模型会以为换个时机就能用。
-                // 于是反复重试同一个错名
-                Refusal::Unknown => (
-                    ToolResult::denied(format!(
-                        "Unknown tool '{}' for this agent.{}",
-                        call.name,
-                        tool_hint(&call.name, &available).unwrap_or_default()
-                    )),
-                    format!("工具 {} 不在当前 Agent 可用集合", call.name),
-                ),
-                // 理由由判定点写好。能走到权限拒绝的工具名必然在集合里，仍然过一遍
-                // 纠错，是为了「任何拒绝回灌都带纠错」不靠调用点自觉
-                Refusal::Denied(reason) => (
-                    ToolResult::denied(format!(
-                        "{reason}{}",
-                        tool_hint(&call.name, &available).unwrap_or_default()
-                    )),
-                    format!("工具 {} 被拒绝", call.name),
-                ),
-                // 参数解析失败时名字也可能是错的（把参数写进名字的那种调用），同样补建议
-                Refusal::Invalid(message) => (
-                    ToolResult::error(format!(
-                        "{message}{}",
-                        tool_hint(&call.name, &available).unwrap_or_default()
-                    )),
-                    format!("调用 {} 参数无效", call.name),
-                ),
+                Refusal::Denied(reason) => (ToolResult::denied(reason.clone()), brief(reason, 80)),
+                Refusal::Unknown => {
+                    let reason = format!("没有名为 '{}' 的工具", call.name);
+                    (ToolResult::denied(reason.clone()), brief(&reason, 80))
+                }
+                Refusal::Invalid(reason) => (ToolResult::error(reason.clone()), brief(reason, 80)),
             };
             Some(ToolCallOutcome::refused(
                 call.id.clone(),
@@ -268,8 +326,6 @@ fn fill_cancelled(tool_calls: &[PendingToolCall], results: &mut Vec<ToolCallOutc
             }),
     );
 }
-
-// ─── 执行门本体 ────────────────────────────────────────────────
 
 /// 一批工具调用的执行出口：权限、并发、审批、超限落盘、审计全在实现里，
 /// 调用方只拿到「每条调用一个结果」
@@ -339,7 +395,7 @@ impl ToolRunner for ToolGate {
         scope_id: &str,
         tool_set: &AgentToolSet,
     ) -> Vec<ToolCallOutcome> {
-        let working_dir = self.runtime.lock().await.config.working_dir.clone();
+        let working_dir = self.deps.working_dir.clone();
         let working_dir = working_dir.as_path();
         let scheduled = self
             .schedule_calls(calls, scope_id, tool_set, working_dir)
@@ -349,11 +405,7 @@ impl ToolRunner for ToolGate {
     }
 }
 
-// ─── 四步 ──────────────────────────────────────────────────────
-
 impl ToolGate {
-    /// 判定每个调用能不能跑，分两趟。权限判定要拿闸门的锁，同步、快；钩子要起子进程，
-    /// 可能挂上十秒。锁内不跑子进程，否则一条慢脚本会让整个会话的权限判定一起等
     async fn schedule_calls<'a>(
         &self,
         tool_calls: &'a [PendingToolCall],
@@ -366,7 +418,6 @@ impl ToolGate {
             .await;
         scheduled
     }
-
     /// 第一步，拿着权限闸门的锁：解析并校验参数，再查权限引擎
     async fn judge_calls<'a>(
         &self,
@@ -482,7 +533,6 @@ impl ToolGate {
         }
         (scheduled, candidates)
     }
-
     /// 第二趟，锁外：跑 PreToolUse 钩子，把它的结论和权限引擎的判定合成一条。
     /// 询问只有一条通道，一次只等一个审批，所以在这里一次问清，执行时不再把关
     async fn apply_pre_hooks<'a>(
@@ -575,8 +625,6 @@ impl ToolGate {
             });
         }
     }
-
-    /// 第三步的前半：照着判定执行。结果按完成先后收齐，调用方负责排回原始顺序
     async fn run_scheduled(
         &self,
         scheduled: &[Scheduled<'_>],
@@ -588,22 +636,13 @@ impl ToolGate {
         let mut results = self
             .run_parallel(scheduled, tool_set, working_dir, scope_id)
             .await;
-        results.extend(refusal_outcomes(scheduled, tool_set));
+        results.extend(refusal_outcomes(scheduled));
         self.run_asking(scheduled, tool_set, working_dir, scope_id, &mut results)
             .await;
         fill_cancelled(tool_calls, &mut results);
         self.record_audits(&results);
         results
     }
-
-    /// 第二步的调度面：一批调用全部进并行池（上限 MAX_TOOL_CONCURRENCY）。
-    ///
-    /// 只有两种调用不跟着跑：要用户点头的（run_asking 里按序问），以及同批内
-    /// 声明了同一路径的那些——它们按声明顺序串成一条链。后者是自动规则，不是
-    /// 工具参数：两条写同一文件的调用并行起来，后一条的正文会把前一条的改动盖掉，
-    /// 谁先落盘全看调度运气。读与写同路径也串行，读因此能看到先前的写。
-    ///
-    /// 取消到达时收下已就绪的结果，未完成的不再等，剩下的由收尾补「已取消」
     async fn run_parallel(
         &self,
         scheduled: &[Scheduled<'_>],
@@ -675,9 +714,6 @@ impl ToolGate {
         }
         results
     }
-
-    /// 第二步的等待面：要用户点头的调用依次问、依次执行。用户点头等于一次放行，
-    /// 审批窗口见 APPROVAL_WINDOW；取消后剩下的不再等人，由收尾补「已取消」
     async fn run_asking(
         &self,
         scheduled: &[Scheduled<'_>],
@@ -698,7 +734,6 @@ impl ToolGate {
             }
         }
     }
-
     /// 第三种也是最后一步：执行本体 + 收尾 + 审计事实。全 crate 唯一调用工具
     /// 本体的地方——手里必须有一张已放行的凭据
     async fn run_cleared(
@@ -747,7 +782,6 @@ impl ToolGate {
             },
         }
     }
-
     /// 工具本体执行 + panic 隔离：单个工具 panic 不该拖垮整批与循环，转成普通
     /// 错误结果——配对、连续失败计数与界面展示全部照常
     async fn run_tool_body(&self, cleared: &ClearedCall<'_>, ctx: &ToolContext) -> ToolResult {
@@ -768,7 +802,6 @@ impl ToolGate {
             }
         }
     }
-
     /// 工具结果收尾（两条执行路径共用）：PostToolUse hook 回灌 + 超大输出落盘。
     /// 落盘必须在 hook 之后——否则 hook 追加的检查输出不会进 artifact
     async fn finish_tool_result(
@@ -826,7 +859,6 @@ impl ToolGate {
         }
         result
     }
-
     /// 第二步的等待面（单个调用）：等审批、落规则、取凭据、执行
     async fn ask_then_run(
         &self,
@@ -926,7 +958,6 @@ impl ToolGate {
         self.run_cleared(&cleared, tool_set, working_dir, scope_id)
             .await
     }
-
     /// 第四步：每个调用一条结构化记录。进日志不进事件流——审计是运维与复盘
     /// 用的，客户端界面不需要它，线上形状也就不动
     fn record_audits(&self, results: &[ToolCallOutcome]) {
@@ -945,7 +976,6 @@ impl ToolGate {
             );
         }
     }
-
     /// 钩子集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
     /// 收尾的 Post 判定用同一份 hook 集合（中途 reload 不影响进行中的工具），
     /// 且 std RwLock guard 不能跨 await
@@ -960,77 +990,6 @@ impl ToolGate {
     /// 这次执行属于哪个 agent（主 agent 恒 main）
     fn agent_name(&self) -> String {
         self.agent_id.clone().unwrap_or_else(|| "main".to_string())
-    }
-
-    /// 构造工具执行上下文。凭据是构造前提——拿不到权限门的放行，就造不出上下文
-    async fn build_tool_context(
-        &self,
-        working_dir: &std::path::Path,
-        scope_id: &str,
-        call_id: String,
-        clearance: Clearance,
-        tool_set: &AgentToolSet,
-    ) -> ToolContext {
-        let snap = self.context_manager.lock().await.snapshot();
-        let scope_cancel = self.runtime.lock().await.scope_cancel.clone();
-        ToolContext {
-            ident: ToolIdent {
-                call_id,
-                scope_id: scope_id.to_string(),
-                agent_id: self.agent_name(),
-            },
-            env: ToolEnv {
-                working_dir: working_dir.to_path_buf(),
-                cancel: self.cancel.clone(),
-                scope_cancel,
-                context_used: snap.used,
-                context_max: snap.max,
-            },
-            resources: ToolResources {
-                sources: self.deps.tools.clone(),
-                history: self.deps.history.clone(),
-                visible_sources: std::sync::Arc::new(tool_set.discoverable_source_ids()),
-                active_sources: std::sync::Arc::new(tool_set.source_ids()),
-                deferred_sources: std::sync::Arc::new(
-                    tool_set.deferred_source_ids().iter().cloned().collect(),
-                ),
-                file_tracker: self.deps.execution.file_tracker.clone(),
-                ask: std::sync::Arc::new(LoopAskSink {
-                    runtime: self.runtime.clone(),
-                    sink: self.deps.sink.clone(),
-                    cancel: self.cancel.clone(),
-                }),
-                snapshot: {
-                    // 快照出口：本轮首次编辑时开点、同文件只存一次——存的是
-                    // 「本轮起点」的原文（撤销语义 = 退回本轮之前）。开不了点、
-                    // 存不进都静默放弃：快照是安全带，不能阻塞编辑本身
-                    let store = self.deps.edit_snapshots.clone();
-                    let state = self.snapshot_state.clone();
-                    std::sync::Arc::new(move |path: &std::path::Path| {
-                        let Ok(mut guard) = state.lock() else { return };
-                        if guard.is_none() {
-                            match store.open_point() {
-                                Some(point) => {
-                                    *guard = Some((point, std::collections::HashSet::new()))
-                                }
-                                None => return,
-                            }
-                        }
-                        let Some((point, seen)) = guard.as_mut() else {
-                            return;
-                        };
-                        if !seen.insert(path.to_path_buf()) {
-                            return;
-                        }
-                        store.save_file(point, path);
-                    })
-                },
-            },
-            capabilities: self.deps.execution.capabilities.clone(),
-            artifacts: self.deps.artifact_store.clone(),
-            progress: self.deps.sink.clone(),
-            clearance,
-        }
     }
 }
 
@@ -1106,8 +1065,6 @@ impl crate::agent::tools::AskSink for LoopAskSink {
     }
 }
 
-// ─── hook 判定 → 权限询问 ─────────────────────────────────────
-
 /// PreToolUse hook 的 ask 转成权限引擎的一次询问：一条审批通道、一种等待语义
 ///（取消 / 超时 / 无通道一律按拒绝）。决策原因用 SafetyCheck——协议里的这一格
 /// 就是「一次检查要求确认」，hook 正是这个检查；不为此新增协议变体
@@ -1119,126 +1076,24 @@ fn hook_ask(tool_name: &str, reason: String) -> Decision {
     }
 }
 
-// ─── 未知工具名纠错 ────────────────────────────────────────────
-
-/// 本 Step 可用的工具名：纠错建议与可用清单都从这里取
-fn available_tools(tool_set: &AgentToolSet) -> Vec<&str> {
-    tool_set.defs().iter().map(|d| d.name.as_str()).collect()
-}
-
-/// 拒绝回灌里的纠错提示：名字不在当前可用集合时给最近邻建议，认不出就给
-/// 可用清单。名字本身可用（权限拒绝、参数校验失败）返回 None——那种场合
-/// 建议只会把模型引向另一个工具。
-fn tool_hint(name: &str, available: &[&str]) -> Option<String> {
-    if available.contains(&name) {
-        return None;
-    }
-    // 模型常把参数一起塞进名字（read_file path=a.txt）：只对首个 token 建议
-    // 祈使句而不是问句：数据里「Did you mean」出现后模型仍会重复同一个
-    // 错名——「改用 X」是可直接执行的动作，「你是想说 X 吗」还要它自己决策
-    Some(match suggest_tool(tool_name_token(name), available) {
-        Some(best) => format!(" Use '{best}' instead."),
-        None => format!(" Available tools: {}", available.join(", ")),
-    })
-}
-
-/// 工具名的首个 token：名字里夹带空白/参数时，只有它有意义
-fn tool_name_token(name: &str) -> &str {
-    name.split_whitespace().next().unwrap_or(name)
-}
-
-/// 未知工具名的最近邻建议：编辑距离不超过 3 且最短者。
-/// 模型常把工具名写成短名（read 之于 read_file）——一条带建议的错误
-/// 能让它下一步就自纠，否则会在后续轮次里继续猜
-fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
-    const MAX_DISTANCE: usize = 3;
-    let mut best: Option<(&str, usize)> = None;
-    for &candidate in available {
-        let distance = name_distance(name, candidate);
-        if distance <= MAX_DISTANCE
-            && best.is_none_or(|(_, best_distance)| distance < best_distance)
-        {
-            best = Some((candidate, distance));
-        }
-    }
-    best.map(|(candidate, _)| candidate.to_string())
-}
-
-/// 名字距离：后缀命中按 1 计——模型常省略前缀（read 之于 read_file 的
-/// 编辑距离是 5，纯编辑距离会把它排到 grep 后面）；同族按 2 计——首个下划线
-/// 之前的段相同就是同一个工具族的动作名（shell_command 之于 shell_exec 的
-/// 编辑距离是 7，纯编辑距离会把它们判成毫不相干）
-fn name_distance(name: &str, candidate: &str) -> usize {
-    if candidate == name {
-        return 0;
-    }
-    if candidate.ends_with(name) || name.ends_with(candidate) {
-        return 1;
-    }
-    // 同一组词换个顺序（read_file ↔ read_file）：纯编辑距离是 9，会把最像的
-    // 候选直接排除；按「下划线分词后集合相等」判，这种错法一次就能纠回来
-    if same_words_in_any_order(name, candidate) {
-        return 1;
-    }
-    if tool_family(name) == tool_family(candidate) {
-        return 2;
-    }
-    edit_distance(name, candidate)
-}
-
-/// 下划线分词后两组词是否相同（顺序无关）：read_file 与 read_file 是同一组词。
-/// 要求词数 > 1——单词名靠编辑距离就够了，不必另开一条规则
-fn same_words_in_any_order(a: &str, b: &str) -> bool {
-    let mut left: Vec<&str> = a.split('_').filter(|w| !w.is_empty()).collect();
-    let mut right: Vec<&str> = b.split('_').filter(|w| !w.is_empty()).collect();
-    if left.len() < 2 || left.len() != right.len() {
-        return false;
-    }
-    left.sort_unstable();
-    right.sort_unstable();
-    left == right
-}
-
-/// 工具族名：首个下划线之前那段（shell_exec / shell_command 都属 shell）
-fn tool_family(name: &str) -> &str {
-    name.split('_').next().unwrap_or(name)
-}
-
-/// 编辑距离（按字符，不是字节：中文工具名也不会算错）
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0usize; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let substitution = prev[j] + usize::from(ca != cb);
-            cur[j + 1] = substitution.min(prev[j + 1] + 1).min(cur[j] + 1);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    prev[b.len()]
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::agent::config::AgentConfig;
+
     use crate::agent::context::{ContextLimits, ContextPolicy, ContextProjector};
-    use crate::agent::event_stream::AgentEventStream;
+    use crate::agent::events::event_stream::AgentEventStream;
     use crate::agent::hook::HookEngine;
     use crate::agent::permission::engine::RuleSet;
     use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
     use crate::agent::runtime::{AgentRuntime, ExecutionResources, RuntimeDeps};
-    use crate::agent::tool_stats::AgentStats;
     use crate::agent::tools::registry::ToolHandler;
+    use crate::agent::tools::tool_stats::AgentStats;
     use crate::agent::tools::{
         FsTool, HistoryQuery, HistorySearchHit, Outcome, ShellTool, Tool, ToolRegistry,
     };
-    use crate::model::ModelRegistry;
+
     use crate::tests::NoCompaction;
 
     // ─── 不变量：执行必须先过权限门 ───────────────────────────
@@ -1344,7 +1199,12 @@ mod tests {
         crate::tests::init_test_data_root();
         let session = crate::tests::unique_scope_id("gate");
         let deps = RuntimeDeps {
-            models: Arc::new(std::sync::RwLock::new(ModelRegistry::empty())),
+            router: Arc::new(crate::tests::TestRouter::empty()),
+            compact_provider: None,
+            working_dir: working_dir.to_path_buf(),
+            budget_tokens: None,
+            allowed_tools: Vec::new(),
+            system_prompt_override: None,
             tools: registry.clone(),
             context_limits: Arc::new(std::sync::RwLock::new(ContextLimits::default())),
             execution: Arc::new(ExecutionResources::new_for_test()),
@@ -1364,10 +1224,8 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         let mut runtime = AgentRuntime::new(
-            AgentConfig {
-                working_dir: working_dir.to_path_buf(),
-                ..AgentConfig::default()
-            },
+            None,
+            None,
             &ContextPolicy::default(),
             Vec::new(),
             tokio_util::sync::CancellationToken::new(),
@@ -1384,7 +1242,7 @@ mod tests {
             )
         };
         let gate = ToolGate::new(deps, runtime, permission, context_manager, cancel, None);
-        let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), &[], &[], 0);
+        let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         (gate, tool_set, session)
     }
 
@@ -1573,101 +1431,6 @@ mod tests {
             by_id("call-read").result.content.contains("from-write"),
             "读应看到刚才那次写：{}",
             by_id("call-read").result.content
-        );
-    }
-
-    /// 短名 → 最近的完整名；差太远的名字不瞎猜
-    #[test]
-    fn suggest_tool_picks_nearest_name() {
-        let available = ["read_file", "write_file", "shell_exec", "grep"];
-        assert_eq!(
-            suggest_tool("read", &available).as_deref(),
-            Some("read_file")
-        );
-        assert_eq!(
-            suggest_tool("write", &available).as_deref(),
-            Some("write_file")
-        );
-        assert_eq!(suggest_tool("zzzzzz", &available), None);
-    }
-
-    #[test]
-    fn edit_distance_counts_chars() {
-        assert_eq!(edit_distance("read", "read"), 0);
-        assert_eq!(edit_distance("read", "red"), 1);
-        assert_eq!(edit_distance("", "abc"), 3);
-        // 中文按字符算（不是字节）
-        assert_eq!(edit_distance("读文件", "读文件"), 0);
-    }
-
-    /// 不在可用集合的名字：近似名给建议，认不出的给可用清单（拒绝回灌的
-    /// 每一档都走同一个 tool_hint，不留「只有 Blocked 有建议」的口子）
-    #[test]
-    fn unknown_tool_names_get_a_suggestion_or_the_available_list() {
-        let available = ["read_file", "write_file", "shell_exec", "grep"];
-        assert_eq!(
-            tool_hint("read", &available).as_deref(),
-            Some(" Use \'read_file\' instead.")
-        );
-        let unknown = tool_hint("zzzzzz", &available).expect("认不出也要给可用清单");
-        assert!(unknown.contains("Available tools:"), "{unknown}");
-        for name in available {
-            assert!(unknown.contains(name), "清单要列全 {name}: {unknown}");
-        }
-    }
-
-    /// 同族名也要认得出：shell_command 与 shell_exec 的编辑距离是 7，
-    /// 纯编辑距离会把它判成「完全不相干」，只能给一屏可用清单
-    #[test]
-    fn family_names_are_suggested() {
-        let available = ["read_file", "write_file", "shell_exec", "grep"];
-        assert_eq!(
-            tool_hint("shell_command", &available).as_deref(),
-            Some(" Use \'shell_exec\' instead.")
-        );
-    }
-
-    /// 词序颠倒（read_file ↔ read_file）：编辑距离是 9，纯距离会判成不相干。
-    /// 于是只给一屏可用清单。
-    /// 模型下一轮往往继续用同一个错名
-    #[test]
-    fn reordered_words_are_suggested() {
-        let available = [
-            "read_file",
-            "write_file",
-            "shell_exec",
-            "grep",
-            "apply_patch",
-        ];
-        assert_eq!(
-            tool_hint("file_read", &available).as_deref(),
-            Some(" Use \'read_file\' instead.")
-        );
-        assert_eq!(
-            tool_hint("file_write", &available).as_deref(),
-            Some(" Use \'write_file\' instead.")
-        );
-    }
-
-    /// 名字里夹带参数（read_file path=a.txt）时按首个 token 建议；
-    /// 名字本身可用的不给建议
-    #[test]
-    fn tool_name_with_arguments_is_advised_by_its_first_token() {
-        let available = ["read_file", "write_file", "shell_exec", "grep"];
-        assert_eq!(
-            tool_hint("read_file path=a.txt", &available).as_deref(),
-            Some(" Use \'read_file\' instead."),
-            "参数写进名字也认得出是同一个工具"
-        );
-        assert_eq!(
-            tool_hint("read path=a.txt", &available),
-            tool_hint("read", &available),
-            "首个 token 之外的部分不影响建议"
-        );
-        assert_eq!(
-            tool_hint("read_file", &available),
-            None,
-            "名字可用：权限拒绝/参数无效不是名字写错，不给建议"
         );
     }
 }

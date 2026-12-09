@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::AgentKind;
-use crate::agent::config::AgentConfig;
+
 use crate::agent::context::{ContextLimits, ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::context::{ContextManager, effective_context_budget};
 use crate::agent::events::AgentUpdate;
@@ -28,15 +28,15 @@ use crate::agent::inbox::DeliveryTiming;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
-use crate::agent::question::{Question, QuestionReply};
+use crate::agent::runtime::ModelRouter;
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::tool_gate::{ToolGate, ToolRunner};
-use crate::agent::tool_stats::AgentStats;
 use crate::agent::tools::EventSink;
 use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;
-use crate::model::ModelRegistry;
+use crate::agent::tools::question::{Question, QuestionReply};
+use crate::agent::tools::tool_stats::AgentStats;
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
 
@@ -157,7 +157,18 @@ pub enum Delivered {
 /// 主/子同型，run 复用；差异只在出生时的身份/能力/输出端
 #[derive(Clone)]
 pub struct RuntimeDeps {
-    pub models: Arc<RwLock<ModelRegistry>>,
+    /// 模型路由：本轮用哪个模型、配哪个 provider、窗口多大（实现在业务侧）
+    pub router: Arc<dyn ModelRouter>,
+    /// 压缩模型用的 provider（业务装配时选好；None = 沿用本轮 provider）
+    pub compact_provider: Option<Arc<dyn crate::provider::Provider>>,
+    /// 这个 agent 的工作目录（文件夹事实、AGENTS.md 查找、权限引擎的工作根）
+    pub working_dir: std::path::PathBuf,
+    /// 单轮预算（input+output 累计硬上限；None = 不限）
+    pub budget_tokens: Option<u64>,
+    /// 工具白名单（派发方给的收窄名单，运行期配置）
+    pub allowed_tools: Vec<String>,
+    /// 角色定义的客户端覆盖（None = 用默认身份段）
+    pub system_prompt_override: Option<String>,
     pub tools: Arc<ToolRegistry>,
     pub context_limits: Arc<RwLock<ContextLimits>>,
     pub execution: Arc<ExecutionResources>,
@@ -343,7 +354,7 @@ pub type DoneCallback = Arc<
 
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
 ///
-/// 权限差异不靠新标识：工具筛选策略走 config.allowed_tools，不写主历史走
+/// 权限差异不靠新标识：工具筛选策略走 RuntimeDeps.allowed_tools，不写主历史走
 /// persist_fn。
 pub struct AgentRuntime {
     /// 会话内唯一身份：主 agent 恒为 "main"，子 agent 派发时分配
@@ -352,7 +363,9 @@ pub struct AgentRuntime {
     pub kind: AgentKind,
     /// 派发者 id：子 agent 记主 agent，主 agent 恒 None；结果交回靠它
     pub parent: Option<String>,
-    pub config: AgentConfig,
+    /// 会话级上下文策略覆盖（None = 用全局默认）。策略是内核对外的唯一一面，
+    /// 其余产品配置（模型、采样、白名单、身份覆盖）在 RuntimeDeps 或业务侧
+    pub context_policy: Option<ContextPolicy>,
     pub permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器（per-agent；独立锁——assemble 含 provider 长 await，
     /// 组装期间审批/去重等运行时操作不被阻塞）
@@ -393,21 +406,23 @@ impl AgentRuntime {
     /// 主 agent 再也看不到
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        config: AgentConfig,
+        context_policy: Option<ContextPolicy>,
+        window: Option<u32>,
         global_policy: &ContextPolicy,
         initial_context: Vec<LedgerMessage>,
         scope_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
         let permission = Arc::new(Mutex::new(PermissionEngine::new(
-            &config.working_dir,
+            &deps.working_dir,
             deps.sensitive_files.clone(),
         )));
         Self::new_for_kind(
             AgentKind::Main,
             "main".to_string(),
             None,
-            config,
+            context_policy,
+            window,
             permission,
             global_policy,
             initial_context,
@@ -421,21 +436,19 @@ impl AgentRuntime {
         kind: AgentKind,
         id: String,
         parent: Option<String>,
-        config: AgentConfig,
+        context_policy: Option<ContextPolicy>,
+        window: Option<u32>,
         permission: Arc<Mutex<PermissionEngine>>,
         global_policy: &ContextPolicy,
         initial_context: Vec<LedgerMessage>,
         scope_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
-        let policy = config
-            .context_policy
+        let policy = context_policy
             .clone()
             .unwrap_or_else(|| global_policy.clone());
-        let model_window = {
-            let registry = deps.models.read().unwrap_or_else(|e| e.into_inner());
-            registry.resolve_window(&config.model).1
-        };
+        // 出生窗口由业务给（它知道这个 agent 选的是哪个模型），窗口只是额度输入
+        let model_window = window;
         let context_budget = {
             let limits = deps
                 .context_limits
@@ -455,7 +468,7 @@ impl AgentRuntime {
             kind,
             id,
             parent,
-            config,
+            context_policy,
             permission,
             context_manager,
             scope_cancel,
@@ -473,7 +486,7 @@ impl AgentRuntime {
         kind: AgentKind,
         id: String,
         parent: Option<String>,
-        config: AgentConfig,
+        context_policy: Option<ContextPolicy>,
         permission: Arc<Mutex<PermissionEngine>>,
         context_manager: Arc<Mutex<ContextManager>>,
         scope_cancel: CancellationToken,
@@ -487,7 +500,7 @@ impl AgentRuntime {
             id,
             kind,
             parent,
-            config,
+            context_policy,
             permission,
             context_manager,
             state: AgentRunState::Idle,
@@ -513,7 +526,8 @@ impl AgentRuntime {
     pub fn new_sub(
         id: String,
         parent: String,
-        config: AgentConfig,
+        context_policy: Option<ContextPolicy>,
+        window: Option<u32>,
         permission: Arc<Mutex<PermissionEngine>>,
         global_policy: &ContextPolicy,
         initial_context: Vec<LedgerMessage>,
@@ -524,7 +538,8 @@ impl AgentRuntime {
             AgentKind::Sub,
             id,
             Some(parent),
-            config,
+            context_policy,
+            window,
             permission,
             global_policy,
             initial_context,
@@ -809,7 +824,7 @@ impl AgentRuntime {
 mod tests {
     use super::*;
     use crate::agent::context::ContextProjector;
-    use crate::agent::event_stream::AgentEventStream;
+    use crate::agent::events::event_stream::AgentEventStream;
     use crate::agent::tools::{HistoryQuery, HistorySearchHit};
     use crate::tests::NoCompaction;
 
@@ -826,7 +841,12 @@ mod tests {
     /// 所以不必真起 provider / 工具安装 / 执行服务
     fn test_runtime() -> AgentRuntime {
         let deps = RuntimeDeps {
-            models: Arc::new(RwLock::new(ModelRegistry::empty())),
+            router: Arc::new(crate::tests::TestRouter::empty()),
+            compact_provider: None,
+            working_dir: std::env::temp_dir(),
+            budget_tokens: None,
+            allowed_tools: Vec::new(),
+            system_prompt_override: None,
             probe: Arc::new(crate::tests::TestProbe),
             sensitive_files: Vec::new(),
             tools: Arc::new(ToolRegistry::new()),
@@ -846,7 +866,8 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         AgentRuntime::new(
-            AgentConfig::default(),
+            None,
+            None,
             &ContextPolicy::default(),
             Vec::new(),
             CancellationToken::new(),

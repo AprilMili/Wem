@@ -10,6 +10,9 @@
 //!（agent 管理工具在会话域：sessions/agent_tools.rs）
 
 mod layer;
+pub mod question;
+pub mod tool_source;
+pub mod tool_stats;
 
 pub use layer::artifact::{ArtifactError, ArtifactStore};
 pub use layer::edit_snapshot::EditSnapshotStore;
