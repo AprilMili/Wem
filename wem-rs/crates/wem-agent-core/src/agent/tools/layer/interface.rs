@@ -120,3 +120,59 @@ pub fn parse_tool_args<'de, T: serde::Deserialize<'de>>(
     serde_path_to_error::deserialize(args)
         .map_err(|e| format!("字段 {} 的值无效：{}", e.path(), e.inner()))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::agent::tools::ToolHandler;
+
+    /// 权限事实按 handler 类型取：声明成纯计算（Plain）却碰文件或起进程，
+    /// 权限门什么都看不到——静默绕过。声明错误必须在测试里变红
+    #[test]
+    fn plain_handlers_must_not_declare_filesystem_or_command_fields() {
+        let risky = ["path", "file", "dir", "command"];
+        let registry = crate::tests::probe_registry();
+        let mut offenders = Vec::new();
+        for name in registry.all_names() {
+            let Some(entry) = registry.get(&name) else {
+                continue;
+            };
+            if !matches!(entry.handler, ToolHandler::Plain(_)) {
+                continue;
+            }
+            let schema = entry.tool().input_schema();
+            collect_risky(&schema, "", &risky, &mut |path| offenders.push(path));
+        }
+        assert!(
+            offenders.is_empty(),
+            "Plain 工具声明了文件/命令字段：{offenders:?}"
+        );
+    }
+
+    fn collect_risky(
+        value: &serde_json::Value,
+        prefix: &str,
+        risky: &[&str],
+        hit: &mut dyn FnMut(String),
+    ) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(properties) = map.get("properties").and_then(|v| v.as_object()) {
+                    for key in properties.keys() {
+                        if risky.contains(&key.as_str()) {
+                            hit(format!("{prefix}{key}"));
+                        }
+                    }
+                }
+                for (key, child) in map {
+                    collect_risky(child, &format!("{prefix}{key}."), risky, hit);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect_risky(item, prefix, risky, hit);
+                }
+            }
+            _ => {}
+        }
+    }
+}
