@@ -661,6 +661,9 @@ pub(crate) const SUB_AGENT_TOOLS: &[&str] = &[
 
 /// 子 → 主的回传通道：子 agent 的白名单裁不掉它（裁掉就跑完也交不回结果）；
 /// 主 agent 没有上级，所以反过来不给主 agent
+///
+/// 名字的措辞归 PromptText::report_channel_name（模型看得见），这里只是工具注册用的
+/// 数据——const 里不能调 trait 方法，两者的一致性由下面的用例钉住
 const RETURN_CHANNEL: &str = "send_to_main";
 const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &[RETURN_CHANNEL];
 
@@ -756,5 +759,20 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
                 keep(names)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wem_agent_core::agent::prompt_text::PromptText;
+
+    /// 回传通道名在工具注册（数据）与提示词（措辞）之间只许有一份拼写
+    #[test]
+    fn return_channel_matches_the_prompt_text_name() {
+        assert_eq!(
+            super::RETURN_CHANNEL,
+            crate::agent::sessions::prompt_text::DefaultPrompt.report_channel_name(),
+            "工具注册的名字与 PromptText 给模型看的名字必须一致"
+        );
     }
 }

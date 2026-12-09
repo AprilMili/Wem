@@ -34,14 +34,15 @@ pub fn is_dev() -> bool {
 }
 
 /// 数据根目录：WEM_DATA_ROOT 显式搬家 > 按模式（dev = 文件夹 .wem_develop/，
-/// prod = ~/.wem/）。首次访问创建目录。
+/// prod = ~/.wem/）。
+///
+/// 只算路径，不碰磁盘——问路径不该有副作用。建目录归 [`ensure_layout`]，
+/// 进程启动处调一次
 pub fn data_root() -> PathBuf {
     if let Ok(p) = std::env::var("WEM_DATA_ROOT")
         && !p.is_empty()
     {
-        let p = PathBuf::from(p);
-        let _ = std::fs::create_dir_all(&p);
-        return p;
+        return PathBuf::from(p);
     }
     if is_dev() {
         return dev_data_root();
@@ -50,9 +51,7 @@ pub fn data_root() -> PathBuf {
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
-    let root = home.join(".wem");
-    let _ = std::fs::create_dir_all(&root);
-    root
+    home.join(".wem")
 }
 
 /// 开发模式的数据根：可执行文件所属文件夹（从 exe 往上找含 .git 的目录，
@@ -61,9 +60,7 @@ pub fn data_root() -> PathBuf {
 /// 文件夹的同一处；找不到 .git（exe 被拷走）就退回启动目录。
 fn dev_data_root() -> PathBuf {
     let exe = std::env::current_exe().ok();
-    let dir = dev_data_root_from(exe.as_deref());
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    dev_data_root_from(exe.as_deref())
 }
 
 /// dev_data_root 的纯计算部分：给定可执行文件路径算出它该用哪个数据根，
@@ -102,17 +99,43 @@ pub fn session_dir(session_id: &str) -> PathBuf {
     sessions_root().join(session_id)
 }
 
+/// 把请求路径收进 `base` 之内：相对路径按 `base` 解析，绝对路径原样但同样要在
+/// `base` 内。纯词法判断，不碰文件系统（目标文件可能还不存在）。
+///
+/// 这是越界的**第一道**（调用方入口处）；权限引擎的危险路径检查是第二道安全网，
+/// 它不该是唯一防线
+pub fn contained_path(
+    base: &std::path::Path,
+    requested: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let joined = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        base.join(requested)
+    };
+    if joined
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+        || !joined.starts_with(base)
+    {
+        return Err("路径在工作目录之外".to_string());
+    }
+    Ok(joined)
+}
+
 /// 生产目录骨架：首次运行把东西该在的地方一次建好，用户「文件都在哪」有答案。
 ///
 /// 布局（data_root 之下）：
 /// - wem.json 配置；wem.db 数据库；logs/ 日志；sessions/ 会话附件与快照；
 /// - models/asr/ 本地语音模型（用户手动放置，见 audio/local.rs 的约定）。
-pub fn ensure_layout() -> PathBuf {
+/// 失败一律上报（`?`）：建不出来就该在启动时停下，而不是运行期某次写盘才发现
+pub fn ensure_layout() -> std::io::Result<PathBuf> {
     let root = data_root();
-    let _ = std::fs::create_dir_all(sessions_root());
-    let _ = std::fs::create_dir_all(log_dir());
-    let _ = std::fs::create_dir_all(root.join("models").join("asr"));
-    root
+    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(sessions_root())?;
+    std::fs::create_dir_all(log_dir())?;
+    std::fs::create_dir_all(root.join("models").join("asr"))?;
+    Ok(root)
 }
 
 /// 找配置文件的位置：
@@ -222,7 +245,8 @@ mod tests {
         }
         let root = data_root();
         assert_eq!(root, home.path().join(".wem"));
-        assert!(root.is_dir(), "首次访问应创建目录");
+        // 只算路径：目录由 ensure_layout 建（启动处调一次），问路径不碰磁盘
+        assert!(!root.exists(), "data_root 不该顺手建目录");
         // SAFETY: 同上
         unsafe {
             std::env::remove_var("WEM_ENV");
@@ -260,12 +284,31 @@ mod tests {
         let tmp_root = tmp.path().to_path_buf();
         // SAFETY: ENV_LOCK 保证与同类测试串行
         unsafe { std::env::set_var("WEM_DATA_ROOT", &tmp_root) };
-        let root = ensure_layout();
+        let root = ensure_layout().expect("骨架应建成功");
         assert_eq!(root, tmp_root);
         for dir in ["sessions", "logs", "models/asr"] {
             assert!(tmp_root.join(dir).is_dir(), "{dir} 应被创建");
         }
         // SAFETY: 同上
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
+    }
+
+    /// 越界判定：`..` 组件与落在工作目录之外的绝对路径都要拒绝，目录内原样通过
+    #[test]
+    fn contained_path_rejects_parent_dir_and_outside_absolute_paths() {
+        let base = std::path::Path::new("/work/session");
+        assert!(contained_path(base, std::path::Path::new("a/b")).is_ok());
+        assert!(
+            contained_path(base, std::path::Path::new("../escape")).is_err(),
+            ".. 组件必须拒"
+        );
+        assert!(
+            contained_path(base, std::path::Path::new("/etc/passwd")).is_err(),
+            "工作目录之外的绝对路径必须拒"
+        );
+        assert!(
+            contained_path(base, std::path::Path::new("/work/session/x")).is_ok(),
+            "目录内的绝对路径照常通过"
+        );
     }
 }

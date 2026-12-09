@@ -80,10 +80,7 @@ impl AgentRuntime {
             .ok()
             .and_then(|route| route.window);
         let context_budget = {
-            let limits = deps
-                .context_limits
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
+            let limits = deps.globals.context_limits();
             effective_context_budget(AgentKind::Sub, model_window, &limits)
         };
         let mut cm = ContextManager::with_max(

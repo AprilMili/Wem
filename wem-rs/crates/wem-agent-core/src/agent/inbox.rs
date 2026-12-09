@@ -51,19 +51,6 @@ impl InboundSource {
     pub fn wakes(&self) -> bool {
         !matches!(self, Self::TaskProgress { .. })
     }
-
-    /// 模型可见的来源前缀。注入文本统一以它打头——模型据此区分
-    /// 「用户说的」与「机器报的」，不用从文案里猜
-    pub fn label(&self) -> String {
-        match self {
-            Self::User => String::new(),
-            Self::Task { id } => format!("[task {id}]"),
-            Self::TaskProgress { id } => format!("[task {id} progress]"),
-            Self::SubAgent { name, .. } => format!("[sub agent {name}]"),
-            Self::Timer => "[timer]".to_string(),
-            Self::System => "[system]".to_string(),
-        }
-    }
 }
 
 /// 投递档位：这条输入最早什么时候能进窗口

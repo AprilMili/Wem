@@ -21,35 +21,57 @@ use crate::agent::context::{
     AssembleRequest, ContextManager, EnvironmentDelta, ModelContext, PreviewRequest,
 };
 
-pub(crate) async fn preview(
-    cm: &ContextManager,
-    req: PreviewRequest,
-) -> Result<ContextPreview, String> {
-    let PreviewRequest {
-        user_context,
-        working_dir,
-        model: _,
-        agent_id,
-        system_prompt_override,
-        context_policy,
-        tools,
-        tool_names,
-        context_budget,
-    } = req;
+/// 首段的输入（预览与组装共用同一份形状）
+struct HeadInput<'a> {
+    working_dir: &'a std::path::Path,
+    user_context: &'a crate::agent::context::UserContext,
+    tool_names: &'a [String],
+    agent_id: &'a str,
+    system_prompt_override: Option<&'a str>,
+}
 
+/// 首段的两处差异，显式传，不藏在 if preview 里
+struct HeadMode {
+    /// 组装提交环境基线（变化落基线）；预览只算 delta，不改状态
+    commit_environment: bool,
+    /// 组装首次冻结指南工具（system 逐字节稳定）；预览只看冻结的那份
+    freeze_guide_tools: bool,
+    /// 本步应用过压缩：前缀允许重建，指南换成最新工具集
+    refresh_guide_first: bool,
+}
+
+/// 首段的产物：环境段、注入消息、说明书、最新工具集与拼好的 system。
+/// 压缩循环只在组装侧继续，首段本身两边完全同一条路
+struct Head {
+    environment_section: String,
+    inject: Vec<LedgerMessage>,
+    latest_tools: crate::agent::tools::AgentToolSet,
+    system: String,
+}
+
+async fn build_head(
+    cm: &mut ContextManager,
+    tools: &std::sync::Arc<crate::agent::tools::ToolRegistry>,
+    input: HeadInput<'_>,
+    mode: HeadMode,
+) -> Head {
     let mut environment_section = String::new();
     let mut inject: Vec<LedgerMessage> = Vec::new();
-    let preview_policy = cm.policy_for(context_policy.as_ref());
-    if preview_policy.include_environment {
+    if cm.policy().include_environment {
         let env = collect_environment(
             cm.probe(),
-            &working_dir,
-            &user_context,
+            input.working_dir,
+            input.user_context,
             cm.agent_roster(),
             cm.global_assistant(),
         )
         .await;
-        match cm.environment_delta_for_preview(&env) {
+        let delta = if mode.commit_environment {
+            cm.observe_environment(&env)
+        } else {
+            cm.environment_delta_for_preview(&env)
+        };
+        match delta {
             EnvironmentDelta::First => {
                 environment_section = format!("\n\n{}", cm.prompt().environment_block(&env));
             }
@@ -60,44 +82,90 @@ pub(crate) async fn preview(
         }
     }
 
-    let mut candidate_messages = cm.messages().to_vec();
-    candidate_messages.extend(inject);
-    let folder_doc = match cm.cached_folder_doc() {
-        Some(document) => document.to_string(),
-        None => super::folder_doc::load(&working_dir, cm.probe(), cm.prompt().as_ref()).await,
-    };
+    // system：静态模板（override 或默认结构）+ 文件夹说明书 + 初始环境段。
+    // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
+    let folder_doc = cm.folder_doc(input.working_dir).await.to_string();
     let latest_tools = crate::agent::tools::AgentToolSet::resolve(
-        &tools,
-        &tool_names,
-        &agent_id,
-        preview_policy.tool_schema_budget,
+        tools,
+        input.tool_names,
+        input.agent_id,
+        cm.policy().tool_schema_budget,
     );
-    // 声明面（Provider 的 tools 参数）按最新解析结果——运行中新装的工具立即
-    // 生效；system 里那份工具指南用的是冻结的那一份，保证 system 逐字节不变
-    let guide_tools = cm
-        .frozen_guide_tools()
-        .cloned()
-        .unwrap_or_else(|| latest_tools.clone());
+    if mode.refresh_guide_first {
+        cm.refresh_guide_tools(&latest_tools);
+    }
+    let guide_tools = if mode.freeze_guide_tools {
+        cm.guide_tools(&latest_tools)
+    } else {
+        cm.frozen_guide_tools()
+            .cloned()
+            .unwrap_or_else(|| latest_tools.clone())
+    };
     let system = super::system::assemble(
         &guide_tools,
-        &working_dir,
-        system_prompt_override.as_deref(),
+        input.working_dir,
+        input.system_prompt_override,
         &folder_doc,
         cm.global_assistant(),
         cm.prompt().as_ref(),
     );
+    Head {
+        environment_section,
+        inject,
+        latest_tools,
+        system,
+    }
+}
+
+pub(crate) async fn preview(
+    cm: &mut ContextManager,
+    req: PreviewRequest,
+) -> Result<ContextPreview, String> {
+    let PreviewRequest {
+        user_context,
+        working_dir,
+        model: _,
+        agent_id,
+        system_prompt_override,
+        context_policy: _,
+        tools,
+        tool_names,
+        context_budget,
+    } = req;
+
+    // 预览与组装共用同一首段；预览不提交环境基线、不冻结指南（只读）
+    let head = build_head(
+        cm,
+        &tools,
+        HeadInput {
+            working_dir: &working_dir,
+            user_context: &user_context,
+            tool_names: &tool_names,
+            agent_id: &agent_id,
+            system_prompt_override: system_prompt_override.as_deref(),
+        },
+        HeadMode {
+            commit_environment: false,
+            freeze_guide_tools: false,
+            refresh_guide_first: false,
+        },
+    )
+    .await;
+    let policy = cm.policy();
+    let mut candidate_messages = cm.messages().to_vec();
+    candidate_messages.extend(head.inject);
     let context = composer::compose(
         CompositionInput {
             messages: candidate_messages,
-            system,
-            runtime: environment_section,
-            tool_set: latest_tools,
+            system: head.system,
+            runtime: head.environment_section,
+            tool_set: head.latest_tools,
             context_budget,
             // 预览是只读快照：不走压缩循环（机械折叠/摘要只在 assemble 触发）
         },
         cm.prompt().as_ref(),
     );
-    let usage = cm.preview_usage(&context, context_budget, preview_policy.tool_schema_budget);
+    let usage = cm.preview_usage(&context, context_budget, policy.tool_schema_budget);
     Ok(ContextPreview { context, usage })
 }
 
@@ -131,55 +199,28 @@ pub(crate) async fn assemble(
         compacted = cm.apply_compact(fold, &persist)?;
     }
 
-    // ── ①② 环境层 + 注入区 ────────────────────────────────────────
-    // 环境：首次组装 → 快照进 system 静态尾部（缓存友好）；
-    // 变化 → 注入区（MessageKind::Environment，不写日志——
-    // 环境是当前状态不是历史事实，旧值没有理由占账本）
-    let mut environment_section = String::new();
-    let mut inject: Vec<LedgerMessage> = Vec::new();
-    if cm.policy().include_environment {
-        let env = collect_environment(
-            cm.probe(),
-            &working_dir,
-            &user_context,
-            cm.agent_roster(),
-            cm.global_assistant(),
-        )
-        .await;
-        match cm.observe_environment(&env) {
-            EnvironmentDelta::First => {
-                environment_section = format!("\n\n{}", cm.prompt().environment_block(&env));
-            }
-            EnvironmentDelta::Changed(update) => {
-                inject.push(LedgerMessage::environment(update));
-            }
-            EnvironmentDelta::Unchanged => {}
-        }
-    }
-
-    // system：静态模板（override 或默认结构）+ 文件夹说明书 + 初始环境段。
-    // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
-    let folder_doc = cm.folder_doc(&working_dir).await.to_string();
-    let latest_tools = crate::agent::tools::AgentToolSet::resolve(
+    // ── ①② 环境层 + 注入区 + system：与预览同一条首段 ───────────
+    let head = build_head(
+        cm,
         &tools,
-        &tool_names,
-        &agent_id,
-        cm.policy().tool_schema_budget,
-    );
-    // 压缩（含步骤开头应用的后台压缩结果）是「可以动前缀」的时机：
-    // 它本来就要重写上下文，顺手把 system 里那份工具指南换成最新的一份
-    if compacted {
-        cm.refresh_guide_tools(&latest_tools);
-    }
-    let guide_tools = cm.guide_tools(&latest_tools);
-    let mut system = super::system::assemble(
-        &guide_tools,
-        &working_dir,
-        system_prompt_override.as_deref(),
-        &folder_doc,
-        cm.global_assistant(),
-        cm.prompt().as_ref(),
-    );
+        HeadInput {
+            working_dir: &working_dir,
+            user_context: &user_context,
+            tool_names: &tool_names,
+            agent_id: &agent_id,
+            system_prompt_override: system_prompt_override.as_deref(),
+        },
+        HeadMode {
+            commit_environment: true,
+            freeze_guide_tools: true,
+            refresh_guide_first: compacted,
+        },
+    )
+    .await;
+    let environment_section = head.environment_section;
+    let inject = head.inject;
+    let latest_tools = head.latest_tools;
+    let mut system = head.system;
     // 摘要请求现算现用：复用「当前」system + 工具定义的前缀（缓存按前缀
     // 比对）——同步压缩成功会重建前缀，冻结在循环前的请求命不中新前缀，
     // 同一段历史就要全价重算
@@ -262,6 +303,8 @@ pub(crate) async fn assemble(
                 progress.previous_used = Some(used);
                 // 压缩换掉了历史：前缀允许重建——指南换成最新工具集，与当前声明面一致
                 cm.refresh_guide_tools(&latest_tools);
+                // 说明书按 cm 缓存取（首个 step 加载过，这里零 IO）
+                let folder_doc = cm.folder_doc(&working_dir).await.to_string();
                 system = super::system::assemble(
                     &latest_tools,
                     &working_dir,
@@ -657,5 +700,80 @@ mod tests {
         );
         assert!(!text.contains(&cjk(1_000)), "工具输出正文不进摘要");
         assert_eq!(cm.messages().len(), 3, "摘要 + 热区里的两条正文");
+    }
+
+    /// 预览存在的唯一理由：它等于下一步真要发的东西。同样输入下先 preview
+    /// 再 assemble，两边的 system、工具声明序列与条目序列必须逐字段相等——
+    /// 这条红了说明首段又分叉了
+    #[tokio::test]
+    async fn preview_matches_the_next_assemble() {
+        let mut cm = ContextManager::with_max(
+            policy(),
+            BUDGET,
+            std::sync::Arc::new(crate::tests::TestPrompt::default()),
+            std::sync::Arc::new(crate::tests::TestProbe),
+        );
+        cm.set_messages(vec![
+            LedgerMessage::user("先看一眼"),
+            LedgerMessage::assistant("好的"),
+        ]);
+        let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let tools = Arc::new(crate::tests::probe_registry());
+        let tool_names = tools.all_names();
+        let persist: PersistFn = Arc::new(|_| Ok(()));
+
+        let preview = cm
+            .preview(PreviewRequest {
+                user_context: UserContext::default(),
+                working_dir: working_dir.path().to_path_buf(),
+                model: String::new(),
+                agent_id: String::new(),
+                system_prompt_override: None,
+                context_policy: None,
+                tools: tools.clone(),
+                tool_names: tool_names.clone(),
+                context_budget: BUDGET,
+            })
+            .await
+            .expect("预览应成功");
+        let assembled = cm
+            .assemble(AssembleRequest {
+                user_context: UserContext::default(),
+                working_dir: working_dir.path().to_path_buf(),
+                model: String::new(),
+                agent_id: String::new(),
+                system_prompt_override: None,
+                context_policy: None,
+                tools,
+                tool_names,
+                provider: None,
+                persist,
+            })
+            .await
+            .expect("组装应成功");
+
+        assert_eq!(
+            preview.context.system, assembled.system,
+            "system 必须逐字节相同"
+        );
+        let preview_defs: Vec<&str> = preview
+            .context
+            .tool_set
+            .defs()
+            .iter()
+            .map(|def| def.name.as_str())
+            .collect();
+        let assembled_defs: Vec<&str> = assembled
+            .tool_set
+            .defs()
+            .iter()
+            .map(|def| def.name.as_str())
+            .collect();
+        assert_eq!(preview_defs, assembled_defs, "工具声明序列必须相同");
+        assert_eq!(
+            format!("{:?}", preview.context.entries),
+            format!("{:?}", assembled.entries),
+            "条目序列必须相同"
+        );
     }
 }

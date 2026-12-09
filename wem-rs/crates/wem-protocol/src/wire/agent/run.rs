@@ -75,47 +75,10 @@ pub enum InboundSource {
 }
 
 impl InboundSource {
-    /// 队列内排序权重：越小越先被消费。
-    ///
-    /// 任务完成与定时唤醒排最前——它们是模型正在等的「答案」，越早进上下文
-    /// 越好；用户输入其次（同一边界内才比先后，抢占不存在）；子 agent 汇报
-    /// 再次，系统提示最后。
-    pub fn priority(&self) -> u8 {
-        match self {
-            Self::Task { .. } | Self::Timer => 0,
-            Self::User => 1,
-            // 进度是过程信息：排在用户输入之后——它不该把人的话挤到后面
-            Self::TaskProgress { .. } => 2,
-            Self::SubAgent { .. } => 3,
-            Self::System => 4,
-        }
-    }
-
     /// 是否在对话流里显示。机器事件（任务完成、定时唤醒）人类不想读——
     /// 它们进上下文但不进界面；用户输入与子 agent 汇报照常显示
     pub fn shown_in_chat(&self) -> bool {
         matches!(self, Self::User | Self::SubAgent { .. } | Self::System)
-    }
-
-    /// 该来源能否唤醒空闲 agent。
-    ///
-    /// 完成通知、子 agent 汇报、定时器都是「有人在等的答案」，可以叫醒；
-    /// 进度报告只是过程——每次都叫醒等于把自激循环重新装回去
-    pub fn wakes(&self) -> bool {
-        !matches!(self, Self::TaskProgress { .. })
-    }
-
-    /// 模型可见的来源前缀。注入文本统一以它打头——模型据此区分
-    /// 「用户说的」与「机器报的」，不用从文案里猜
-    pub fn label(&self) -> String {
-        match self {
-            Self::User => String::new(),
-            Self::Task { id } => format!("[task {id}]"),
-            Self::TaskProgress { id } => format!("[task {id} progress]"),
-            Self::SubAgent { name, .. } => format!("[sub agent {name}]"),
-            Self::Timer => "[timer]".to_string(),
-            Self::System => "[system]".to_string(),
-        }
     }
 
     /// 该来源的一条入站文本消息（进历史后仍可辨来源）。
@@ -147,22 +110,19 @@ mod tests {
     use super::InboundSource;
     use crate::wire::agent::message::MessageKind;
 
-    /// 任务进度是过程信息：不唤醒空闲 agent（否则后台任务自己把自己叫醒，
-    /// 又装回了自激循环），也不进对话流（人类不想读机器心跳）。
-    /// 它仍在排队、仍按优先级让位给用户输入——内容不丢，只是不主动叫人
+    /// 任务进度是过程信息：不进对话流（人类不想读机器心跳）。
+    /// 行为（优先级、是否唤醒、来源前缀）住在内核的内部对象上，线上形状只带
+    /// 「有哪些变体 + 各自的数据」——两端不各写一份同样的方法体
     #[test]
     fn task_progress_never_wakes_and_stays_out_of_chat() {
         let source = InboundSource::TaskProgress { id: "bg-1".into() };
-        assert!(!source.wakes());
         assert!(!source.shown_in_chat());
-        assert_eq!(source.priority(), 2);
-        assert_eq!(source.label(), "[task bg-1 progress]");
         let message = source.message("60%");
         assert_eq!(message.kind(), MessageKind::Notice);
         assert_eq!(message.sender().as_str(), "task-progress:bg-1");
 
-        // 对照组：完成通知必须能叫醒人，否则「任务跑完了没人管」
+        // 对照组：完成通知照常进上下文（行为在 core，线上只投影形状）
         let done = InboundSource::Task { id: "bg-1".into() };
-        assert!(done.wakes());
+        assert_eq!(done.message("完成").sender().as_str(), "task:bg-1");
     }
 }

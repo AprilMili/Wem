@@ -304,11 +304,7 @@ impl ToolGate {
     /// 收尾的 Post 判定用同一份 hook 集合（中途 reload 不影响进行中的工具），
     /// 且 std RwLock guard 不能跨 await
     fn hooks_snapshot(&self) -> crate::agent::hook::HookEngine {
-        self.deps
-            .hooks
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.deps.globals.hooks()
     }
 
     /// 这次执行属于哪个 agent（主 agent 恒 main）
@@ -326,9 +322,8 @@ mod tests {
     use super::*;
     use crate::agent::tools::ToolContext;
 
-    use crate::agent::context::{ContextLimits, ContextPolicy, ContextProjector};
+    use crate::agent::context::{ContextPolicy, ContextProjector};
     use crate::agent::events::event_stream::AgentEventStream;
-    use crate::agent::hook::HookEngine;
     use crate::agent::permission::engine::RuleSet;
     use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
     use crate::agent::runtime::{AgentRuntime, ExecutionResources, RuntimeDeps};
@@ -450,9 +445,8 @@ mod tests {
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             tools: registry.clone(),
-            context_limits: Arc::new(std::sync::RwLock::new(ContextLimits::default())),
+            globals: Arc::new(crate::tests::TestGlobals::new()),
             execution: Arc::new(ExecutionResources::new_for_test()),
-            hooks: Arc::new(std::sync::RwLock::new(HookEngine::new(vec![]))),
             artifact_store: Arc::new(crate::tests::TestArtifactStore),
             edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
             stats: Arc::new(AgentStats::new()),

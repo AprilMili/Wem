@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use wem_agent_core::agent::context::EnvironmentSnapshot;
+use wem_agent_core::agent::inbox::InboundSource;
 use wem_agent_core::agent::ledger::MessageKind;
 use wem_agent_core::agent::prompt_text::{FoldDigest, PromptText, TaskLine};
 
@@ -296,6 +297,23 @@ impl PromptText for DefaultPrompt {
         "[image omitted: this model has no vision support]".into()
     }
 
+    // ─── 名字 ────────────────────────────────────────────────────
+
+    fn inbound_source_label(&self, source: &InboundSource) -> String {
+        match source {
+            InboundSource::User => String::new(),
+            InboundSource::Task { id } => format!("[task {id}]"),
+            InboundSource::TaskProgress { id } => format!("[task {id} progress]"),
+            InboundSource::SubAgent { name, .. } => format!("[sub agent {name}]"),
+            InboundSource::Timer => "[timer]".to_string(),
+            InboundSource::System => "[system]".to_string(),
+        }
+    }
+
+    fn report_channel_name(&self) -> &str {
+        "send_to_main"
+    }
+
     // ─── 摘要 ───────────────────────────────────────────────────
 
     /// 接在真实请求前缀后面的唯一新输入
@@ -398,6 +416,7 @@ mod tests {
             Arc::new(DefaultPrompt),
             Arc::new(crate::agent::folder::GitProbe),
         );
+        let mut cm = cm;
         let preview = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

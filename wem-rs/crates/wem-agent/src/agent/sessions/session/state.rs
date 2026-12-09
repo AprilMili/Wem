@@ -368,7 +368,8 @@ impl Session {
         Some(WorkLease::new(guard, self.active_work.clone()))
     }
 
-    pub(crate) fn has_active_work(&self) -> bool {
+    /// 是否还有在途读者（读租约计数 > 0）
+    pub(crate) fn has_readers(&self) -> bool {
         self.active_work.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 

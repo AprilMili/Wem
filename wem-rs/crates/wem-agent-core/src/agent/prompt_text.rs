@@ -69,6 +69,13 @@ pub trait PromptText: Send + Sync {
     /// 宁可降级让它知道「这里原本有一张图」）
     fn no_vision_support(&self) -> String;
 
+    // ─── 名字（模型看得见的来源前缀与通道名，措辞归业务） ──────────
+
+    /// 注入消息的来源前缀（空串 = 不加前缀）
+    fn inbound_source_label(&self, source: &crate::agent::inbox::InboundSource) -> String;
+    /// 子 agent 把结果交回主 agent 的通道名（工具名，也是提醒里点名的那个词）
+    fn report_channel_name(&self) -> &str;
+
     // ─── 摘要（压缩时被调用的模型） ───────────────────────────────
 
     /// 摘要指令（接在真实请求前缀后面；files = 本次对话动过的文件清单）

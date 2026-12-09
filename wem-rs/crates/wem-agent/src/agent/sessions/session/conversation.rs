@@ -89,30 +89,16 @@ impl Session {
             Some(s) if !s.is_empty() => {
                 // 相对 = 工作目录下；绝对 = 原样（仍须在工作目录内——
                 // webview 的 readdir 调用面传绝对路径）
-                let p = std::path::Path::new(s);
-                let joined = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    wd.join(p)
-                };
-                // 越界检查（.. 组件与包含性）——与编辑守卫同一纪律
-                if joined
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-                    || !joined.starts_with(&wd)
-                {
-                    return Err("路径在工作目录之外".to_string());
-                }
-                joined
+                // 越界检查（.. 组件与包含性）——与编辑守卫同一份实现
+                wem_layout::contained_path(&wd, std::path::Path::new(s))?
             }
             _ => wd.clone(),
         };
         let base = tokio::fs::canonicalize(&requested)
             .await
             .map_err(|e| format!("读取目录失败：{e}"))?;
-        if !base.starts_with(&wd) {
-            return Err("路径在工作目录之外".to_string());
-        }
+        // 符号链接解析之后再判一次：canonicalize 会把链接展开到真实位置
+        wem_layout::contained_path(&wd, &base)?;
         let mut entries = tokio::fs::read_dir(&base)
             .await
             .map_err(|e| format!("读取目录失败：{e}"))?;
@@ -259,7 +245,7 @@ impl Session {
         if !rt.pending.is_empty() {
             return Err("还有排队中的输入，先处理或撤回再回退".to_string());
         }
-        if rt.pending_interaction.is_some() {
+        if rt.pending_interaction.is_pending() {
             return Err("还有待处理的审批或提问，先处理再回退".to_string());
         }
         if self
@@ -394,7 +380,8 @@ impl Session {
         let compact_model = cm.lock().await.policy().compact_model.clone();
         let generation = (agent_config.temperature, agent_config.thinking.clone());
         let route = {
-            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
+            let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+            let registry = &current.models;
             match compact_model.filter(|m| registry.resolve(m).is_some()) {
                 Some(m) => registry.resolve_route(&m, generation.0, generation.1.as_deref()),
                 None => {

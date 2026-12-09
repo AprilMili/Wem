@@ -25,7 +25,7 @@ use super::MAIN_AGENT_ID;
 /// Session 内通知（tasks/tools/timer 的生产者 → Session 通知循环）。
 ///
 /// text 只放正文——模型侧的来源前缀（[task …] / [timer] / [sub agent …]）
-/// 由 source.label() 统一生成，生产者不各自拼写；
+/// 由 PromptText::inbound_source_label 统一生成，生产者不各自拼写；
 /// source 决定队列优先级与默认的唤醒行为；静默保底提醒显式覆盖唤醒位。
 pub struct Notice {
     /// 通知目标 agent；None 表示主 agent
@@ -129,8 +129,8 @@ impl Notice {
     /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份
     ///（种类 + 发送者）由来源定。主 agent（inject_and_start）与子 agent
     ///（deliver_to_sub_agent）两条投递路径共用——标签拼写与消息形态只此一份
-    pub fn to_message(&self) -> LedgerMessage {
-        let label = self.source.label();
+    pub fn to_message(&self, prompt: &dyn PromptText) -> LedgerMessage {
+        let label = prompt.inbound_source_label(&self.source);
         let text = if label.is_empty() {
             self.text.clone()
         } else {
@@ -303,7 +303,7 @@ fn dispatch(
         // 通知（来源标签里带 task id）、为什么丢
         tracing::warn!(
             session = %owner_session_id,
-            source = %error.0.source.label(),
+            source = ?error.0.source,
             reason = "通知接收端已关闭（会话通知循环已退出）",
             "任务通知未送达，已被丢弃"
         );

@@ -296,21 +296,13 @@ impl Session {
                 runtime.context_manager.clone(),
             )
         };
+        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
         let (model, model_window) = {
-            let registry = self
-                .deps
-                .models
-                .read()
-                .unwrap_or_else(|error| error.into_inner());
-            let (model, model_window) = registry.resolve_window(&agent_config.model);
+            let (model, model_window) = current.models.resolve_window(&agent_config.model);
             (model.to_string(), model_window)
         };
         let context_budget = {
-            let limits = self
-                .deps
-                .context_limits
-                .read()
-                .unwrap_or_else(|error| error.into_inner());
+            let limits = current.context_limits.clone();
             effective_context_budget(
                 if agent_id == MAIN_AGENT_ID {
                     AgentKind::Main
@@ -321,7 +313,7 @@ impl Session {
                 &limits,
             )
         };
-        let cm = context_manager.lock().await;
+        let mut cm = context_manager.lock().await;
         let user_context = cm.user_context().clone();
         let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
             self.enabled_sources.clone(),
@@ -411,7 +403,7 @@ impl Session {
                 // abort / 通知注入会一起卡住
                 let (config, run_state, cm, pending_approval, pending_question) = {
                     let rt = runtime.lock().await;
-                    let (pending_approval, pending_question) = match &rt.pending_interaction {
+                    let (pending_approval, pending_question) = match rt.pending_interaction.view() {
                         Some(PendingInteraction::Approval { request, .. }) => {
                             (Some(request.clone()), None)
                         }
@@ -593,8 +585,11 @@ impl Session {
     /// registry::resolve_window 一处；roster 交给界面的是真实模型名，
     /// 不是可能为空的原始配置值
     fn effective_model(&self, config_model: &str) -> String {
-        let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
-        registry.resolve_window(config_model).0.to_string()
+        crate::agent::sessions::runtime_config::load(&self.deps.config)
+            .models
+            .resolve_window(config_model)
+            .0
+            .to_string()
     }
 
     /// 休眠成员的模型从持久层读：runtime 已销毁，agents 表里的配置就是它的

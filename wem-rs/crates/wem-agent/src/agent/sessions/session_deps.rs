@@ -9,13 +9,14 @@
 //! ——append 回调是 sync 的，不能碰 tokio Mutex）与子 agent 流（裸 append，
 //! 键 = agent_id，不进 sessions 索引表）。
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::context::{ContextCompactor, ContextLimits, ContextPolicy, ContextProjector};
+use crate::agent::context::{ContextCompactor, ContextPolicy, ContextProjector};
 
 use crate::agent::endpoints::{AgentConfigTable, ModelRegistry, RegisteredRouter};
-use crate::agent::hook::HookEngine;
+use crate::agent::sessions::runtime_config::ConfigSnapshot;
+
 use crate::agent::ledger::{InputPersistFn, PersistFn};
 use crate::agent::prompt_text::PromptText;
 use crate::agent::runtime::RuntimeDeps;
@@ -71,26 +72,32 @@ fn to_tool_record(record: MessageRecord) -> ToolHistoryRecord {
 pub struct SessionDeps {
     /// 持久化句柄（事件写入唯一路径；None = 纯内存场景，事件丢弃）
     pub db: Option<Db>,
-    /// 模型路由（热重载原地换内容）
-    pub models: Arc<RwLock<ModelRegistry>>,
+    /// 全局生效配置：模型路由、钩子、池上限、空闲超时、上下文额度。
+    /// 热重载整体换一份，读的一方看到的是同一版本（不会新模型配旧钩子）
+    pub config: ConfigSnapshot,
     pub tools: Arc<ToolRegistry>,
-    /// 生命周期 hooks（热重载原地换内容）
-    pub hooks: Arc<RwLock<HookEngine>>,
     /// 全局统计（跨会话累计）
     pub stats: Arc<AgentStats>,
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     pub global_policy: ContextPolicy,
-    /// 主/子 Agent 的上下文额度（热重载共享）
-    pub context_limits: Arc<RwLock<ContextLimits>>,
-    /// 子 agent 池上限（热重载共享）
-    pub max_sub_agents: Arc<RwLock<usize>>,
-    /// 空闲多久释放内存（秒；热重载共享）：子 agent 空闲休眠与会话闲置卸载共用
-    pub idle_timeout_secs: Arc<RwLock<u64>>,
     /// 模型可见文案的出口：会话装配时确定一次，RuntimeDeps 与 ExecutionResources
     /// 都拿这一份的克隆（内核里 RuntimeDeps.prompt 是唯一的家；档换文案只换这里）
     pub prompt: Arc<dyn PromptText>,
     /// 环境探针：环境块与文件夹说明书的事实从哪来（本机找 .git、跑 git、带缓存）
     pub probe: Arc<dyn wem_agent_core::agent::context::EnvironmentProbe>,
+}
+
+/// 会话装配好的一组执行服务。字段有名字，调用点不靠位置记哪个是哪个；
+/// `tasks`/`inbox` 与内核能力包、执行资源里的是同一份 Arc，只有一条来源
+pub(crate) struct SessionServices {
+    /// 内核执行资源（文件追踪 + 后台钩子 + 产品能力包）
+    pub resources: Arc<ExecutionResources>,
+    /// 后台任务登记表
+    pub tasks: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
+    /// 进程执行器（起停进程的手艺）
+    pub executor: Arc<crate::agent::process::ProcessExecutor>,
+    /// 会话收件箱（任务通知的去处）
+    pub inbox: Arc<crate::agent::sessions::notice_bus::NoticeBus>,
 }
 
 impl SessionDeps {
@@ -100,12 +107,7 @@ impl SessionDeps {
         &self,
         session_id: String,
         change_tx: tokio::sync::broadcast::Sender<String>,
-    ) -> (
-        Arc<ExecutionResources>,
-        Arc<wem_agent_core::agent::background::BackgroundRegistry>,
-        Arc<crate::agent::process::ProcessExecutor>,
-        Arc<crate::agent::sessions::notice_bus::NoticeBus>,
-    ) {
+    ) -> SessionServices {
         // 名册变化推给客户端：变化回调只报「变了」，不带内容
         let change_scope = session_id.clone();
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -146,7 +148,12 @@ impl SessionDeps {
                 inbox: inbox.clone(),
             }),
         ));
-        (execution, tasks, background, inbox)
+        SessionServices {
+            resources: execution,
+            tasks,
+            executor: background,
+            inbox,
+        }
     }
 
     /// 取一份子 Agent 的消息历史。
@@ -224,10 +231,11 @@ impl SessionDeps {
             .context_policy
             .clone()
             .unwrap_or_else(|| global_policy.clone());
-        let compact_provider = compact_provider_of(&self.models, &policy, agent_config);
+        let current = crate::agent::sessions::runtime_config::load(&self.config);
+        let compact_provider = compact_provider_of(&current.models, &policy, agent_config);
         RuntimeDeps {
             router: Arc::new(RegisteredRouter::new(
-                self.models.clone(),
+                self.config.clone(),
                 configs.clone(),
                 main_config_key.to_string(),
             )),
@@ -237,11 +245,12 @@ impl SessionDeps {
             allowed_tools: agent_config.allowed_tools.clone(),
             system_prompt_override: agent_config.system_prompt_override.clone(),
             tools: self.tools.clone(),
-            context_limits: self.context_limits.clone(),
             execution,
             artifact_store: artifacts,
             edit_snapshots,
-            hooks: self.hooks.clone(),
+            globals: Arc::new(crate::agent::sessions::runtime_config::SessionGlobals(
+                self.config.clone(),
+            )),
             stats: self.stats.clone(),
             sink,
             projector: Arc::new(ContextProjector),
@@ -262,13 +271,12 @@ impl SessionDeps {
 /// 压缩模型用的 provider：配了 compact_model 就按它路由（provider 必须与模型
 /// 成对——沿用本轮的 provider 调别家模型只会反复 400）；选不到 = None，沿用本轮
 fn compact_provider_of(
-    models: &std::sync::Arc<std::sync::RwLock<ModelRegistry>>,
+    models: &ModelRegistry,
     policy: &ContextPolicy,
     agent_config: &crate::agent::config::AgentConfig,
 ) -> Option<Arc<dyn wem_agent_core::provider::Provider>> {
     let model = policy.compact_model.as_deref()?;
-    let registry = models.read().unwrap_or_else(|e| e.into_inner());
-    registry
+    models
         .resolve_route(
             model,
             agent_config.temperature,
@@ -304,14 +312,13 @@ mod tests {
             std::sync::Arc::new(move |_: &ProviderConfig| routed.clone()),
         )
         .expect("测试注册表");
-        let models = std::sync::Arc::new(std::sync::RwLock::new(registry));
 
         let mut config = crate::agent::config::AgentConfig::default();
         let mut policy = ContextPolicy::default();
         policy.compact_model = Some("cheap-1".into());
         config.context_policy = Some(policy.clone());
 
-        let chosen = compact_provider_of(&models, &policy, &config).expect("配了就有 provider");
+        let chosen = compact_provider_of(&registry, &policy, &config).expect("配了就有 provider");
         assert!(
             std::sync::Arc::ptr_eq(&chosen, &compact_provider),
             "压缩用的必须是 compact_model 自己的 provider，而非本轮 provider"
@@ -319,7 +326,7 @@ mod tests {
 
         let none = ContextPolicy::default();
         assert!(
-            compact_provider_of(&models, &none, &config).is_none(),
+            compact_provider_of(&registry, &none, &config).is_none(),
             "没配 compact_model 就不另造 provider（沿用本轮）"
         );
     }

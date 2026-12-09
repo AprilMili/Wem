@@ -15,7 +15,7 @@
 //! - api::anthropic — Anthropic Messages（WireApi::AnthropicMessages）：Claude
 //!
 //! - http — 共享 HTTP 客户端、header 应用、状态码到错误的映射、SSE 拆包
-//! - retry — 指数退避重试（建立阶段与 loop 的流内重试共用同一退避口径）
+//! - retry — 指数退避重试（建流与整请求重试共用同一策略：retry_after 优先、不可重试只试一次）
 //! - stream — 一次生成的流句柄：事件原样透传，边过边攒成完整回复
 //! - provider / event / error / config / tool_def — 对外说的话，一个概念一个文件：
 //!   Provider trait、生成事件、错误与三家共用的构造入口、构造参数、工具声明

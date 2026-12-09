@@ -60,3 +60,5 @@ regex = "1.12.3"
 [dev-dependencies]
 # 测试落盘用独占临时目录：随作用域删除，不在系统临时目录里留固定名字的垃圾
 tempfile = "3"
+# 暂停时钟：重试等待用虚拟时间验证，测试不真睡 30 秒
+tokio = { version = "1", features = ["full", "test-util"] }

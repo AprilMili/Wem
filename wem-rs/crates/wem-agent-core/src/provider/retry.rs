@@ -37,12 +37,6 @@ impl RetryPolicy {
         let capped = exp_ms.min(self.max_delay.as_millis() as u64);
         Duration::from_millis(capped)
     }
-
-    /// 第 attempt 次重试的等待（指数退避 + ±20% 抖动）。retry() 与 loop 层
-    /// 的流内重试共用同一退避口径——后者在 agent 侧，所以这个口子是对外的
-    pub fn backoff(&self, attempt: u32) -> Duration {
-        jitter(self.delay_for_attempt(attempt))
-    }
 }
 
 // ─── Retryable trait ──────────────────────────────────────────
@@ -123,5 +117,97 @@ mod tests {
             [1, 2, 4, 8, 16, 30]
         );
         assert_eq!(policy.max_retries, 5, "五次重试最坏约 31 秒");
+    }
+
+    /// 脚本化失败：前 fail_times 次返回同一个错误，之后成功
+    #[derive(Debug)]
+    struct ScriptedFailure {
+        retryable: bool,
+        retry_after: Option<Duration>,
+    }
+
+    impl Retryable for ScriptedFailure {
+        fn is_retryable(&self) -> bool {
+            self.retryable
+        }
+
+        fn retry_after(&self) -> Option<Duration> {
+            self.retry_after
+        }
+    }
+
+    async fn run_scripted(fail_times: u32, failure: ScriptedFailure) -> (u32, Duration) {
+        let policy = RetryPolicy::default();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let started = tokio::time::Instant::now();
+        let result = retry(&policy, {
+            let attempts = attempts.clone();
+            move || {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let attempts_now = attempts.load(std::sync::atomic::Ordering::SeqCst);
+                let failure = ScriptedFailure {
+                    retryable: failure.retryable,
+                    retry_after: failure.retry_after,
+                };
+                async move {
+                    if attempts_now <= fail_times {
+                        Err(failure)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(result.is_ok(), "脚本最后必然成功");
+        (
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            started.elapsed(),
+        )
+    }
+
+    /// 服务端说「等 30 秒」就等它说的（钳到上限、±20% 抖动），而不是按自己的
+    /// 指数退避猜——429 的重发时机由服务端定
+    #[tokio::test(start_paused = true)]
+    async fn retry_after_from_the_server_wins_over_local_backoff() {
+        let (attempts, elapsed) = run_scripted(
+            1,
+            ScriptedFailure {
+                retryable: true,
+                retry_after: Some(Duration::from_secs(30)),
+            },
+        )
+        .await;
+        assert_eq!(attempts, 2, "一次失败后重试一次");
+        assert!(
+            elapsed >= Duration::from_millis(24_000) && elapsed <= Duration::from_millis(36_000),
+            "等待应贴着服务端建议的 30s（±20% 抖动），实际 {elapsed:?}"
+        );
+    }
+
+    /// 不可重试的错误只尝试一次：本地退避不该把这类错误也拿来重发
+    #[tokio::test(start_paused = true)]
+    async fn non_retryable_failures_are_attempted_once() {
+        let policy = RetryPolicy::default();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let result: Result<(), ScriptedFailure> = retry(&policy, {
+            let attempts = attempts.clone();
+            move || {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    Err(ScriptedFailure {
+                        retryable: false,
+                        retry_after: None,
+                    })
+                }
+            }
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "不可重试的错误只尝试一次"
+        );
     }
 }

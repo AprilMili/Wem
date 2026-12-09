@@ -25,7 +25,11 @@ pub(crate) struct DaemonContext {
 pub(crate) async fn init() -> DaemonContext {
     let cfg = crate::config::file::load();
     // 生产目录骨架（会话/日志/本地模型）一次建好：用户看得见东西都在哪
-    wem_layout::ensure_layout();
+    // 建不出来就在启动时停下——运行期再发现就没有清楚的落点了
+    wem_layout::ensure_layout().unwrap_or_else(|error| {
+        eprintln!("数据目录建不出来（检查数据根权限与 WEM_DATA_ROOT）: {error}");
+        std::process::exit(1);
+    });
     let db = wem_agent::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         tracing::error!("数据库初始化失败: {e}");
         std::process::exit(1);

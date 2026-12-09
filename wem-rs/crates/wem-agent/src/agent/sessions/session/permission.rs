@@ -44,14 +44,14 @@ impl Session {
         for runtime in runtimes {
             let mut rt = runtime.lock().await;
             let matched = matches!(
-                rt.pending_interaction.as_ref(),
+                rt.pending_interaction.view(),
                 Some(PendingInteraction::Approval { request, .. })
                     if request.approval_id == approval_id
             );
             if !matched {
                 continue;
             }
-            let Some(PendingInteraction::Approval { reply, .. }) = rt.pending_interaction.take()
+            let Some(PendingInteraction::Approval { reply, .. }) = rt.pending_interaction.release()
             else {
                 unreachable!("matched pending approval must exist");
             };
@@ -78,7 +78,7 @@ impl Session {
         let main_rt = self.runtime();
         let answer = {
             let mut rt = main_rt.lock().await;
-            let Some(PendingInteraction::Question { reply, .. }) = rt.pending_interaction.take()
+            let Some(PendingInteraction::Question { reply, .. }) = rt.pending_interaction.release()
             else {
                 return Err(ResolveQuestionError::NoPendingQuestion);
             };

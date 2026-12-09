@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use wem_tui::daemon_api::DaemonApi;
 
-pub async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run_tui(
+    cd: Option<PathBuf>,
+    trace_input: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let port = super::env::resolve_port();
     let working_dir = super::env::resolve_working_dir(cd)?;
 
@@ -57,6 +60,6 @@ pub async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Erro
         .unwrap_or_default();
 
     // 进入终端 UI 主循环（阻塞直到用户退出）
-    wem_tui::run(client, model, working_dir).await?;
+    wem_tui::run(client, model, working_dir, trace_input).await?;
     Ok(())
 }

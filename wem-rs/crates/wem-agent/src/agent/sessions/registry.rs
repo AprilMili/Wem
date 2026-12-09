@@ -190,14 +190,18 @@ impl SessionRegistry {
         super::agent_tools::register_agent_tools(&tools, control);
         let deps = SessionDeps {
             db,
-            models: Arc::new(std::sync::RwLock::new(registry)),
+            config: crate::agent::sessions::runtime_config::snapshot(
+                crate::agent::sessions::runtime_config::RuntimeConfig {
+                    models: registry,
+                    hooks,
+                    max_sub_agents: config.max_sub_agents,
+                    idle_timeout_secs: config.idle_timeout_secs,
+                    context_limits: config.context_limits,
+                },
+            ),
             tools: Arc::new(tools),
-            hooks: Arc::new(std::sync::RwLock::new(hooks)),
             stats: Arc::new(crate::agent::tools::tool_stats::AgentStats::new()),
             global_policy: config.global_policy,
-            context_limits: Arc::new(std::sync::RwLock::new(config.context_limits)),
-            max_sub_agents: Arc::new(std::sync::RwLock::new(config.max_sub_agents)),
-            idle_timeout_secs: Arc::new(std::sync::RwLock::new(config.idle_timeout_secs)),
             prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
             probe: Arc::new(crate::agent::folder::GitProbe),
         };
@@ -220,11 +224,7 @@ impl SessionRegistry {
     /// 这一个数——两件事说的是同一句话「闲着就别占内存」
     pub fn idle_timeout(&self) -> Duration {
         Duration::from_secs(
-            *self
-                .deps
-                .idle_timeout_secs
-                .read()
-                .unwrap_or_else(|e| e.into_inner()),
+            crate::agent::sessions::runtime_config::load(&self.deps.config).idle_timeout_secs,
         )
     }
 
@@ -292,8 +292,7 @@ impl SessionRegistry {
         let main_agent_id = main_agent_key(&id);
         let event_tx = channels.main();
         let metadata_tx = channels.metadata();
-        let (execution, tasks, background, inbox) =
-            self.deps.session_execution(id.clone(), metadata_tx.clone());
+        let services = self.deps.session_execution(id.clone(), metadata_tx.clone());
         let artifacts =
             Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&id));
         let snapshots = Arc::new(crate::agent::sessions::SnapshotStore::new(&id));
@@ -310,7 +309,7 @@ impl SessionRegistry {
             self.deps.main_persist_fn(main_agent_id.clone(), id.clone()),
             self.deps
                 .main_input_persist_fn(main_agent_id.clone(), id.clone()),
-            execution.clone(),
+            services.resources.clone(),
             artifacts.clone(),
             snapshots.clone(),
             session_cancel.clone(),
@@ -320,8 +319,8 @@ impl SessionRegistry {
             enabled_sources.clone(),
         );
         let window = {
-            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
-            registry.resolve_window(&config.model).1
+            let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+            current.models.resolve_window(&config.model).1
         };
         let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(
             config.context_policy.clone(),
@@ -340,10 +339,10 @@ impl SessionRegistry {
             main_runtime,
             event_tx,
             metadata_tx,
-            execution,
-            tasks,
-            inbox,
-            background,
+            execution: services.resources,
+            tasks: services.tasks,
+            inbox: services.inbox,
+            background: services.executor,
             artifacts,
             snapshots,
             deps: self.deps.clone(),
@@ -543,21 +542,22 @@ impl SessionRegistry {
         self.catalog.get(id)
     }
 
-    /// daemon 退休判定：装载中或任一已装载会话仍有活跃工作时保持在线。
-    pub async fn has_active_work(&self) -> bool {
+    /// daemon 能否退休：有装载中的门、或有会话仍被读、或有会话不能卸载，
+    /// 都必须保持在线。判据只此一处
+    pub async fn can_retire(&self) -> bool {
         if self.gates_active.load(std::sync::atomic::Ordering::Acquire) > 0 {
-            return true;
+            return false;
         }
         let sessions = self.catalog.list();
         for session in sessions {
-            if session.has_active_work() {
-                return true;
+            if session.has_readers() {
+                return false;
             }
             if !session.can_unload().await {
-                return true;
+                return false;
             }
         }
-        false
+        true
     }
 
     /// daemon 退休前调用：为每个仍在跑后台任务的会话落一条中断说明。
@@ -813,40 +813,27 @@ impl SessionRegistry {
             max_tokens: cfg.max_tokens,
         };
         let hooks = crate::agent::hook::HookEngine::new(cfg.hooks.clone());
-        // 提交阶段（构建全成之后才开始动状态）
-        *self.deps.models.write().unwrap_or_else(|e| e.into_inner()) = registry;
-        *self.deps.hooks.write().unwrap_or_else(|e| e.into_inner()) = hooks;
-        *self
-            .deps
-            .max_sub_agents
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = cfg.max_sub_agents;
-        *self
-            .deps
-            .idle_timeout_secs
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = cfg.idle_timeout_secs;
-        *self
-            .deps
-            .context_limits
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = cfg.context_limits;
+        // 提交阶段：构建全成之后一次换掉整份快照——读的一方要么全旧、要么全新
+        *self.deps.config.write().unwrap_or_else(|e| e.into_inner()) =
+            Arc::new(crate::agent::sessions::runtime_config::RuntimeConfig {
+                models: registry,
+                hooks,
+                max_sub_agents: cfg.max_sub_agents,
+                idle_timeout_secs: cfg.idle_timeout_secs,
+                context_limits: cfg.context_limits,
+            });
         Ok(summary)
     }
 
     pub fn list_models(&self) -> Vec<String> {
-        self.deps
+        crate::agent::sessions::runtime_config::load(&self.deps.config)
             .models
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
             .list_models()
     }
 
     pub fn default_model(&self) -> String {
-        self.deps
+        crate::agent::sessions::runtime_config::load(&self.deps.config)
             .models
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
             .default_model()
             .to_string()
     }

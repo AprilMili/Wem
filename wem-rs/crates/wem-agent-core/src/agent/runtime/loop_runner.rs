@@ -31,7 +31,7 @@
 //!   下个 step 边界无感替换；provider 报超窗 → 填账 + 就地压缩 + 重发一次
 //! - 容灾：主模型重试耗尽且配了备选 → 切备选重试一次（每轮至多一次）
 //! - Stop hook：模型想结束时闸门（block = 强制继续；连续拒绝 3 次放行）
-//! - send_to_main 提醒：子 agent 想结束但没交报告 → 注入提醒（最多 3 次；
+//! - 交回报告的提醒：子 agent 想结束但没交报告 → 注入提醒（最多 3 次；
 //!   在等后台任务时放行，完成通知会唤醒它继续）
 //! ```
 //!
@@ -72,8 +72,8 @@ const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 /// Stop hook 连续拒绝上限：超过则强制放行（闸门有效，但不把会话锁死）
 const MAX_STOP_DENIALS: u32 = 3;
 
-/// 子 agent 忘记调 send_to_main 的提醒上限：模型不配合时继续注入只会烧 token
-const MAX_SEND_TO_MAIN_NUDGES: u32 = 3;
+/// 子 agent 忘记交回报告的提醒上限：模型不配合时继续注入只会烧 token
+const MAX_REPORT_NUDGES: u32 = 3;
 
 /// 连续收到结构不完整工具调用的提醒上限：整批丢弃后让模型重试；
 /// 连续失败时停止本轮，避免反复消耗 token。
@@ -110,6 +110,49 @@ struct ModelOutput {
     usage: Option<Usage>, // 本次调用的 token 用量（供状态栏显示）
 }
 
+/// 一次生成尝试的失败分类。只有「流中断且尚无产出」可整请求重试——
+/// 交给 retry::retry 用同一套策略解释；已有产出的中断按保全收尾，不重放
+#[derive(Debug)]
+enum GenerationFailure {
+    /// 上下文超长：重试同一条请求必然再失败，恢复在 run 层（压缩重发）
+    ContextTooLong(String),
+    /// 建流 / 收尾的 provider 错误（建流内部已按策略重试过）
+    Provider(ProviderError),
+    /// 已有产出后的中断：保住已生成内容，交给 run 层落盘收尾
+    PartialOutput { text: String, thinking: String },
+    /// 尚无产出的中断：可重试（是否真重试与等待多久都听底层错误的）
+    EmptyStream(ProviderError),
+}
+
+impl retry::Retryable for GenerationFailure {
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::EmptyStream(error) => error.is_retryable(),
+            _ => false,
+        }
+    }
+
+    fn retry_after(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::EmptyStream(error) => error.retry_after(),
+            _ => None,
+        }
+    }
+}
+
+impl GenerationFailure {
+    fn into_agent_error(self) -> AgentError {
+        match self {
+            Self::ContextTooLong(message) => AgentError::ContextTooLong(message),
+            Self::Provider(error) => AgentError::ProviderError(error.to_string()),
+            Self::PartialOutput { text, thinking } => {
+                AgentError::StreamInterrupted { text, thinking }
+            }
+            Self::EmptyStream(error) => AgentError::StreamError(error.to_string()),
+        }
+    }
+}
+
 /// 一次消息的循环执行体：每条消息新建实例，跑完即弃（上层 spawn 后自生自灭）。
 /// 跨步延续的状态（计量、审批等待、消息历史）不住在实例里，
 /// 住在下面各字段指向的共享容器里——实例无状态，随手扔。
@@ -143,7 +186,7 @@ struct LoopState {
     /// Stop hook 连续拒绝了几次
     stop_denials: u32,
     /// 催子 agent 回报过几次
-    send_to_main_nudges: u32,
+    report_nudges: u32,
     /// 模型连续几次返回不完整的工具调用
     invalid_calls: u32,
     /// 本轮是否已切过备选模型，只切一次
@@ -160,7 +203,7 @@ impl LoopState {
             step: 0,
             consecutive_failures: 0,
             stop_denials: 0,
-            send_to_main_nudges: 0,
+            report_nudges: 0,
             invalid_calls: 0,
             fallback_tried: false,
             budget_used: 0,
@@ -201,11 +244,7 @@ impl AgentLoop {
             }
         };
         let context_budget = {
-            let limits = self
-                .deps
-                .context_limits
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
+            let limits = self.deps.globals.context_limits();
             effective_context_budget(
                 if self.agent_id.is_some() {
                     AgentKind::Sub
@@ -606,7 +645,7 @@ impl AgentLoop {
     /// 子 agent 结束前必须回报，没回报就催一次并继续。等后台任务时允许先结束，
     /// 完成通知会把它唤醒。催有上限：模型坚持不回报时放行并留痕，比一轮轮空转划算
     async fn needs_report_nudge(&self, state: &mut LoopState) -> Result<bool, AgentError> {
-        if self.agent_id.is_none() || state.send_to_main_nudges >= MAX_SEND_TO_MAIN_NUDGES {
+        if self.agent_id.is_none() || state.report_nudges >= MAX_REPORT_NUDGES {
             return Ok(false);
         }
         if self.runtime.lock().await.sent_to_main_this_run()
@@ -614,7 +653,7 @@ impl AgentLoop {
         {
             return Ok(false);
         }
-        state.send_to_main_nudges += 1;
+        state.report_nudges += 1;
         // 发送者用专属名而不是 system：投影层按「Notice 且非 system」隐藏机器催促，
         // 它是对模型的私话，不进对话流
         let nudge = LedgerMessage::notice(
@@ -628,12 +667,7 @@ impl AgentLoop {
     /// Stop hook 是「测试不过不许停」的闸门：拒绝就带着理由继续。连续拒绝到上限后
     /// 放行并广播，闸门有效但不把会话锁死
     async fn stop_hook_blocks(&self, state: &mut LoopState) -> Result<bool, AgentError> {
-        let hooks = self
-            .deps
-            .hooks
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let hooks = self.deps.globals.hooks();
         if !hooks.has_hooks_for(crate::agent::hook::HookEvent::Stop) {
             return Ok(false);
         }
@@ -838,116 +872,118 @@ impl AgentLoop {
         // 有序 ContextEntry 只在请求边界投影一次，重试继续借用这份 wire 输入。
         let ProviderInput { system, messages } = self.deps.projector.project(&input.context);
         let tool_defs = input.context.tool_set.defs();
-        // 建立 + 读流：
-        // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
-        // - 流中断且尚无产出：整请求重试（对用户无感）
-        // - 流中断但已有产出：不重放，以 StreamInterrupted 上抛——
-        //   run 层保全已产出文本、以可恢复错误收尾
-        let mut attempt = 0u32;
+        // 一次尝试 = 建流（建流自身按策略重试）+ 读流。整请求重试只在
+        // 「流中断且尚无产出」时发生：那种失败包成 Retryable 交给同一个
+        // retry::retry——退避与 retry_after 两边同一套解释
+        let failure = retry::retry(&self.retry_policy, || async {
+            self.attempt_generation(&provider, &system, &messages, tool_defs)
+                .await
+        })
+        .await;
+        failure.map_err(GenerationFailure::into_agent_error)
+    }
+
+    /// 一次生成尝试：建流、读流、收齐回复。失败按 GenerationFailure 分类，
+    /// 「流中断且尚无产出」标成可重试，其余一律不重试
+    async fn attempt_generation(
+        &self,
+        provider: &Arc<dyn crate::provider::Provider>,
+        system: &str,
+        messages: &[crate::vocabulary::ProviderMessage],
+        tool_defs: &[crate::provider::ToolDef],
+    ) -> Result<ModelOutput, GenerationFailure> {
+        let mut stream = match retry::retry(&self.retry_policy, || {
+            // 每次尝试只 clone Arc（provider），上下文按引用传——
+            // 重试不该把整份上下文再拷一遍
+            let p = provider.clone();
+            Box::pin(async move { p.stream_generation(system, messages, tool_defs).await })
+        })
+        .await
+        {
+            Ok(s) => s,
+            Err(ProviderError::ContextTooLong { message }) => {
+                return Err(GenerationFailure::ContextTooLong(message));
+            }
+            Err(e) => return Err(GenerationFailure::Provider(e)),
+        };
+
+        let mut stream_error: Option<ProviderError> = None;
+        let mut stream_ended = false;
+
         loop {
-            let mut stream = match retry::retry(&self.retry_policy, || {
-                // 每次尝试只 clone Arc（provider），上下文按引用传——
-                // 重试不该把整份上下文再拷一遍
-                let p = provider.clone();
-                let system = &system;
-                let messages = &messages;
-                Box::pin(async move { p.stream_generation(system, messages, tool_defs).await })
-            })
-            .await
-            {
-                Ok(s) => s,
-                Err(ProviderError::ContextTooLong { message }) => {
-                    return Err(AgentError::ContextTooLong(message));
+            tokio::select! {
+                // 用户 Ctrl+C：立即中断流式（不等流结束）。
+                // 否则 agent 在 await LLM 流期间不响应取消，要等整段生成完才停，看起来像"没真正中断"
+                _ = self.cancel.cancelled() => {
+                    break;
                 }
-                Err(e) => return Err(AgentError::ProviderError(e.to_string())),
-            };
-
-            let mut stream_error: Option<ProviderError> = None;
-            let mut stream_ended = false;
-
-            loop {
-                tokio::select! {
-                    // 用户 Ctrl+C：立即中断流式（不等流结束）。
-                    // 否则 agent 在 await LLM 流期间不响应取消，要等整段生成完才停，看起来像"没真正中断"
-                    _ = self.cancel.cancelled() => {
+                event_result = stream.next() => {
+                    let Some(event_result) = event_result else {
+                        stream_ended = true;
                         break;
-                    }
-                    event_result = stream.next() => {
-                        let Some(event_result) = event_result else {
-                            stream_ended = true;
-                            break;
-                        };
-                        match event_result {
-                            Ok(GenerationEvent::TextDelta { text }) => {
-                                if !text.is_empty() {
-                                    self.deps
-                                        .sink
-                                        .emit(AgentUpdate::TextDelta { text })
-                                        .await;
-                                }
-                            }
-                            Ok(GenerationEvent::ThinkingDelta { text }) => {
+                    };
+                    match event_result {
+                        Ok(GenerationEvent::TextDelta { text }) => {
+                            if !text.is_empty() {
                                 self.deps
                                     .sink
-                                    .emit(AgentUpdate::ThinkingDelta { text })
+                                    .emit(AgentUpdate::TextDelta { text })
                                     .await;
                             }
-                            Ok(_) => {}
-                            // 流中断不再直接失败：记下错误，循环外按「有无产出」
-                            // 决定整请求重试（无产出）或保全收尾（有产出）
-                            Err(e) => {
-                                stream_error = Some(e);
-                                break;
-                            }
+                        }
+                        Ok(GenerationEvent::ThinkingDelta { text }) => {
+                            self.deps
+                                .sink
+                                .emit(AgentUpdate::ThinkingDelta { text })
+                                .await;
+                        }
+                        Ok(_) => {}
+                        // 流中断不再直接失败：记下错误，循环外按「有无产出」
+                        // 决定整请求重试（无产出）或保全收尾（有产出）
+                        Err(e) => {
+                            stream_error = Some(e);
+                            break;
                         }
                     }
                 }
             }
-
-            // 正常读完：finish 把该收的收齐（流已到头，不再 poll）；
-            // 取消 / 出错：就地取「到此刻为止」的部分，不再读流
-            let reply = if stream_ended {
-                stream
-                    .finish()
-                    .await
-                    .map_err(|e| AgentError::ProviderError(e.to_string()))?
-            } else {
-                stream.into_reply()
-            };
-
-            let Some(e) = stream_error else {
-                return Ok(ModelOutput {
-                    text_response: reply.text,
-                    thinking: reply.thinking,
-                    thinking_signature: reply.thinking_signature,
-                    tool_calls: reply
-                        .tool_calls
-                        .into_iter()
-                        .map(|call| PendingToolCall {
-                            id: call.id,
-                            name: call.name,
-                            args_json: call.arguments,
-                            name_note: None,
-                        })
-                        .collect(),
-                    usage: reply.usage,
-                });
-            };
-            // 流中断：已有产出不重放（内容会重复、界面撕裂）——保全后由 run
-            // 层落盘收尾；尚无产出按可重试处理，整请求重来（对用户无感）
-            if !reply.text.is_empty() || !reply.thinking.is_empty() {
-                return Err(AgentError::StreamInterrupted {
-                    text: reply.text,
-                    thinking: reply.thinking,
-                });
-            }
-            if attempt >= self.retry_policy.max_retries {
-                return Err(AgentError::StreamError(e.to_string()));
-            }
-            attempt += 1;
-            tracing::warn!(attempt, error = ?e, "流中断且尚无产出，整请求重试");
-            tokio::time::sleep(self.retry_policy.backoff(attempt)).await;
         }
+
+        // 正常读完：finish 把该收的收齐（流已到头，不再 poll）；
+        // 取消 / 出错：就地取「到此刻为止」的部分，不再读流
+        let reply = if stream_ended {
+            stream.finish().await.map_err(GenerationFailure::Provider)?
+        } else {
+            stream.into_reply()
+        };
+
+        let Some(e) = stream_error else {
+            return Ok(ModelOutput {
+                text_response: reply.text,
+                thinking: reply.thinking,
+                thinking_signature: reply.thinking_signature,
+                tool_calls: reply
+                    .tool_calls
+                    .into_iter()
+                    .map(|call| PendingToolCall {
+                        id: call.id,
+                        name: call.name,
+                        args_json: call.arguments,
+                        name_note: None,
+                    })
+                    .collect(),
+                usage: reply.usage,
+            });
+        };
+        // 流中断：已有产出不重放（内容会重复、界面撕裂）——保全后由 run
+        // 层落盘收尾；尚无产出按可重试处理，整请求重来（对用户无感）
+        if !reply.text.is_empty() || !reply.thinking.is_empty() {
+            return Err(GenerationFailure::PartialOutput {
+                text: reply.text,
+                thinking: reply.thinking,
+            });
+        }
+        Err(GenerationFailure::EmptyStream(e))
     }
 
     /// 将 LLM 的回复（文本 + 工具调用）写入会话历史（事件追加 + 内存缓存）。
@@ -1199,8 +1235,7 @@ impl AgentLoop {
 mod tests {
     use super::*;
 
-    use crate::agent::context::{ContextLimits, ContextPolicy, ContextProjector};
-    use crate::agent::hook::HookEngine;
+    use crate::agent::context::{ContextPolicy, ContextProjector};
     use crate::agent::inbox::{DeliveryTiming, InboundSource};
     use crate::agent::ledger::LedgerMessage;
     use crate::agent::permission::PermissionEngine;
@@ -1213,6 +1248,32 @@ mod tests {
 
     use crate::provider::{GenerationEventStream, ProviderError};
     use crate::tests::{NoCompaction, ScriptedProvider, call_stream, reply_stream};
+
+    /// 流中断包成 Retryable：重不重试、等多久都听底层错误的（同一条策略），
+    /// 已有产出的中断与超长一律不重试
+    #[test]
+    fn stream_interruption_follows_the_underlying_retry_hints() {
+        use crate::provider::retry::Retryable;
+
+        let rate_limited =
+            GenerationFailure::EmptyStream(crate::provider::rate_limit_error(Some("7")));
+        assert!(rate_limited.is_retryable(), "429 可重试");
+        assert_eq!(
+            rate_limited.retry_after(),
+            Some(std::time::Duration::from_secs(7)),
+            "服务端建议的等待要透传"
+        );
+
+        let unauthorized =
+            GenerationFailure::EmptyStream(crate::provider::api_error(401, "bad key".to_string()));
+        assert!(!unauthorized.is_retryable(), "鉴权错误不该重发");
+
+        let partial = GenerationFailure::PartialOutput {
+            text: "写了一半".into(),
+            thinking: String::new(),
+        };
+        assert!(!partial.is_retryable(), "已有产出的中断不重放");
+    }
 
     #[test]
     fn tool_result_event_includes_artifact_reference() {
@@ -1341,9 +1402,8 @@ mod tests {
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             tools: Arc::new(ToolRegistry::new()),
-            context_limits: Arc::new(std::sync::RwLock::new(ContextLimits::default())),
+            globals: Arc::new(crate::tests::TestGlobals::new()),
             execution: Arc::new(ExecutionResources::new_for_test()),
-            hooks: Arc::new(std::sync::RwLock::new(HookEngine::new(vec![]))),
             artifact_store: Arc::new(crate::tests::TestArtifactStore),
             edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
             stats: Arc::new(AgentStats::new()),

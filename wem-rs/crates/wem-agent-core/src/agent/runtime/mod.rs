@@ -20,8 +20,10 @@ pub use model_router::{RouteFailure, TurnModel};
 pub mod agent;
 pub mod checkpoint;
 pub mod error;
+pub mod interaction_slot;
 pub mod loop_runner;
 pub mod model_router;
+pub mod request_ledger;
 pub mod resources;
 pub mod tool_batch;
 pub mod tool_gate;
@@ -29,7 +31,8 @@ pub mod tool_gate;
 pub use agent::RuntimeDeps;
 pub use agent::{
     AgentRunState, AgentRuntime, ApprovalRequest, Delivered, Delivery, DoneCallback,
-    PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle, WorkLease,
+    PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle, RuntimeGlobals,
+    WorkLease,
 };
 pub use error::AgentError;
 pub use resources::ExecutionResources;

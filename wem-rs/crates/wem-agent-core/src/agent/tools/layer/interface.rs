@@ -106,7 +106,9 @@ pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
     let mut settings = schemars::r#gen::SchemaSettings::default();
     settings.inline_subschemas = true;
     let root = settings.into_generator().into_root_schema_for::<T>();
-    serde_json::to_value(&root).unwrap_or_else(|_| serde_json::json!({"type": "object"}))
+    // 派生出来的 RootSchema 只含字符串、数字与对象/数组，序列化不会失败；
+    // 真失败了也要当场炸，而不是悄悄给模型发一份空 schema
+    serde_json::to_value(&root).expect("派生类型的 RootSchema 必然可序列化")
 }
 
 /// 参数反序列化 + 错误翻译成人话。

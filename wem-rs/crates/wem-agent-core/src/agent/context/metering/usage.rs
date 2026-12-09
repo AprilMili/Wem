@@ -125,6 +125,8 @@ impl ContextUsage {
     }
 
     /// provider 真实 usage 对账：记录锚点（估算值此刻应最接近真实）
+    /// 用 provider 报的真实 usage 对账。调用方必须先过滤「空回报」
+    ///（vocabulary::has_any）：四个分量全 0 时这里会记录一次无意义的校准
     pub(crate) fn calibrate(
         &mut self,
         input_tokens: u32,
@@ -133,13 +135,6 @@ impl ContextUsage {
         cache_creation_input_tokens: u32,
         context_budget: u32,
     ) {
-        if input_tokens == 0
-            && output_tokens == 0
-            && cached_input_tokens == 0
-            && cache_creation_input_tokens == 0
-        {
-            return;
-        }
         let estimated_at = self.estimate.total();
         self.calibration = Some(Calibration {
             input_tokens,
@@ -392,15 +387,6 @@ mod tests {
             }),
         }];
         assert!(estimate_tools(&tools) > 0);
-    }
-
-    #[test]
-    fn empty_provider_usage_does_not_replace_estimate() {
-        let mut usage = ContextUsage::default();
-        usage.reestimate_view(&[prose(321)]);
-        usage.calibrate(0, 0, 0, 0, 1_000);
-
-        assert_eq!(usage.snapshot(1_000, CompactStatus::Idle, false).used, 321);
     }
 
     /// 超窗兜底：填到上限后占用恒等于窗口（否则同一条超长请求会被反复重发）

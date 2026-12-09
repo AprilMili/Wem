@@ -14,7 +14,7 @@ pub enum ContextType {
 }
 
 /// 一次组装产物里的一项。消息是账本消息：出线的那份由 daemon 投影。
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum ContextEntry {
     Runtime { initial: bool, content: String },
     Hook(LedgerMessage),

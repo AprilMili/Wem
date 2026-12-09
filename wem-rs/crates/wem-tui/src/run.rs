@@ -91,6 +91,8 @@ pub async fn run(
     client: Arc<dyn crate::daemon_api::DaemonApi>,
     model: String,
     working_dir: std::path::PathBuf,
+    // 输入延迟追踪开关：命令行 --trace-input 与环境变量在入口处合流一次
+    trace_input: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // 进入终端：先复位上一实例可能留下的模式（悬空的同步更新块会把我们
     // 的帧一直攒着不画——同终端 Ctrl+C 后重启回显发粘的根因；另有双推的
@@ -196,7 +198,7 @@ pub async fn run(
     let mut burst_hold_since: Option<std::time::Instant> = None;
     // 输入延迟追踪（opt-in）：read → 主循环处理 → 帧提交三段各自多长。
     // 用来区分「终端/输入法慢」还是「我们处理慢」
-    let trace_input = std::env::var("WEM_TUI_TRACE_INPUT").is_ok_and(|v| v == "1");
+    // 开关由入口传入（命令行与环境变量在那里合流），这里不再读环境
     // 运行期产物，落系统临时目录且不清：留给人事后分析。文件名带启动时刻与
     // 进程号，一次运行一份——两次运行的按键延迟不会串进同一份日志
     let trace_path = trace_input.then(|| {

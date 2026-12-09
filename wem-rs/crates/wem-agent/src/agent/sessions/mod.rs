@@ -41,6 +41,7 @@ pub mod fingerprint_store;
 pub mod notice_bus;
 pub mod prompt_text;
 pub mod registry;
+pub mod runtime_config;
 pub mod session;
 pub mod session_deps;
 pub mod types;

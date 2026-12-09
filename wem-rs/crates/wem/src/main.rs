@@ -59,11 +59,9 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    if args.trace_input {
-        // 与 WEM_TUI_TRACE_INPUT=1 等价：run.rs 只认这个开关。
-        // unsafe 合法：此刻还在 main 顶部、单线程阶段，没有别的线程在读环境变量
-        unsafe { std::env::set_var("WEM_TUI_TRACE_INPUT", "1") };
-    }
+    // 追踪开关只在这里合流一次：命令行开关与环境变量等价，且不再改进程环境
+    let trace_input =
+        args.trace_input || std::env::var("WEM_TUI_TRACE_INPUT").is_ok_and(|v| v == "1");
     match args.command {
         Some(Command::Daemon { host, port }) => {
             wem_daemon::daemon_main::run_daemon(&host, port).await?
@@ -75,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(code);
         }
         Some(Command::Paths) => print_paths(),
-        None => client::run_tui(args.cd).await?,
+        None => client::run_tui(args.cd, trace_input).await?,
     }
     Ok(())
 }

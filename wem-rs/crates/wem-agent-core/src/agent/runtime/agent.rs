@@ -13,7 +13,10 @@
 //! 也归上层——AgentRuntime 是纯执行实体，不管组织。
 
 use std::collections::VecDeque;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use super::interaction_slot::InteractionSlot;
+use super::request_ledger::RequestLedger;
 
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -37,8 +40,6 @@ use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;
 use crate::agent::tools::question::{Question, QuestionReply};
 use crate::agent::tools::tool_stats::AgentStats;
-
-const MAX_RECENT_REQUEST_IDS: usize = 128;
 
 // ─── 运行状态与待处理交互 ─────────────────────────────────────
 
@@ -153,6 +154,16 @@ pub enum Delivered {
     AlreadyProcessed,
 }
 
+/// 全局生效配置在内核眼里的两个读口：钩子集合与上下文额度。
+///
+/// 只有两个方法是有意的——内核认识的东西越少越好。实现侧把全局配置装进
+/// 一份快照，热重载整体换一次；这里每次读到的都是同一版本内的自洽组合，
+/// 不会出现「新钩子 + 旧额度」
+pub trait RuntimeGlobals: Send + Sync {
+    fn hooks(&self) -> HookEngine;
+    fn context_limits(&self) -> ContextLimits;
+}
+
 /// AgentRuntime 的执行依赖——起 loop 需要的外部资源（构造时注入）。
 /// 主/子同型，run 复用；差异只在出生时的身份/能力/输出端
 #[derive(Clone)]
@@ -170,9 +181,10 @@ pub struct RuntimeDeps {
     /// 角色定义的客户端覆盖（None = 用默认身份段）
     pub system_prompt_override: Option<String>,
     pub tools: Arc<ToolRegistry>,
-    pub context_limits: Arc<RwLock<ContextLimits>>,
     pub execution: Arc<ExecutionResources>,
-    pub hooks: Arc<RwLock<HookEngine>>,
+    /// 全局生效的那份配置（钩子、上下文额度）：热重载一次整体换，内核只按需读
+    /// 当前快照——两个读口足以让内核干活，别的配置项它不认识
+    pub globals: Arc<dyn RuntimeGlobals>,
     /// 工具产物的存储出口（落盘不在内核：存哪、存不存由业务实现决定）
     pub artifact_store: Arc<dyn crate::agent::tools::ArtifactStore>,
     /// 编辑快照的存储出口（本轮首次编辑时开点、同文件存一次）
@@ -371,8 +383,8 @@ pub struct AgentRuntime {
     /// 组装期间审批/去重等运行时操作不被阻塞）
     pub context_manager: Arc<Mutex<ContextManager>>,
     pub state: AgentRunState,
-    /// 当前等待用户处理的交互（审批或提问）
-    pub pending_interaction: Option<PendingInteraction>,
+    /// 当前等待用户处理的交互（审批或提问）：同一时刻只挂一个
+    pub pending_interaction: InteractionSlot,
     /// 待投递队列（忙时投递）：一条队列，条目自带投递时机。
     /// 排队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放
     pub pending: VecDeque<PendingMessage>,
@@ -384,13 +396,13 @@ pub struct AgentRuntime {
     pub scope_cancel: CancellationToken,
     /// 执行资源（起 loop 用）
     deps: RuntimeDeps,
-    active_request_id: Option<String>,
-    recent_request_ids: VecDeque<String>,
+    /// 请求幂等账：active 那条与最近处理过的若干条
+    ledger: RequestLedger,
     /// 执行代数：每次「起一轮执行」加一。迟到的收尾（上一轮的执行结束
     /// 回调）只清自己那代的状态——不加区分会盖掉新一轮刚置的 Running，
     /// busy 门失效、两轮执行并发写同一份消息历史
     pub run_generation: u64,
-    /// 当前子 Agent Run 是否已通过 send_to_main 联系主 Agent；新 Run 开始时重置。
+    /// 当前子 Agent Run 是否已把结果交回主 Agent；新 Run 开始时重置。
     sent_to_main_this_run: bool,
 }
 
@@ -450,10 +462,7 @@ impl AgentRuntime {
         // 出生窗口由业务给（它知道这个 agent 选的是哪个模型），窗口只是额度输入
         let model_window = window;
         let context_budget = {
-            let limits = deps
-                .context_limits
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
+            let limits = deps.globals.context_limits();
             effective_context_budget(kind, model_window, &limits)
         };
         let mut cm = ContextManager::with_max(
@@ -504,13 +513,12 @@ impl AgentRuntime {
             permission,
             context_manager,
             state: AgentRunState::Idle,
-            pending_interaction: None,
+            pending_interaction: InteractionSlot::default(),
             pending: VecDeque::new(),
             cancel,
             scope_cancel,
             deps,
-            active_request_id: None,
-            recent_request_ids: VecDeque::new(),
+            ledger: RequestLedger::default(),
             run_generation: 0,
             sent_to_main_this_run: false,
         }
@@ -634,7 +642,7 @@ impl AgentRuntime {
     /// 会话的休眠扫描与冷卸载门都读这一处——两处各写一遍这三个条件，
     /// 日后加一个「待办」来源就会一边漏
     pub fn is_quiescent(&self) -> bool {
-        !self.is_busy() && self.pending.is_empty() && self.pending_interaction.is_none()
+        !self.is_busy() && self.pending.is_empty() && !self.pending_interaction.is_pending()
     }
 
     pub fn mark_sent_to_main(&mut self) {
@@ -794,27 +802,18 @@ impl AgentRuntime {
     }
 
     pub fn begin_request(&mut self, request_id: Option<String>) {
-        self.active_request_id = request_id;
+        self.ledger.begin(request_id);
     }
     pub fn active_request_id(&self) -> Option<&str> {
-        self.active_request_id.as_deref()
+        self.ledger.active()
     }
 
     pub fn is_request_processed(&self, request_id: &str) -> bool {
-        self.recent_request_ids.iter().any(|id| id == request_id)
+        self.ledger.is_known(request_id)
     }
 
     pub fn finish_request(&mut self) {
-        let Some(request_id) = self.active_request_id.take() else {
-            return;
-        };
-        if self.recent_request_ids.iter().any(|id| id == &request_id) {
-            return;
-        };
-        self.recent_request_ids.push_back(request_id);
-        while self.recent_request_ids.len() > MAX_RECENT_REQUEST_IDS {
-            self.recent_request_ids.pop_front();
-        }
+        self.ledger.finish();
     }
 }
 
@@ -850,9 +849,8 @@ mod tests {
             probe: Arc::new(crate::tests::TestProbe),
             sensitive_files: Vec::new(),
             tools: Arc::new(ToolRegistry::new()),
-            context_limits: Arc::new(RwLock::new(ContextLimits::default())),
+            globals: Arc::new(crate::tests::TestGlobals::new()),
             execution: Arc::new(ExecutionResources::new_for_test()),
-            hooks: Arc::new(RwLock::new(HookEngine::new(vec![]))),
             artifact_store: Arc::new(crate::tests::TestArtifactStore),
             edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
             stats: Arc::new(AgentStats::new()),

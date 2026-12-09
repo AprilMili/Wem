@@ -218,13 +218,14 @@ impl Session {
         // 任务时结束本轮
         let wake = notice.wakes();
         if !wake {
-            tracing::info!(source = %notice.source.label(), "通知只入队、不唤醒");
+            let label = self.deps.prompt.inbound_source_label(&notice.source);
+            tracing::info!(source = %label, "通知只入队、不唤醒");
         }
 
         // 注入消息统一由 Notice::to_message 构造（来源标签打头 + identity 定
         // 消息身份，模型据此区分「用户说的」与「机器报的」）——与子 agent
         // 投递路径共用同一份拼写
-        let msg = notice.to_message();
+        let msg = notice.to_message(self.deps.prompt.as_ref());
         AgentRuntime::deliver(
             &runtime,
             &self.id,

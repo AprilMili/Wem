@@ -48,7 +48,8 @@ impl Session {
     /// 模型名的唯一入口校验：空串落全局默认，未注册当场拒绝（配置里留一个
     /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）
     fn registered_model(&self, model: String) -> Result<String, String> {
-        let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
+        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        let registry = &current.models;
         let model = registry.resolve_window(&model).0.to_string();
         if registry.resolve(&model).is_none() {
             return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));

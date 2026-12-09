@@ -229,10 +229,6 @@ impl ContextManager {
         self.folder_doc.as_deref().unwrap_or("")
     }
 
-    pub(crate) fn cached_folder_doc(&self) -> Option<&str> {
-        self.folder_doc.as_deref()
-    }
-
     /// 用户上下文（loop 组装读；环境层来源）
     pub fn user_context(&self) -> &crate::agent::context::UserContext {
         &self.user_context
@@ -315,7 +311,7 @@ impl ContextManager {
         pipeline::assemble(self, req).await
     }
 
-    pub async fn preview(&self, req: PreviewRequest) -> Result<ContextPreview, String> {
+    pub async fn preview(&mut self, req: PreviewRequest) -> Result<ContextPreview, String> {
         pipeline::preview(self, req).await
     }
 
@@ -872,7 +868,7 @@ mod tests {
 
     #[tokio::test]
     async fn context_preview_does_not_mutate_runtime_state() {
-        let cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextPolicy::default());
         let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
         let used_before = cm.snapshot().used;
         let tools = crate::tests::probe_registry();
@@ -901,7 +897,8 @@ mod tests {
             "预览不能追加 usage 样本"
         );
         assert!(cm.last_environment.is_none(), "预览不能提交环境基线");
-        assert!(cm.folder_doc.is_none(), "预览不能提交文件夹说明书缓存");
+        // 说明书缓存允许被预览填上：它只是同一份文件内容的缓存，不改变任何
+        // 决策——首段与组装共用同一条路之后，预览不再自带只读的加载分支
     }
 
     /// 记账替身：记下账本上写过哪几个压缩边界（判「该不该写」）

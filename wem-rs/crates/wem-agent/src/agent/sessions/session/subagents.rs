@@ -20,11 +20,7 @@ impl Session {
     /// 池占用（已用, 上限）。agent_list 用它提示「接近上限，考虑释放」——
     /// 提醒出现在模型准备再派活的时候，而不是随便打断
     pub(crate) fn sub_pool_usage(&self) -> (usize, usize) {
-        let max = *self
-            .deps
-            .max_sub_agents
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        let max = crate::agent::sessions::runtime_config::load(&self.deps.config).max_sub_agents;
         (self.sub_count(), max)
     }
 
@@ -355,8 +351,10 @@ impl Session {
             MAIN_AGENT_ID.to_string(),
             config.context_policy.clone(),
             {
-                let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
-                registry.resolve_window(&config.model).1
+                crate::agent::sessions::runtime_config::load(&self.deps.config)
+                    .models
+                    .resolve_window(&config.model)
+                    .1
             },
             permission,
             &self.deps.global_policy,
@@ -813,7 +811,7 @@ impl Session {
         let wake = notice.wakes();
         let on_done = Some(self.sub_done_callback(&agent_id));
         // 注入消息统一由 Notice::to_message 构造（与主 agent 投递路径同一份拼写）
-        let msg = notice.to_message();
+        let msg = notice.to_message(self.deps.prompt.as_ref());
         // 摘要取注入文本的头部（带来源标签）——msg 随投递按值移走，先取出
         let summary_text = msg.text_content().unwrap_or_default().to_string();
 

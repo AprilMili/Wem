@@ -15,6 +15,36 @@ use tokio::sync::Mutex;
 use crate::agent::context::{ContextManager, ContextTransform};
 use crate::agent::tools::context::ToolContext;
 
+// ─── 全局配置快照（测）：内核只认两个读口，测试按需换内容 ─────────────────
+
+/// 测试用 RuntimeGlobals：钩子与额度都可换，读的一方每次拿到当前值
+pub(crate) struct TestGlobals {
+    hooks: std::sync::RwLock<crate::agent::hook::HookEngine>,
+    limits: std::sync::RwLock<crate::agent::context::ContextLimits>,
+}
+
+impl TestGlobals {
+    pub(crate) fn new() -> Self {
+        Self {
+            hooks: std::sync::RwLock::new(crate::agent::hook::HookEngine::new(Vec::new())),
+            limits: std::sync::RwLock::new(crate::agent::context::ContextLimits::default()),
+        }
+    }
+}
+
+impl crate::agent::runtime::RuntimeGlobals for TestGlobals {
+    fn hooks(&self) -> crate::agent::hook::HookEngine {
+        self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn context_limits(&self) -> crate::agent::context::ContextLimits {
+        self.limits
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
 // ─── 数据根隔离 ──────────────────────────────────────────────
 
 /// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
@@ -379,6 +409,12 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     }
     fn no_vision_support(&self) -> String {
         "<no-vision>".into()
+    }
+    fn inbound_source_label(&self, source: &crate::agent::inbox::InboundSource) -> String {
+        format!("<source:{source:?}>")
+    }
+    fn report_channel_name(&self) -> &str {
+        "<report-channel>"
     }
     fn summary_request(&self, files: &str) -> String {
         format!("<summary-request:{files}>")

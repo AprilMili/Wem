@@ -24,7 +24,7 @@ pub(crate) async fn retirement_watchdog(
     let mut tick = tokio::time::interval(RETIRE_TICK);
     loop {
         tick.tick().await;
-        let idle = connections.is_empty() && !sessions.has_active_work().await;
+        let idle = connections.is_empty() && sessions.can_retire().await;
         if clock.observe(idle, Instant::now()) {
             // 退休即进程退出：先把仍在跑的后台任务写成一条历史说明，
             // 否则模型下一轮只看到 interrupted 状态位，不知道任务为什么没了

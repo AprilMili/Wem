@@ -20,7 +20,8 @@ use wem_agent_core::provider::ProviderConfig;
 /// 注册表热重载是原地换内容（同一把锁），所以这里持一份 Arc 就够，
 /// 换档后下一次问就是新表
 pub struct RegisteredRouter {
-    registry: Arc<RwLock<ModelRegistry>>,
+    /// 全局配置快照：模型路由表随整份配置一起换，不另持一份可独立更新的副本
+    config: crate::agent::sessions::runtime_config::ConfigSnapshot,
     /// 逐 agent 的活配置（主 agent 的键是 MAIN_AGENT_ID）。路由按身份回答
     /// 「这一轮用哪个模型」时读它；会话侧与这张表是同一份 Arc
     configs: AgentConfigTable,
@@ -40,12 +41,12 @@ pub fn new_configs() -> AgentConfigTable {
 
 impl RegisteredRouter {
     pub fn new(
-        registry: Arc<RwLock<ModelRegistry>>,
+        config: crate::agent::sessions::runtime_config::ConfigSnapshot,
         configs: AgentConfigTable,
         main_key: String,
     ) -> Self {
         Self {
-            registry,
+            config,
             configs,
             main_key,
         }
@@ -69,7 +70,8 @@ impl ModelRouter for RegisteredRouter {
             agent_id
         };
         let config = self.config_of(key).unwrap_or_default();
-        let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+        let current = crate::agent::sessions::runtime_config::load(&self.config);
+        let registry = &current.models;
         // 空串落默认模型的判据在注册表；失败路径带着 requested 与窗口回去
         let (requested, requested_window) = registry.resolve_window(&config.model);
         let requested = requested.to_string();
@@ -98,7 +100,8 @@ impl ModelRouter for RegisteredRouter {
         };
         let config = self.config_of(key).unwrap_or_default();
         let fb_model = config.fallback_model.clone()?;
-        let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+        let current = crate::agent::sessions::runtime_config::load(&self.config);
+        let registry = &current.models;
         let (model, provider) = registry
             .resolve_route(&fb_model, config.temperature, config.thinking.as_deref())
             .ok()?;

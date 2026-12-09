@@ -16,7 +16,7 @@ mod port;
 
 pub use normalize::normalize_folder;
 pub use paths::{
-    CONFIG_FILE_NAME, assistant_working_dir, config_path, data_root, default_db_path,
-    ensure_layout, is_dev, log_dir, session_dir, sessions_root, wem_home,
+    CONFIG_FILE_NAME, assistant_working_dir, config_path, contained_path, data_root,
+    default_db_path, ensure_layout, is_dev, log_dir, session_dir, sessions_root, wem_home,
 };
 pub use port::{DEFAULT_PORT, default_port};
