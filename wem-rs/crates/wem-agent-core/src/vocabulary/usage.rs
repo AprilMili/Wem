@@ -12,9 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 服务商对一次模型调用的回报（单次上报）：这次调用的输入输出，以及输入里命中
-/// 和新建缓存的部分。各协议的原始分量在这里归一成这个口径（input 含命中与写入
-/// 缓存）。与内核那份采样历史（wem_agent 的 UsageSamples）区分：这里只描述一次调用
+/// 服务商对一次模型调用的回报。与采样历史（wem_agent 的 UsageSamples）区分：
+/// 这里只描述一次调用。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u32,
@@ -23,8 +22,8 @@ pub struct Usage {
     pub cache_creation_input_tokens: u32,
 }
 
-/// Some compatible proxies return an empty usage object. Treating that as a
-/// real zero would replace a valid local context estimate with 0%.
+/// 有的兼容代理会返回空 usage 对象。把它当成真的 0，会用一个 0% 覆盖掉本来
+/// 有效的本地占用估算。
 pub fn has_any(usage: &Usage) -> bool {
     usage.input_tokens > 0
         || usage.output_tokens > 0
@@ -55,7 +54,6 @@ pub fn from_anthropic_parts(
 mod tests {
     use super::*;
 
-    /// Anthropic 的 input 口径不含缓存：归一后 input = 原始 + 命中 + 写入
     #[test]
     fn anthropic_parts_fold_cache_into_input() {
         assert_eq!(
@@ -69,7 +67,6 @@ mod tests {
         );
     }
 
-    /// 空壳 usage（兼容端点偶尔返回）不是「真的用了 0」，不能拿去顶替本地估算
     #[test]
     fn empty_usage_reports_nothing() {
         assert!(!has_any(&Usage {

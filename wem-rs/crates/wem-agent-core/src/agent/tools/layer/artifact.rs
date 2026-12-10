@@ -1,5 +1,3 @@
-//! ArtifactStore — 工具产物的存储出口
-//!
 //! 落盘不是内核的职责：内核只产出「这条结果太大」的事实，业务决定存哪、
 //! 存不存。实现住 wem-agent（会话数据目录的布局在那里）
 
@@ -17,7 +15,6 @@ pub struct ArtifactError(
     pub std::io::Error,
 );
 
-/// 工具产物的存储出口
 #[async_trait::async_trait]
 pub trait ArtifactStore: Send + Sync {
     /// 结果太大，你决定存哪、存不存；给我一个能取回的引用

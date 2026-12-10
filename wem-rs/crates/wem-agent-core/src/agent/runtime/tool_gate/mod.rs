@@ -110,8 +110,6 @@ fn brief(text: &str, limit: usize) -> String {
     out
 }
 
-impl ToolGate {}
-
 /// 几处纠正说明合成一句，用分号隔开（名字纠正与参数修复各一声）
 pub(super) fn merge_notes(first: Option<String>, second: Option<String>) -> Option<String> {
     match (first, second) {
@@ -145,8 +143,10 @@ fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutcome> {
             };
             let (result, summary) = match refusal {
                 Refusal::Denied(reason) => (ToolResult::denied(reason.clone()), brief(reason, 80)),
-                Refusal::Unknown => {
-                    let reason = format!("没有名为 '{}' 的工具", call.name);
+                Refusal::Unknown(hint) => {
+                    let reason = hint
+                        .clone()
+                        .unwrap_or_else(|| format!("没有名为 '{}' 的工具", call.name));
                     (ToolResult::denied(reason.clone()), brief(&reason, 80))
                 }
                 Refusal::Invalid(reason) => (ToolResult::error(reason.clone()), brief(reason, 80)),
@@ -670,5 +670,31 @@ mod tests {
             "读应看到刚才那次写：{}",
             by_id("call-read").result.content
         );
+    }
+
+    /// 未知工具的说明由业务给：给了就用它的措辞，没给才落回「没有名为 X 的工具」
+    #[tokio::test]
+    async fn unknown_tool_uses_the_business_hint_when_provided() {
+        let call = pending("call-miss", "read_fil");
+        let with_hint = [Scheduled::Refused {
+            call: &call,
+            refusal: Refusal::Unknown(Some(
+                "不认识工具 'read_fil'。你是不是想用 'read_file'？".to_string(),
+            )),
+            footprint: ToolFootprint::default(),
+        }];
+        let outcomes = refusal_outcomes(&with_hint);
+        assert_eq!(
+            outcomes[0].result.content,
+            "不认识工具 'read_fil'。你是不是想用 'read_file'？"
+        );
+
+        let without_hint = [Scheduled::Refused {
+            call: &call,
+            refusal: Refusal::Unknown(None),
+            footprint: ToolFootprint::default(),
+        }];
+        let outcomes = refusal_outcomes(&without_hint);
+        assert_eq!(outcomes[0].result.content, "没有名为 'read_fil' 的工具");
     }
 }

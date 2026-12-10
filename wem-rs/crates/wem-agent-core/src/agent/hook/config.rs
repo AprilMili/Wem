@@ -1,5 +1,3 @@
-//! Hook 配置 — 内核要用的那一条，以及这次调用轮不轮得到它
-
 use super::event::HookEvent;
 
 /// 单条 Hook 配置（内核要用的那一份；配置文件形状在 wem-protocol 的 settings/hooks）
@@ -13,7 +11,7 @@ pub struct HookConfig {
 }
 
 impl HookConfig {
-    /// 这次轮不轮得到它：两边都有名字才比 glob；事件不带工具名（Stop）时不过滤
+    /// 两边都有名字才比 glob；事件不带工具名（Stop）时不过滤
     pub fn matches(&self, tool_name: Option<&str>) -> bool {
         match (&self.matcher, tool_name) {
             (Some(pattern), Some(name)) => glob_match(pattern, name),
@@ -43,8 +41,6 @@ mod tests {
         }
     }
 
-    /// matcher 的三条规则：没有 matcher 全匹配；有 matcher 只按 glob 比工具名；
-    /// 事件不带工具名（Stop）时不按工具名过滤
     #[test]
     fn matcher_filters_by_tool_name_only_when_both_sides_have_one() {
         assert!(with_matcher(None).matches(Some("read_file")));

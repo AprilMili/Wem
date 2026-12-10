@@ -1,5 +1,5 @@
-//! 账本写入的指令与落盘回调。谁往账本写什么，由这几个形状说了算；落在哪张表、
-//! 怎么落，归会话与存储实现，指令本身谁都可以引用
+//! 账本写入的指令与落盘回调。谁往账本写什么由这几个形状说了算；落在哪张表、
+//! 怎么落归会话与存储实现，指令本身谁都可以引用。
 
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ use super::history::RunEnded;
 
 use super::LedgerMessage;
 
-/// 写入历史时使用的命令。LedgerMessage 和 HistoryAction 分别路由到各自存储。
+/// 写入历史时使用的命令；Message 与其余变体落在不同的存储。
 #[derive(Debug, Clone)]
 pub enum HistoryWrite {
     Message(LedgerMessage),
@@ -50,5 +50,4 @@ pub enum InputCommand {
 /// 闭包时固化，不随调用传递——AgentLoop 不知道自己写哪条流，也不该知道。
 pub type PersistFn = Arc<dyn Fn(HistoryWrite) -> Result<(), String> + Send + Sync>;
 
-/// 输入账本写入回调（装配时注入）
 pub type InputPersistFn = Arc<dyn Fn(InputCommand) -> Result<(), String> + Send + Sync>;

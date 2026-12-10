@@ -1,22 +1,7 @@
-//! Agent Core — 内核的对象结构（领域 + 执行）
+//! Agent Core — 内核的对象结构（领域 + 执行）。
 //!
-//! - runtime — 执行域：AgentRuntime（实体，主/子同型，持有 RuntimeDeps 自足 run）
-//!   + AgentLoop（循环本体）+ execute_tools（工具执行段）+ ExecutionResources
-//! - tools — 工具平台：声明面、登记表、执行门用的上下文、编辑守卫与编辑快照、
-//!   结果配对；具体工具与 mcp 客户端在 wem-agent
-//! - context — 装配域：组装/压缩/计量
-//! - events — 内核事件：一条更新 AgentUpdate + 循环阶段；出线形状由 daemon 投影
-//! - permission — 权限引擎
-//! - ledger — 共用件：账本消息与写入形状
-//! - time — 时间戳字符串
-//! - context::assembly::probe — 环境探针接口（实现住业务）
-//! - background — 后台作业框架：登记、终态、输出预算、通知、交接；起与停在业务
-//! - hook — 生命周期钩子：在固定时机起用户脚本，拿结论收紧动作
-//! 工具域的三件随工具走：tools::question（一问一答）、tools::tool_source
-//!（来源身份 builtin: / mcp:）、tools::tool_stats（调用统计）；事件流在
-//! events::event_stream（EventSink 的实现）
-//!
-//! 会话层与应用层（sessions / settings / endpoints / message_index）在 wem-agent。
+//! 每条边界只做一半：具体工具与 mcp 客户端、环境探针的实现、后台作业的起与停、
+//! 会话层与应用层都在 wem-agent；出线形状由 daemon 投影。
 
 pub mod background;
 pub mod context;

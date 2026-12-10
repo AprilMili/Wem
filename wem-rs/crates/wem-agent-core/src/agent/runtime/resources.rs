@@ -12,7 +12,6 @@ use crate::agent::tools::file_tracker::FileReadTracker;
 pub struct ExecutionResources {
     /// 文件读取追踪（编辑类工具的「先读后改」内容指纹校验）
     pub file_tracker: Arc<FileReadTracker>,
-    /// 后台任务钩子
     pub background: Arc<dyn BackgroundWork>,
     /// 产品的能力包：平台不解释，工具自己取回（wem-agent 的 ToolCapabilities）
     pub capabilities: Arc<dyn std::any::Any + Send + Sync>,
@@ -31,7 +30,6 @@ impl ExecutionResources {
         }
     }
 
-    /// 测试态：没有后台任务、没有能力包
     #[cfg(test)]
     pub fn new_for_test() -> Self {
         struct NoBackground;

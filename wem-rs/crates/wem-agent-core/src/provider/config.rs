@@ -1,4 +1,4 @@
-//! ProviderConfig — Provider 的完整构造参数（每个 Turn 开始时解析一次）
+//! Provider 的完整构造参数，每个 Turn 开始时解析一次。
 
 use serde::{Deserialize, Serialize};
 
@@ -48,10 +48,8 @@ pub fn normalize_model(name: &str) -> String {
     }
 }
 
-/// 三个 wire 实现共用的构造参数。
 #[derive(Debug, Clone)]
 pub struct ProviderConfig {
-    /// 协议类型，同时决定使用哪个 Provider 实现
     pub wire: WireApi,
     /// API key（空 = ollama/vLLM 等本地 provider 无鉴权）
     pub api_key: String,
@@ -102,7 +100,6 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// 把会话在 Turn 开始时选定的模型和生成参数写入配置。
     /// 会话未设置 thinking 时沿用端点默认。
     pub fn for_turn(mut self, model: String, temperature: f32, thinking: Option<&str>) -> Self {
         self.model = model;

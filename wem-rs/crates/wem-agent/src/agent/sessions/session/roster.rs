@@ -414,7 +414,7 @@ impl Session {
                     };
                     (
                         self.config_of(agent_id).unwrap_or_default(),
-                        rt.state,
+                        rt.state(),
                         rt.context_manager.clone(),
                         pending_approval,
                         pending_question,
@@ -479,7 +479,7 @@ impl Session {
         let (main_status, main_config_model) = {
             let rt = main_runtime.lock().await;
             (
-                rt.state.as_str().to_string(),
+                rt.state().as_str().to_string(),
                 self.config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
                     .map(|c| c.model)
                     .unwrap_or_default(),
@@ -495,7 +495,7 @@ impl Session {
                 Some(rt) => {
                     let rt = rt.lock().await;
                     (
-                        rt.state.as_str().to_string(),
+                        rt.state().as_str().to_string(),
                         self.config_of(&m.id).map(|c| c.model).unwrap_or_default(),
                     )
                 }

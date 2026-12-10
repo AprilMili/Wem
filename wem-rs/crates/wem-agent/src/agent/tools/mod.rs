@@ -1,4 +1,4 @@
-//! Tools — 业务侧的具体工具与外部来源
+//! 业务侧的具体工具与外部来源。
 //!
 //! 工具平台（Tool trait、声明面、结果形状、注册表、执行门、审批）在
 //! wem-agent-core；这里只放用平台写出来的具体工具：builtin（内置工具）与
@@ -28,7 +28,6 @@ pub use mcp::{McpRegistry, McpServerConfig};
 mod tests {
     use super::*;
 
-    /// 装配后的注册表：内置工具按会话装配的方式注册进来
     fn assembled_registry() -> ToolRegistry {
         let registry = ToolRegistry::new();
         builtin::register(&registry);

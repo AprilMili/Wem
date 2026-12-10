@@ -1,17 +1,10 @@
-//! App — TUI 应用状态机（模块入口）
+//! TUI 应用状态机（模块入口）。
 //!
 //! 一个 App 由几个状态机组合而成，一个状态机一个目录：
-//! - root — App 根状态：本体（App / AppPhase / Modal）与它直接持有的三块
-//!   （通信腿 / 环境快照 / 运行态判据）
-//! - chat — 对话：条目、逐块渲染缓存、消息投影、流式显形泵、滚动与选区
-//! - units — 执行单元与观察视图：名册、观察目标、当前视图分派
-//! - render_cache — 渲染缓存的键与失效：对话块与任务视图共用一套
-//! - session — 会话：列表 / 恢复 / 创建 / 统计，以及启动页
-//! - overlay — 浮层与整块浮起的页面：通用浮层、/config 表单、/context 页
-//! - input — 输入编辑状态与提交前的文本处理
-//! - key_handling — 键盘事件语义（指针事件在同级的 mouse_ops.rs）
-//! - agent_events — 事件怎么落回界面状态
-//! - async_ops — 用户动作怎么变成后台命令、结果怎么回来
+//! root（App 根状态）、chat（对话）、units（执行单元与观察视图）、
+//! render_cache（渲染缓存的键与失效）、session（会话与启动页）、overlay（浮层）、
+//! input（输入编辑）、key_handling（键盘语义）、agent_events（事件落回状态）、
+//! async_ops（用户动作变成后台命令）。
 //!
 //! 顶层另有 tool_display.rs：工具展示语义表（ui 也从这里取，方向单一）。
 //! 命令表在 tui 根 commands.rs。

@@ -1,5 +1,3 @@
-//! ToolDef — 发给模型的工具声明，与按 wire 拼 schema 的两个辅助
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,7 +18,6 @@ fn function_body(tool: &ToolDef) -> Value {
     })
 }
 
-/// Chat Completions：{"type":"function","function":{name,description,parameters}}
 pub(crate) fn chat_tool_schema(tool: &ToolDef) -> Value {
     serde_json::json!({
         "type": "function",
@@ -28,7 +25,6 @@ pub(crate) fn chat_tool_schema(tool: &ToolDef) -> Value {
     })
 }
 
-/// Responses：{"type":"function", name, description, parameters}（不再套一层）
 pub(crate) fn responses_tool_schema(tool: &ToolDef) -> Value {
     let Value::Object(body) = function_body(tool) else {
         // function_body 固定返回 object

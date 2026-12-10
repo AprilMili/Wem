@@ -1,6 +1,6 @@
-//! Agent 运行统计（可观测性的"统计"维度）
+//! 运行统计：全局跨 session 累计 agent 的关键指标（步数、token、工具调用、
+//! 完成/出错/取消）。
 //!
-//! 全局跨 session 累计 agent 的关键指标：步数、token、工具调用、完成/出错/取消。
 //! 由 AgentLoop 在 run() 循环里更新（原子操作 + 短临界区），
 //! 通过 AgentStats::snapshot 查询（供 /stats 命令 / daemon HTTP 展示）。
 //!
@@ -30,7 +30,6 @@ pub struct StatsSnapshot {
     pub tools: Vec<(String, ToolStat)>,
 }
 
-/// 全局 agent 统计（跨 session 累计）
 pub struct AgentStats {
     total_steps: AtomicU64,
     total_tokens_in: AtomicU64,

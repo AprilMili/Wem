@@ -15,22 +15,19 @@ pub struct RequestLedger {
 }
 
 impl RequestLedger {
-    /// 新一条开始跑：记成当前活跃的那条（None = 这条不带幂等 id）
+    /// None = 这条不带幂等 id
     pub fn begin(&mut self, request_id: Option<String>) {
         self.active = request_id;
     }
 
-    /// 当前活跃的 request_id（同一条重发时据此判重）
     pub fn active(&self) -> Option<&str> {
         self.active.as_deref()
     }
 
-    /// 这条 id 是否已经在最近处理过的账上
     pub fn is_known(&self, request_id: &str) -> bool {
         self.recent.iter().any(|id| id == request_id)
     }
 
-    /// 收尾：活跃的那条挪进 recent（重复的不重复记，超出上限丢最老的）
     pub fn finish(&mut self) {
         let Some(request_id) = self.active.take() else {
             return;

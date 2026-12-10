@@ -5,10 +5,8 @@
 //! 边界上翻成 RepoError。行里只存定位列与 JSON 正文，JSON 到领域对象的折叠留在
 //! 上层——存储层不知道 AgentConfig、LedgerMessage 是什么。
 //!
-//! - rows — 行类型：表里一行长什么样
-//! - store — 存储契约：按领域操作切（会话 / agent / 后台任务 / 知识索引），不按表切
-//! - sqlite — 契约的 SQLite 实现：SQL、行映射、建表
-//! - init — 打开与建表：会话库、内存库、知识索引库
+//! 模块：rows（行类型）、store（存储契约，按领域操作切而不按表切）、sqlite（实现：
+//! SQL、行映射、建表）、init（打开与建表）。
 
 #![warn(unreachable_pub)]
 

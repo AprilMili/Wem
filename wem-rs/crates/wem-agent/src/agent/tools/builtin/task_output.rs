@@ -45,6 +45,17 @@ impl Tool for TaskOutput {
     fn name(&self) -> &str {
         "task_output"
     }
+
+    /// 规范形状是 task_ids 数组；模型常给单数 task_id
+    fn normalize_input(&self, args: &mut Value) -> Option<String> {
+        let object = args.as_object_mut()?;
+        if object.contains_key("task_ids") {
+            return None;
+        }
+        let id = object.remove("task_id")?;
+        object.insert("task_ids".into(), Value::Array(vec![id]));
+        Some("单数 task_id 已按 task_ids[0] 处理".to_string())
+    }
     fn description(&self) -> &str {
         "Read task output plus live status (running / done / failed, start time). \
          Never empty: a running task reports what it printed so far. Background command = \
@@ -301,6 +312,21 @@ fn human_duration(d: std::time::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 单数 task_id 按 task_ids[0] 处理；已是数组则不动
+    #[test]
+    fn single_task_id_is_normalized_into_task_ids() {
+        let tool = TaskOutput::default();
+        let mut args = Value::Object(Default::default());
+        args["task_id"] = Value::String("bg-1".into());
+        let note = tool.normalize_input(&mut args).expect("应搬移");
+        assert!(note.contains("task_ids[0]"));
+        assert_eq!(args["task_ids"][0], "bg-1");
+        assert!(args.get("task_id").is_none(), "旧键应被搬走");
+
+        let mut already = serde_json::json!({"task_ids": ["bg-1"]});
+        assert!(tool.normalize_input(&mut already).is_none());
+    }
 
     /// 运行中任务的查看节流：首次放行、窗口内第二次拒绝并给出等待秒数，
     /// 不同任务互不影响

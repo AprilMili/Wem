@@ -1,10 +1,8 @@
-//! Background — 后台作业框架：「管它」在内核，「起它」在业务
+//! 后台作业框架：「管它」在内核，「起它」在业务。
 //!
 //! 后台作业 = 让一个耗时的活离开对话主线，框架盯着它，跑完再叫人。
-//! 五件各有主人：registry 登记与查询（终态 CAS、时限看门狗）、settle 五种
-//! 终态的公共收尾与持久事实、output 聚合与预算（何时落盘、尾部视图）、
-//! notifier 两档通知节拍、handoff 前台转后台的交接。谁起进程、怎么停是
-//! 业务的手艺（wem-agent 的 ProcessExecutor），框架只给它这套原语。
+//! 谁起进程、怎么停是业务的手艺（wem-agent 的 ProcessExecutor），框架只给它
+//! 这套原语。
 //!
 //! 三条不变量：
 //! - 结束由执行器显式宣布（经 guard 落终态），不从输出流推断——孙进程攥着
@@ -12,8 +10,8 @@
 //! - 超时由框架判（deadline 在出生说明里），停法由执行器给（停止入口）
 //! - 落盘不在内核：输出文件由业务给路径，持久登记与淘汰清理走 BackgroundLedger
 //!
-//! 收尾前循环问 BackgroundWork（本域 work）：本 agent 名下还有没有
-//! 没完的活，有就等，没有就收
+//! 收尾前循环问 BackgroundWork（本域 work）：本 agent 名下还有没有没完的活，
+//! 有就等，没有就收。
 
 pub use work::BackgroundWork;
 mod handoff;

@@ -110,13 +110,15 @@ struct ModelOutput {
     usage: Option<Usage>, // 本次调用的 token 用量（供状态栏显示）
 }
 
-/// 一次生成尝试的失败分类。只有「流中断且尚无产出」可整请求重试——
-/// 交给 retry::retry 用同一套策略解释；已有产出的中断按保全收尾，不重放
+/// 一次生成尝试的失败分类。可重试的两档（建流失败、流中断且尚无产出）都
+/// 透传底层错误的重试建议；超长与已有产出的中断按各自路径收尾，不重放
 #[derive(Debug)]
 enum GenerationFailure {
     /// 上下文超长：重试同一条请求必然再失败，恢复在 run 层（压缩重发）
     ContextTooLong(String),
-    /// 建流 / 收尾的 provider 错误（建流内部已按策略重试过）
+    /// 建流失败：与流中断同一套重试策略（计数器只有外层这一份）
+    Build(ProviderError),
+    /// 收尾（finish）失败：不重放
     Provider(ProviderError),
     /// 已有产出后的中断：保住已生成内容，交给 run 层落盘收尾
     PartialOutput { text: String, thinking: String },
@@ -127,14 +129,14 @@ enum GenerationFailure {
 impl retry::Retryable for GenerationFailure {
     fn is_retryable(&self) -> bool {
         match self {
-            Self::EmptyStream(error) => error.is_retryable(),
+            Self::Build(error) | Self::EmptyStream(error) => error.is_retryable(),
             _ => false,
         }
     }
 
     fn retry_after(&self) -> Option<std::time::Duration> {
         match self {
-            Self::EmptyStream(error) => error.retry_after(),
+            Self::Build(error) | Self::EmptyStream(error) => error.retry_after(),
             _ => None,
         }
     }
@@ -144,7 +146,9 @@ impl GenerationFailure {
     fn into_agent_error(self) -> AgentError {
         match self {
             Self::ContextTooLong(message) => AgentError::ContextTooLong(message),
-            Self::Provider(error) => AgentError::ProviderError(error.to_string()),
+            Self::Build(error) | Self::Provider(error) => {
+                AgentError::ProviderError(error.to_string())
+            }
             Self::PartialOutput { text, thinking } => {
                 AgentError::StreamInterrupted { text, thinking }
             }
@@ -494,7 +498,7 @@ impl AgentLoop {
                     "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
                 ))
             }
-            error if !state.fallback_tried => match self.fallback_input(input, turn).await {
+            error if !state.fallback_tried => match self.fallback_input(input).await {
                 Some(retry_input) => {
                     state.fallback_tried = true;
                     tracing::warn!(error = %error, fallback = %retry_input.model, "主模型失败，切备选模型重试");
@@ -872,9 +876,9 @@ impl AgentLoop {
         // 有序 ContextEntry 只在请求边界投影一次，重试继续借用这份 wire 输入。
         let ProviderInput { system, messages } = self.deps.projector.project(&input.context);
         let tool_defs = input.context.tool_set.defs();
-        // 一次尝试 = 建流（建流自身按策略重试）+ 读流。整请求重试只在
-        // 「流中断且尚无产出」时发生：那种失败包成 Retryable 交给同一个
-        // retry::retry——退避与 retry_after 两边同一套解释
+        // 一次尝试 = 建流 + 读流，整体交给一个 retry：计数器只有一份
+        // （建流失败与「流中断且尚无产出」都按底层错误的重试建议走）。
+        // 早前建流内部还有一层 retry，两次相乘最坏 36 次请求
         let failure = retry::retry(&self.retry_policy, || async {
             self.attempt_generation(&provider, &system, &messages, tool_defs)
                 .await
@@ -892,19 +896,15 @@ impl AgentLoop {
         messages: &[crate::vocabulary::ProviderMessage],
         tool_defs: &[crate::provider::ToolDef],
     ) -> Result<ModelOutput, GenerationFailure> {
-        let mut stream = match retry::retry(&self.retry_policy, || {
-            // 每次尝试只 clone Arc（provider），上下文按引用传——
-            // 重试不该把整份上下文再拷一遍
-            let p = provider.clone();
-            Box::pin(async move { p.stream_generation(system, messages, tool_defs).await })
-        })
-        .await
+        let mut stream = match provider
+            .stream_generation(system, messages, tool_defs)
+            .await
         {
             Ok(s) => s,
             Err(ProviderError::ContextTooLong { message }) => {
                 return Err(GenerationFailure::ContextTooLong(message));
             }
-            Err(e) => return Err(GenerationFailure::Provider(e)),
+            Err(e) => return Err(GenerationFailure::Build(e)),
         };
 
         let mut stream_error: Option<ProviderError> = None;
@@ -1186,8 +1186,7 @@ impl AgentLoop {
 
     /// 备选模型的 StepInput（容灾切备用）。无备选、备选未注册、或当前
     /// 已是备选时返回 None——同一份组装产物复用，不重新组装
-    async fn fallback_input(&self, input: &StepInput, turn_model: &Turn) -> Option<StepInput> {
-        let _ = turn_model;
+    async fn fallback_input(&self, input: &StepInput) -> Option<StepInput> {
         // 备选模型由业务配置（ModelRouter::fallback）；已是备选则不再切
         let route = self
             .deps

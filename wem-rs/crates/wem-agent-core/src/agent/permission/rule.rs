@@ -1,4 +1,4 @@
-//! 规则解析与匹配
+//! 规则的解析与匹配。
 //!
 //! 照搬 Claude Code permissionRuleParser.ts（解析）+ filesystem.ts matchingRuleForInput（匹配）。
 //!
@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 // ─── 规则的词 ─────────────────────────────────────────────────
 
-/// 规则行为 — allow / deny / ask
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Behavior {
     Allow,
@@ -126,7 +125,6 @@ fn find_first_unescaped(s: &str, target: u8) -> Option<usize> {
         .find(|&i| bytes[i] == target && preceding_backslashes(bytes, i).is_multiple_of(2))
 }
 
-/// 找最后一个未转义的目标字符
 fn find_last_unescaped(s: &str, target: u8) -> Option<usize> {
     let bytes = s.as_bytes();
     (0..bytes.len())

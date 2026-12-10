@@ -7,7 +7,6 @@
 
 use super::event::HookEvent;
 
-/// Hook 执行结果
 #[derive(Debug, Clone)]
 pub struct HookOutcome {
     /// 判定：放行 / 阻止（带原因）/ 强制询问（收窄）
@@ -20,7 +19,6 @@ pub struct HookOutcome {
 }
 
 impl HookOutcome {
-    /// 放行（无输出）
     pub fn pass() -> Self {
         Self {
             decision: HookDecision::Pass,
@@ -30,7 +28,6 @@ impl HookOutcome {
     }
 }
 
-/// Hook 判定
 #[derive(Debug, Clone)]
 pub enum HookDecision {
     /// 放行
@@ -115,7 +112,6 @@ pub(crate) fn classify_output(stdout: &str, code: Option<i32>) -> HookOutcome {
 mod tests {
     use super::*;
 
-    /// 退出码三级 + stdout JSON 决策（shell 无关的纯解析全覆盖）
     #[test]
     fn hook_protocol_levels() {
         // exit 2 → Block（stdout 为原因）
@@ -154,9 +150,6 @@ mod tests {
         assert_eq!(out.output.as_deref(), Some("plain-text"));
     }
 
-    /// 失败/超时的判定按事件分档：把关事件（PreToolUse）按拒绝，旁听事件按放行。
-    /// 这一档是 PreToolUse 的全部意义所在。
-    /// 超时当放行等于给挂死的脚本一个静默绕过口
     #[test]
     fn hook_failure_follows_event_gate() {
         assert!(matches!(

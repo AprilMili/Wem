@@ -1,5 +1,3 @@
-//! ProviderError — Provider 层的错误与三家共用的构造入口
-
 use crate::provider::retry::Retryable;
 
 #[derive(Debug, thiserror::Error)]
@@ -93,8 +91,8 @@ pub fn api_error_with_retry_after(
     }
 }
 
-/// 429 错误的统一构造：优先读取标准 Retry-After，支持秒数和 HTTP 日期。
-/// 缺失或无法解析时返回 None，由调用方使用指数退避。
+/// 优先读标准 Retry-After（秒数或 HTTP 日期）；缺失或解析不出返回 None，
+/// 由调用方指数退避。
 pub fn rate_limit_error(retry_after: Option<&str>) -> ProviderError {
     ProviderError::RateLimited {
         retry_after_ms: retry_after.and_then(parse_retry_after_ms),
@@ -156,14 +154,12 @@ impl Retryable for ProviderError {
 mod tests {
     use super::*;
 
-    /// 529 过载必须可重试：它就是「稍后再试」的信号，不是失败
     #[test]
     fn overloaded_529_is_retryable() {
         let e = api_error(529, "overloaded".into());
         assert!(e.is_retryable(), "529 属于 5xx，应走重试");
     }
 
-    /// 5xx 带 Retry-After 时保留建议值：重试层据此等待，不盲退避
     #[test]
     fn api_error_keeps_retry_after() {
         let e = api_error_with_retry_after(529, Some("3"), "overloaded".into());

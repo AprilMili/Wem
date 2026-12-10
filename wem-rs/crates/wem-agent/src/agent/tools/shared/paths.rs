@@ -1,8 +1,5 @@
-//! paths — 工具参数里的路径解析（相对 working_dir，绝对路径原样）。
-
 use std::path::{Path, PathBuf};
 
-/// 相对路径解析到 working_dir，绝对路径原样返回
 pub(crate) fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
     let p = Path::new(path);
     if p.is_absolute() {

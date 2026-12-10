@@ -27,8 +27,7 @@ pub struct BackgroundFinalize<'a> {
     pub notify_after_waiter_drops: bool,
 }
 
-/// 终态公共收尾的共享上下文：登记表句柄、持久出口与作业身份。监视任务
-/// 的五个终态分支在 settle 汇合，分支里只留差异
+/// 终态公共收尾的共享上下文。
 pub struct BackgroundFinalizer {
     pub registry: Arc<BackgroundRegistry>,
     /// 持久出口（None = 测试态，内存自足）
@@ -197,8 +196,8 @@ impl PersistedOutcome {
         }
     }
 
-    /// 读侧：行 → 持久形态。未知标签按 cancelled 处理但留一条 warn——
-    /// 将来新增标签漏改这里时，日志里看得见，不会静默当成功
+    /// 未知标签按 cancelled 处理但留一条 warn：新增标签漏改这里时日志里看得见，
+    /// 不会静默当成功。
     pub fn from_row(status: &str, outcome: Option<&str>) -> Self {
         let raw = outcome.unwrap_or_default();
         match status {
@@ -255,7 +254,6 @@ impl PersistedOutcome {
         }
     }
 
-    /// 读侧：持久形态 → 内存终态
     pub fn to_status(&self) -> BackgroundStatus {
         match self {
             Self::Done { exit } => BackgroundStatus::Done { exit: *exit },

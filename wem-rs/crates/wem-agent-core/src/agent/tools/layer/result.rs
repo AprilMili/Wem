@@ -1,5 +1,3 @@
-//! Result — 工具的结果与落点（ToolResult + Outcome + 摘要/落盘 helper）
-
 use crate::vocabulary::ToolArtifactRef;
 use serde::{Deserialize, Serialize};
 
@@ -80,7 +78,6 @@ impl ToolResult {
             outcome: Outcome::Fault,
         }
     }
-    /// 被拦下（权限拒绝、不在当前可用集合、审批被拒）——标红但不计入连续失败
     pub fn denied(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
@@ -90,8 +87,7 @@ impl ToolResult {
             outcome: Outcome::Denied,
         }
     }
-    /// 干完了但结果不好（命令退出码非零、文件没找到、网络失败）——
-    /// 给模型标红，但不计入连续失败保护
+    /// 干完了但结果不好：给模型标红，不计入连续失败保护
     pub fn soft_error(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
@@ -111,7 +107,7 @@ impl ToolResult {
             outcome: Outcome::Done { bad: false },
         }
     }
-    /// 给模型看的错误标记（Outcome 的投影，替代旧 is_error 字段）
+    /// 给模型看的错误标记
     pub fn is_error(&self) -> bool {
         self.outcome.is_error()
     }
@@ -271,7 +267,6 @@ mod tests {
         assert_eq!(result.content, content);
     }
 
-    /// 预览放开：落盘后留在主历史里的头部正好是新的上限（2 万字的正文不被一刀切）
     #[tokio::test]
     async fn spill_preview_keeps_the_configured_cap() {
         let content = "0123456789".repeat(2_000);
@@ -284,7 +279,6 @@ mod tests {
         assert!(content.starts_with(head));
     }
 
-    /// 小窗口：比例折算掉到下限以下，取下限（普通结果留在主历史里）
     #[test]
     fn spill_limit_floors_on_a_small_window() {
         // 32k 窗口按 5% 只有 6.4k 字符，比下限低一个量级
@@ -292,14 +286,11 @@ mod tests {
         assert_eq!(super::spill_limit_chars(32_000), SPILL_LIMIT_FLOOR_CHARS);
     }
 
-    /// 大窗口：按窗口的 5% 走（200k 窗口 = 80 万字符，5% = 4 万字）
     #[test]
     fn spill_limit_follows_a_large_window() {
         assert_eq!(super::spill_limit_chars(200_000), 40_000);
     }
 
-    /// 一条消息的额度随条数线性放大：单条 4 万字的阈值，8 条就是 32 万字；
-    /// 小窗口按单条阈值的下限折算（2 万字 × 条数）
     #[test]
     fn tool_message_budget_scales_with_the_result_count() {
         assert_eq!(super::tool_message_budget(200_000, 1), 40_000);

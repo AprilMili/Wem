@@ -14,7 +14,6 @@ pub(crate) fn estimate_tools(tools: &[ToolDef]) -> u32 {
     tools.iter().map(estimate_tool).sum()
 }
 
-/// ASCII 正文的字符/token（约 4 字节/token）
 const ASCII_CHARS_PER_TOKEN: f32 = 4.0;
 
 /// 粗估文本 token：ASCII 约 4 字节/token，非 ASCII（CJK 等）约 1 字/token。

@@ -1,5 +1,3 @@
-//! GenerationEvent — Provider 统一输出的模型生成事件
-
 use std::pin::Pin;
 
 use futures::Stream;

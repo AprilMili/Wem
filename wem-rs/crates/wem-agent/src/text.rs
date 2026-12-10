@@ -1,5 +1,3 @@
-//! 文本截断 — 逻辑层共享实现
-
 /// 按字符数截断加省略号（会话标题派生 / 搜索摘要等；UTF-8 安全）
 pub fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {

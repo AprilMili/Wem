@@ -1,7 +1,4 @@
-//! Retry — 通用重试策略
-//!
-//! 提供指数退避重试，供 Provider 调用和工具执行复用。
-//! 调用方通过 Retryable trait 声明哪些错误可重试。
+//! 通用重试策略：调用方通过 Retryable trait 声明哪些错误可重试。
 
 use std::time::Duration;
 
@@ -13,7 +10,6 @@ use tokio::time::sleep;
 pub struct RetryPolicy {
     /// 最大重试次数（不含首次调用）
     pub max_retries: u32,
-    /// 首次重试的基础延迟
     pub base_delay: Duration,
     pub max_delay: Duration,
 }
@@ -77,7 +73,7 @@ where
             }
         }
     }
-    // SAFETY: loop body always returns on last attempt, but compiler needs this
+    // 循环体在最后一次尝试时必然返回；编译器看不出这一点
     unreachable!("retry loop must exhaust all attempts and return")
 }
 
@@ -95,7 +91,6 @@ fn jitter(d: Duration) -> Duration {
 mod tests {
     use super::*;
 
-    /// 抖动落在 ±20% 区间内（多次取样）
     #[test]
     fn jitter_within_bounds() {
         let base = Duration::from_millis(1000);
@@ -185,7 +180,6 @@ mod tests {
         );
     }
 
-    /// 不可重试的错误只尝试一次：本地退避不该把这类错误也拿来重发
     #[tokio::test(start_paused = true)]
     async fn non_retryable_failures_are_attempted_once() {
         let policy = RetryPolicy::default();

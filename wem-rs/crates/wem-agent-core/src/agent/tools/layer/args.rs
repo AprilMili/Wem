@@ -18,7 +18,6 @@ use serde_json::Value;
 
 use super::interface::Tool;
 
-/// 名字归一：小写、去掉分隔符（read-file / ReadFile / READ_FILE 同义）
 pub(super) fn normalize_name(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '-' && *c != '_' && *c != ' ')
@@ -55,36 +54,6 @@ pub(super) fn resolve_tool_name(
                 Some(format!("工具名 {name} 不是本工具集的写法，已按 {hit} 执行")),
             )
         })
-}
-
-/// 参数形状归一：把常见别名参数搬到规范形状（只做无歧义的搬移）。
-/// 返回说明文字（搬过就提示）；未动返回 None
-pub(crate) fn normalize_args(tool: &str, args: &mut Value) -> Option<String> {
-    let object = args.as_object_mut()?;
-    match tool {
-        // read_file 的规范形状是 files 数组；模型常给单数 path / file_path
-        "read_file" if !object.contains_key("files") => {
-            let path = object
-                .remove("path")
-                .or_else(|| object.remove("file_path"))?;
-            let mut entry = serde_json::Map::new();
-            entry.insert("path".into(), path);
-            for key in ["offset", "limit"] {
-                if let Some(value) = object.remove(key) {
-                    entry.insert(key.into(), value);
-                }
-            }
-            object.insert("files".into(), Value::Array(vec![Value::Object(entry)]));
-            Some("单数 path 已按 files[0] 处理".to_string())
-        }
-        // task_output 的规范形状是 task_ids 数组
-        "task_output" if !object.contains_key("task_ids") => {
-            let id = object.remove("task_id")?;
-            object.insert("task_ids".into(), Value::Array(vec![id]));
-            Some("单数 task_id 已按 task_ids[0] 处理".to_string())
-        }
-        _ => None,
-    }
 }
 
 pub(crate) struct ParsedArgs {
@@ -330,7 +299,6 @@ mod tests {
         ])
     }
 
-    /// 别名与拼写差异都映射到规范名，并带回说明（执行后回灌给模型）
     #[test]
     fn alias_and_spelling_map_to_the_canonical_name() {
         let names = available();
@@ -352,25 +320,5 @@ mod tests {
     fn alias_target_missing_from_the_set_is_not_mapped() {
         let only_read = vec!["read_file".to_string()];
         assert!(resolve_tool_name("bash", &only_read, &aliases()).is_none());
-    }
-
-    /// 单数路径搬进 files[0]，offset/limit 一并带走——模型常给单数形状
-    #[test]
-    fn single_path_is_normalized_into_files() {
-        let mut args = serde_json::json!({"path": "a.rs", "offset": 5});
-        let note = normalize_args("read_file", &mut args).expect("应搬移");
-        assert!(note.contains("files[0]"));
-        assert_eq!(args["files"][0]["path"], "a.rs");
-        assert_eq!(args["files"][0]["offset"], 5);
-        assert!(args.get("path").is_none(), "旧键应被搬走");
-    }
-
-    /// 已经是对的形状不动（幂等），空对象也不动
-    #[test]
-    fn normalized_shapes_are_left_alone() {
-        let mut args = serde_json::json!({"files": [{"path": "a.rs"}]});
-        assert!(normalize_args("read_file", &mut args).is_none());
-        let mut empty = serde_json::json!({});
-        assert!(normalize_args("read_file", &mut empty).is_none());
     }
 }

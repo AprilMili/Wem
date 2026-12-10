@@ -4,7 +4,6 @@ use crate::agent::tools::tool_source::ToolSource;
 use crate::provider::ToolDef;
 use serde::{Deserialize, Serialize};
 
-/// 来源的控制面状态。当前由注册表与配置派生，后续 Provider 可扩展。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceStatus {
     Ready,
@@ -20,14 +19,12 @@ impl SourceStatus {
     }
 }
 
-/// operation 在目录中的小投影，不包含完整 schema。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOperationView {
     pub name: String,
     pub overview: String,
 }
 
-/// 给 Agent / 客户端查询的来源投影。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceView {
     pub id: ToolSource,
@@ -37,8 +34,7 @@ pub struct SourceView {
     pub detail: Option<String>,
     pub operations: Vec<ToolOperationView>,
 }
-/// 一个 operation 的统一描述。注册时生成一次，后续目录、渐进披露和模型
-/// 调用契约都从这份规格投影。
+/// 注册时生成一次，后续目录、渐进披露和模型调用契约都从这份规格投影。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,

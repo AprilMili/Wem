@@ -26,8 +26,8 @@ pub(super) enum Scheduled<'a> {
 pub(super) enum Refusal {
     /// 权限规则 / 工具 Forbid / PreToolUse 钩子拦下。理由由判定点写好
     Denied(String),
-    /// 本步工具集里没有这个工具
-    Unknown,
+    /// 本步工具集里没有这个工具（带的说明由业务出词，None = 内核只报不存在）
+    Unknown(Option<String>),
     /// 参数解析或语义校验没过
     Invalid(String),
 }
@@ -101,8 +101,12 @@ impl ToolGate {
                     continue;
                 }
             };
-            // 参数形状归一（单数 path 变成 files 的第一项这类）：搬过就并进同一份提示
-            if let Some(shape) = crate::agent::tools::args::normalize_args(&call.name, &mut args) {
+            // 参数形状归一（单数 path 变成 files 的第一项这类）：由工具自己声明，
+            // 搬过就并进同一份提示。未知工具没有声明可跑，事件照旧先发
+            let known = tool_set.get(&call.name);
+            if let Some(entry) = known
+                && let Some(shape) = entry.tool().normalize_input(&mut args)
+            {
                 note = merge_notes(note, Some(shape));
             }
 
@@ -115,10 +119,13 @@ impl ToolGate {
                 })
                 .await;
 
-            let Some(entry) = tool_set.get(&call.name) else {
+            let Some(entry) = known else {
+                let available: Vec<String> =
+                    tool_set.defs().iter().map(|def| def.name.clone()).collect();
+                let hint = self.deps.surface.explain_unknown(&call.name, &available);
                 scheduled.push(Scheduled::Refused {
                     call,
-                    refusal: Refusal::Unknown,
+                    refusal: Refusal::Unknown(hint),
                     footprint: ToolFootprint::default(),
                 });
                 continue;

@@ -267,12 +267,13 @@ impl SessionRegistry {
 
     /// 主 Agent 的事件流：带着主 Agent 账本的入口，补发工具事件时回账本取正文
     fn new_main_stream(&self, session_id: &str) -> AgentEventStream {
-        AgentEventStream::new_with_ledger(
+        AgentEventStream::new_with_ledger_and_normalizer(
             session_id,
             crate::agent::sessions::MAIN_AGENT_ID,
             self.deps
                 .main_agent_message_log(&main_agent_key(session_id), session_id)
                 .tool_call_ledger(),
+            crate::agent::sessions::args_normalizer(self.deps.tools.clone()),
         )
     }
 
@@ -463,12 +464,22 @@ impl SessionRegistry {
                 return false;
             }
         }
-        let config = self
-            .deps
-            .db
-            .as_ref()
-            .and_then(|db| crate::repo::agent_repo::get_config(db, &main_agent_id))
-            .unwrap_or_default();
+        // 配置读不出来就不装载：拿 default 顶上会让工作目录变空、模型回默认，
+        // 后续逻辑全当真。与同段其它 repo 失败一样——留痕后放弃这次装载
+        let config = match self.deps.db.as_ref() {
+            Some(db) => match crate::repo::agent_repo::read_config(db, &main_agent_id) {
+                Ok(Some(config)) => config,
+                Ok(None) => {
+                    tracing::error!(session = %id, "装载会话：主 agent 配置缺失");
+                    return false;
+                }
+                Err(error) => {
+                    tracing::error!(session = %id, %error, "装载会话：读取主 agent 配置失败");
+                    return false;
+                }
+            },
+            None => crate::agent::config::AgentConfig::default(),
+        };
         let (background_rows, agent_rows) = if let Some(db) = self.deps.db.as_ref() {
             let background_rows = match crate::repo::background_repo::list_by_session(db, id) {
                 Ok(rows) => rows,
@@ -779,19 +790,24 @@ impl SessionRegistry {
     // ─── 信息查询（DB 索引行）────────────────────────────────
 
     /// 会话摘要列表（DB 索引行；folder 过滤：None=全部）
-    pub fn list_session_summaries(&self, folder: Option<&str>) -> Vec<SessionSummary> {
+    pub fn list_session_summaries(
+        &self,
+        folder: Option<&str>,
+    ) -> Result<Vec<SessionSummary>, String> {
         let Some(db) = self.deps.db.as_ref() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        crate::repo::session_repo::list_session_summaries(db, folder).unwrap_or_default()
+        crate::repo::session_repo::list_session_summaries(db, folder)
+            .map_err(|error| format!("读取会话列表失败：{error}"))
     }
 
     /// 文件夹聚合列表（folders.list）
-    pub fn list_folders(&self) -> Vec<crate::repo::session_repo::FolderSummary> {
+    pub fn list_folders(&self) -> Result<Vec<crate::repo::session_repo::FolderSummary>, String> {
         let Some(db) = self.deps.db.as_ref() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        crate::repo::session_repo::list_folders(db).unwrap_or_default()
+        crate::repo::session_repo::list_folders(db)
+            .map_err(|error| format!("读取文件夹列表失败：{error}"))
     }
 
     // ─── 全局操作 ────────────────────────────────────────────
@@ -1312,5 +1328,57 @@ mod tests {
             epoch,
             "停泊流没了就新建：认领是幂等的"
         );
+    }
+
+    /// 配置读不出来就拒绝装载（fail-closed）：行缺失与坏 JSON 两条路径都不得
+    /// 用 `AgentConfig::default()` 顶上，也不得留下半个会话
+    #[tokio::test]
+    async fn loading_refuses_when_agent_config_is_broken_or_missing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        crate::tests::init_test_data_root();
+        let dir = tempfile::Builder::new()
+            .prefix("wem-config-broken-")
+            .tempdir()
+            .expect("系统临时目录不可用");
+        let path = dir.path().join("wem.db");
+        let db = crate::repo::init_db(&path.to_string_lossy())?;
+        let mgr = SessionRegistry::with_db(
+            db,
+            SessionRegistryConfig::default(),
+            crate::agent::endpoints::ModelRegistry::empty(),
+            crate::agent::tools::ToolRegistry::new(),
+            crate::agent::hook::HookEngine::new(Vec::new()),
+        );
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        assert!(
+            mgr.unload_session(&id).await,
+            "先卸载，让下次 load 真去读库"
+        );
+        let key = crate::repo::agent_repo::main_agent_key(&id);
+
+        // 坏 JSON：读配置出错 → 拒绝装载
+        {
+            let conn = rusqlite::Connection::open(&path)?;
+            conn.execute(
+                "UPDATE agents SET config = '{ broken' WHERE id = ?1",
+                [&key],
+            )?;
+        }
+        assert!(
+            !mgr.load_session(&id).await,
+            "读配置出错必须拒绝装载，而不是拿默认值顶上"
+        );
+        assert!(mgr.get_session(&id).is_none(), "失败后不得留下会话");
+
+        // 行缺失：同样拒绝
+        {
+            let conn = rusqlite::Connection::open(&path)?;
+            conn.execute("DELETE FROM agents WHERE id = ?1", [&key])?;
+        }
+        assert!(!mgr.load_session(&id).await, "配置行缺失同样拒绝装载");
+        assert!(mgr.get_session(&id).is_none(), "失败后不得留下会话");
+        Ok(())
     }
 }

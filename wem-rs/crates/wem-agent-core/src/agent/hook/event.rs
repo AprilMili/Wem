@@ -1,6 +1,5 @@
-//! Hook 事件 — 钩子在哪个时机跑，以及哪个时机的结论决定动作跑不跑
+//! 钩子在哪个时机跑，以及哪个时机的结论决定动作跑不跑。
 
-/// Hook 事件类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HookEvent {
     /// 工具执行前（可阻止 / 强制询问）

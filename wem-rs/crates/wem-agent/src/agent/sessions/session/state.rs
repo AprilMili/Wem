@@ -211,10 +211,11 @@ impl Session {
     /// 一个子 Agent 的新事件流：带着它自己账本的入口，补发工具事件时回账本取正文。
     /// 新成员出生时建；重建的成员先认领停泊的流（见 SessionChannels）
     pub(crate) fn new_member_stream(&self, agent_id: &str) -> AgentEventStream {
-        AgentEventStream::new_with_ledger(
+        AgentEventStream::new_with_ledger_and_normalizer(
             self.id.clone(),
             agent_id,
             self.deps.agent_message_log(agent_id).tool_call_ledger(),
+            crate::agent::sessions::args_normalizer(self.deps.tools.clone()),
         )
     }
 

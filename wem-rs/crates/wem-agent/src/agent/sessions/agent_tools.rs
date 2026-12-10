@@ -689,6 +689,14 @@ impl SessionToolSurface {
 }
 
 impl crate::agent::tools::ToolSurface for SessionToolSurface {
+    /// 未知工具名的说明：最近邻建议交给纠错模块出词（内核只带事实与清单）
+    fn explain_unknown(&self, name: &str, available: &[String]) -> Option<String> {
+        crate::agent::tools::hint::tool_hint(
+            name,
+            &crate::agent::tools::hint::available_tools(available),
+        )
+    }
+
     fn names(
         &self,
         kind: crate::agent::AgentKind,
@@ -773,6 +781,24 @@ mod tests {
             super::RETURN_CHANNEL,
             crate::agent::sessions::prompt_text::DefaultPrompt.report_channel_name(),
             "工具注册的名字与 PromptText 给模型看的名字必须一致"
+        );
+    }
+
+    /// 未知工具名经业务层出词：形近名给最近邻建议（内核只带名字与清单）
+    #[test]
+    fn unknown_tool_names_are_explained_by_the_business_surface() {
+        use wem_agent_core::agent::tools::ToolSurface;
+
+        let surface =
+            super::SessionToolSurface::new(std::sync::Arc::new(std::sync::RwLock::new(Vec::new())));
+        let available = vec!["read_file".to_string(), "shell_exec".to_string()];
+        let hint = surface
+            .explain_unknown("read_fil", &available)
+            .expect("形近名应给出建议");
+        assert!(hint.contains("read_file"), "建议应点名最近邻：{hint}");
+        assert!(
+            surface.explain_unknown("zzz", &available).is_none(),
+            "完全不像的名字不给建议（内核口径：只说工具不存在）"
         );
     }
 }

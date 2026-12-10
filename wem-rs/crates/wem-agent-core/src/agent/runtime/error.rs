@@ -45,7 +45,6 @@ pub fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 mod tests {
     use super::panic_message;
 
-    /// 两种 payload 都还原为可读文案
     #[test]
     fn panic_message_reads_both_payloads() {
         let p = std::panic::catch_unwind(|| panic!("boom")).unwrap_err();

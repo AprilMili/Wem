@@ -67,6 +67,32 @@ impl AgentRunState {
     }
 }
 
+/// 合法迁移表。除了表里列出的，其余组合都算非法（只留痕，不拦下）：
+/// 一轮从 Idle 起跑，Running 期间可能等用户，收尾落在 Settled/Error，
+/// 而任何终态都能再起下一轮或回到 Idle
+pub(crate) fn transition_is_legal(from: AgentRunState, to: AgentRunState) -> bool {
+    use AgentRunState::{Error, Idle, Running, Settled, WaitingForUser};
+    if from == to {
+        return true;
+    }
+    matches!(
+        (from, to),
+        (Idle, Running)
+            | (Running, WaitingForUser)
+            | (Running, Settled)
+            | (Running, Error)
+            | (Running, Idle)
+            | (WaitingForUser, Running)
+            | (WaitingForUser, Settled)
+            | (WaitingForUser, Error)
+            | (WaitingForUser, Idle)
+            | (Settled, Running)
+            | (Settled, Idle)
+            | (Error, Running)
+            | (Error, Idle)
+    )
+}
+
 /// 一次待批的工具调用：用户要看到的全部事实。
 /// 回执通道不在这里——它是运行时与 AgentLoop 之间的事，不是这条事实的一部分
 #[derive(Debug, Clone)]
@@ -382,7 +408,8 @@ pub struct AgentRuntime {
     /// 上下文管理器（per-agent；独立锁——assemble 含 provider 长 await，
     /// 组装期间审批/去重等运行时操作不被阻塞）
     pub context_manager: Arc<Mutex<ContextManager>>,
-    pub state: AgentRunState,
+    /// 运行状态：只经 [`AgentRuntime::set_state`] 改、经 [`AgentRuntime::state`] 读
+    state: AgentRunState,
     /// 当前等待用户处理的交互（审批或提问）：同一时刻只挂一个
     pub pending_interaction: InteractionSlot,
     /// 待投递队列（忙时投递）：一条队列，条目自带投递时机。
@@ -623,7 +650,20 @@ impl AgentRuntime {
     }
 
     pub fn set_state(&mut self, state: AgentRunState) {
+        if !transition_is_legal(self.state, state) {
+            // 非法迁移不改语义：照原样写入，但要留痕——状态机的调用点全靠人记
+            tracing::warn!(
+                agent = %self.id,
+                from = ?self.state,
+                to = ?state,
+                "非法的运行状态迁移（按原语义执行）"
+            );
+        }
         self.state = state;
+    }
+
+    pub fn state(&self) -> AgentRunState {
+        self.state
     }
 
     /// 忙闲的唯一判据：会话侧所有「空闲门」（压缩 / 清空 / 回退 / 卸载 /
@@ -1027,5 +1067,34 @@ mod tests {
             1,
             "只有这条新消息在队列里"
         );
+    }
+
+    /// 迁移表：表内放行；表外的组合仍按原语义执行（只日志告警，不改行为）
+    #[tokio::test]
+    async fn illegal_transitions_are_logged_but_do_not_change_behaviour() {
+        use AgentRunState::{Error, Idle, Running, Settled, WaitingForUser};
+
+        // 合法：一条正常的轮次会走这些边
+        for (from, to) in [
+            (Idle, Running),
+            (Running, WaitingForUser),
+            (WaitingForUser, Running),
+            (Running, Settled),
+            (Settled, Running),
+            (Running, Error),
+            (Error, Idle),
+        ] {
+            assert!(transition_is_legal(from, to), "{from:?} → {to:?} 应合法");
+        }
+        // 非法：跳级或倒退，都不在表里
+        assert!(!transition_is_legal(Idle, Settled));
+        assert!(!transition_is_legal(Idle, WaitingForUser));
+        assert!(!transition_is_legal(Settled, WaitingForUser));
+
+        // 语义不变：非法迁移照写入，只是留痕
+        let mut rt = test_runtime();
+        rt.set_state(Idle);
+        rt.set_state(Settled);
+        assert_eq!(rt.state(), Settled, "非法迁移也按原语义执行");
     }
 }

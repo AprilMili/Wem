@@ -17,7 +17,6 @@ use tokio::sync::broadcast;
 
 use crate::agent::events::{AgentUpdate, tool_call_end_summary};
 use crate::agent::tools::EventSink;
-use crate::agent::tools::args::normalize_args;
 
 const EVENT_CAPACITY: usize = 256;
 
@@ -61,6 +60,10 @@ pub struct ToolResultBody {
 /// 事件流回账本取正文的入口：按调用 id 批量查。由账本门面提供
 ///（AgentMessageLog::tool_call_ledger），事件流不认识存储
 pub type ToolCallLedger = Arc<dyn Fn(&[String]) -> HashMap<String, ToolCallBodies> + Send + Sync>;
+
+/// 补发工具事件时把账本里的参数搬成规范形状。账本可能保存旧版本写入的
+/// 原始形状，重放要与当时发出去的一致——由业务给（内核不认识参数别名）
+pub type ArgsNormalizer = Arc<dyn Fn(&str, &mut Value) -> Option<String> + Send + Sync>;
 
 /// 补发环里的一条。大正文在账本里有原文的事件只记定位，补发时现取；账本里
 /// 没有对应记录的事件（增量、阶段、用量……）原样记着——它们本来就小
@@ -108,10 +111,9 @@ impl ArgsShape {
         }
     }
 
-    /// 账本里的输入 → 发出去的那份参数。形状归一在发事件之前做过一次，这里照原样
-    /// 再做一遍：它是 (工具名, 参数) 的纯函数，同一份输入必然得到同一份结果。
-    /// 账本里的形状对不上（不该发生）就还原不了
-    fn restore(self, name: &str, input: &Value) -> Option<Value> {
+    /// 账本里的输入 → 发出去的那份参数。新账本存的就是归一副本；旧账本可能是
+    /// 原始形状，按业务给的归一函数再搬一次（与当时发出去的一致）
+    fn restore(self, name: &str, input: &Value, normalize: &ArgsNormalizer) -> Option<Value> {
         match self {
             Self::Null => Some(Value::Null),
             Self::Wrapped => input.get("_raw_arguments").cloned(),
@@ -120,7 +122,7 @@ impl ArgsShape {
                     return None;
                 }
                 let mut args = input.clone();
-                normalize_args(name, &mut args);
+                normalize(name, &mut args);
                 Some(args)
             }
         }
@@ -149,6 +151,8 @@ struct Inner {
     recent: Mutex<Recent>,
     /// 补发时回账本取工具事件正文；没有它（不落盘的场景）工具事件补不出来
     ledger: Option<ToolCallLedger>,
+    /// 补发时的参数归一（业务给；缺省 = 账本里的形状原样使用）
+    normalize: ArgsNormalizer,
 }
 
 impl AgentEventStream {
@@ -165,10 +169,29 @@ impl AgentEventStream {
         Self::build(scope_id, agent_id, Some(ledger))
     }
 
+    /// 带账本与参数归一的流：补发时按工具自己的声明把旧形状搬成规范形状
+    pub fn new_with_ledger_and_normalizer(
+        scope_id: impl Into<String>,
+        agent_id: impl Into<String>,
+        ledger: ToolCallLedger,
+        normalize: ArgsNormalizer,
+    ) -> Self {
+        Self::build_with_normalizer(scope_id, agent_id, Some(ledger), normalize)
+    }
+
     fn build(
         scope_id: impl Into<String>,
         agent_id: impl Into<String>,
         ledger: Option<ToolCallLedger>,
+    ) -> Self {
+        Self::build_with_normalizer(scope_id, agent_id, ledger, Arc::new(|_, _| None))
+    }
+
+    fn build_with_normalizer(
+        scope_id: impl Into<String>,
+        agent_id: impl Into<String>,
+        ledger: Option<ToolCallLedger>,
+        normalize: ArgsNormalizer,
     ) -> Self {
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
@@ -183,6 +206,7 @@ impl AgentEventStream {
                     last_sent_at: Instant::now(),
                 }),
                 ledger,
+                normalize,
             }),
         }
     }
@@ -314,7 +338,7 @@ impl Inner {
         entry: ReplayEntry,
         bodies: &HashMap<String, ToolCallBodies>,
     ) -> Option<SequencedUpdate> {
-        let update = entry.remembered.resolve(bodies)?;
+        let update = entry.remembered.resolve(bodies, &self.normalize)?;
         Some(self.sequenced(entry.seq, update))
     }
 }
@@ -352,7 +376,11 @@ impl Remembered {
 
     /// 还原成发出时的那条更新。账本里取不到正文就是 None：整段补发作废，调用方
     /// 退回拿快照
-    fn resolve(self, bodies: &HashMap<String, ToolCallBodies>) -> Option<AgentUpdate> {
+    fn resolve(
+        self,
+        bodies: &HashMap<String, ToolCallBodies>,
+        normalize: &ArgsNormalizer,
+    ) -> Option<AgentUpdate> {
         match self {
             Self::Inline(update) => Some(*update),
             Self::ToolCallBegin { call_id, shape } => {
@@ -360,7 +388,7 @@ impl Remembered {
                 Some(AgentUpdate::ToolCallBegin {
                     id: call_id,
                     name: name.clone(),
-                    args: shape.restore(name, input)?,
+                    args: shape.restore(name, input, normalize)?,
                 })
             }
             Self::ToolCallEnd {
@@ -509,10 +537,19 @@ mod tests {
                 .collect()
         });
 
-        // 发出去的那两条：参数是形状归一之后的，摘要按 tool_call_end_summary 算
-        let mut args = json!({"path": "a.rs"});
-        normalize_args("read_file", &mut args);
-        let stream = AgentEventStream::new_with_ledger("s1", "main", ledger);
+        // 发出去的那两条：参数是形状归一之后的，摘要按 tool_call_end_summary 算。
+        // 账本里是旧形状（单数 path），补发时按工具声明搬一次
+        let args = json!({"files": [{"path": "a.rs"}]});
+        let normalize: ArgsNormalizer = {
+            let registry = crate::tests::probe_registry();
+            Arc::new(move |name: &str, args: &mut Value| {
+                registry
+                    .get(name)
+                    .and_then(|entry| entry.tool().normalize_input(args))
+            })
+        };
+        let stream =
+            AgentEventStream::new_with_ledger_and_normalizer("s1", "main", ledger, normalize);
         let mut live = stream.subscribe();
         stream.send(AgentUpdate::ToolCallBegin {
             id: "call-1".into(),
@@ -590,7 +627,17 @@ mod tests {
                 })
                 .collect()
         });
-        let stream = AgentEventStream::new_with_ledger("s1", "main", ledger);
+        // 旧账本存原始形状：补发时按业务给的归一搬成规范形状（测试里用探针那份）
+        let normalize: ArgsNormalizer = {
+            let registry = crate::tests::probe_registry();
+            Arc::new(move |name: &str, args: &mut Value| {
+                registry
+                    .get(name)
+                    .and_then(|entry| entry.tool().normalize_input(args))
+            })
+        };
+        let stream =
+            AgentEventStream::new_with_ledger_and_normalizer("s1", "main", ledger, normalize);
         let sent = [
             AgentUpdate::ToolCallBegin {
                 id: "obj".into(),

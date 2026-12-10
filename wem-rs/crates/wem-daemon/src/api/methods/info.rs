@@ -21,6 +21,7 @@ pub(crate) fn folders_list(state: &WsState) -> Result<Value, AppError> {
             .daemon
             .session_manager
             .list_folders()
+            .map_err(AppError::Internal)?
             .iter()
             .map(folder_summary_view)
             .collect(),

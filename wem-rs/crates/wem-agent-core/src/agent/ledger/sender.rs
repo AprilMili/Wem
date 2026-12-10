@@ -1,14 +1,10 @@
-//! 发送者 — 一条账本消息是谁发出的（内部这一份）
+//! 一条账本消息是谁发出的（内部这一份）。
 //!
-//! 出线的另一份同名（wem-protocol 的 sender），由 daemon 投影过来。形状必须
-//! 一致：界面按它区分「谁在说」，不因内核怎么存而变。
+//! 出线的同名形状在 wem-protocol 的 sender，由 daemon 投影过来。两边必须一致：
+//! 界面按它区分「谁在说」。
 
 use serde::{Deserialize, Serialize};
 
-/// 消息发出者。
-///
-/// 标准发送者使用稳定短名；来源、工具、子 Agent 和插件使用带命名空间的
-/// 自定义 id，例如 source:shell、tool:mcp/github、agent:sub-123。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MessageSender(String);

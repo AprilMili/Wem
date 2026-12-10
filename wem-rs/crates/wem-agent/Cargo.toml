@@ -77,3 +77,5 @@ sherpa-onnx = "1.13.7"
 [dev-dependencies]
 # 测试落盘用独占临时目录：随作用域删除，不在系统临时目录里留固定名字的垃圾
 tempfile = "3"
+# 护栏用例要直连 sqlite 把配置行写坏 / 删掉：Db 只暴露具名方法，没有原样写入口
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -69,17 +69,8 @@ impl ContextTransform for ContextCompactor {
         let Some(run_provider) = run_provider.clone() else {
             return;
         };
-        let compact_model = {
-            let cm = context.lock().await;
-            cm.policy().compact_model.clone()
-        };
-        // compact_model 优先：provider 必须跟着模型一起换——模型与 provider
-        // 是注册表里成对的路由信息，沿用本轮的 provider 调别家模型只会
-        // 反复 400（无限重试烧钱）。查不到回退本轮正在用的模型
-        // 压缩模型由业务在装配时选好（compact_provider）；没配 = 沿用本轮 provider。
-        // provider 必须与模型成对：沿用本轮的 provider 调别家模型只会反复 400
+        // 压缩模型由业务在装配时选好（compact_provider 与模型成对）；没配 = 沿用本轮
         let provider = compact_provider.cloned().unwrap_or(run_provider);
-        let _ = compact_model;
         schedule_compact(
             context,
             BackgroundCompactJob {

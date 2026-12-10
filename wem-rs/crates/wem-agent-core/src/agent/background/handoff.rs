@@ -1,4 +1,4 @@
-//! BackgroundHandoff — 前台交接：结果交回前台还是转后台，只在这里判一次
+//! 前台交接：结果交回前台还是转后台，只在这里判一次。
 //!
 //! 前台工具调用起作业后先等一个 oneshot：等待期内完成就把结果直接作为
 //! 工具结果交回（不写文件、不发通知）；等待者放弃（超时）后同一个作业
@@ -18,7 +18,6 @@ pub struct BackgroundCompletion {
     pub output: String,
 }
 
-/// 作业交给调用方的句柄：任务 id 与前台等待的完成通道
 pub struct BackgroundHandle {
     pub task_id: String,
     /// 前台方式起的作业才有：等待期内完成时结果从这里交回

@@ -31,8 +31,8 @@ pub trait ModelRouter: Send + Sync {
     fn resolve(&self, agent_id: &str) -> Result<TurnModel, RouteFailure>;
 
     /// 容灾备选：主模型重试耗尽后切它一次。None = 没配备选或备选未注册
-    fn fallback(&self, agent_id: &str) -> Option<TurnModel> {
-        let _ = agent_id;
-        None
-    }
+    ///
+    /// 没有默认实现是有意的：不给实现，新增的 router 会静默失去容灾；
+    /// 明确写一次 None 才说明「这一家确实没有备选」
+    fn fallback(&self, agent_id: &str) -> Option<TurnModel>;
 }

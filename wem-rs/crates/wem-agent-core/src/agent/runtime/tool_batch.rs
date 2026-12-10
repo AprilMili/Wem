@@ -14,11 +14,11 @@ use super::tool_gate::ToolCallOutcome;
 ///（一封消息里可能出现的 tool_result 条数上限）
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 
-/// LLM 返回的待执行工具调用
 pub(crate) struct PendingToolCall {
-    pub(crate) id: String,        // tool_use_id，用于将工具结果与调用配对
-    pub(crate) name: String,      // 工具名称
-    pub(crate) args_json: String, // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// 可能跨多个 delta 片段拼接
+    pub(crate) args_json: String,
     /// 名字兼容层的说明（模型写的是别名/拼写差异，入口已映射到规范名）。
     /// 执行结束后随结果回灌，让模型下一轮直接用对名字
     pub(crate) name_note: Option<String>,

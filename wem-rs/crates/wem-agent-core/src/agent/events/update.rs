@@ -1,4 +1,4 @@
-//! AgentUpdate — 内核报告「正在发生什么」的更新。
+//! 内核报告「正在发生什么」的更新。
 //!
 //! 字段一律用内核自己的类型：账本的消息种类、provider 上报的用量、内核的
 //! 提问词汇、循环阶段。出线的形状是 wem-protocol 的 AgentEvent，由 daemon 逐档
@@ -27,7 +27,6 @@ pub enum AgentUpdate {
     TextDelta {
         text: String,
     },
-    /// 思考链增量（扩展思考）
     ThinkingDelta {
         text: String,
     },
@@ -48,7 +47,6 @@ pub enum AgentUpdate {
         text: String,
         source: InboundSource,
     },
-    /// 模型发起一个工具调用，即将执行
     ToolCallBegin {
         id: String,
         name: String,

@@ -26,13 +26,16 @@ use super::state::Session;
 /// 避免会话永久停在 Running（之后用户消息只会静默入队、没人起轮）
 struct RunPlaceholder {
     runtime: Arc<Mutex<AgentRuntime>>,
+    /// 占位时的执行代数：期间若新一轮起跑，代数已变，迟到的复位不得生效
+    generation: u64,
     armed: bool,
 }
 
 impl RunPlaceholder {
-    fn new(runtime: Arc<Mutex<AgentRuntime>>) -> Self {
+    fn new(runtime: Arc<Mutex<AgentRuntime>>, generation: u64) -> Self {
         Self {
             runtime,
+            generation,
             armed: true,
         }
     }
@@ -49,9 +52,15 @@ impl Drop for RunPlaceholder {
             return;
         }
         let runtime = self.runtime.clone();
+        let generation = self.generation;
         // Drop 里不能 await：交给后台任务复位，保证取消路径也生效
         tokio::spawn(async move {
-            runtime.lock().await.set_state(AgentRunState::Idle);
+            let mut rt = runtime.lock().await;
+            // 代数变了 = 新一轮已经起跑，这次复位是上一轮的迟到动作，丢掉
+            if rt.run_generation != generation {
+                return;
+            }
+            rt.set_state(AgentRunState::Idle);
         });
     }
 }
@@ -239,7 +248,7 @@ impl Session {
         if rt.is_busy() {
             return Err(format!(
                 "会话正在运行（{:?}），先等这轮结束再回退",
-                rt.state
+                rt.state()
             ));
         }
         if !rt.pending.is_empty() {
@@ -357,19 +366,19 @@ impl Session {
             .await
             .ok_or_else(|| "会话正在关闭，不能压缩".to_string())?;
         let runtime = self.runtime();
-        let cm = {
+        let (generation, cm) = {
             let mut rt = runtime.lock().await;
             if rt.is_busy() || !rt.pending.is_empty() {
                 return Err("会话空闲且没有排队输入后才能压缩".to_string());
             }
             // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新执行
             rt.set_state(AgentRunState::Running);
-            rt.context_manager.clone()
+            (rt.run_generation, rt.context_manager.clone())
         };
         // 占位必须由 RAII 收尾：这条 future 可能被取消（RPC 断开）或在压缩里
         // panic，天真的「末尾复位」一旦走不到，会话就永久停在 Running，
         // 之后用户消息只会静默入队、没有人起轮
-        let placeholder = RunPlaceholder::new(runtime.clone());
+        let placeholder = RunPlaceholder::new(runtime.clone(), generation);
 
         // 路由：policy.compact_model 优先（provider 成对换；对齐后台压缩的路由），
         // 未配置或查不到回退会话当前模型
@@ -435,6 +444,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use crate::agent::config::AgentConfig;
+    use crate::agent::sessions::session::conversation::RunPlaceholder;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
@@ -522,5 +532,51 @@ mod tests {
             .await
             .expect_err("运行中不允许回退");
         assert!(err.contains("正在运行"), "错误应说明会话仍在运行：{err}");
+    }
+
+    /// 占位未 disarm 期间新一轮已经起跑：Drop 的兜底复位是上一轮的迟到动作，
+    /// 不得把忙碌状态抹成 Idle（判据是执行代数）
+    #[tokio::test]
+    async fn late_placeholder_reset_does_not_clobber_a_new_run()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::agent::runtime::AgentRunState;
+
+        crate::tests::init_test_data_root();
+        let mgr = SessionRegistry::with_db(
+            crate::repo::init_memory_db(),
+            SessionRegistryConfig::default(),
+            crate::agent::endpoints::ModelRegistry::empty(),
+            crate::agent::tools::ToolRegistry::new(),
+            crate::agent::hook::HookEngine::new(Vec::new()),
+        );
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+        let runtime = session.runtime();
+
+        // 上一轮占位：Running + 记下当时的代数
+        let generation = {
+            let mut rt = runtime.lock().await;
+            rt.set_state(AgentRunState::Running);
+            rt.run_generation
+        };
+        let placeholder = RunPlaceholder::new(runtime.clone(), generation);
+
+        // 期间新一轮起跑：代数前进、状态仍是 Running
+        {
+            let mut rt = runtime.lock().await;
+            rt.run_generation += 1;
+            rt.set_state(AgentRunState::Running);
+        }
+        // 占位没 disarm 就被丢掉：兜底复位必须被代数挡住
+        drop(placeholder);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            runtime.lock().await.state(),
+            AgentRunState::Running,
+            "迟到的复位不得抹掉新一轮的 Running"
+        );
+        Ok(())
     }
 }

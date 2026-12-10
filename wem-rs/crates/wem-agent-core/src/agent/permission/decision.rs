@@ -66,7 +66,6 @@ pub enum RuleUpdate {
     },
 }
 
-/// 用户在权限弹窗的选择（四态）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ApprovalDecision {
     AllowOnce,

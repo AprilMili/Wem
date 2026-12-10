@@ -8,19 +8,24 @@ use serde::Serialize;
 
 /// 入站消息的来源。
 ///
-/// 队列里混着用户输入、子 agent 汇报、任务完成通知、定时唤醒与系统提示——
-/// 来源是结构化属性（不靠文本前缀猜）：模型侧据此打来源标记，客户端据此选
-/// 渲染样式，队列据此排优先级。
+/// 队列里混着用户输入、子 agent 汇报、任务完成通知、定时唤醒与系统提示。
+/// 来源是结构化属性，不靠文本前缀猜：模型侧据此打来源标记，客户端据此选渲染
+/// 样式，队列据此排优先级。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboundSource {
     /// 用户输入（唯一可撤回、可编辑的来源）
     User,
-    /// 后台任务完成 / 失败
-    Task { id: String },
+    Task {
+        id: String,
+    },
     /// 后台任务的周期进度（只在有新增输出时报；不唤醒空闲 agent）
-    TaskProgress { id: String },
-    /// 子 agent 交回主 agent 的汇报
-    SubAgent { id: String, name: String },
+    TaskProgress {
+        id: String,
+    },
+    SubAgent {
+        id: String,
+        name: String,
+    },
     /// 定时唤醒（agent 自己设的提醒）
     Timer,
     /// 系统提示（hook、错误、环境变化）
@@ -64,8 +69,6 @@ pub enum DeliveryTiming {
     NextTurn,
 }
 
-/// 排队等待投递的一条输入（排队区读模型）：id 是入队账的凭据，
-/// timing 说清「下一步生效」还是「本轮结束后」
 #[derive(Debug, Clone)]
 pub struct QueuedInput {
     pub id: String,

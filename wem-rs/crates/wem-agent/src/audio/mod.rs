@@ -1,11 +1,5 @@
-//! Audio — 语音识别域
-//!
-//! 模块组织：
-//! - dispatch — 统一入口（transcribe / status：选后端、校验、分发）
-//! - config — provider 配置（后端形态、单个 provider、audio 段）
-//! - selection — 后端选型（配置生效项，本地模型缺省回退）
-//! - local — 本地后端（sherpa-onnx SenseVoice + VAD）
-//! - openai — HTTP 后端（OpenAI 兼容端点）
+//! 语音识别域：transcribe / status 是统一入口（选后端、校验、分发），后端分
+//! 本地（sherpa-onnx SenseVoice + VAD）与 OpenAI 兼容的 HTTP 端点两种。
 
 pub mod config;
 pub mod dispatch;

@@ -9,7 +9,6 @@ use std::path::Path;
 use crate::agent::context::EnvironmentSnapshot;
 use crate::agent::ledger::MessageKind;
 
-/// 模型可见文案的出口。实现在业务侧；内核只决定「什么时候说」，不决定「说什么」
 pub trait PromptText: Send + Sync {
     // ─── system 段（每步发给模型的 system） ───────────────────────
 
@@ -19,13 +18,10 @@ pub trait PromptText: Send + Sync {
     fn sub_agent_identity(&self, parent: &str, task_summary: &str) -> String;
     /// 复制子 agent 的身份段：上下文克隆自启动者当时的现场
     fn copy_identity(&self, parent: &str, task_summary: &str) -> String;
-    /// 全局助手身份段
     fn assistant_identity(&self, working_dir: &Path) -> String;
-    /// 全局助手的行为规则
     fn assistant_rules(&self) -> String;
-    /// 主 agent 的行为规则
     fn rules(&self) -> String;
-    /// 子 agent 的精简规则（随身份 override 一起追加）
+    /// 随身份 override 一起追加
     fn sub_agent_rules(&self) -> String;
     /// 安全段（与角色定义分离：override 也不该失去安全底线）
     fn safety(&self) -> String;

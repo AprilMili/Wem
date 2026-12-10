@@ -1,5 +1,3 @@
-//! BackgroundTask — 一个后台作业在登记表里的形状：种类、终态、停止与读输出入口
-
 use std::sync::Arc;
 
 use crate::agent::tools::tool_source::ToolSource;
@@ -57,15 +55,13 @@ impl BackgroundKind {
 
 /// 真正的执行失败原因。命令进程正常运行但以非零码退出仍属于
 /// BackgroundStatus::Done { exit }；这里只覆盖无法按“命令已完成”处理的情况。
+///
+/// DaemonInterrupted 是旧 daemon 退出后从持久登记恢复：进程已随旧 daemon 消失。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackgroundFailureReason {
-    /// 启动或等待命令进程失败，没能得到正常的进程退出结果。
     CommandFailed { reason: String },
-    /// Agent 执行返回错误。
     SubAgentFailed { reason: String },
-    /// 命令已经结束，但输出无法可靠持久化。
     OutputPersistenceFailed { reason: String },
-    /// 旧 daemon 退出后从持久登记恢复：进程已随旧 daemon 消失。
     DaemonInterrupted { reason: String },
 }
 
@@ -170,14 +166,12 @@ pub trait BackgroundOutputSource: Send + Sync {
     }
 }
 
-/// 登记行
 pub struct BackgroundTask {
     pub id: String,
     /// 发起/拥有这个执行单元的 agent（子 agent 起的后台命令记子 agent，
     /// 完成通知回给它）
     pub agent_id: String,
     pub kind: BackgroundKind,
-    /// 命令或任务说明
     pub summary: String,
     pub status: BackgroundStatus,
     /// 读输出入口（创建时声明；None = 该实体没有可读输出）

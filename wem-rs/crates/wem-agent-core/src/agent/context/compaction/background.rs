@@ -53,7 +53,6 @@ async fn run(
     request: super::compact::SummaryRequest,
     job_id: u64,
 ) {
-    // 快照：短锁 clone（锁只护拷贝的瞬间，摘要全程不持锁）
     let (messages, prompt) = {
         let cm = cm.lock().await;
         (cm.messages().to_vec(), cm.prompt().clone())

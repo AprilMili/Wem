@@ -177,12 +177,14 @@ impl DaemonApi for MemoryDaemon {
         &self,
         folder: Option<&str>,
     ) -> Result<Vec<SessionSummary>, String> {
-        Ok(self
-            .runtime
+        self.runtime
             .list_session_summaries(folder)
-            .iter()
-            .map(super::wire_view::session_summary_view)
-            .collect())
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .map(super::wire_view::session_summary_view)
+                    .collect()
+            })
     }
 
     async fn subscribe_session(

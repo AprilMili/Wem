@@ -1,7 +1,7 @@
 //! 机械压缩：把热区之前的对话压成一条压缩消息（不调模型）
 //!
-//! 规则只有一条：**工具调用、工具输出、推理草稿全部丢弃，剩下的正文按来源
-//! 打标签、依次拼成一条 compact 消息**。正文记录「谈了什么、得出了什么」，
+//! 规则只有一条：工具调用、工具输出、推理草稿全部丢弃，剩下的正文按来源
+//! 打标签、依次拼成一条 compact 消息。正文记录「谈了什么、得出了什么」，
 //! 工具输出与思考是过程——过程占窗口的大头，去掉它，结论还在。
 //!
 //! 依据：SWE-bench 上直接遮蔽工具观察，成本约为一半，解决率与 LLM 摘要相当
@@ -21,7 +21,6 @@ use crate::agent::context::estimate_text_tokens;
 use crate::agent::context::fold::MessageFold;
 use crate::agent::context::metering::usage::estimate_tokens;
 
-/// 一次机械压缩的产物
 pub(crate) struct FoldPlan {
     /// 压缩消息的正文：保留的对话正文（带来源标签）+ 丢弃统计
     pub(crate) digest: String,

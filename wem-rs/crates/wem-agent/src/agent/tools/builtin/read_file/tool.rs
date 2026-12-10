@@ -58,6 +58,29 @@ impl Tool for FileRead {
     fn name(&self) -> &str {
         "read_file"
     }
+
+    /// 规范形状是 files 数组；模型常给单数 path / file_path（offset/limit 一并搬进首项）
+    fn normalize_input(&self, args: &mut serde_json::Value) -> Option<String> {
+        let object = args.as_object_mut()?;
+        if object.contains_key("files") {
+            return None;
+        }
+        let path = object
+            .remove("path")
+            .or_else(|| object.remove("file_path"))?;
+        let mut entry = serde_json::Map::new();
+        entry.insert("path".into(), path);
+        for key in ["offset", "limit"] {
+            if let Some(value) = object.remove(key) {
+                entry.insert(key.into(), value);
+            }
+        }
+        object.insert(
+            "files".into(),
+            serde_json::Value::Array(vec![serde_json::Value::Object(entry)]),
+        );
+        Some("单数 path 已按 files[0] 处理".to_string())
+    }
     fn description(&self) -> &str {
         "Read file content with line numbers"
     }
@@ -186,6 +209,21 @@ impl FsTool for FileRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 单数 path 按 files[0] 处理（offset/limit 一起搬）；已是数组则不动
+    #[test]
+    fn single_path_is_normalized_into_files() {
+        let tool = FileRead;
+        let mut args = serde_json::json!({"path": "a.rs", "offset": 5});
+        let note = tool.normalize_input(&mut args).expect("应搬移");
+        assert!(note.contains("files[0]"));
+        assert_eq!(args["files"][0]["path"], "a.rs");
+        assert_eq!(args["files"][0]["offset"], 5);
+        assert!(args.get("path").is_none(), "旧键应被搬走");
+
+        let mut already = serde_json::json!({"files": [{"path": "a.rs"}]});
+        assert!(tool.normalize_input(&mut already).is_none());
+    }
     use crate::tests;
 
     /// 落盘产物读回来要标成「已经是落盘内容」（执行器据此不再落盘），普通文件

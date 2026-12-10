@@ -1,10 +1,7 @@
-//! 接口 — 工具的声明面（Tool 本体 + 两个事实能力面）
+//! 工具的声明面：Tool 本体（可选方法全部保守默认），FsTool 与 ShellTool 两个
+//! 能力面（无默认实现，编译器强制）。
 //!
-//! 声明面分三块：
-//! - Tool 本体：所有工具的基座，可选方法全部保守默认
-//! - FsTool：文件系工具的能力面，交出要碰的路径（无默认实现，编译器强制）
-//! - ShellTool：shell 工具的能力面，交出命令（无默认实现，编译器强制）
-//! - 「必须提供」由注册入口的泛型约束收窄（registry 的 register_fs / register_shell）
+//! 「必须提供」由注册入口的泛型约束收窄（registry 的 register_fs / register_shell）。
 
 use std::path::PathBuf;
 
@@ -38,8 +35,8 @@ pub trait Tool: Send + Sync {
         &[]
     }
 
-    /// 统一模型可见规格。工具可覆盖以补充标题、摘要和标签；默认值由现有
-    /// 声明生成，保证所有内置、MCP 与插件 operation 使用同一格式。
+    /// 统一模型可见规格。默认值由现有声明生成，工具可覆盖以补充标题、摘要与
+    /// 标签；这保证所有内置、MCP 与插件 operation 使用同一格式。
     fn spec(&self) -> ToolSpec {
         ToolSpec::from_parts(
             self.name(),
@@ -57,6 +54,12 @@ pub trait Tool: Send + Sync {
     /// 语义校验（可选增强）：schema 管不了的检查，权限判定之前跑
     fn validate_input(&self, _args: &serde_json::Value) -> Result<(), String> {
         Ok(())
+    }
+
+    /// 参数形状归一（可选）：把常见别名参数搬到规范形状，`Some(说明)` 表示动过，
+    /// 说明随结果回给模型。平台只调用它——内核不认识任何具体工具的参数别名
+    fn normalize_input(&self, _args: &mut serde_json::Value) -> Option<String> {
+        None
     }
 
     /// 执行本体。只经执行门（runtime 的 tool_gate）调用：上下文里带着权限引擎

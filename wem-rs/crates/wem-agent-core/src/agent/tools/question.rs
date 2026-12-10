@@ -31,7 +31,6 @@ pub struct QuestionOption {
     pub description: String,
 }
 
-/// 一问的答案：按 id 映射回问题
 #[derive(Debug, Clone)]
 pub struct QuestionAnswer {
     /// 对应 Question.id

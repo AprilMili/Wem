@@ -1,4 +1,4 @@
-//! Hook 引擎与执行 — 按事件分组、起进程、喂 stdin、读退出码与 stdout、超时收尾
+//! 按事件分组、起进程、喂 stdin、读退出码与 stdout、超时收尾。
 
 use std::collections::HashMap;
 
@@ -9,7 +9,6 @@ use super::event::HookEvent;
 /// 单个 hook 的超时（脚本挂死的防线）
 const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Hook 引擎（按事件分组）
 #[derive(Clone)]
 pub struct HookEngine {
     by_event: HashMap<HookEvent, Vec<HookConfig>>,

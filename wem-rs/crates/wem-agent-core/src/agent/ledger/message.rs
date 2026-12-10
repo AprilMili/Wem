@@ -1,4 +1,4 @@
-//! LedgerMessage — 账本里的一条消息：发送者 + 语义类别 + 内容块
+//! 账本里的一条消息。
 //!
 //! 内核自己用的那一份。出线的另一份在 wem-protocol（Message，多一个时间戳），
 //! 由 daemon 在出线处逐块、逐档投影。时刻不在这里：它属于持久层
@@ -61,7 +61,6 @@ impl LedgerMessage {
         Self::build(sender, MessageKind::Assistant, blocks)
     }
 
-    /// 纯文字工具结果（常见路径的便捷构造，内部包成 Text 子块）
     pub fn tool_result(
         tool_use_id: impl Into<String>,
         content: impl Into<String>,
@@ -113,7 +112,7 @@ impl LedgerMessage {
         )
     }
 
-    /// 子 agent 交回启动者的汇报（发送者是那个子 agent 的 id）
+    /// 发送者是那个子 agent 的 id
     pub fn sub_agent(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
         Self::build(
             sender,
@@ -212,7 +211,6 @@ mod tests {
         );
     }
 
-    /// 种类与内容块的搭配在构造入口就把关：错配在 debug 构建里当场停下
     #[test]
     #[should_panic(expected = "不接受这些内容块")]
     fn tool_result_rejects_a_bare_text_block() {

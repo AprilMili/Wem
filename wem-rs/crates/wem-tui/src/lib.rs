@@ -1,4 +1,4 @@
-//! wem-tui — 终端 UI 客户端库
+//! 终端 UI 客户端库。
 //!
 //! TUI 渲染 + 交互 + WS 客户端，只依赖 wem-protocol（客户端的接口对象：报文形状与
 //! 配置文件形状都在里面）与机器环境的约定（wem-layout）。
@@ -6,16 +6,15 @@
 //! 引用内核或服务端，测试替身（tests/memory_daemon）才在 cfg(test) 下拉
 //! wem-agent。
 //!
-//! 模块组织：
-//! - run — ratatui 事件主循环（crossterm 事件 → App 状态 → 绘制）
-//! - app — App 状态机（子 struct + 分文件 impl）
-//! - ui — 渲染管线：绘制 + 渲染缓存类型（markdown 解析结果、流式增量
+//! run 是 ratatui 事件主循环（crossterm 事件 → App 状态 → 绘制），app 是状态机，
+//! ui 是渲染管线：绘制 + 渲染缓存类型（markdown 解析结果、流式增量
 //!   高亮器、选区状态）。这些类型住在 ui 而句柄挂在 app 状态上（跨帧复用，
 //!   没有它们每帧都要重解析、重高亮）；ui 每帧回写少量布局事实（输入区矩形、
 //!   光标落点、滚动 offset）给 app。这两条都是明说的约定，不是分层的漏洞——
 //!   依赖方向是 app ⇄ ui 的类型级互引，改动这两处要一起看
-//! - daemon_api / ws_client — daemon 连接抽象 + WS 实现
-//! - commands / ide_context — 输入辅助与上下文
+//!
+//! daemon_api 与 ws_client 是 daemon 连接抽象与 WS 实现，commands 与 ide_context
+//! 是输入辅助与上下文。
 
 #![warn(unreachable_pub)]
 

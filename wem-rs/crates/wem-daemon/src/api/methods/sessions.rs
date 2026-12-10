@@ -82,6 +82,7 @@ pub(crate) fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
             .daemon
             .session_manager
             .list_session_summaries(folder)
+            .map_err(AppError::Internal)?
             .iter()
             .map(session_summary_view)
             .collect(),

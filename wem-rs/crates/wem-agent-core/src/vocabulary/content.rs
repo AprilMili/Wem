@@ -1,9 +1,8 @@
-//! 内容块 — 一条消息里装的东西（内部这一份）
+//! 一条消息里装的东西（内部这一份）。
 //!
-//! 普通文字、思考链、工具调用、工具结果、图片各是一种块，五种变体就是全部，
-//! 可以混在同一条消息里。这是内核记历史、provider 投影给各家模型用的形状；
-//! 出线的那一份在 wem-protocol，由 daemon 逐块翻过去（两份定义各自独立，
-//! 加一种块两边都会编译不过）。
+//! 这是内核记历史、provider 投影给各家模型用的形状；出线的那一份在
+//! wem-protocol，由 daemon 逐块翻过去（两份定义各自独立，加一种块两边都会
+//! 编译不过）。
 //!
 //! ## 工具配对铁律
 //!
@@ -60,8 +59,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Thinking 只出现在 Assistant 消息里（模型回答前的思考链），
-/// 回传规矩见文件头「思考链回传规矩」；Image 的投影规矩见文件头「多模态规矩」。
+/// Thinking 只出现在 Assistant 消息里，回传规矩见文件头「思考链回传规矩」；
+/// Image 的投影见「多模态规矩」。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
@@ -82,7 +81,7 @@ pub enum ContentBlock {
     },
     ToolResult {
         tool_use_id: String,
-        /// 结果块列表（合法子块：Text / Image，与 Anthropic tool_result.content 同构）
+        /// 合法子块：Text / Image
         content: Vec<ContentBlock>,
         #[serde(default)]
         is_error: bool,
@@ -136,7 +135,7 @@ mod tests {
         assert_eq!(
             ContentBlock::image_media_type("a/b/c.PNG"),
             Some("image/png")
-        ); // 大写
+        );
         assert_eq!(
             ContentBlock::image_media_type("photo.Jpg"),
             Some("image/jpeg")

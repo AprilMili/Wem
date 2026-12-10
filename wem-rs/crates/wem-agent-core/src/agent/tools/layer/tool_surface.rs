@@ -23,17 +23,21 @@ use super::registry::{ToolEntry, ToolRegistry};
 /// 内再收窄。
 pub trait ToolSurface: Send + Sync {
     fn names(&self, kind: AgentKind, allowed: &[String], registry: &ToolRegistry) -> Vec<String>;
+
+    /// 未知工具名回给模型的说明（措辞归业务：最近邻建议、可用清单都行）。
+    /// None = 内核只报「没有名为 X 的工具」——内核不认识具体工具名，不自己猜
+    fn explain_unknown(&self, _name: &str, _available: &[String]) -> Option<String> {
+        None
+    }
 }
 
 /// 核心来源 = 内置来源：coding agent 的基础能力，直接进模型声明面，
 /// 不需要 source_set_enabled。
 ///
-/// 判据只有前缀一处。来源名的家是注册处的 ToolSource::builtin("filesystem")——
-/// 这里曾另存一份 "builtin:xxx" 清单，是同一批名字的第三份拷贝（注册处、
-/// 清单、前缀拼接各一份）：注册处改名而忘改清单，那个来源的工具就静默从模型
-/// 声明面消失，要 source_set_enabled 才回来。今天 8 个内置来源恰好全在核心
-/// 集合里，两种判法本来就等价。将来真有「内置但可选」的来源，那时再加一个显式
-/// 标记，且只加在有需要的那一处
+/// 判据只有前缀一处。另存一份内置名单就是同一批名字的第三份拷贝：注册处改名
+/// 而忘改名单，那个来源的工具会静默从模型声明面消失，要 source_set_enabled
+/// 才回来。将来真有「内置但可选」的来源，那时再加一个显式标记，且只加在有
+/// 需要的那一处。
 pub fn is_core_source(source: &str) -> bool {
     source.starts_with(ToolSource::BUILTIN_PREFIX)
 }
@@ -225,7 +229,7 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
-    /// 名单即权威：空名单 = 空集（「空 = 全部」是旧的角色语义，已搬到业务侧）
+    /// 空名单 = 空集，不是「全部」
     #[test]
     fn empty_names_resolve_to_an_empty_set() {
         let registry = crate::tests::probe_registry();
@@ -233,7 +237,6 @@ mod tests {
         assert!(set.defs().is_empty());
     }
 
-    /// 名单即权威：只吸附名单里存在的名字，输出按注册表顺序
     #[test]
     fn names_are_the_authority() {
         let registry = crate::tests::probe_registry();
@@ -242,7 +245,6 @@ mod tests {
         assert_eq!(names, vec!["grep", "read_file"]);
     }
 
-    /// 名单里的陌生名字静默剔除（拼写错误 / 已下架）
     #[test]
     fn unknown_names_are_silently_dropped() {
         let registry = crate::tests::probe_registry();
@@ -251,9 +253,9 @@ mod tests {
         assert!(!set.contains("nope"));
     }
 
-    /// 名单里存的是改名前的旧写法（会话配置持久化了当时的工具集快照）：
-    /// 吸附前必须先归一到注册表规范名。实测根因：八个子 agent 里五个报告
-    /// 「没有 read_file」——spawn 继承到的名单里写的是 file_read
+    /// 名单可能存着改名前的旧写法（会话配置持久化了当时的工具集快照），吸附前
+    /// 必须先归一到注册表规范名。实测过：八个子 agent 里五个报告「没有
+    /// read_file」，只因为 spawn 继承到的名单里写的是旧名。
     #[test]
     fn stale_names_are_canonicalized_before_matching() {
         let registry = crate::tests::probe_registry();
@@ -261,8 +263,7 @@ mod tests {
         assert!(set.contains("read_file"), "别名要归一成规范名");
     }
 
-    /// 名单即候选：只有出现在名单里的工具才可能进声明面（业务决定候选，
-    /// 内核不额外放宽）
+    /// 名单即候选：业务决定候选，内核不额外放宽
     #[test]
     fn only_names_in_the_list_can_be_declared() {
         let registry = crate::tests::probe_registry();
@@ -274,7 +275,6 @@ mod tests {
         assert!(set.contains("mcp__demo__probe"));
     }
 
-    /// 可选来源在候选名单里时按预算决定：默认可发现，也有 budget=0（不限）进声明面
     #[test]
     fn optional_source_in_the_candidate_list_is_discoverable() {
         let registry = crate::tests::probe_registry();
@@ -311,7 +311,6 @@ mod tests {
         assert!(next.contains("live_probe"));
     }
 
-    /// 未注册的工具名（拼错 / 已下架）剔除；名单写错不再静默
     #[test]
     fn unknown_names_are_dropped_loudly() {
         let registry = crate::tests::probe_registry();

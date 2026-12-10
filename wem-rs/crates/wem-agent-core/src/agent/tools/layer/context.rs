@@ -1,8 +1,7 @@
-//! Context — 工具执行的上下文（每次调用由执行链构造传入）
+//! 工具执行的上下文，每次调用由执行链构造传入。
 //!
-//! 字段按概念分组，不平铺：身份（谁在调）、环境（在哪跑、什么令牌管着、
-//! 窗口多满）、资源（执行链注入的共享设施）、出口（说话的通道）。
-//! 加新字段先进组，没有组再立组——不给它长回百宝箱的机会。
+//! 字段按概念分组，不平铺：身份、环境、资源、出口。加新字段先进组，没有组再
+//! 立组——不给它长回百宝箱的机会。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -69,7 +68,6 @@ pub trait SourceViewSource: Send + Sync {
     fn source_views(&self) -> Vec<SourceView>;
 }
 
-/// 历史检索中的一条追加记录。
 #[derive(Debug, Clone)]
 pub struct HistoryRecord {
     pub seq: i64,
@@ -99,11 +97,9 @@ pub trait HistoryQuerySource: Send + Sync {
     fn search(&self, query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String>;
 }
 
-/// 执行链注入的共享设施
 pub struct ToolResources {
     /// 目录与状态来源（source_list / source_get 使用）
     pub sources: Arc<dyn SourceViewSource>,
-    /// 按 agent id 查询完整追加历史。
     pub history: Arc<dyn HistoryQuerySource>,
     /// 当前角色与工具白名单可发现的来源 id（目录查询不能泄露被策略隐藏的来源）。
     pub visible_sources: Arc<HashSet<String>>,
@@ -114,13 +110,10 @@ pub struct ToolResources {
 
     /// 文件读取追踪（编辑类工具的「先读后改」内容指纹校验）
     pub file_tracker: Arc<FileReadTracker>,
-    /// 提问出口（ask_user 用；见 AskSink）
     pub ask: Arc<dyn AskSink>,
-    /// 快照出口（编辑工具落盘前调用；见 SnapshotSink）
     pub snapshot: SnapshotSink,
 }
 
-/// 工具执行的上下文，每次调用时由执行链构造传入。
 pub struct ToolContext {
     pub ident: ToolIdent,
     pub env: ToolEnv,
@@ -131,7 +124,7 @@ pub struct ToolContext {
     /// 工具产物的存储出口（结果太大时的全文、二进制产出）：与
     /// RuntimeDeps.artifact_store 是同一份 Arc。存哪由业务决定，内核只产出事实
     pub artifacts: Arc<dyn ArtifactStore>,
-    /// 出口：事件出口（工具回报执行进度用）
+    /// 工具回报执行进度用
     pub progress: Arc<dyn EventSink>,
     /// 权限门签发的放行凭据。工具本体不读它——它在类型上让「执行」依赖
     /// 「放行」：构造上下文就要交凭据，而凭据只能由权限引擎签发

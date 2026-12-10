@@ -159,7 +159,7 @@ async fn suspend<T>(
     {
         let mut rt = runtime.lock().await;
         rt.pending_interaction.release();
-        if rt.state == AgentRunState::WaitingForUser {
+        if rt.state() == AgentRunState::WaitingForUser {
             rt.set_state(AgentRunState::Running);
         }
     }
@@ -315,7 +315,7 @@ mod tests {
         );
         let rt = runtime.lock().await;
         assert!(!rt.pending_interaction.is_pending(), "槽要清空");
-        assert_eq!(rt.state, AgentRunState::Running, "状态复位");
+        assert_eq!(rt.state(), AgentRunState::Running, "状态复位");
     }
 
     /// 超时：窗口到点走 fallback（提问=放弃）

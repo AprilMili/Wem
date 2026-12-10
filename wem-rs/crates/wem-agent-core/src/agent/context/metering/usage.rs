@@ -1,4 +1,4 @@
-//! 计量 — 字符估算 + provider 真实 usage 校准 + 快照
+//! 字符估算 + provider 真实 usage 校准 + 快照。
 //!
 //! 估算按 ASCII 比例分档（ASCII 约 4 字节/token，CJK 约 1 字/token）；每轮 provider 返回真实
 //! input_tokens 时对账校准，快照是 context% 显示的唯一真数。
@@ -49,15 +49,10 @@ pub struct UsageSamples {
     pub max: u32,
     /// 后台压缩状态（状态栏轻量标记）
     pub compact: CompactStatus,
-    /// system prompt 的本地估算。
     pub system_tokens: u32,
-    /// 工具声明的本地估算。
     pub tools_tokens: u32,
-    /// 运行时环境注入的本地估算。
     pub runtime_tokens: u32,
-    /// Hook 注入的本地估算。
     pub hooks_tokens: u32,
-    /// MessageView 的本地估算。
     pub messages_tokens: u32,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
     pub by_kind: Vec<(MessageKind, u32)>,
@@ -124,9 +119,8 @@ impl ContextUsage {
         self.estimate.tools > budget
     }
 
-    /// provider 真实 usage 对账：记录锚点（估算值此刻应最接近真实）
-    /// 用 provider 报的真实 usage 对账。调用方必须先过滤「空回报」
-    ///（vocabulary::has_any）：四个分量全 0 时这里会记录一次无意义的校准
+    /// 记录对账锚点。调用方必须先过滤空回报（vocabulary::has_any）：四个分量
+    /// 全 0 时这里会记下一次无意义的校准。
     pub(crate) fn calibrate(
         &mut self,
         input_tokens: u32,
@@ -265,7 +259,6 @@ fn tally_messages<'a>(
     (total, by_kind)
 }
 
-/// 粗估消息列表的 token 数（沿用原算法）
 pub(crate) fn estimate_tokens(messages: &[LedgerMessage]) -> u32 {
     let mut total = 0u32;
     for msg in messages {
@@ -389,7 +382,6 @@ mod tests {
         assert!(estimate_tools(&tools) > 0);
     }
 
-    /// 超窗兜底：填到上限后占用恒等于窗口（否则同一条超长请求会被反复重发）
     #[test]
     fn fill_to_max_pins_used_at_the_budget() {
         let mut usage = ContextUsage::default();

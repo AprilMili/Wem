@@ -37,7 +37,6 @@ pub struct PermissionConfig {
     pub ask: Vec<String>,
 }
 
-/// 一条已解析的本地规则（绑定来源）
 pub struct LoadedRule {
     pub value: RuleValue,
     pub behavior: Behavior,
@@ -106,17 +105,14 @@ fn parse(path: &Path, content: &str) -> Result<PermissionConfig, PermissionConfi
 
 // ─── 配置路径 ──────────────────────────────────────────────────
 
-/// 全局配置路径 ~/.wem/permissions.json
 pub fn global_config_path() -> Option<PathBuf> {
     home_dir().map(|h| h.join(".wem").join("permissions.json"))
 }
 
-/// 文件夹配置路径 <working_dir>/.wem/permissions.json
 pub fn folder_config_path(working_dir: &Path) -> PathBuf {
     working_dir.join(".wem").join("permissions.json")
 }
 
-/// 家目录：Unix 取 $HOME，Windows 取 $USERPROFILE
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

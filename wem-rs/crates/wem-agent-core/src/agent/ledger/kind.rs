@@ -1,10 +1,7 @@
-//! 消息种类 — 一条账本消息在上下文里的语义类别（内部这一份）
+//! 一条账本消息在上下文里的语义类别（内部这一份）。
 //!
 //! 出线的另一份同名（wem-protocol 的 message），由 daemon 逐档投影过去：那边
 //! 加一种种类，投影的 match 先编译不过。
-//!
-//! 放在账本里而不是别处：种类是账本消息的一个部件（发送者 / 种类 / 内容块），
-//! 内核其余地方（上下文组装、压缩、索引）读的都是账本消息上的这个字段。
 
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +21,7 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
-    /// 是否属于用户可见的对话历史（控制记录和现场注入不算）。
+    /// 是否属于用户可见的对话历史；控制记录与现场注入不算。
     pub fn is_history_visible(self) -> bool {
         matches!(
             self,
@@ -32,8 +29,8 @@ impl MessageKind {
         )
     }
 
-    /// 该种类能不能装这个内容块。构造纪律只有这一份：LedgerMessage::build 照它核，
-    /// 文本类种类至少有正文这一条由各自的构造入口保证（参数就是正文）
+    /// 该种类能不能装这个内容块。构造纪律只有这一份：LedgerMessage::build 照它核；
+    /// 文本类种类「至少有正文」由各自的构造入口保证。
     pub(crate) fn accepts(self, block: &ContentBlock) -> bool {
         match self {
             Self::User => matches!(
@@ -47,7 +44,7 @@ impl MessageKind {
                     | ContentBlock::ToolUse { .. }
             ),
             Self::ToolResult => matches!(block, ContentBlock::ToolResult { .. }),
-            // 注入类与系统提示：只有正文（模型据此区分「谁在说」靠 sender）
+            // 注入类与系统提示只有正文：模型区分「谁在说」靠 sender，不靠种类
             Self::Environment | Self::Hook | Self::Compact | Self::SubAgent | Self::Notice => {
                 matches!(block, ContentBlock::Text { .. })
             }

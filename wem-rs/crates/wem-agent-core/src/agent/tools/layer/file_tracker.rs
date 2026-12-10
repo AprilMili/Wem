@@ -30,7 +30,6 @@ pub struct TrackedFile {
 /// 重启后同一批文件全部回到「未读过」，补丁被 NotRead 硬拒——纯摩擦。
 /// 指纹按内容算，跨重启的旧记录不会误放行：内容对不上照样 Modified
 pub trait FingerprintStore: Send + Sync {
-    /// 读回上次留下的全部指纹（没有存过就是空）
     fn load(&self) -> Vec<TrackedFile>;
     /// 写穿（整份替换）。best-effort：持久化只是省一次重读，失败不能反过来挡编辑
     fn save(&self, files: &[TrackedFile]);
@@ -46,7 +45,6 @@ pub fn content_hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// 单个 Session 内的文件内容追踪器（按 agent 隔离）。
 /// 由 ExecutionResources 持有，通过 ToolContext 注入每次工具调用。
 pub struct FileReadTracker {
     /// (agent_id, 归一化路径) → (内容指纹, 字节数)
@@ -230,7 +228,6 @@ mod tests {
         }
     }
 
-    /// 内容指纹变了才算被改；时间戳刷新但内容相同（size 也可能不变）放行
     #[test]
     fn content_change_marks_modified() {
         let tracker = FileReadTracker::new();

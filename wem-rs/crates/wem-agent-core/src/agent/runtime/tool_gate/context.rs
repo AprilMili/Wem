@@ -1,4 +1,4 @@
-//! 执行上下文 —— ToolContext 的构造（凭据是构造前提）与已放行的调用。
+//! 执行上下文：ToolContext 的构造与已放行的调用。
 
 use crate::agent::permission::Clearance;
 use crate::agent::tools::{

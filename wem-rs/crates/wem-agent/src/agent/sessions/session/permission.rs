@@ -55,7 +55,7 @@ impl Session {
             else {
                 unreachable!("matched pending approval must exist");
             };
-            if rt.state == AgentRunState::WaitingForUser {
+            if rt.state() == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
             return reply
@@ -82,7 +82,7 @@ impl Session {
             else {
                 return Err(ResolveQuestionError::NoPendingQuestion);
             };
-            if rt.state == AgentRunState::WaitingForUser {
+            if rt.state() == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
             reply

@@ -1,4 +1,4 @@
-//! ToolRegistry — 工具来源与 operation 注册表
+//! 工具来源与 operation 注册表。
 //!
 //! 「必须提供哪些能力」做进注册入口的泛型约束：
 //! - register_in    普通工具，必须声明所属来源
@@ -38,7 +38,6 @@ impl ToolHandler {
     }
 }
 
-/// 一个 operation 的注册条目：归属来源、执行形态、安装来源和统一规格。
 #[derive(Clone)]
 pub struct ToolEntry {
     /// 归属来源。运行时注入的协议操作不属于任何来源，因此这里可以为空。

@@ -47,7 +47,7 @@ const DANGEROUS_FILE_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx"];
 /// .wem 替换 Claude Code 的 .claude（Wem 配置目录，含 permissions/commands/hooks/skills）；
 /// .ssh/.aws/.gnupg 为凭据目录（3.2）。
 pub const DANGEROUS_DIRECTORIES: &[&str] = &[
-    ".git", ".vscode", ".idea", ".wem", // ⭐ Wem 配置目录
+    ".git", ".vscode", ".idea", ".wem", // .wem 是 Wem 配置目录
     ".ssh", ".aws", ".gnupg",
 ];
 
@@ -70,6 +70,7 @@ struct WindowsPatterns {
 
 fn windows_patterns() -> &'static WindowsPatterns {
     static PATTERNS: OnceLock<WindowsPatterns> = OnceLock::new();
+    // 模式都是字面常量：写错了这里当场炸，比运行时静默失配好
     PATTERNS.get_or_init(|| WindowsPatterns {
         short_name: Regex::new(r"~\d").unwrap(),
         trailing_dot_workspace: Regex::new(r"[.\s]+$").unwrap(),

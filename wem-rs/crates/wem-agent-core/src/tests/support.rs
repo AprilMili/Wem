@@ -472,6 +472,16 @@ impl crate::agent::tools::Tool for ProbeReadFile {
     fn aliases(&self) -> &'static [&'static str] {
         &["read"]
     }
+    /// 探针跟着生产的 read_file 走：单数 path 搬进 files[0]
+    fn normalize_input(&self, args: &mut serde_json::Value) -> Option<String> {
+        let object = args.as_object_mut()?;
+        if object.contains_key("files") {
+            return None;
+        }
+        let path = object.remove("path")?;
+        object.insert("files".into(), serde_json::json!([{ "path": path }]));
+        Some("单数 path 已按 files[0] 处理".to_string())
+    }
     fn summary(&self, _: &serde_json::Value, _: &crate::agent::tools::ToolResult) -> String {
         "read".into()
     }
@@ -823,6 +833,10 @@ impl crate::agent::runtime::ModelRouter for TestRouter {
                 ),
             }),
         }
+    }
+
+    fn fallback(&self, _: &str) -> Option<crate::agent::runtime::TurnModel> {
+        None
     }
 }
 

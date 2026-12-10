@@ -11,7 +11,6 @@ use crate::agent::ledger::LedgerMessage;
 use super::masking::{self, FoldPlan};
 use super::unit::{self, compact_line_tokens, hot_window_tokens, summary_target_tokens};
 
-/// 同一步里已经走到哪一步
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Progress {
     /// 这一步已经机械折叠过一次。它同时是两件事的依据：再折一次只会把刚写好的
@@ -21,7 +20,6 @@ pub(crate) struct Progress {
     pub(crate) previous_used: Option<u32>,
 }
 
-/// 后台摘要此刻能不能起（在途 / 待应用 / 压不动达上限）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SummaryGate {
     Allowed,
@@ -29,7 +27,6 @@ pub(crate) enum SummaryGate {
     Exhausted,
 }
 
-/// 决策的完整输入
 pub(crate) struct View<'a> {
     /// 本步占用：唯一出口（调用方先从 ContextUsage 读回，再交进来）
     pub(crate) used: u32,
@@ -41,11 +38,9 @@ pub(crate) struct View<'a> {
     pub(crate) summary_gate: SummaryGate,
     /// 有没有 provider：没有就只能挂后台，不能同步等
     pub(crate) provider: bool,
-    /// 机械折叠的摘要措辞
     pub(crate) prompt: &'a dyn crate::agent::prompt_text::PromptText,
 }
 
-/// 这一步怎么压
 pub(crate) enum CompactStep {
     Stop(StopReason),
     /// 折这一份，落账后继续下一圈
@@ -57,7 +52,7 @@ pub(crate) enum CompactStep {
     },
 }
 
-/// 停手的原因（不压缩也留痕：上游只看得到「占用停在七成」）
+/// 停手的原因。不压缩也留痕：上游只看得到「占用停在七成」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopReason {
     BelowLine,

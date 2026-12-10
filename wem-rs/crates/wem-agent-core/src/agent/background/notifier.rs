@@ -118,7 +118,6 @@ impl BackgroundNotifier {
     }
 }
 
-/// 已运行时长的可读写法（进度报告里的一句话）：不足一分钟报秒，超过带分钟
 fn human_elapsed(elapsed: std::time::Duration) -> String {
     let secs = elapsed.as_secs();
     if secs < 60 {
@@ -133,8 +132,6 @@ mod tests {
     use super::*;
     use crate::tests::{RecordingNotify, TestPrompt};
 
-    /// 保底提醒：静默满阈值提醒一次，继续静默在下一个阈值再提醒。
-    /// 提醒自己也会重置计时，所以不会连发
     #[tokio::test]
     async fn silence_reminder_fires_on_threshold_and_repeats() {
         let sink = RecordingNotify::default();

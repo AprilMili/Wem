@@ -1,12 +1,11 @@
-//! ContextPolicy — 上下文策略：压缩阈值、保留长度、记忆检索、分层开关。
+//! 上下文策略。策略差异是参数级的，不是行为级的：组装流程出现结构性分叉之前
+//! 不抽 trait。
 //!
-//! 策略差异是参数级的（不是行为级）——组装流程结构性分叉出现前不抽 trait。
 //! 配置文件的形状在 wem-protocol 的 settings/context（前端照它渲染表单），
 //! daemon 在装配时把它转成这一份。
 
 use serde::{Deserialize, Serialize};
 
-/// 上下文策略：压缩阈值 / 保留长度 / 记忆检索 / 分层开关
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContextPolicy {
@@ -27,7 +26,6 @@ pub struct ContextPolicy {
     pub tool_schema_budget: u32,
 }
 
-/// Tool schema 软预算的缺省值（16K token 量级的声明面）
 fn default_tool_schema_budget() -> u32 {
     16_384
 }
