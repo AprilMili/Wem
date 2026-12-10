@@ -12,6 +12,7 @@
     "build:win": "electron-vite build && electron-builder --win",
     "build:mac": "electron-vite build && electron-builder --mac",
     "e2e": "node e2e/smoke.ts",
+    "test": "node --test \"src/main/supervisor/**/*.test.ts\"",
     "typecheck:node": "tsc -p tsconfig.node.json --noEmit",
     "typecheck:web": "tsc -p tsconfig.web.json --noEmit",
     "typecheck:e2e": "tsc -p e2e/tsconfig.json --noEmit",

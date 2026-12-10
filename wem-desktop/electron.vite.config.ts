@@ -54,8 +54,9 @@ export default defineConfig({
   renderer: {
     root: path.resolve(__dirname, 'src/renderer'),
     plugins: [react(), tailwindcss()],
-    // renderer 的 daemon 端口在运行期由主进程经 preload 告知（window.wemDaemonPort），
-    // 构建期不再注入——开发和打包、以及 electron-vite preview 三种跑法端口不会跑偏
+    // renderer 的 daemon 端口在运行期跟着主进程的 DaemonSupervisor 走（preload 的
+    // daemon.status → ready.port），构建期不注入——开发和打包、以及 electron-vite
+    // preview 三种跑法端口不会跑偏
     resolve: {
       alias: { '@': path.resolve(__dirname, 'src/renderer/src') },
     },

@@ -26,6 +26,7 @@ import type {
 } from './types'
 import { usePluginStore } from '@/stores/pluginStore'
 import { useTabStore } from '@/stores/tabStore'
+import { pluginBridgeUnavailable } from './bridge'
 
 /** 已加载的插件 */
 const loadedPlugins = new Map<string, LoadedPlugin>()
@@ -75,7 +76,7 @@ export async function ensurePluginLoaded(name: string): Promise<void> {
   if (pending) return pending
 
   const promise = (async () => {
-    const code = await window.electronFS!.getPluginCode(name)
+    const code: string = pluginBridgeUnavailable('插件入口代码读取')
     const manifest = usePluginStore.getState().manifests.find((m) => m.name === name)
     if (!manifest) throw new Error(`插件 ${name} 的 manifest 不存在`)
     await loadPlugin(manifest, code)
@@ -194,35 +195,21 @@ function createRpc(): PluginRpc {
   }
 }
 
-// ─── 存储实现（Electron IPC）─────────────────────────────────
+// ─── 存储实现（待 M3 的插件宿主）──────────────────────────────
 
 function createStorage(pluginName: string): PluginStorage {
   const prefix = `plugin:${pluginName}:`
   return {
-    get: async (key) => {
-      return window.electronFS?.pluginStorageGet(prefix + key) ?? null
-    },
-    set: async (key, value) => {
-      await window.electronFS?.pluginStorageSet(prefix + key, value)
-    },
-    remove: async (key) => {
-      await window.electronFS?.pluginStorageRemove(prefix + key)
-    },
+    get: async (_key) => pluginBridgeUnavailable(`插件 storage（${prefix}…）读取`),
+    set: async (key, _value) => pluginBridgeUnavailable(`插件 storage（${prefix}${key}）写入`),
+    remove: async (key) => pluginBridgeUnavailable(`插件 storage（${prefix}${key}）删除`),
   }
 }
 
-// ─── 数据目录实现（Electron IPC，限插件专属目录）──────────────
+// ─── 数据目录实现（待 M3 的插件宿主）──────────────────────────
 
 function createFs(pluginName: string): PluginFs {
-  const efs = window.electronFS
-  if (!efs) throw new Error('插件数据目录仅 Electron 环境可用')
-  return {
-    writeFile: (path, data) => efs.pluginFsWrite(pluginName, path, data),
-    readFile: (path) => efs.pluginFsRead(pluginName, path),
-    readDir: (path) => efs.pluginFsReadDir(pluginName, path),
-    remove: (path) => efs.pluginFsRemove(pluginName, path),
-    exists: (path) => efs.pluginFsExists(pluginName, path),
-  }
+  return pluginBridgeUnavailable(`插件数据目录（${pluginName}）`)
 }
 
 // ─── PluginContext 构造 ──────────────────────────────────────

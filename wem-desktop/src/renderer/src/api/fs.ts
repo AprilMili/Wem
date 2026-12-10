@@ -1,9 +1,15 @@
 /**
- * fs — Electron 文件系统 API 封装
+ * 本地文件系统 —— 能力待 daemon 提供
  *
- * 通过 window.electronFS（由 preload 暴露）访问本地文件系统。
- * 非 Electron 环境下所有方法抛出错误。
+ * 旧实现走 preload 的 fs:readdir / fs:readFile / fs:stat（任意路径的读写）。
+ * preload 白名单只留契约里的十项之后这条通道没了（docs/06-clients/desktop/
+ * 02-implementation.md 的 IPC 通道表），文件读取要由 daemon 的 RPC 提供（第 6 步
+ * 的代码文件浏览）。这里保留调用形状，真实能力接上之前一律显式报错——不静默
+ * 返回空，那不是「没有文件」，是「还没接线」。
  */
+
+import { wemBridge } from './wemBridge'
+import type { WemBridge } from '../../../shared/ipcChannels'
 
 export interface DirEntry {
   name: string
@@ -19,71 +25,38 @@ export interface FileStat {
   mtime: string
 }
 
-declare global {
-  interface Window {
-    electronFS?: {
-      readdir(dirPath: string): Promise<DirEntry[]>
-      readFile(filePath: string): Promise<string>
-      stat(filePath: string): Promise<FileStat>
-      showOpenDialog(): Promise<string | null>
-      // ── 插件系统（preload 暴露；非 Electron 环境没有）──
-      pluginStorageGet(key: string): Promise<string | null>
-      pluginStorageSet(key: string, value: string): Promise<void>
-      pluginStorageRemove(key: string): Promise<void>
-      getPlugins(): Promise<PluginManifestData[] | undefined>
-      onPluginList(cb: (manifests: PluginManifestData[]) => void): () => void
-      getPluginCode(name: string): Promise<string>
-      pluginFsWrite(name: string, path: string, data: Uint8Array | string): Promise<void>
-      pluginFsRead(name: string, path: string): Promise<Uint8Array>
-      pluginFsReadDir(name: string, path: string): Promise<Array<{ name: string; isDirectory: boolean }>>
-      pluginFsRemove(name: string, path: string): Promise<void>
-      pluginFsExists(name: string, path: string): Promise<boolean>
-    }
-  }
-}
-
-/** IPC 送来的插件 manifest 形态（与 plugins/types.ts 的 PluginManifest 同构） */
-interface PluginManifestData {
-  name: string
-  version: string
-  title: string
-  description?: string
-  entry?: string
-  panels?: Array<{ id: string; title: string; icon?: string }>
-  pages?: Array<{ id: string; title: string; icon?: string }>
-  settings?: Array<{
-    key: string
-    label: string
-    type: 'string' | 'password' | 'number' | 'boolean' | 'select'
-    default?: string | number | boolean
-    options?: Array<{ label: string; value: string }>
-    placeholder?: string
-  }>
-}
-
+/** 桌面端（有 preload 白名单桥）才有下面这些位；纯浏览器调试没有 */
 export function isElectron(): boolean {
-  return !!window.electronFS
+  return wemBridge() !== null
 }
 
-function fs() {
-  if (!window.electronFS) throw new Error('Electron FS not available')
-  return window.electronFS
+function bridge(): WemBridge {
+  const bridge = wemBridge()
+  if (bridge === null) throw new Error('只在桌面端可用')
+  return bridge
 }
 
-export function readDir(dirPath: string): Promise<DirEntry[]> {
-  return fs().readdir(dirPath)
+function notWired(what: string): Error {
+  return new Error(
+    `${what}还没接线：本地文件读写要走 daemon 的 RPC（docs/06-clients/desktop/02-implementation.md 第 6 步）`,
+  )
 }
 
-export function readFileContent(filePath: string): Promise<string> {
-  return fs().readFile(filePath)
+export function readDir(_dirPath: string): Promise<DirEntry[]> {
+  return Promise.reject(notWired('列目录'))
 }
 
-export function statFile(filePath: string): Promise<FileStat> {
-  return fs().stat(filePath)
+export function readFileContent(_filePath: string): Promise<string> {
+  return Promise.reject(notWired('读文件'))
 }
 
+export function statFile(_filePath: string): Promise<FileStat> {
+  return Promise.reject(notWired('看文件信息'))
+}
+
+/** 系统对话框选目录：只拿路径，不拿内容（契约通道 dialog.openPath） */
 export function showOpenDialog(): Promise<string | null> {
-  return fs().showOpenDialog()
+  return bridge().dialog.openPath({ kind: 'directory' })
 }
 
 // ─── 语言检测 ──────────────────────────────────────────────────

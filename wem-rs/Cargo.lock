@@ -4423,6 +4423,7 @@ name = "wem"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "tempfile",
  "tokio",
  "wem-daemon",
  "wem-layout",
@@ -4501,6 +4502,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "time",
  "tokio",
  "tokio-util",
  "tracing",
@@ -4560,6 +4562,8 @@ dependencies = [
 name = "wem-layout"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

@@ -1,6 +1,13 @@
-//! Daemon 进程管理：健康探测、自动拉起与启动失败诊断。
+//! Daemon 进程管理：发现文件 → 探活 → 拉起，以及启动失败诊断。
+//!
+//! 连哪个 daemon 先看数据根下的发现文件（daemon.json）：它写下这次 daemon 的
+//! 主机与端口，客户端不必猜。文件不在、或它记的端口已经没人应答时，回落到默认
+//! 端口探活；那里也没人就拉起一个。
 
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+use wem_layout::discovery;
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -11,6 +18,17 @@ enum DaemonProbe {
     Running,
     NotListening,
     Unhealthy,
+}
+
+/// 探活结果决定接下来做什么
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    /// 发现文件在，它记的端口也答健康检查：连它写的那个地址
+    Connect(String),
+    /// 端口被占着却不答健康检查：残留句柄，拉起也是白拉
+    Occupied { port: u16 },
+    /// 没有 daemon：拉起一个
+    Spawn,
 }
 
 async fn probe_daemon(port: u16) -> DaemonProbe {
@@ -57,17 +75,40 @@ fn unhealthy_port_error(port: u16) -> String {
     )
 }
 
-/// 确保 daemon 在跑：未监听时拉起；端口被异常占用时快速失败。
+/// 连默认端口（发现文件不在或已失效时的回落地）
+fn default_ws_url(port: u16) -> String {
+    format!("ws://127.0.0.1:{port}/ws")
+}
+
+/// 决定连哪里：发现文件优先，其次按默认端口探活判断要不要拉起
+async fn decide(record_path: &Path, default_port: u16) -> Target {
+    if let Some(record) = discovery::read(record_path)
+        && probe_daemon(record.port).await == DaemonProbe::Running
+    {
+        return Target::Connect(record.ws_url());
+    }
+    match probe_daemon(default_port).await {
+        DaemonProbe::Running => Target::Connect(default_ws_url(default_port)),
+        DaemonProbe::Unhealthy => Target::Occupied { port: default_port },
+        DaemonProbe::NotListening => Target::Spawn,
+    }
+}
+
+/// 这次连哪个地址：发现文件给的，没有就按默认端口探活；都没有就拉起一个再等它写好
+pub async fn resolve_ws_url() -> Result<String, String> {
+    let default_port = super::env::resolve_port();
+    match decide(&discovery::path(), default_port).await {
+        Target::Connect(url) => Ok(url),
+        Target::Occupied { port } => Err(unhealthy_port_error(port)),
+        Target::Spawn => spawn_daemon(default_port).await,
+    }
+}
+
+/// 拉起 daemon，然后轮询等它写下发现文件——不以固定时长猜启动快慢。
 ///
 /// 拉起时必须避免 daemon 继承客户端 stdin/stdout，并在 Windows 下使用独立控制台，
 /// 防止后台服务的 Ctrl+C 处理影响终端客户端。
-pub async fn ensure_daemon(port: u16) -> Result<(), String> {
-    match probe_daemon(port).await {
-        DaemonProbe::Running => return Ok(()),
-        DaemonProbe::Unhealthy => return Err(unhealthy_port_error(port)),
-        DaemonProbe::NotListening => {}
-    }
-
+async fn spawn_daemon(port: u16) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("找不到当前可执行文件: {e}"))?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.args(["daemon", "--port", &port.to_string()])
@@ -86,14 +127,15 @@ pub async fn ensure_daemon(port: u16) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("拉起 daemon 失败 ({exe:?}): {e}"))?;
     let deadline = Instant::now() + DAEMON_START_TIMEOUT;
+    let record_path = discovery::path();
 
     loop {
-        match probe_daemon(port).await {
-            DaemonProbe::Running => return Ok(()),
-            // 新进程启动早期端口尚未绑定，继续等。
-            DaemonProbe::NotListening => {}
-            // 可能是 DB 初始化期间尚未就绪，也可能是绑定/启动失败；继续观察到截止时间。
-            DaemonProbe::Unhealthy => {}
+        // 只认这个 pid 写下的那份：上一个 daemon 崩掉留下的残骸立刻被判掉，
+        // 不会拿着死进程的端口去连新起的这个
+        if let Some(record) = discovery::read(&record_path)
+            && record.pid == child.id()
+        {
+            return Ok(record.ws_url());
         }
 
         if let Ok(Some(status)) = child.try_wait() {
@@ -117,33 +159,140 @@ pub async fn ensure_daemon(port: u16) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn accepts_exact_health_response() {
-        assert!(is_health_response(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\":\"ok\"}"
-        ));
+    use wem_layout::discovery::DaemonRecord;
+
+    /// 一个只答健康检查的假 daemon，交回它的端口。探活判据挂在它上面
+    async fn fake_daemon() -> u16 {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("临时端口");
+        let port = listener.local_addr().expect("监听地址").port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                // 先把请求读掉再关：带着未读数据关连接，对端收到的是 RST 而不是
+                // FIN，客户端那边的 read 会失败
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).await;
+                let body = b"{\"status\":\"ok\",\"version\":\"test\"}";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        port
     }
 
+    /// 发现文件：写进临时目录，不碰真实数据根
+    fn record_file(dir: &tempfile::TempDir, port: u16) -> std::path::PathBuf {
+        let path = dir.path().join(discovery::DAEMON_FILE_NAME);
+        discovery::write(
+            &path,
+            &DaemonRecord {
+                pid: 4242,
+                host: "127.0.0.1".into(),
+                port,
+                version: "test".into(),
+                started_at: "2026-01-02T03:04:05Z".into(),
+            },
+        )
+        .expect("写发现文件");
+        path
+    }
+
+    /// 一个连着就没人听的端口：绑上再放掉，短期内没人抢
+    async fn free_port() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("临时端口");
+        listener.local_addr().expect("监听地址").port()
+    }
+
+    /// 发现文件优先：它说哪个端口就连哪个，默认端口上有什么都不看
     #[tokio::test]
-    async fn unhealthy_listener_fails_fast_without_spawning_daemon() {
+    async fn the_discovery_file_decides_where_to_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = fake_daemon().await;
+        let path = record_file(&dir, port);
+        let default_port = free_port().await;
+
+        assert_eq!(
+            decide(&path, default_port).await,
+            Target::Connect(format!("ws://127.0.0.1:{port}/ws"))
+        );
+    }
+
+    /// 没有发现文件（旧 daemon 留下的、或者被删了）就按默认端口探活：那儿有
+    /// daemon 就照常连
+    #[tokio::test]
+    async fn a_missing_record_falls_back_to_the_default_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(discovery::DAEMON_FILE_NAME);
+        let port = fake_daemon().await;
+
+        assert_eq!(
+            decide(&path, port).await,
+            Target::Connect(default_ws_url(port))
+        );
+    }
+
+    /// 崩溃残留（文件在、端口没人听）按失效处理：回落到默认端口，没人就拉起
+    #[tokio::test]
+    async fn a_stale_discovery_file_does_not_hide_a_dead_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead_port = free_port().await;
+        let path = record_file(&dir, dead_port);
+        let default_port = free_port().await;
+
+        assert_eq!(decide(&path, default_port).await, Target::Spawn);
+    }
+
+    /// 端口被占着却不答健康检查：快速失败，别去拉一个同样绑不上的 daemon
+    #[tokio::test]
+    async fn an_occupied_port_that_does_not_answer_health_fails_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(discovery::DAEMON_FILE_NAME);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        // 模拟“端口可连接但健康检查无响应”的残留句柄。
+        // 模拟「端口可连接但健康检查无响应」的残留句柄
         tokio::spawn(async move {
             let (_stream, _) = listener.accept().await.unwrap();
             tokio::time::sleep(Duration::from_secs(3)).await;
         });
 
         let started = Instant::now();
-        let error = ensure_daemon(port).await.unwrap_err();
-        assert!(error.contains("健康检查失败"));
+        assert_eq!(decide(&path, port).await, Target::Occupied { port });
+        assert!(unhealthy_port_error(port).contains("健康检查失败"));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 
+    #[test]
+    fn accepts_exact_health_response() {
+        assert!(is_health_response(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\":\"ok\",\"version\":\"1ca5543e\"}"
+        ));
+    }
+
+    /// 端口上答 200 的别的东西（网页、别的服务）不算 daemon
     #[test]
     fn rejects_non_daemon_http_response() {
         assert!(!is_health_response(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html></html>"
         ));
+    }
+
+    /// 假 daemon 先跑一遍，确认探活判据本身没写反（其余用例都建在它上面）
+    #[tokio::test]
+    async fn the_fake_daemon_satisfies_the_probe() {
+        let port = fake_daemon().await;
+        assert_eq!(probe_daemon(port).await, DaemonProbe::Running);
     }
 }

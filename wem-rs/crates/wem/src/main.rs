@@ -67,9 +67,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             wem_daemon::daemon_main::run_daemon(&host, port).await?
         }
         Some(Command::Run { prompt }) => {
-            let port = env::resolve_port();
             let working_dir = env::resolve_working_dir(args.cd)?;
-            let code = headless::run_headless(prompt, port, working_dir).await;
+            let code = headless::run_headless(prompt, working_dir).await;
             std::process::exit(code);
         }
         Some(Command::Paths) => print_paths(),
@@ -91,6 +90,10 @@ fn print_paths() {
     );
     println!("  日志      {}", log_dir().display());
     println!("  会话      {}", sessions_root().display());
+    println!(
+        "  发现文件  {}（端口与鉴权令牌，客户端据此连 daemon）",
+        wem_layout::discovery::path().display()
+    );
     println!(
         "  本地模型  {}",
         data_root().join("models").join("asr").display()

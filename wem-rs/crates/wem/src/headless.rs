@@ -15,13 +15,15 @@ use wem_protocol::wire::agent::run::RunOutcome;
 use wem_tui::daemon_api::DaemonApi;
 
 /// 非交互执行主流程。返回进程退出码（0 成功 / 1 失败）
-pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i32 {
-    // 确保后台在跑（与终端客户端走同一条探活/拉起路径）
-    if let Err(e) = super::process::ensure_daemon(port).await {
-        eprintln!("{e}");
-        return 1;
-    }
-    let ws_url = format!("ws://127.0.0.1:{port}/ws");
+pub async fn run_headless(prompt: String, working_dir: PathBuf) -> i32 {
+    // 与终端客户端走同一条路：发现文件给地址，没有 daemon 就拉起
+    let ws_url = match super::process::resolve_ws_url().await {
+        Ok(url) => url,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     let client: Arc<dyn DaemonApi> = match wem_tui::ws_client::AgentClient::connect(&ws_url).await {
         Ok(c) => Arc::new(c),
         Err(e) => {

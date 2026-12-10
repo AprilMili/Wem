@@ -24,3 +24,7 @@ clap = { version = "4", features = ["derive"] }
 
 # 异步运行时（TUI 主循环、探活与拉起 daemon）
 tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+# 发现文件与探活用例落盘用独占临时目录
+tempfile = "3"

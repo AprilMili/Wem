@@ -137,6 +137,8 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 
 用户设置（`settings.json`）不走 HTTP，走 WebSocket 的 `settings.get` / `settings.set` 两个 RPC，三个界面各自在自己的连接上读写它。所以 HTTP 面只剩 health 一个，没有 CORS 配置。
 
+**发现文件（数据根下的 `daemon.json`）说「这一版 daemon 在哪个口」**：daemon 绑定端口成功后原子写入（临时文件 + rename）、正常退出时删除，内容是 `pid`、`host`、`port`、`version`、`started_at` 五项（`wem-layout/src/discovery.rs` 的 `DaemonRecord`，字段名是三个客户端共同的约定）。客户端连之前先读它，读不到或它记的端口不再答健康检查就按默认端口探活；崩溃残留靠这条探活判失效，不看 pid 存活。
+
 **WebSocket（`/ws`）承载其余一切**：方法名与事件的命名空间由协议层定义。客户端用 `session.subscribe` 订阅会话元数据，用 `agent.subscribe` 订阅具体 Agent 流；每条连接可同时订阅多个 Agent，订阅不持久化。断线后客户端重建订阅：带上「看到第几条了」就从事件环补发之后的事件，补不齐再取快照整体重建（见「实时推送」）；请求应答和其他广播不受订阅影响。
 
 ## 目录里都有什么

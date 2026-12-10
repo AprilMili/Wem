@@ -1,5 +1,7 @@
 //! axum 路由与应用装配：health、assets、/ws 升级，外加 daemon 服务的启动与退休。
 
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -14,9 +16,10 @@ use crate::config::settings;
 use crate::init::DaemonContext;
 use crate::knowledge::{Knowledge, UseCaseError};
 use crate::process::retirement::retirement_watchdog;
+use wem_layout::discovery::{self, DaemonRecord};
 
-/// 构建 Axum 应用（路由 + 状态 + 中间件）。connections 由 run_server 创建
-/// 传入（知识库变更广播 + ws_handler 共享）。
+/// 构建 Axum 应用（路由 + 状态）。connections 由 run_server 创建传入
+/// （知识库变更广播 + ws_handler 共享）。
 pub(crate) fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
     spawn_knowledge_broadcaster(ctx.knowledge.clone(), connections.clone());
 
@@ -76,8 +79,12 @@ pub(crate) async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std
     // WS 连接注册表（知识库变更广播 + ws_handler 共享）
     let connections: Arc<DashMap<usize, WsSink>> = Arc::new(DashMap::new());
     let app = build_app(&ctx, connections.clone());
-    println!("Wem daemon serving on {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    // 监听成功之后才写发现文件：客户端只该看见已经能连的 daemon。
+    // 端口取实际绑上的那个（addr 里可能是 0，由系统分配）。这份东西活到这个函数
+    // 结束——服务停了，Drop 把文件收走
+    let _announcement = DiscoveryFile::announce(discovery::path(), listener.local_addr()?)?;
+    println!("Wem daemon serving on {addr}");
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(retirement_watchdog(
@@ -91,6 +98,46 @@ pub(crate) async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std
         })
         .await?;
     Ok(())
+}
+
+/// 发现文件的生命周期：写成功就活到 Drop（正常退出即删）。
+///
+/// 崩溃时 Drop 不跑，文件留在盘上——客户端按「它记的端口还答不答健康检查」
+/// 判定失效，不会拿着死进程的端口去连
+struct DiscoveryFile {
+    path: PathBuf,
+}
+
+impl DiscoveryFile {
+    fn announce(path: PathBuf, local: SocketAddr) -> Result<Self, std::io::Error> {
+        let started_at = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(std::io::Error::other)?;
+        // 绑 0.0.0.0 时对外仍是本机：记录一个客户端连得上的地址
+        let host = if local.ip().is_unspecified() {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        } else {
+            local.ip()
+        };
+        let record = DaemonRecord {
+            pid: std::process::id(),
+            host: host.to_string(),
+            port: local.port(),
+            version: wem_protocol::GIT_VERSION.to_string(),
+            started_at,
+        };
+        discovery::write(&path, &record)?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for DiscoveryFile {
+    fn drop(&mut self) {
+        if let Err(error) = discovery::remove(&self.path) {
+            // 删不掉只是留个残骸（客户端探活会判它失效），不该把退出搅黄
+            tracing::warn!(path = %self.path.display(), %error, "删除发现文件失败");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -165,6 +212,39 @@ mod tests {
             closed.status(),
             StatusCode::NOT_FOUND,
             "工作空间没有打开也是找不到"
+        );
+    }
+
+    // ─── 发现文件 ──────────────────────────────────────────
+
+    /// 发现文件：写下去的内容就是这次启动的自述，Drop（正常退出）后不留残骸
+    #[tokio::test]
+    async fn the_discovery_file_lives_until_the_server_lets_go() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(wem_layout::discovery::DAEMON_FILE_NAME);
+
+        let announcement = DiscoveryFile::announce(
+            path.clone(),
+            "127.0.0.1:6810".parse::<SocketAddr>().unwrap(),
+        )
+        .expect("写发现文件");
+
+        let record = wem_layout::discovery::read(&path).expect("文件在盘上");
+        assert_eq!(record.pid, std::process::id());
+        assert_eq!(record.host, "127.0.0.1");
+        assert_eq!(record.port, 6810);
+        assert_eq!(record.version, wem_protocol::GIT_VERSION);
+        assert!(
+            record.started_at.ends_with('Z') && record.started_at.contains('T'),
+            "启动时刻是 RFC3339: {}",
+            record.started_at
+        );
+
+        drop(announcement);
+        assert_eq!(
+            wem_layout::discovery::read(&path),
+            None,
+            "正常退出要把它收走"
         );
     }
 }

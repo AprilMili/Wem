@@ -10,7 +10,6 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
 import { EditorArea } from '@/components/editor-area'
-import { setManifests } from '@/plugins'
 
 function AppInner() {
   const groups = useTabStore((s) => s.groups)
@@ -56,20 +55,7 @@ function AppInner() {
   const loadRemote = useSettingsStore((s) => s.loadRemote)
   useEffect(() => {
     loadRemote()
-    // 注册插件入口（manifest 贡献点：ActivityBar 图标 + 设置表单，代码零执行；
-    // 点击入口时才经 plugins:getCode 按需加载）
-    const register = async () => {
-      const manifests = await window.electronFS?.getPlugins?.()
-      if (manifests) setManifests(manifests)
-    }
-    void register()
   }, [loadRemote])
-
-  // 热加载：插件目录变化时 main 重扫推送 manifest 列表，宿主自行比对
-  useEffect(() => {
-    const off = window.electronFS?.onPluginList?.((manifests) => setManifests(manifests as never[]))
-    return () => off?.()
-  }, [])
 
   const setActiveDocId = useCallback(
     (id: string | null) => {

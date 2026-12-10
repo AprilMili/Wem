@@ -1,4 +1,4 @@
-//! 终端客户端模式（默认）：确保后台在跑 → WS 连上 → 进 TUI 主循环
+//! 终端客户端模式（默认）：找到后台（没有就拉起）→ WS 连上 → 进 TUI 主循环
 //!
 //! 客户端不初始化任何服务端组件（provider/tools/MCP）——那是服务模式的事。
 
@@ -11,14 +11,16 @@ pub async fn run_tui(
     cd: Option<PathBuf>,
     trace_input: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let port = super::env::resolve_port();
     let working_dir = super::env::resolve_working_dir(cd)?;
 
-    // 确保后台在跑（不在就 spawn 自己的 daemon 子模式拉起）
-    if let Err(e) = super::process::ensure_daemon(port).await {
-        eprintln!("{e}");
-        std::process::exit(1);
-    }
+    // 地址来自发现文件；没有 daemon 就拉起一个，等它写好文件再连
+    let ws_url = match super::process::resolve_ws_url().await {
+        Ok(url) => url,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
 
     // TUI 配色：主题是客户端自己的偏好（tui-state.json），不进 wem.json
     let tui_state = wem_tui::load_theme_preference();
@@ -26,8 +28,7 @@ pub async fn run_tui(
         wem_tui::ui::base::theme::set(wem_tui::ui::base::theme::Theme::from_name(&tui_state));
     }
 
-    // WS 连 daemon（多端共享同一份 agent 状态；daemon 回环绑定即访问边界）
-    let ws_url = format!("ws://127.0.0.1:{port}/ws");
+    // WS 连 daemon（多端共享同一份 agent 状态；回环绑定即访问边界）
     let client: Arc<dyn DaemonApi> = match wem_tui::ws_client::AgentClient::connect(&ws_url).await {
         Ok(c) => Arc::new(c),
         Err(e) => {

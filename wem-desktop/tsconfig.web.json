@@ -28,6 +28,6 @@
       "@/*": ["./src/renderer/src/*"]
     }
   },
-  "include": ["src/renderer/src"],
+  "include": ["src/renderer/src", "src/shared"],
   "exclude": ["src/renderer/src/_archive"]
 }

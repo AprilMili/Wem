@@ -30,6 +30,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 
+# 发现文件里的启动时刻（RFC3339）：时区与闰秒不能手算
+time = { version = "0.3", features = ["formatting"] }
+
 # RPC 边界的 AppError：定义用它简写
 thiserror = "2"
 

@@ -10,6 +10,9 @@
  * 对应后端 `wem-daemon/src/ws.rs` + `jsonrpc.rs`。
  */
 
+import { wemBridge } from './wemBridge'
+import type { DaemonStatus } from '../../../shared/daemonStatus'
+
 // ─── JSON-RPC 2.0 协议类型 ─────────────────────────────────────
 
 type RpcId = number | string
@@ -77,13 +80,14 @@ export class WsClient {
   private reconnectHandlers = new Set<() => void>()
   private everConnected = false
   private agentHandlers = new Set<NotificationHandler>()
-  private readonly url: string
+  private readonly resolveUrl: () => Promise<string>
   private reconnectDelay = 1000
   private shouldReconnect = true
   private connectPromise: Promise<void> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
 
-  constructor(url: string) {
-    this.url = url
+  constructor(resolveUrl: () => Promise<string>) {
+    this.resolveUrl = resolveUrl
   }
 
   /** 建立连接（幂等，并发调用复用同一 Promise；已建立则不再另开 socket）。 */
@@ -94,9 +98,29 @@ export class WsClient {
     return this.connectPromise
   }
 
-  private doConnect(): Promise<void> {
-    // daemon 校验回环绑定与握手 Origin；Electron 主进程负责规范化生产页面的 Origin
-    return this.openSocket(this.url)
+  private async doConnect(): Promise<void> {
+    let url: string
+    try {
+      url = await this.resolveUrl()
+    } catch (error) {
+      // 地址还拿不到（daemon 没就绪）：排一次退避重连，等主进程推 ready
+      this.connectPromise = null
+      this.scheduleReconnect()
+      throw error
+    }
+    // daemon 校验回环绑定与握手 Origin；主进程负责规范化生产页面的 Origin
+    await this.openSocket(url)
+  }
+
+  /** 按退避排一次重连；已经排上就不再排（断线与地址未就绪两条路共用） */
+  private scheduleReconnect(): void {
+    if (!this.shouldReconnect || this.retryTimer !== null) return
+    const delay = this.reconnectDelay
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 10_000)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.connect().catch(() => {})
+    }, delay)
   }
 
   /** 建立实际连接并挂事件（resolve 在 onopen，reject 在 onerror） */
@@ -125,10 +149,7 @@ export class WsClient {
         // 拒绝所有 pending（连接断了）
         for (const p of this.pending.values()) p.reject(new Error('连接已关闭'))
         this.pending.clear()
-        if (this.shouldReconnect) {
-          setTimeout(() => this.connect().catch(() => {}), this.reconnectDelay)
-          this.reconnectDelay = Math.min(this.reconnectDelay * 2, 10_000)
-        }
+        this.scheduleReconnect()
       }
       ws.onerror = () => reject(new Error(`WS 连接失败: ${url}`))
     })
@@ -231,28 +252,50 @@ export class WsClient {
 
 // ─── 单例（连本地 daemon /ws）──────────────────────────────────
 //
-// 端口来自主进程（preload 暴露的 window.wemDaemonPort）：端口的唯一决定者是
-// 主进程——它知道本次拉起的是哪个构建的 daemon（开发构建 6810、生产 6809），
-// 也负责给握手补 Origin。构建期不再烘死一份，否则 dev/prod 会各存一份会分叉的
-// 事实。纯浏览器调试（没有 preload，走 vite dev server）退回页面同源 /ws，
-// 由 dev 代理转到同一个端口。
+// 端口只有主进程知道（它决定跑哪个构建的 daemon、要不要拉起、端口是几），界面
+// 经 preload 的 daemon.status 跟随它，构建期不再烘死第二份会分叉的事实。
+// 纯浏览器调试（没有 preload，vite dev server 直开）退回页面同源 /ws，由开发
+// 代理转到同一个端口。
 
-declare global {
-  interface Window {
-    /** 主进程的 daemon 端口（preload 注入；非 Electron 环境没有） */
-    wemDaemonPort?: number
-  }
+/** 主进程报的 daemon 端口；没就绪或不在 Electron 里为 null */
+let daemonPort: number | null = null
+
+function adoptPort(status: DaemonStatus): void {
+  if (status.kind === 'ready') daemonPort = status.port
 }
 
-/** daemon 的 HTTP 根。和 WebSocket 用同一个端口；纯浏览器调试时走页面同源，由开发代理转过去。 */
+async function resolveWsUrl(): Promise<string> {
+  if (daemonPort !== null) return `ws://127.0.0.1:${daemonPort}/ws`
+  if (wemBridge() === null) {
+    return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`
+  }
+  throw new Error('daemon 还没就绪')
+}
+
+/** daemon 的 HTTP 根（资源 URL 用）。内容只能经 WS 取到，WS 连上即端口已知，
+ *  所以真正用到它时缓存里已经有值 */
 export function daemonHttpBase(): string {
-  const port = window.wemDaemonPort
-  if (port) return `http://127.0.0.1:${port}`
+  if (daemonPort !== null) return `http://127.0.0.1:${daemonPort}`
   return `${location.protocol}//${location.host}`
 }
 
-function buildWsUrl(): string {
-  return `${daemonHttpBase().replace(/^http/, 'ws')}/ws`
+export const wsClient = new WsClient(resolveWsUrl)
+
+/** 跟住主进程的状态：就绪那一下直接把连接接起来，不等下一次退避重连 */
+function followDaemon(): void {
+  const bridge = wemBridge()
+  if (bridge === null) return
+  // 取一次当前状态：可能在我们订阅之前就已经 ready 了。取不到只说明还没就绪，
+  // 由下面的订阅补上，不必单独报错
+  void bridge.daemon
+    .status()
+    .then(adoptPort)
+    .catch(() => {})
+  bridge.daemon.onStatus((status) => {
+    adoptPort(status)
+    // 连不上由 WsClient 自己的退避重连兜着，这里不重复报错
+    if (status.kind === 'ready') void wsClient.connect().catch(() => {})
+  })
 }
 
-export const wsClient = new WsClient(buildWsUrl())
+followDaemon()

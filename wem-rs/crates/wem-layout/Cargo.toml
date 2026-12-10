@@ -4,12 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 # 机器环境层：wem 在这台机器上的目录怎么摆——数据根、会话目录、日志目录、
-# 配置路径、家目录与助手的默认工作区，以及文件夹的规范形态。它不是两端之间
-# 的契约，也不属于任何一方：agent、daemon、tui 三家共用同一份，所以依赖必须
-# 为零（只用标准库）。依赖清单里出现 wem-protocol、wem-agent 或 wem-agent-core，
-# 就说明它成了某一方的形状。
+# 配置路径、家目录与助手的默认工作区、daemon 发现文件，以及文件夹的规范形态。
+# 它不是两端之间的契约，也不属于任何一方：agent、daemon、tui、桌面端共用同一份，
+# 所以这里不许出现任何 wem crate——依赖清单里出现 wem-protocol、wem-agent 或
+# wem-agent-core，就说明它成了某一方的形状。serde 是表达数据形状的通用工具，
+# 不携带任何一方的东西（发现文件本身要写成 JSON）
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 # 只有测试用：临时目录（建与删都归它管）。正式构建仍然零依赖
