@@ -68,6 +68,7 @@ function showSession(
     ctx: { ...emptyContext(), sessionId: id, entries: entriesOf(snapshot.main_agent.history) },
     model: snapshot.main_agent.config.model || fallbackModel,
     agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
+    tasks: snapshot.roster.tasks,
     selectedAgent: 'main',
   })
 }
@@ -112,6 +113,8 @@ interface AgentStore {
   model: string
   thinking: ThinkingLevel
   agents: RosterEntry[]
+  /** 当前会话的后台任务行（roster.tasks 的投影：id、命令摘要、状态字串） */
+  tasks: RosterEntry[]
   selectedAgent: string
 
   /** 面板挂载入口：订阅事件 + 拉模型 + 恢复文件夹会话（幂等） */
@@ -147,6 +150,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   model: '',
   thinking: 'default',
   agents: [],
+  tasks: [],
   selectedAgent: 'main',
 
   async init() {
@@ -166,7 +170,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     wsClient.onNotification(rpcNotifications.session_metadata, (raw) => {
       const n = raw as SessionMetadataNotification
       if (n.session_id !== get().ctx.sessionId) return
-      set({ agents: [n.roster.main_agent, ...n.roster.sub_agents] })
+      set({ agents: [n.roster.main_agent, ...n.roster.sub_agents], tasks: n.roster.tasks })
     })
     wsClient.onNotification(rpcNotifications.agent_error, (raw) => {
       const n = raw as AgentErrorNotification
@@ -194,7 +198,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       await get().switchSession(latest.id)
     } else {
       // 没有会话就是一块空地：不替用户建，第一句话发出时才建（见 send）
-      set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
+      set({ ctx: emptyContext(), agents: [], tasks: [], selectedAgent: 'main' })
     }
   },
 
@@ -202,7 +206,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // 只是界面上的一个空白对话：会话在第一句话发出时才建立（见 send）
     const { ctx, selectedAgent } = get()
     if (ctx.sessionId) void releaseSession(ctx.sessionId, selectedAgent)
-    set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
+    set({ ctx: emptyContext(), agents: [], tasks: [], selectedAgent: 'main' })
   },
 
   async refreshSessions(scope = 'folder') {
@@ -226,7 +230,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     } else {
       const { ctx, selectedAgent } = get()
       if (ctx.sessionId) void releaseSession(ctx.sessionId, selectedAgent)
-      set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
+      set({ ctx: emptyContext(), agents: [], tasks: [], selectedAgent: 'main' })
     }
   },
 
@@ -270,7 +274,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     if (ctx.sessionId === id) {
       void releaseSession(id, selectedAgent)
       if (rest.length > 0) await get().switchSession(rest[0].id)
-      else set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
+      else set({ ctx: emptyContext(), agents: [], tasks: [], selectedAgent: 'main' })
     }
   },
 

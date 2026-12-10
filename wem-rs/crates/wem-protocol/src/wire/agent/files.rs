@@ -43,8 +43,9 @@ pub struct DirectoryEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DirectoryListing {
     pub entries: Vec<DirectoryEntry>,
-    /// 条目被上限截断：后面还有。截断而不报，界面会把半个目录当成整个目录
-    pub truncated: bool,
+    /// 这一页之后还有条目：客户端凭它继续拉下一页（offset += entries.len()）。
+    /// 顺序按名字稳定，翻页不漏也不重
+    pub has_more: bool,
 }
 
 /// fs.read 的返回。

@@ -191,9 +191,16 @@ impl SessionRegistry {
 
     // ─── 文件系统只读视图（fs.list / fs.read / fs.stat）─────────
 
-    /// fs.list：列一层目录。边界与权限都在 Session 里判，这里只负责装载与纠错
-    pub async fn fs_list(&self, id: &str, path: &str) -> Result<DirectoryListing, FileViewError> {
-        self.loaded(id).await?.fs_list(path).await
+    /// fs.list：列一层目录的一页（offset/limit 分页）。边界与权限都在 Session
+    /// 里判，这里只负责装载与纠错
+    pub async fn fs_list(
+        &self,
+        id: &str,
+        path: &str,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<DirectoryListing, FileViewError> {
+        self.loaded(id).await?.fs_list(path, offset, limit).await
     }
 
     /// fs.read：读一个文件的内容视图（二进制只给标记，超上限给截断标记）

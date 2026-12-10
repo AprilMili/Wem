@@ -99,11 +99,12 @@ pub struct DirectoryEntry {
     pub modified_at: Option<String>,
 }
 
-/// 一层目录的内容 + 有没有被上限截断。
+/// 一层目录的一条页 + 后面还有没有。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryListing {
     pub entries: Vec<DirectoryEntry>,
-    pub truncated: bool,
+    /// 这一页之后还有条目（客户端凭它决定要不要继续拉）
+    pub has_more: bool,
 }
 
 /// 一个文件的内容视图。二进制只给标记，不给正文。

@@ -1449,30 +1449,63 @@ mod tests {
         let _ = std::fs::remove_file(&outside);
     }
 
-    /// 大目录：到上限就报 truncated（不是悄悄只给一半），隐藏文件照样列出来
+    /// 大目录分页：按名字稳定排序，翻页不漏也不重；隐藏文件照样列出来
     #[tokio::test]
-    async fn fs_list_marks_a_truncated_directory_and_keeps_hidden_files() {
+    async fn fs_list_pages_a_large_directory_without_gaps_or_repeats() {
         let dir = tempfile::tempdir().unwrap();
         let (mgr, id) = session_in(dir.path());
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join(".hidden"), "x").unwrap();
+        for index in 0..120 {
+            std::fs::write(dir.path().join(format!("f{index:04}.txt")), "x").unwrap();
+        }
+
+        // 每页 50 条，翻到没有更多为止
+        let mut seen: Vec<String> = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let page = mgr
+                .fs_list(&id, "", offset, Some(50))
+                .await
+                .expect("列目录");
+            assert!(page.entries.len() <= 50);
+            seen.extend(page.entries.iter().map(|entry| entry.name.clone()));
+            offset += page.entries.len();
+            if !page.has_more {
+                break;
+            }
+            assert!(!page.entries.is_empty(), "说还有更多就不能给空页");
+        }
+
+        // 121 个条目（120 个文件 + 一个隐藏文件）+ 1 个目录，一个不漏、一个不重
+        assert_eq!(seen.len(), 122, "翻页把条目漏了或重复了: {seen:?}");
+        let unique: std::collections::BTreeSet<&String> = seen.iter().collect();
+        assert_eq!(unique.len(), 122);
+        assert!(seen.iter().any(|name| name == ".hidden"));
+
+        // 同一目录两次同一页顺序一致（分页稳定的前提）
+        let first = mgr.fs_list(&id, "", 0, Some(20)).await.expect("第一页");
+        let again = mgr.fs_list(&id, "", 0, Some(20)).await.expect("第一页");
+        assert_eq!(first, again, "同一页两次调用必须一模一样");
+
+        // 小目录一页给完，没有更多
+        let small = mgr.fs_list(&id, "sub", 0, None).await.expect("列子目录");
+        assert!(!small.has_more);
+        assert!(small.entries.is_empty());
+    }
+
+    /// 目录一页的上限：客户端要一万条也只给一页，剩下的靠 has_more 继续拉
+    #[tokio::test]
+    async fn fs_list_caps_a_page_at_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mgr, id) = session_in(dir.path());
         for index in 0..520 {
             std::fs::write(dir.path().join(format!("f{index:04}.txt")), "x").unwrap();
         }
 
-        let listing = mgr.fs_list(&id, "").await.expect("列目录");
-        assert!(listing.truncated, "520 个条目超过一层上限，必须报截断");
-        assert_eq!(listing.entries.len(), 500);
-        assert!(
-            listing.entries.iter().any(|entry| entry.name == ".hidden"),
-            "文件树要看见隐藏文件（@ 候选才跳过它们）"
-        );
-        assert!(listing.entries[0].is_directory, "目录排在最前");
-
-        // 小目录不报截断
-        let small = mgr.fs_list(&id, "sub").await.expect("列子目录");
-        assert!(!small.truncated);
-        assert!(small.entries.is_empty());
+        let listing = mgr.fs_list(&id, "", 0, Some(10_000)).await.expect("列目录");
+        assert_eq!(listing.entries.len(), 500, "一页最多 500 条");
+        assert!(listing.has_more, "520 个条目超过一页，必须说还有更多");
     }
 
     /// 大文件：正文只给一段，截断标记与真实总大小一起交出去（前端据此出「打开全部」）

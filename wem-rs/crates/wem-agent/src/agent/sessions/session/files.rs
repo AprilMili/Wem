@@ -22,12 +22,11 @@ use crate::repo::agent_repo::main_agent_key;
 
 use super::state::Session;
 
-/// 扫描余量：先排序再截断（目录排前面），扫「额度 × 2」条——目录即使排在
-/// readdir 顺序靠后，也不至于整组被截断丢掉
-const SCAN_MARGIN: usize = 2;
 /// @ 文件候选一层最多回这么多条（与桌面端 fs:readdir 对齐）
 const READDIR_RETURN_LIMIT: usize = 200;
-/// fs.list 一层最多回这么多条：文件树翻页，不塞一个几万条的帧
+/// @ 文件候选的扫描上限：先排序再截断，所以要扫够一个目录组
+const READDIR_SCAN_LIMIT: usize = 400;
+/// fs.list 一页最多回这么多条
 const LIST_LIMIT: usize = 500;
 /// fs.read 单次最多给的字节数（代码预览够看几屏）
 const READ_MAX_BYTES: usize = 256 * 1024;
@@ -103,17 +102,12 @@ impl Session {
         }
     }
 
-    /// 读一层目录：目录在前、同组按名排序，超过 limit 的部分丢掉并告知。
-    /// 类型用 metadata（跟随符号链接）：链接指向目录就该显示成目录
-    async fn read_dir_layer(
-        base: &Path,
-        skip_hidden: bool,
-        limit: usize,
-    ) -> Result<(Vec<DirItem>, bool), FileViewError> {
+    /// 读一层目录的条目（名字 + 绝对路径），不排序也不截断
+    async fn read_dir_names(base: &Path) -> Result<Vec<(String, PathBuf)>, FileViewError> {
         let mut entries = tokio::fs::read_dir(base)
             .await
             .map_err(|e| FileViewError::BadRequest(format!("读取目录失败：{e}")))?;
-        let mut items = Vec::new();
+        let mut names = Vec::new();
         loop {
             let entry = match entries.next_entry().await {
                 Ok(entry) => entry,
@@ -123,36 +117,19 @@ impl Session {
                 }
             };
             let Some(entry) = entry else { break };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if skip_hidden && name.starts_with('.') {
-                continue;
-            }
-            // 单条读不到（刚被删、没权限）就跳过：整层因此失败等于一个坏项拖垮目录
-            let Ok(meta) = tokio::fs::metadata(entry.path()).await else {
-                continue;
-            };
-            items.push(DirItem {
-                name,
-                path: entry.path(),
-                meta,
-            });
-            // 多扫出一倍再排序截断：既判得出「后面还有」，也不被 readdir 顺序骗
-            if items.len() > limit * SCAN_MARGIN {
-                break;
-            }
+            names.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            ));
         }
-        // 先排序再截断（目录在前，同组按名排序——与桌面端一致）。
-        // 先截后排只对任意子集成立：目录多时截断发生在 readdir 顺序里，
-        // 排在后面的文件整组被漏掉
-        items.sort_by(|a, b| {
-            b.meta
-                .is_dir()
-                .cmp(&a.meta.is_dir())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        let truncated = items.len() > limit;
-        items.truncate(limit);
-        Ok((items, truncated))
+        Ok(names)
+    }
+
+    /// 一条目录项的元信息。类型用 metadata（跟随符号链接）：链接指向目录就该
+    /// 显示成目录。单条读不到（刚被删、没权限）就跳过——一个坏项不该拖垮整层
+    async fn dir_item(name: String, path: PathBuf) -> Option<DirItem> {
+        let meta = tokio::fs::metadata(&path).await.ok()?;
+        Some(DirItem { name, path, meta })
     }
 
     // ─── session.list_files：@ 文件候选 ────────────────
@@ -165,9 +142,28 @@ impl Session {
             .resolve_within(subdir.unwrap_or_default())
             .await
             .map_err(|error| error.to_string())?;
-        let (items, _) = Session::read_dir_layer(&base, true, READDIR_RETURN_LIMIT)
+        let names = Session::read_dir_names(&base)
             .await
             .map_err(|error| error.to_string())?;
+        let mut items = Vec::new();
+        // 只扫够一个目录组：@ 候选是启发式列表，不值得为它 stat 一整层
+        for (name, path) in names.into_iter().take(READDIR_SCAN_LIMIT) {
+            // 隐藏文件跳过（与桌面端 main 的 fs:readdir 一致）
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Some(item) = Session::dir_item(name, path).await {
+                items.push(item);
+            }
+        }
+        // 目录在前、同组按名排序（与桌面端一致）；先排序再截断
+        items.sort_by(|a, b| {
+            b.meta
+                .is_dir()
+                .cmp(&a.meta.is_dir())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        items.truncate(READDIR_RETURN_LIMIT);
         Ok(items
             .into_iter()
             .map(|item| FileEntry {
@@ -181,8 +177,16 @@ impl Session {
 
     // ─── fs.list / fs.read / fs.stat：文件树与代码预览 ──────────
 
-    /// fs.list：一层目录的内容。空字符串 = 工作目录本身
-    pub async fn fs_list(&self, path: &str) -> Result<DirectoryListing, FileViewError> {
+    /// fs.list：一层目录的一页。空字符串 = 工作目录本身。
+    ///
+    /// 分页稳定：整层按名字排序（大小写归一，再按原名破平）之后才切片，所以同一
+    /// 目录两次调用顺序一致，翻页不漏也不重。条目多时只 stat 这一页里的那些
+    pub async fn fs_list(
+        &self,
+        path: &str,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<DirectoryListing, FileViewError> {
         let base = self.resolve_within(path).await?;
         self.authorize_read(&base).await?;
         if !tokio::fs::metadata(&base)
@@ -194,21 +198,35 @@ impl Session {
                 "不是一个目录：文件用 fs.read".to_string(),
             ));
         }
-        let (items, truncated) = Session::read_dir_layer(&base, false, LIST_LIMIT).await?;
-        Ok(DirectoryListing {
-            entries: items
-                .into_iter()
-                .map(|item| DirectoryEntry {
+        let limit = limit.unwrap_or(LIST_LIMIT).min(LIST_LIMIT);
+        let mut names = Session::read_dir_names(&base).await?;
+        // 名字排序是分页稳定的全部依据：两次调用拿到同一个顺序，切片才不重不漏
+        names.sort_by(|a, b| {
+            a.0.to_lowercase()
+                .cmp(&b.0.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let total = names.len();
+        let page: Vec<(String, PathBuf)> = names
+            .into_iter()
+            .skip(offset.min(total))
+            .take(limit)
+            .collect();
+        let mut entries = Vec::with_capacity(page.len());
+        for (name, path) in page {
+            if let Some(item) = Session::dir_item(name, path).await {
+                entries.push(DirectoryEntry {
                     name: item.name,
                     path: display_path(&item.path),
                     is_directory: item.meta.is_dir(),
                     // 各文件系统的「目录大小」没有可比含义：不报就写 None
                     size_bytes: (!item.meta.is_dir()).then(|| item.meta.len()),
                     modified_at: rfc3339(item.meta.modified().ok()),
-                })
-                .collect(),
-            truncated,
-        })
+                });
+            }
+        }
+        let has_more = offset.saturating_add(entries.len()) < total;
+        Ok(DirectoryListing { entries, has_more })
     }
 
     /// fs.read：文件内容视图。二进制只给标记，超上限给截断标记 + 真实大小

@@ -894,13 +894,13 @@ pub(crate) fn directory_entry_view(
     }
 }
 
-/// fs.list 的返回：条目逐条投影，截断标记原样带过去
+/// fs.list 的返回：条目逐条投影，「后面还有」原样带过去
 pub(crate) fn directory_listing_view(
     listing: &wem_agent::agent::sessions::DirectoryListing,
 ) -> DirectoryListing {
     DirectoryListing {
         entries: listing.entries.iter().map(directory_entry_view).collect(),
-        truncated: listing.truncated,
+        has_more: listing.has_more,
     }
 }
 
@@ -1051,11 +1051,13 @@ pub(crate) fn document_summary_view(doc: wem_knowledge::index::DocEntry) -> Docu
         mtime_ms: _,
         size: _,
     } = doc;
+    // 索引里记的就是包在工作空间里的相对路径：客户端不再需要自己还原文件名
     let folder = path.rsplit_once('/').map(|(folder, _)| folder);
     DocumentSummary {
         doc_id,
         title,
         folder: folder.unwrap_or_default().to_string(),
+        path,
     }
 }
 

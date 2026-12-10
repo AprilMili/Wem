@@ -23,13 +23,25 @@ struct PathParams {
     path: String,
 }
 
+#[derive(Deserialize)]
+struct ListParams {
+    session_id: String,
+    path: String,
+    /// 从第几条开始（按名字排序后切）。分页稳定：同一目录两次调用顺序一致
+    #[serde(default)]
+    offset: usize,
+    /// 这一页最多几条；缺省与上限都是 500
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
 /// fs.list：列一层目录（条目带大小与修改时间，带「被截断」标记）
 pub(crate) async fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    let p: PathParams = decode(params)?;
+    let p: ListParams = decode(params)?;
     let listing = state
         .daemon
         .session_manager
-        .fs_list(&p.session_id, &p.path)
+        .fs_list(&p.session_id, &p.path, p.offset, p.limit)
         .await
         .map_err(view_error)?;
     to_value(directory_listing_view(&listing))
