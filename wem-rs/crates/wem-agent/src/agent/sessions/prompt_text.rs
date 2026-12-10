@@ -323,7 +323,7 @@ impl PromptText for DefaultPrompt {
     // ─── 摘要 ───────────────────────────────────────────────────
 
     /// 接在真实请求前缀后面的唯一新输入
-    fn summary_request(&self, files: &str) -> String {
+    fn summary_request(&self) -> String {
         format!(
             concat!(
                 "Summarize the conversation above into a structured context checkpoint that another LLM will use to continue the work. The conversation may already contain a previous checkpoint; update it.
@@ -361,12 +361,8 @@ impl PromptText for DefaultPrompt {
 - [Data, examples, file paths, error messages needed to continue]
 
 ",
-                "Files touched in this conversation: {files}
-
-",
                 "Update the previous checkpoint when one is present: preserve still-valid goals and constraints, merge duplicate progress, move completed work to Done, and remove stale next steps. Keep each section concise. Preserve exact file paths, function names, and error messages. Reference artifacts by path instead of copying full output."
             ),
-            files = files,
         )
     }
 
@@ -374,9 +370,7 @@ impl PromptText for DefaultPrompt {
         format!("[Summary of earlier conversation: {summary}]")
     }
 
-    fn files_touched_marker(&self) -> &str {
-        "Files touched in this conversation: "
-    }
+
 }
 
 /// 来源标签：让模型知道那句话是谁说的（折叠摘要内部用，不是 trait 的面）
@@ -591,10 +585,10 @@ mod tests {
         assert!(text.contains("history_search"), "{text}");
     }
 
-    /// 摘要指令：格式段与文件轨迹行都在，包装与标记成对
+    /// 摘要指令：格式段在，包装成对（文件轨迹行随机制一起删了，见 D 的取舍）
     #[test]
-    fn summary_request_carries_format_and_files() {
-        let request = DefaultPrompt.summary_request("a.rs, b.rs");
+    fn summary_request_carries_the_format() {
+        let request = DefaultPrompt.summary_request();
         assert!(
             request.starts_with("Summarize the conversation above"),
             "{request}"
@@ -602,13 +596,6 @@ mod tests {
         assert!(request.contains("Use this EXACT format"), "{request}");
         assert!(request.contains("## Goal"), "{request}");
         assert!(request.contains("## Next Steps"), "{request}");
-        assert!(
-            request.contains(&format!(
-                "{}a.rs, b.rs",
-                DefaultPrompt.files_touched_marker()
-            )),
-            "{request}"
-        );
         assert_eq!(
             DefaultPrompt.earlier_summary("done"),
             "[Summary of earlier conversation: done]"

@@ -22,43 +22,36 @@ use std::collections::HashMap;
 use crate::agent::ledger::LedgerMessage;
 use crate::vocabulary::ContentBlock;
 
-/// 允许折叠的只读检视类工具。
-///
-/// 白名单是安全边界的形状，不是越大越好：写入类、shell_exec（同一条命令跑
-/// 两遍、输出一样，那是两次真实执行的事实）、任务类、来源类都不折。
-///
-/// 现阶段只放 read_file：它的结果只由「这一个文件的当前内容」决定，判据最
-/// 干净。grep / glob 耦合整个工作区（未跟踪文件的增删不改参数却会改结果），
-/// 语义上同参数同内容折叠也是安全的，但先用最窄的面跑一段时间，观察无异议
-/// 再扩。白名单从宽收窄是零成本的决定，反过来则要重新验证。
-const INSPECT_TOOLS: &[&str] = &["read_file"];
-
 /// 折叠窗口内完全重复的只读工具结果。
 ///
 /// 一趟扫描做三件事：给每条工具结果编窗口内序号（stub 指向它）、把
 /// (工具名, 参数) 归组、组内比对结果内容指纹。
+///
+/// 哪些工具可折由工具自己声明（Tool::repeat_safe），这里只问本 Step 的工具面；
+/// 判定归工具，机制归组装
 pub(crate) fn collapse_repeat_results(
     messages: &mut [LedgerMessage],
     prompt: &dyn crate::agent::prompt_text::PromptText,
+    tool_set: &crate::agent::tools::AgentToolSet,
 ) {
     // ① 调用账：tool_use_id → (工具名, 规范参数键)。
     //    结果块本身不带工具名与参数，它们在紧邻上文的 ToolUse 块里。
     //    只收白名单工具的——其它工具连键都不用造
-    let mut inspect_calls: HashMap<String, (&'static str, String)> = HashMap::new();
+    let mut inspect_calls: HashMap<String, (String, String)> = HashMap::new();
     for message in messages.iter() {
         for block in message.content() {
             let ContentBlock::ToolUse { id, name, input } = block else {
                 continue;
             };
-            let Some(tool) = INSPECT_TOOLS.iter().find(|known| **known == name.as_str()) else {
+            if !tool_set.repeat_safe(name) {
                 continue;
-            };
+            }
             // 参数规范化：serde_json 的 Map 是 BTreeMap（未开 preserve_order），
             // 序列化天生按键排序——同一组参数换个书写顺序仍是同一个键
             let Ok(args_key) = serde_json::to_string(input) else {
                 continue;
             };
-            inspect_calls.insert(id.clone(), (tool, args_key));
+            inspect_calls.insert(id.clone(), (name.to_string(), args_key));
         }
     }
     if inspect_calls.is_empty() {
@@ -66,7 +59,7 @@ pub(crate) fn collapse_repeat_results(
     }
 
     // ② 组：工具名 → 参数键 → 已保留结果的内容指纹列表
-    let mut groups: HashMap<&'static str, HashMap<String, Vec<u64>>> = HashMap::new();
+    let mut groups: HashMap<String, HashMap<String, Vec<u64>>> = HashMap::new();
     for message in messages.iter_mut() {
         for block in message.content_mut().iter_mut() {
             let ContentBlock::ToolResult {
@@ -89,7 +82,7 @@ pub(crate) fn collapse_repeat_results(
                 continue;
             };
             let kept = groups
-                .entry(*tool)
+                .entry(tool.clone())
                 .or_default()
                 .entry(args_key.clone())
                 .or_default();
@@ -145,6 +138,22 @@ mod tests {
 
     use crate::agent::context::assembly::composer::{CompositionInput, compose};
     use crate::agent::context::{ContextProject, ContextProjector};
+
+    /// 折叠的判据在工具面上：用例用探针注册表解析一份（read_file 探针声明可折，
+    /// 其余默认不折），调用点保持两参数
+    fn collapse_repeat_results(
+        messages: &mut [LedgerMessage],
+        prompt: &dyn crate::agent::prompt_text::PromptText,
+    ) {
+        let registry = crate::tests::probe_registry();
+        let tool_set = crate::agent::tools::AgentToolSet::resolve(
+            &registry,
+            &registry.all_names(),
+            "",
+            0,
+        );
+        super::collapse_repeat_results(messages, prompt, &tool_set);
+    }
 
     /// 一次模型调用的集合：calls = (tool_use_id, 工具名, 参数)
     fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> LedgerMessage {
@@ -289,7 +298,9 @@ mod tests {
             call_message(&[("t2", "read_file", args)]),
             result_message(&[("t2", &body)]),
         ];
-        let registry = crate::agent::tools::ToolRegistry::new();
+        // 判据在工具面上：用探针注册表（read_file 探针声明可折），空注册表里
+        // 没有工具声明，折叠根本不会发生
+        let registry = crate::tests::probe_registry();
         let tool_set =
             crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let context = compose(

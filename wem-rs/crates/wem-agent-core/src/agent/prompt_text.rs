@@ -77,12 +77,10 @@ pub trait PromptText: Send + Sync {
 
     // ─── 摘要（压缩时被调用的模型） ───────────────────────────────
 
-    /// 摘要指令（接在真实请求前缀后面；files = 本次对话动过的文件清单）
-    fn summary_request(&self, files: &str) -> String;
+    /// 摘要指令（接在真实请求前缀后面的唯一新输入）
+    fn summary_request(&self) -> String;
     /// 摘要产物写回历史时的包装
     fn earlier_summary(&self, summary: &str) -> String;
-    /// 摘要里「动过的文件」那一行的标记：上一版 checkpoint 靠它继承文件轨迹
-    fn files_touched_marker(&self) -> &str;
 }
 
 /// 机械折叠的数据面：丢了什么、留了哪些正文（内核算数，措辞归实现）

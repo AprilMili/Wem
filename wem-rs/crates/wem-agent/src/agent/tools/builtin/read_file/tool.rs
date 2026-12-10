@@ -50,6 +50,12 @@ struct FileReadEntry {
 
 #[async_trait]
 impl Tool for FileRead {
+    /// 结果只由「这一个文件的当前内容」决定：同参数重复读到逐字相同的正文时
+    /// 可以折掉后几份（grep/glob 耦合整个工作区，不在此列）
+    fn repeat_safe(&self) -> bool {
+        true
+    }
+
     /// 模型在不同框架的训练下会把读文件叫成 read / cat / view / file_read
     fn aliases(&self) -> &'static [&'static str] {
         &["fileread", "read", "cat", "view"]

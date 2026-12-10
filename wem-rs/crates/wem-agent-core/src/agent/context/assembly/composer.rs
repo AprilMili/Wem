@@ -31,7 +31,7 @@ pub(crate) fn compose(
     let mut messages = input.messages;
     // 重复只读结果的折叠先于截断：比对的是两份结果的完整内容（截断后的前缀
     // 相同不代表内容相同），且折掉长结果后剩下的那条能拿满本消息的预算
-    super::repeat_results::collapse_repeat_results(&mut messages, prompt);
+    super::repeat_results::collapse_repeat_results(&mut messages, prompt, &input.tool_set);
 
     sanitize_model_messages(&mut messages, input.context_budget, prompt);
 

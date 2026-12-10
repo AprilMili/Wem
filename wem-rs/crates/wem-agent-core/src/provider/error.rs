@@ -77,8 +77,8 @@ pub fn api_error_with_retry_after(
         ProviderError::Api {
             status,
             message: format!(
-                "{message}（认证失败：检查 API key——wem.json 的 api_key 字段，\
-                 或 provider 的 env_key 指向的环境变量是否设置且有效）"
+                "{message}（鉴权失败（{status}）：请检查 provider 的 api_key \
+                 配置或对应的环境变量。）"
             ),
             retry_after_ms: retry_after.and_then(parse_retry_after_ms),
         }

@@ -419,15 +419,13 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     fn report_channel_name(&self) -> &str {
         "<report-channel>"
     }
-    fn summary_request(&self, files: &str) -> String {
-        format!("<summary-request:{files}>")
+    fn summary_request(&self) -> String {
+        "<summary-request>".to_string()
     }
     fn earlier_summary(&self, summary: &str) -> String {
         format!("<earlier-summary:{summary}>")
     }
-    fn files_touched_marker(&self) -> &str {
-        "<files-touched>"
-    }
+
 }
 
 fn probe_path(
@@ -463,6 +461,10 @@ struct ProbeReadFile;
 impl crate::agent::tools::Tool for ProbeReadFile {
     fn name(&self) -> &str {
         "read_file"
+    }
+    /// 探针照着生产 read_file 的声明：结果只由输入决定，可折叠
+    fn repeat_safe(&self) -> bool {
+        true
     }
     fn description(&self) -> &str {
         "探针：读一个文件"

@@ -61,6 +61,13 @@ pub struct AgentToolSet {
 }
 
 impl AgentToolSet {
+    /// 这个工具的结果是否只由输入决定（可折叠重复结果）。工具没在快照里 = false
+    pub fn repeat_safe(&self, name: &str) -> bool {
+        self.entries
+            .get(name)
+            .is_some_and(|entry| entry.tool().repeat_safe())
+    }
+
     /// 名单即候选：调用方（业务 ToolSurface）已经决定「这个 agent 这一步能看到
     /// 哪些工具」，这里只做吸附——不存在的名字剔除并留痕（子 agent 名字写错会
     /// 静默变成「能力缺失」，不报就查不出来），可选来源按 schema 预算决定进不进

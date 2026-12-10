@@ -8,9 +8,6 @@
 
 use tokio::time::{Duration, timeout};
 
-use crate::agent::ledger::MessageKind;
-use crate::vocabulary::ContentBlock;
-
 use crate::agent::ledger::LedgerMessage;
 use crate::vocabulary::ProviderMessage;
 
@@ -58,21 +55,9 @@ pub(crate) async fn summarize(
         return Err("工作单元太少，无需压缩".to_string());
     };
 
-    // 文件轨迹继承：上一版 checkpoint 里的 Files touched 行 + 本次窗口里的调用
-    let checkpoint_at = old_messages
-        .iter()
-        .rposition(|message| message.kind() == MessageKind::Compact);
-    let files = checkpoint_at
-        .map(|at| {
-            merge_file_paths(
-                &extract_checkpoint_paths(&old_messages[at], prompt.files_touched_marker()),
-                &extract_file_paths(&old_messages[(at + 1)..]),
-            )
-        })
-        .unwrap_or_else(|| extract_file_paths(old_messages));
     // 摘要请求 = 真实请求的前缀 + 末尾一条指令：工具、system、历史都与正常请求
     // 逐字节一致，缓存才命中（否则整份历史按全价重算）。这条指令是唯一的新输入
-    let instruction = prompt.summary_request(&files);
+    let instruction = prompt.summary_request();
 
     let mut prefix: Vec<ProviderMessage> = old_messages.iter().map(project).collect();
     prefix.push(ProviderMessage::user(instruction));
@@ -158,120 +143,15 @@ fn pseudo_call_marker(text: &str) -> Option<&'static str> {
         .find(|marker| text.contains(marker))
 }
 
-/// patch 涉及的目标文件清单（按出现序去重）。只认文件操作头、不校验
-/// hunks——摘要里的「动过哪些文件」是既成事实，patch 是否合法可执行与
-/// 事实记录无关
-fn patch_targets(patch: &str) -> Vec<String> {
-    const HEADERS: [&str; 3] = ["*** Update File:", "*** Add File:", "*** Delete File:"];
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for line in patch.lines() {
-        let trimmed = line.trim_start();
-        let Some(path) = HEADERS
-            .into_iter()
-            .find_map(|header| trimmed.strip_prefix(header))
-        else {
-            continue;
-        };
-        let path = path.trim().to_string();
-        if seen.insert(path.clone()) {
-            out.push(path);
-        }
-    }
-    out
-}
-
-/// 从消息段提取工具调用涉及的文件路径（去重排序；供摘要的 Files touched 段）
-/// apply_patch 的目标在 patch 文本里（input 无 path 字段），单独扫头部
-fn extract_file_paths(messages: &[LedgerMessage]) -> String {
-    use std::collections::BTreeSet;
-    let mut paths = BTreeSet::new();
-    for msg in messages {
-        for block in msg.content() {
-            if let ContentBlock::ToolUse { name, input, .. } = block {
-                if name == "apply_patch" {
-                    if let Some(patch) = input.get("patch").and_then(|v| v.as_str()) {
-                        paths.extend(patch_targets(patch));
-                    }
-                } else if let Some(p) = input.get("path").and_then(|v| v.as_str()) {
-                    paths.insert(p.to_string());
-                }
-            }
-        }
-    }
-    if paths.is_empty() {
-        return "(none)".to_string();
-    }
-    paths.into_iter().collect::<Vec<_>>().join(", ")
-}
-
-/// 从上一版 checkpoint 的「动过的文件」行继承文件轨迹（标记由文案给出）
-fn extract_checkpoint_paths(message: &LedgerMessage, marker: &str) -> String {
-    let Some(text) = message.text_content() else {
-        return String::new();
-    };
-    let Some(start) = text.find(marker) else {
-        return String::new();
-    };
-    text[start + marker.len()..]
-        .lines()
-        .next()
-        // 标记之后没有内容（行内即结束）时这一项本就为空
-        .unwrap_or_default()
-        .trim_matches(|c| c == ']' || c == '.')
-        .trim()
-        .to_string()
-}
-
-fn merge_file_paths(previous: &str, next: &str) -> String {
-    use std::collections::BTreeSet;
-
-    let paths: BTreeSet<String> = previous
-        .split(',')
-        .chain(next.split(','))
-        .map(str::trim)
-        .filter(|path| !path.is_empty() && *path != "(none)")
-        .map(str::to_string)
-        .collect();
-    if paths.is_empty() {
-        "(none)".into()
-    } else {
-        paths.into_iter().collect::<Vec<_>>().join(", ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 这两个只在用例里用：生产侧删掉文件轨迹机制后不再需要它们
+    use crate::agent::ledger::MessageKind;
+    use crate::vocabulary::ContentBlock;
     use crate::agent::ledger::MessageSender;
     use serde_json::json;
 
-    /// 目标清单只认文件操作头：三种头都收、按出现序去重、正文里的
-    /// *** 行不误判、非法 patch（无 hunks）照样能提出事实
-    #[test]
-    fn patch_targets_lists_file_headers_only() {
-        let patch = "*** Begin Patch\n\
-*** Update File: a.rs\n\
- -old\n\
- +new\n\
-*** Add File: b.rs\n\
-content\n\
-*** Delete File: a.rs\n\
-*** End Patch";
-        assert_eq!(
-            patch_targets(patch),
-            vec!["a.rs", "b.rs"],
-            "同文件去重且保序"
-        );
-
-        // 缺 Begin/End 头、Update 无 hunks（执行会拒绝）——事实提取不受影响
-        assert_eq!(
-            patch_targets("*** Update File: c.rs"),
-            vec!["c.rs"],
-            "不校验可执行性"
-        );
-        assert!(patch_targets("plain text\nno headers").is_empty());
-    }
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
     /// 摘要产物里若仍残留伪调用标记，要被发现（只告警、不改写）
@@ -292,42 +172,9 @@ content\n\
         );
     }
 
-    #[test]
-    fn checkpoint_files_merge_with_new_tool_paths() {
-        use crate::agent::prompt_text::PromptText;
-        let prompt = crate::tests::TestPrompt::default();
-        let checkpoint = LedgerMessage::compact(
-            MessageSender::new(MessageSender::USER),
-            "<files-touched>old.rs, shared.rs",
-        );
-        let messages = [
-            checkpoint,
-            LedgerMessage::assistant_blocks(
-                MessageSender::new(MessageSender::ASSISTANT),
-                vec![ContentBlock::ToolUse {
-                    id: "t".into(),
-                    name: "read_file".into(),
-                    input: json!({"path": "new.rs"}),
-                }],
-            ),
-        ];
-
-        let at = messages
-            .iter()
-            .rposition(|message| message.kind() == MessageKind::Compact)
-            .unwrap();
-        let merged = merge_file_paths(
-            &extract_checkpoint_paths(&messages[at], prompt.files_touched_marker()),
-            &extract_file_paths(&messages[(at + 1)..]),
-        );
-
-        assert_eq!(merged, "new.rs, old.rs, shared.rs");
-    }
-
-    /// 摘要请求的形状：system 原样、范围是热区之前的那一段、末尾一条指令带着
-    /// 动过的文件；尾部不进摘要
+    /// 摘要请求的形状：system 原样、范围是热区之前的那一段、末尾一条指令；尾部不进摘要
     #[tokio::test]
-    async fn summary_request_carries_prefix_range_and_files() {
+    async fn summary_request_carries_prefix_and_range() {
         struct Capturing(std::sync::Mutex<Vec<(String, Vec<ProviderMessage>)>>);
 
         #[async_trait::async_trait]
@@ -423,11 +270,6 @@ content\n\
             })
             .collect();
         assert!(texts[0].contains("问题：改 a.rs"), "范围从第一条开始");
-        assert!(
-            texts[3].contains("a.rs"),
-            "指令带着动过的文件: {}",
-            texts[3]
-        );
         assert!(
             texts.iter().all(|text| !text.contains("TAIL-MARK")),
             "尾部不进摘要"
