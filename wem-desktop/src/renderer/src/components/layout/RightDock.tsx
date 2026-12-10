@@ -11,6 +11,9 @@ import { Fragment, useState } from 'react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { ChevronLeft, ChevronsLeft, RotateCcw } from 'lucide-react'
 import { useAgentStore } from '@/stores/agentStore'
+import { BacklinksPanel } from '@/components/editor/dock/BacklinksPanel'
+import { OutlinePanel } from '@/components/editor/dock/OutlinePanel'
+import { PropertiesPanel } from '@/components/editor/dock/PropertiesPanel'
 import {
   DOCK_TAB_LABELS,
   MAX_REGIONS,
@@ -238,9 +241,11 @@ function TabBody({ tab }: { tab: DockTab | null }) {
     case 'terminal':
       return hint('任务输出会接在底栏，这里留给独立终端')
     case 'outline':
-      return hint('打开一篇文档后显示它的大纲')
+      return <OutlinePanel />
+    case 'backlinks':
+      return <BacklinksPanel />
     case 'properties':
-      return hint('当前选中对象的属性')
+      return <PropertiesPanel />
     case 'diff':
       return hint('agent 改过的文件会在这里按文件列出来')
     case 'plugin':

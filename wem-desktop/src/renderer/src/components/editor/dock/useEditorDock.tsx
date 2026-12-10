@@ -1,23 +1,22 @@
 /**
- * 编辑页的停靠面板：有哪三个（大纲、反链、搜索）、各在哪一侧。
+ * 编辑页自己的停靠面板：现在只剩「搜索」（文档内查找，跟着这篇文档走）。
+ *
+ * 大纲、反链是「当前对象的上下文」，已经搬到右栏标签区（layout/RightDock），那里
+ * 能跨文档保留位置、也能跟别的面板并排看，不必留在编辑页再复制一份。
  * 位置记在 localStorage；读出来的布局先按现有的面板 id 过一遍，旧配置里已经不存在的面板不占位。
  */
 import { useCallback, useState } from 'react'
-import { Link2, ListTree, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import type { DockItemDef, DockLayout } from './EditorDock'
-import { BacklinksPanel } from './BacklinksPanel'
-import { OutlinePanel } from './OutlinePanel'
 import { SearchPanel } from './SearchPanel'
 
 const STORAGE_KEY = 'wem-editor-dock-layout'
 
 const DOCK_ITEMS: DockItemDef[] = [
-  { id: 'outline', title: '大纲', icon: ListTree, renderContent: () => <OutlinePanel /> },
-  { id: 'backlinks', title: '反链', icon: Link2, renderContent: () => <BacklinksPanel /> },
   { id: 'search', title: '搜索', icon: Search, renderContent: () => <SearchPanel /> },
 ]
 
-const DEFAULT_LAYOUT: DockLayout = { left: ['outline'], right: ['backlinks', 'search'] }
+const DEFAULT_LAYOUT: DockLayout = { left: [], right: ['search'] }
 
 const ITEM_IDS = new Set(DOCK_ITEMS.map((item) => item.id))
 

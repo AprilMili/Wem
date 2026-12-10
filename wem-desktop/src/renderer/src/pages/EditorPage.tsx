@@ -19,9 +19,11 @@ import { useTabStore } from '@/stores/tabStore'
 interface Props {
   documentId: string
   workspace: string
+  /** 这个标签是不是当前活动标签：只有活动的那篇才把树写进编辑器 session */
+  active: boolean
 }
 
-export default function EditorPage({ documentId, workspace }: Props) {
+export default function EditorPage({ documentId, workspace, active }: Props) {
   // 换文档时编辑器先把上一篇的状态清掉，对不上的那一刻标题就是空的
   const title = useEditorSession(
     (state) => (state.docId === documentId && state.workspace === workspace ? state.title : ''),
@@ -75,6 +77,7 @@ export default function EditorPage({ documentId, workspace }: Props) {
           <WemEditor
             workspace={workspace}
             documentId={documentId}
+            active={active}
             placeholder="输入内容，或输入 / 插入块…"
             headingNumbering={settings.editor.headingNumbering}
             codeBlockWrap={settings.editor.codeBlockWrap}

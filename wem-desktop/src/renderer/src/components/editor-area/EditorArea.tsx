@@ -19,10 +19,12 @@ import { PluginPage } from '@/plugins/PluginPage'
 const EDGE_RATIO = 0.08
 const CLICK_SUPPRESS_MS = 300
 
-function TabContent({ tab }: { tab: TabInfo }) {
+function TabContent({ tab, active }: { tab: TabInfo; active: boolean }) {
   switch (tab.type) {
     case 'document':
-      return tab.workspace ? <EditorPage documentId={tab.id} workspace={tab.workspace} /> : null
+      return tab.workspace ? (
+        <EditorPage documentId={tab.id} workspace={tab.workspace} active={active} />
+      ) : null
     case 'file':
       return tab.filePath ? <FileViewer filePath={tab.filePath} /> : null
     case 'agent':
@@ -138,7 +140,7 @@ const EditorGroup = memo(function EditorGroup({
             key={t.id}
             className={t.id === group.activeTabId ? 'flex-1 min-h-0 min-w-0 flex flex-col' : 'hidden'}
           >
-            <TabContent tab={t} />
+            <TabContent tab={t} active={t.id === group.activeTabId} />
           </div>
         ))}
         {group.tabs.length === 0 && (

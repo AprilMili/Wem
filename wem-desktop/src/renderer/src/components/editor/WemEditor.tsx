@@ -68,6 +68,11 @@ export interface WemEditorProps {
   /** 文档所在的工作空间，daemon 给的句柄。 */
   workspace: string
   documentId: string
+  /**
+   * 这个编辑器所在的标签是不是当前活动的。只让活动的那一篇把树写进 session：
+   * 非活动标签是 hidden 但仍挂载着，都写的话右栏大纲/属性会显示另一篇文档。
+   */
+  active?: boolean
   readonly?: boolean
   placeholder?: string
   headingNumbering?: boolean
@@ -79,6 +84,7 @@ export interface WemEditorProps {
 export function WemEditor({
   workspace,
   documentId,
+  active = true,
   readonly = false,
   placeholder = '输入内容，或输入 / 插入块…',
   headingNumbering = false,
@@ -328,12 +334,15 @@ export function WemEditor({
   // ─── 给面板看的状态 ──────────────────────────────────────────
 
   useEffect(() => {
+    if (!active) return
     useEditorSession.setState({ workspace, docId: documentId, title, tree })
-  }, [workspace, documentId, title, tree])
+  }, [active, workspace, documentId, title, tree])
 
   useEffect(() => () => {
+    // 只清自己那一篇：关掉一个非活动的文档标签，不能把活动文档的 session 抹掉
+    if (useEditorSession.getState().docId !== documentId) return
     useEditorSession.setState({ workspace: null, docId: null, title: '', tree: [], focusBlockId: null })
-  }, [])
+  }, [documentId])
 
   // 面板要求停到某个块上：文档打开之后滚过去、聚焦
   useEffect(() => {
