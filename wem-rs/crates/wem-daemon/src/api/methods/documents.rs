@@ -64,7 +64,6 @@ struct DeleteDocumentParams {
     version: Option<String>,
 }
 
-/// documents.list：工作空间里有哪些文档
 pub(crate) fn list(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: WorkspaceParams = decode(params)?;
     let documents = knowledge
@@ -110,7 +109,6 @@ pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, App
     )?))
 }
 
-/// documents.delete：删掉一篇文档
 pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: DeleteDocumentParams = decode(params)?;
     knowledge.delete_document(&p.workspace, &p.doc_id, p.version.as_deref())?;

@@ -39,10 +39,8 @@ pub struct McpServerConfig {
     pub headers: HashMap<String, String>,
 }
 
-// ─── McpRegistry — Manages MCP server connections ───────────────────
+// ─── 连接管理 ───────────────────────────────────────────────────
 
-/// MCP server 的连接管理：每个 server 一份连接态，按配置对齐，
-/// 并把发现到的工具整组装进注册表。
 pub struct McpRegistry {
     /// 已连接的 server。只在启动对齐、热重载和清单刷新时读写；
     /// 网络等待一律在锁外

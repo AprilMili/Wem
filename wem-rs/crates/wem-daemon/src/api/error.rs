@@ -12,11 +12,9 @@ use wem_protocol::wire::jsonrpc::{Id, Response};
 /// 变体，留着就是死代码。
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AppError {
-    /// 请求参数错误
     #[error("{0}")]
     BadRequest(String),
 
-    /// 资源不存在，携带 ID 方便排查
     #[error("Not found: {0}")]
     NotFound(String),
 
@@ -29,7 +27,6 @@ pub(crate) enum AppError {
     #[error("{0}")]
     NotInitialized(String),
 
-    /// 内部错误（数据库异常等）
     #[error("{0}")]
     Internal(String),
 

@@ -9,8 +9,6 @@ pub(super) const ROOT_KIND: &str = "doc";
 /// 标题级别在属性里的键。
 const LEVEL: &str = "level";
 
-/// 块的类型。
-///
 /// 文件里类型以名字出现。认不出的名字原样收进 Unknown，写回时一字不差：别的版本加了
 /// 新类型，我们读不懂也不能把它改掉。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -101,8 +99,6 @@ impl<'de> Deserialize<'de> for BlockType {
     }
 }
 
-/// 树里的一个块。
-///
 /// 文件里属性平铺在块上：类型相关的键（标题的 level、代码的 language）和读不懂的键
 /// 一样收进 props，写回时再平铺出去。认不出的字段和认不出的类型都原样带着走——别的
 /// 版本、别的工具写进来的东西不会因为读一遍就丢。

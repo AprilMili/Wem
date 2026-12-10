@@ -1,4 +1,4 @@
-//! 审批覆盖层 —— 对标 CodeWhale ApprovalView
+//! 审批覆盖层。
 //!
 //! 当工具需要用户审批时，显示覆盖卡片（而非简单 y/a/n 提示）。卡片居中
 //! 渲染：工具名 / 关键参数 / 说明 / 影响详情 / 键位。
@@ -67,6 +67,12 @@ fn risk_of(
         DecisionReason::SafetyCheck { reason } => {
             (theme::error(), "⚠ 高危", theme::error(), reason.clone())
         }
+        DecisionReason::Hook { reason } => (
+            theme::warning(),
+            "钩子要求确认",
+            theme::warning(),
+            reason.clone(),
+        ),
         DecisionReason::Rule { rule } => (
             theme::warning(),
             "规则要求确认",

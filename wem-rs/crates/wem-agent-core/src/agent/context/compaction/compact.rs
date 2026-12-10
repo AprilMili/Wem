@@ -216,6 +216,7 @@ fn extract_checkpoint_paths(message: &LedgerMessage, marker: &str) -> String {
     text[start + marker.len()..]
         .lines()
         .next()
+        // 标记之后没有内容（行内即结束）时这一项本就为空
         .unwrap_or_default()
         .trim_matches(|c| c == ']' || c == '.')
         .trim()

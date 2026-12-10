@@ -791,6 +791,7 @@ impl AgentLoop {
                 user_context,
                 working_dir: self.deps.working_dir.clone(),
                 model: turn_model.model.clone(),
+                // 主 agent 没有 id（只是关联键）：空串就是「主」
                 agent_id: self.agent_id.clone().unwrap_or_default(),
                 system_prompt_override: self.deps.system_prompt_override.clone(),
                 context_policy,
@@ -1169,6 +1170,7 @@ impl AgentLoop {
             } = input;
             // 入队时消息已构造完整（含多模态附件块）——投递直接写入消息历史
             // 正文随销账事件一起广播：客户端显示不依赖排队区配对
+            // 只有附件、没有文本块时正文为空，事件带上空正文即可
             let text = message.text_content().unwrap_or_default().to_string();
             self.persist_message(message).await?;
             // 写日志之后再销账：中途崩溃时未销的重投、已销的不重投
@@ -1418,12 +1420,18 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         let runtime = Arc::new(Mutex::new(AgentRuntime::new(
-            Some(crate::agent::context::ContextPolicy::default()),
-            None,
-            &ContextPolicy::default(),
-            Vec::new(),
-            tokio_util::sync::CancellationToken::new(),
-            deps.clone(),
+            crate::agent::runtime::AgentRuntimeInit {
+                kind: crate::agent::AgentKind::Main,
+                id: "main".to_string(),
+                parent: None,
+                context_policy: Some(crate::agent::context::ContextPolicy::default()),
+                window: None,
+                permission: None,
+                global_policy: ContextPolicy::default(),
+                initial_context: Vec::new(),
+                scope_cancel: tokio_util::sync::CancellationToken::new(),
+                deps: deps.clone(),
+            },
         )));
         {
             let mut rt = runtime.lock().await;

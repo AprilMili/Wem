@@ -1,4 +1,4 @@
-//! ResponsesClient — OpenAI Responses API（/responses）客户端
+//! OpenAI Responses API（/responses）客户端。
 //!
 //! 对标 Codex 的 WireApi::Responses（Codex 新版已废弃 chat wire，仅剩 Responses）。
 //! deepseek 官方同样提供 /responses 端点（实测返回标准 Responses 协议），默认走它。
@@ -22,10 +22,6 @@
 //! - instructions 支持（作为第一条 system 消息）——Wem 直接在 input 首条发 system，等价
 //! - 模型：deepseek-flash（旧名 deepseek-v4-flash 仍接受）、deepseek-v4-pro
 //! - 不支持的参数静默忽略，不报错
-//!
-//! 【协议屏蔽】
-//! 上层（AgentLoop / Session / TUI）只依赖 Provider trait + GenerationEvent，完全无感底层是
-//! Responses / Chat / Anthropic 中的哪一种 —— 本客户端就是 wire 差异的收敛点（用户要求）。
 
 use std::collections::HashMap;
 
@@ -248,9 +244,7 @@ impl ResponsesClient {
     }
 }
 
-/// Image 块 → Responses 的 user message（input_image，data URL 内嵌 base64）。
-/// user 消息与工具结果里的图片共用（后者拆相邻 user 消息，见 convert_messages 注释）。
-/// 物化失败降级为 input_text 文字提示。
+/// user 消息与工具结果里的图片共用；物化失败降级为 input_text 文字提示。
 fn responses_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
     // 非 vision 模型发图会被 400，降级为文字占位
     if !vision {
@@ -336,21 +330,13 @@ impl Provider for ResponsesClient {
                     })
                     .collect::<String>()
             })
+            // 事件里没有 output_text 内容块：正文就是空的
             .unwrap_or_default())
     }
 }
 
-/// 解析一个 SSE data（Responses API 流式事件 JSON）→ GenerationEvent 列表
-///
-/// 处理的事件类型（deepseek 实测返回，标准 Responses 协议）：
-/// - response.reasoning_text.delta / response.reasoning_summary_text.delta → Thinking
-/// - response.output_text.delta → TextDelta
-/// - response.output_item.added（item.type=function_call）→ ToolCallBegin（id = item.call_id）
-/// - response.function_call_arguments.delta → ToolCallDelta
-/// - response.output_item.done（item.type=function_call）→ ToolCallEnd
-/// - response.completed → Done（usage 在 response.usage）
-/// - response.failed → Err
-/// - 其余（response.created / in_progress / content_part.* 等）忽略
+/// 一个 SSE data → GenerationEvent 列表。事件类型按下方 parse 的 match 逐条映射；
+/// response.created / in_progress / content_part.* 之类忽略（deepseek 实测返回）。
 #[derive(Default)]
 struct ResponseStreamState {
     /// Responses 的 function_call 同时带 item.id 和 call_id：

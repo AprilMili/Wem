@@ -122,6 +122,7 @@ async fn run_hook_with_timeout(
 
     // stdin 写完就关：hook 读到 EOF 才开始干活
     if let Some(mut stdin) = child.stdin.take() {
+        // 钩子可能已经退出：判据是退出码，不是这次写是否成功
         let _ = stdin.write_all(json.as_bytes()).await;
         drop(stdin);
     }
@@ -132,10 +133,12 @@ async fn run_hook_with_timeout(
     let reader = tokio::spawn(async move {
         let mut out = Vec::new();
         if let Some(stream) = stdout.as_mut() {
+            // 被杀之后读不满是常态，判据是退出码
             let _ = stream.read_to_end(&mut out).await;
         }
         // stderr 不进判定，但必须读掉，否则写满同样卡住子进程
         if let Some(stream) = stderr.as_mut() {
+            // 同 stdout：只为排空管道，读失败不影响判定
             let _ = stream.read_to_end(&mut Vec::new()).await;
         }
         out
@@ -156,6 +159,7 @@ async fn run_hook_with_timeout(
             tracing::warn!(%command, "hook 超时（按执行失败处理）");
             kill_process_tree(&mut child);
             // 收尾有上限：杀树之后应当立刻 EOF，万一没有也不拖住运行时
+            // 超时说明读管道被孙进程拖住，这里不等它的结果
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reader).await;
             Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -170,10 +174,12 @@ async fn run_hook_with_timeout(
 fn kill_process_tree(child: &mut tokio::process::Child) {
     #[cfg(target_os = "windows")]
     if let Some(pid) = child.id() {
+        // 尽力杀整棵树：失败说明进程已经不在
         let _ = std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .status();
     }
+    // 同 taskkill：进程可能已经自己退了
     let _ = child.start_kill();
 }
 

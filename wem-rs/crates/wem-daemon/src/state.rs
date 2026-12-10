@@ -1,4 +1,4 @@
-//! WS 共享状态 — 持有内核执行中枢 SessionRegistry
+//! WS 共享状态。
 //!
 //! 会话请求类型（CreateSessionRequest）在 wem-protocol。
 
@@ -17,7 +17,6 @@ pub(crate) struct AgentDefaults {
     pub budget_tokens: Option<u64>,
 }
 
-/// WS 共享状态
 pub(crate) struct DaemonState {
     pub session_manager: Arc<SessionRegistry>,
     /// MCP 对齐的投递端：配置热重载与设置页保存只把最新期望投进来就返回，

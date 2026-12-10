@@ -1,4 +1,4 @@
-//! NoticeBus — 会话的收件箱：作业 / 工具 / 定时器的生产者 → 会话通知循环
+//! 会话的收件箱：作业 / 工具 / 定时器的生产者 → 会话通知循环。
 //!
 //! 框架（core 的 background）只产出「哪个作业到了哪种状态」的事实；投给谁、
 //! 是否唤醒、怎么排进队列是会话的事，在这里决定。完成通知与定时唤醒共用
@@ -39,7 +39,6 @@ pub struct Notice {
 }
 
 impl Notice {
-    /// 用户（或主 agent 代用户）发给某个 agent 的消息
     pub fn user(text: String) -> Self {
         Self {
             target_agent_id: None,
@@ -61,7 +60,6 @@ impl Notice {
         }
     }
 
-    /// 子 agent 交回主 agent 的汇报
     pub fn sub_agent_report(agent_id: &str, name: String, text: String) -> Self {
         Self {
             target_agent_id: Some(MAIN_AGENT_ID.to_string()),
@@ -102,7 +100,6 @@ impl Notice {
         }
     }
 
-    /// 定时唤醒
     pub fn timer(target_agent_id: Option<String>, text: String) -> Self {
         Self {
             target_agent_id,

@@ -8,4 +8,8 @@ import type { ContextUsageSample } from "./ContextUsageSample";
 /**
  * 当前 Agent 下一次 Step 将使用的完整上下文只读快照。
  */
-export type ContextSnapshot = { session_id: string, agent_id: string, model: string, entries: Array<ContextEntry>, stats: ContextEntryStats, tokens: ContextTokenUsage, compact: CompactStatus, last_usage: ContextUsageSample, recent_usage: Array<ContextUsageSample>, };
+export type ContextSnapshot = { session_id: string, agent_id: string, model: string, entries: Array<ContextEntry>, stats: ContextEntryStats, tokens: ContextTokenUsage, compact: CompactStatus,
+/**
+ * 最近一次真实上报的用量（null = 还没收到样本）
+ */
+last_usage: ContextUsageSample | null, recent_usage: Array<ContextUsageSample>, };

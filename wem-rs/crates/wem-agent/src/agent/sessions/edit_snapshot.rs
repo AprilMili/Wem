@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 
 use wem_agent_core::agent::tools::EditSnapshotStore;
 
-/// 会话快照存储（按 session_id 派生根目录；无状态，随用随建）
 pub struct SnapshotStore {
     root: PathBuf,
 }

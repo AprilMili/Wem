@@ -44,6 +44,11 @@ pub enum DecisionReason {
     SafetyCheck {
         reason: String,
     },
+    /// 进程式钩子要求确认（PreToolUse 的 ask）：与安全检查区分开——界面
+    /// 显示的原因不同，排查时也要能看出是脚本在问而不是内置的危险识别
+    Hook {
+        reason: String,
+    },
     /// 免打扰（bypass）开关放行——与「无规则命中」可区分，日志/界面
     /// 才能回答「为什么没问我权限」
     Bypass,

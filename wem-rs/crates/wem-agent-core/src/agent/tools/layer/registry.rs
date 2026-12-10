@@ -841,6 +841,7 @@ impl ToolRegistry {
 
     fn changed(&self) {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        // 没有订阅者时发不出去无妨：变化回调本来就是尽力而为
         let _ = self.changes.send(generation);
     }
 }

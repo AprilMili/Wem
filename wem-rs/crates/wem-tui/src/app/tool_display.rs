@@ -7,7 +7,6 @@
 //!
 //! 表在 app 侧（app 不依赖 ui；ui 与 app 都从这里取，方向单一）。
 
-/// 一个工具的展示定义
 pub struct ToolDisplay {
     /// 改动类：结果是 diff / 整文件，卡片默认展开并逐行着色
     pub edit: bool,

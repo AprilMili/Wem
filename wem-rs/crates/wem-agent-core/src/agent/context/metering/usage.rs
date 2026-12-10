@@ -57,7 +57,8 @@ pub struct UsageSamples {
     /// 按来源分账（降序；「上下文被什么吃掉了」）
     pub by_kind: Vec<(MessageKind, u32)>,
     pub tools_over_budget: bool,
-    pub last_usage: UsageSample,
+    /// 最近一次真实上报的用量（None = 还没收到过任何样本——不拿 0 冒充测量）
+    pub last_usage: Option<UsageSample>,
     pub recent_usage: Vec<UsageSample>,
 }
 
@@ -188,7 +189,7 @@ impl ContextUsage {
             hooks_tokens: self.estimate.hooks,
             messages_tokens: self.estimate.messages,
             tools_over_budget,
-            last_usage: self.recent_samples.back().copied().unwrap_or_default(),
+            last_usage: self.recent_samples.back().copied(),
             recent_usage: self
                 .recent_samples
                 .iter()
@@ -405,7 +406,11 @@ mod tests {
         let snapshot = usage.snapshot(1_000, CompactStatus::Idle, false);
 
         assert_eq!(snapshot.recent_usage.len(), RECENT_USAGE_SAMPLE_LIMIT);
-        assert_eq!(snapshot.last_usage.input_tokens, 25);
+        assert_eq!(
+            snapshot.last_usage.expect("有样本").input_tokens,
+            25,
+            "最近一次上报的是最后那条"
+        );
         assert_eq!(snapshot.recent_usage.first().unwrap().input_tokens, 6);
     }
 }

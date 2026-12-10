@@ -1,5 +1,3 @@
-//! 文本渲染工具 — 展示层截断 / 计时格式化等共享 helper
-
 use ratatui::style::Color;
 
 /// 取前 n 显示列（宽字符不撕半）

@@ -22,9 +22,9 @@ pub mod tool_gate;
 
 pub use agent::RuntimeDeps;
 pub use agent::{
-    AgentRunState, AgentRuntime, ApprovalRequest, Delivered, Delivery, DoneCallback,
-    PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle, RuntimeGlobals,
-    WorkLease,
+    AgentRunState, AgentRuntime, AgentRuntimeInit, ApprovalRequest, Delivered, Delivery,
+    DoneCallback, PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle,
+    RuntimeGlobals, WorkLease,
 };
 pub use error::AgentError;
 pub use resources::ExecutionResources;

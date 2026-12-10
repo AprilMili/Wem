@@ -50,7 +50,6 @@ fn resolve_probe_provider(
     info
 }
 
-/// agent.cancel：取消运行中的子 agent
 pub(crate) async fn cancel(params: &Value, state: &WsState) -> Result<Value, AppError> {
     #[derive(Deserialize)]
     struct CancelParams {
@@ -67,7 +66,6 @@ pub(crate) async fn cancel(params: &Value, state: &WsState) -> Result<Value, App
     to_value(Ack::DONE)
 }
 
-/// agent.context：某个 agent 的上下文占用快照
 pub(crate) async fn context(params: &Value, state: &WsState) -> Result<Value, AppError> {
     #[derive(Deserialize)]
     struct ContextParams {
@@ -85,7 +83,6 @@ pub(crate) async fn context(params: &Value, state: &WsState) -> Result<Value, Ap
     to_value(context_view(&view, &p.session_id, &p.agent_id))
 }
 
-/// agent.history：某个 agent 的历史消息（游标分页）
 pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, AppError> {
     #[derive(Deserialize)]
     struct HistoryParams {
@@ -109,7 +106,6 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
     to_value(history_page_view(&page))
 }
 
-/// agent.model.list：可路由的模型名与默认模型
 pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
     to_value(ModelList {
@@ -118,7 +114,6 @@ pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
     })
 }
 
-/// agent.stats：这一程的累计统计
 pub(crate) fn stats(state: &WsState) -> Result<Value, AppError> {
     to_value(stats_view(&state.daemon.session_manager.stats()))
 }

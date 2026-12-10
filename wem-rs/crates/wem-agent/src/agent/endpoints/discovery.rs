@@ -45,7 +45,6 @@ fn status_error(status: u16, body: &str) -> String {
     }
 }
 
-/// 拉取 provider 的可用模型列表，返回排序去重后的模型 id。
 pub async fn fetch_model_list(info: &ProviderInfo) -> Result<Vec<String>, String> {
     if info.base_url.trim().is_empty() {
         return Err("接口地址（base_url）为空，先在表单里填好".into());

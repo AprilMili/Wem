@@ -437,7 +437,7 @@ pub(crate) fn context_view(
             tools_over_budget: *tools_over_budget,
         },
         compact: compact_view(*compact),
-        last_usage: usage_sample_view(last_usage),
+        last_usage: last_usage.as_ref().map(usage_sample_view),
         recent_usage: recent_usage.iter().map(usage_sample_view).collect(),
     }
 }
@@ -714,10 +714,13 @@ pub(crate) fn inbound_source_view(
 /// Usage 事件里各有一份归属，快照不带它们
 pub(crate) fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshot {
     AgentUsageSnapshot {
-        input_tokens: samples.last_usage.input_tokens,
-        output_tokens: samples.last_usage.output_tokens,
-        cached_input_tokens: samples.last_usage.cached_input_tokens,
-        cache_creation_input_tokens: samples.last_usage.cache_creation_input_tokens,
+        // 没有样本就是 null：不拿 0 冒充一次测量（界面据此不显示数字）
+        input_tokens: samples.last_usage.map(|usage| usage.input_tokens),
+        output_tokens: samples.last_usage.map(|usage| usage.output_tokens),
+        cached_input_tokens: samples.last_usage.map(|usage| usage.cached_input_tokens),
+        cache_creation_input_tokens: samples
+            .last_usage
+            .map(|usage| usage.cache_creation_input_tokens),
         context_used: samples.used,
         context_max: samples.max,
     }
@@ -789,6 +792,9 @@ pub(crate) fn decision_reason_view(
                 reason: reason.clone(),
             }
         }
+        wem_agent::agent::permission::DecisionReason::Hook { reason } => DecisionReason::Hook {
+            reason: reason.clone(),
+        },
         wem_agent::agent::permission::DecisionReason::Bypass => DecisionReason::Bypass,
         wem_agent::agent::permission::DecisionReason::Default => DecisionReason::Default,
     }

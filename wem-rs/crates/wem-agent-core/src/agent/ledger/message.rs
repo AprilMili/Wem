@@ -214,6 +214,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "不接受这些内容块")]
     fn tool_result_rejects_a_bare_text_block() {
+        // 这条用例断言的就是 panic：返回的 Err 正是「不接受」那一句
         let _ = LedgerMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::Text { text: "x".into() }],

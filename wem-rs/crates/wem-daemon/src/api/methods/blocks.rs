@@ -92,7 +92,6 @@ pub(crate) fn update(params: &Value, knowledge: &Knowledge) -> Result<Value, App
     )?))
 }
 
-/// blocks.move：把一个块挪到另一个位置
 pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: MoveBlockParams = decode(params)?;
     to_value(outbound::document_snapshot_view(knowledge.move_block(

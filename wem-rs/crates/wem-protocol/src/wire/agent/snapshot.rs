@@ -99,14 +99,15 @@ pub struct AgentSnapshot {
 /// Agent 当前窗口占用。真实 token 未知时使用 ContextManager 的估算值。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
 pub struct AgentUsageSnapshot {
-    pub input_tokens: u32,
-    pub output_tokens: u32,
+    /// 最近一次真实上报的 token；null = 还没收到样本（不拿 0 冒充）
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
     #[serde(default)]
-    #[ts(type = "number")]
-    pub cached_input_tokens: u32,
+    #[ts(type = "number | null")]
+    pub cached_input_tokens: Option<u32>,
     #[serde(default)]
-    #[ts(type = "number")]
-    pub cache_creation_input_tokens: u32,
+    #[ts(type = "number | null")]
+    pub cache_creation_input_tokens: Option<u32>,
     pub context_used: u32,
     pub context_max: u32,
 }

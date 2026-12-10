@@ -55,6 +55,7 @@ impl ToolGate {
                     // 凭据活到本次调用结束：链上的后来者据此才开始
                     let _holds = holds;
                     for gate in gates {
+                        // 等前一条链上的调用结束：发送端丢了说明它已经结束
                         let _ = gate.await;
                     }
                     self.run_cleared(cleared, tool_set, working_dir, scope_id)

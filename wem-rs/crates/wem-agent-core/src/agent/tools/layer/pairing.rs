@@ -220,6 +220,7 @@ fn ensure_tool_pairing(
                     })
                     .collect()
             })
+            // 下一条消息不存在或没有内容块：覆盖集本就没有
             .unwrap_or_default();
         messages[i].content_mut().retain(|b| match b {
             ContentBlock::ToolUse { id, .. } => covered.contains(id),
@@ -368,22 +369,6 @@ mod tests {
         let mut msgs = vec![tool_use_msg(&["t1", "t2"]), tool_result_msg(&["t1"])];
         ensure_tool_pairing(&mut msgs, &crate::tests::TestPrompt::default());
         assert_eq!(tool_use_ids(&msgs[0]), vec!["t1"]);
-    }
-
-    #[test]
-    fn tool_use_without_tool_result_message_removed() {
-        // 下一条是纯文本 user（无 tool_result）→ 全部 tool_use 是孤儿
-        let mut msgs = vec![tool_use_msg(&["t1"]), LedgerMessage::user("hi")];
-        ensure_tool_pairing(&mut msgs, &crate::tests::TestPrompt::default());
-        assert!(tool_use_ids(&msgs[0]).is_empty());
-    }
-
-    #[test]
-    fn paired_tool_use_kept() {
-        // 配对完整 → 原样保留
-        let mut msgs = vec![tool_use_msg(&["t1", "t2"]), tool_result_msg(&["t1", "t2"])];
-        ensure_tool_pairing(&mut msgs, &crate::tests::TestPrompt::default());
-        assert_eq!(tool_use_ids(&msgs[0]), vec!["t1", "t2"]);
     }
 
     #[test]

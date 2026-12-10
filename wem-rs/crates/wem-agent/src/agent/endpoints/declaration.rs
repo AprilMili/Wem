@@ -56,7 +56,6 @@ impl ModelInfo {
 
 // ─── ProviderInfo（纯数据，serde 可序列化）─────────────────────
 
-/// 一个已声明的端点：地址、协议族、鉴权与它的模型清单。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProviderInfo {
     /// provider id（"glm"/"deepseek"/...），配置与切换命令用

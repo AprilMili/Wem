@@ -199,6 +199,7 @@ impl PersistedOutcome {
     /// 未知标签按 cancelled 处理但留一条 warn：新增标签漏改这里时日志里看得见，
     /// 不会静默当成功。
     pub fn from_row(status: &str, outcome: Option<&str>) -> Self {
+        // 旧行没有失败原因：空串表示「没记原因」，不是一次测量
         let raw = outcome.unwrap_or_default();
         match status {
             PERSISTED_DONE => Self::Done {

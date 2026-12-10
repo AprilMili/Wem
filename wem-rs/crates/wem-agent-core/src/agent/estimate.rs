@@ -6,7 +6,9 @@ use crate::provider::ToolDef;
 /// 单个工具的声明估算：工具名、说明和 JSON schema 都会进入请求，按完整声明
 /// 编码后估
 pub(crate) fn estimate_tool(tool: &ToolDef) -> u32 {
-    let encoded = serde_json::to_string(tool).unwrap_or_default();
+    // 序列化失败会让这个工具的占用估成 0（低估 → 裁剪算得下、组装却超预算），
+    // 而 ToolDef 全是字符串/数组，不可能失败：真失败也要当场炸出来
+    let encoded = serde_json::to_string(tool).expect("工具声明必然可序列化");
     estimate_text_tokens(&encoded)
 }
 

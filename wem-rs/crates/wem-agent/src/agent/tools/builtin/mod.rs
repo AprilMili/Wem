@@ -1,4 +1,4 @@
-//! builtin — 内置工具：一个工具一个文件；有多面的工具是 foo.rs 加同名目录。
+//! 内置工具：一个工具一个文件；有多面的工具是 foo.rs 加同名目录。
 //!
 //! 平台（Tool trait、注册表、执行门）在内核；这里只有用平台写出来的具体工具。
 
@@ -20,8 +20,7 @@ pub(crate) mod write_file;
 
 use crate::agent::tools::ToolRegistry;
 
-/// 把内置工具注册进注册表（装配期调一次）。平台不认识任何具体工具；
-/// 注册顺序沿用原先 ToolRegistry::new() 里的次序
+/// 装配期调一次
 pub fn register(registry: &ToolRegistry) {
     read_file::register(registry);
     write_file::register(registry);
@@ -49,7 +48,6 @@ mod tests {
     use crate::agent::tools::tool_source::ToolSource;
     use crate::agent::tools::{ToolHandler, ToolOrigin};
 
-    /// 注册结果：每一种工具落到各自的能力面（Plain / Fs / Shell）与来源
     #[test]
     fn handler_shape_follows_registration_entry() {
         let registry = ToolRegistry::new();

@@ -4,11 +4,7 @@
 //! （Result<Value, AppError>）。哪个函数配哪个方法名，全在 api/mod.rs 的那一张表里；
 //! 回包编号与错误码翻译在 api/wire/reply.rs 与 api/error.rs。
 //!
-//! - session / sessions — session.* / sessions.*
-//! - agent / info — agent.* 与 folders.*、server.info、folder.info
-//! - workspaces / documents / blocks / assets — 知识库的四个命名空间
-//! - settings / audio — settings.* / audio.*
-//! - secrets — agent.* 与 audio.* 共用的配置表单密钥打码与还原（不是命名空间）
+//! secrets 不是命名空间：它是 agent.* 与 audio.* 共用的密钥打码与还原。
 
 pub(crate) mod agent;
 pub(crate) mod assets;

@@ -45,7 +45,6 @@ struct ListSessionsParams {
     folder: Option<String>,
 }
 
-/// sessions.create：建一个会话，交回它的 id
 pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let r: CreateSessionRequest = decode(params)?;
     let mut config = inbound::agent_config(r);
@@ -71,7 +70,6 @@ pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError>
     to_value(CreatedSession { session_id: id })
 }
 
-/// sessions.list：会话摘要列表（可按文件夹过滤）
 pub(crate) fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
     // params 允许缺省（null）→ 归一成空对象；坏字段仍报错（不再静默列出全部）
     let empty = json!({});
@@ -101,7 +99,6 @@ pub(crate) async fn unload(params: &Value, state: &WsState) -> Result<Value, App
     })
 }
 
-/// sessions.destroy：删掉会话连同它的数据
 pub(crate) async fn destroy(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
     to_value(Ack {

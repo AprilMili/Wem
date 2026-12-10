@@ -210,7 +210,6 @@ impl FsTool for FileRead {
 mod tests {
     use super::*;
 
-    /// 单数 path 按 files[0] 处理（offset/limit 一起搬）；已是数组则不动
     #[test]
     fn single_path_is_normalized_into_files() {
         let tool = FileRead;

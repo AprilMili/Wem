@@ -146,7 +146,6 @@ impl Tool for TaskOutput {
 }
 
 impl TaskOutput {
-    /// 读一个任务：状态头 + 输出（或说明「为什么现在没必要看」）
     async fn read_one(
         &self,
         task_id: &str,
@@ -271,8 +270,7 @@ fn human_elapsed(started_at: &str, ended_at: Option<&str>) -> Option<String> {
         .map(human_duration)
 }
 
-/// 状态头里的时间部分。还在跑的说「已运行」，可以带「最后输出多久前」；
-/// 已结束的说「运行了」，只报一个定下来的时长
+/// 已结束的任务只报定下来的时长（否则时长会随查看时间一直涨）
 fn status_clock(terminal: bool, elapsed: Option<&str>, silent: Option<&str>) -> String {
     let Some(run) = elapsed else {
         return silent
@@ -299,7 +297,6 @@ fn started_display(started_at: &str) -> String {
         .unwrap_or_else(|_| started_at.to_string())
 }
 
-/// 时长的人读形式：45s / 3m12s / 1h05m
 fn human_duration(d: std::time::Duration) -> String {
     let secs = d.as_secs();
     match secs {
@@ -328,8 +325,6 @@ mod tests {
         assert!(tool.normalize_input(&mut already).is_none());
     }
 
-    /// 运行中任务的查看节流：首次放行、窗口内第二次拒绝并给出等待秒数，
-    /// 不同任务互不影响
     #[test]
     fn output_check_is_throttled_per_task() {
         let tool = TaskOutput::default();
@@ -339,8 +334,6 @@ mod tests {
         assert_eq!(tool.throttle_check("t2"), None, "不同任务不受牵连");
     }
 
-    /// 已结束的任务报实际跑了多久：时长不随查看时间继续涨，也不再报
-    /// 「最后输出多久前」
     #[test]
     fn finished_task_reports_how_long_it_ran() {
         let ran = human_elapsed(

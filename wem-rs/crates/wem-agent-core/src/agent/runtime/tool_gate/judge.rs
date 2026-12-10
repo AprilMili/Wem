@@ -13,7 +13,11 @@ pub(super) enum Scheduled<'a> {
     /// 过了权限门：可以执行（默认与同批的其他调用并行，见 run_parallel）
     Cleared { cleared: ClearedCall<'a> },
     /// 要先问用户（审批通过后才换成 ClearedCall）
-    Ask { call: CandidateCall<'a> },
+    Ask {
+        call: CandidateCall<'a>,
+        /// 要问的三件事：说明、原因、建议（构造点已有，不必再带整个 Decision）
+        ask: AskPrompt,
+    },
     /// 不执行，带一句回灌模型的话
     Refused {
         call: &'a PendingToolCall,
@@ -40,8 +44,13 @@ pub(super) struct CandidateCall<'a> {
     pub(super) args: serde_json::Value,
     pub(super) note: Option<String>,
     pub(super) footprint: ToolFootprint,
-    /// 权限引擎的判决（钩子的结论稍后并入它）
-    pub(super) decision: Decision,
+}
+
+/// 一次审批要问的三件事（从 `Decision::Ask` 取出的载荷）
+pub(super) struct AskPrompt {
+    pub(super) message: String,
+    pub(super) reason: DecisionReason,
+    pub(super) suggestions: Vec<crate::agent::permission::RuleUpdate>,
 }
 
 impl<'a> CandidateCall<'a> {
@@ -57,7 +66,7 @@ impl ToolGate {
         tool_calls: &'a [PendingToolCall],
         tool_set: &'a AgentToolSet,
         working_dir: &std::path::Path,
-    ) -> (Vec<Scheduled<'a>>, Vec<CandidateCall<'a>>) {
+    ) -> (Vec<Scheduled<'a>>, Vec<(CandidateCall<'a>, Decision)>) {
         let mut scheduled = Vec::with_capacity(tool_calls.len());
         let mut candidates = Vec::with_capacity(tool_calls.len());
         let mut gate = self.permission.lock().await;
@@ -90,7 +99,9 @@ impl ToolGate {
                             args: serde_json::Value::Null,
                         })
                         .await;
-                    let usage = usage_hint_for(tool_set, &call.name);
+                    let usage = usage_hint_for(tool_set, &call.name)
+                        .map(|hint| format!("\n{hint}"))
+                        .unwrap_or_default();
                     scheduled.push(Scheduled::Refused {
                         call,
                         refusal: Refusal::Invalid(format!(
@@ -161,14 +172,16 @@ impl ToolGate {
                     refusal: Refusal::Denied(format!("Permission denied for tool: {}", call.name)),
                     footprint,
                 }),
-                decision => candidates.push(CandidateCall {
-                    call,
-                    entry,
-                    args,
-                    note,
-                    footprint,
+                decision => candidates.push((
+                    CandidateCall {
+                        call,
+                        entry,
+                        args,
+                        note,
+                        footprint,
+                    },
                     decision,
-                }),
+                )),
             }
         }
         (scheduled, candidates)
@@ -177,20 +190,19 @@ impl ToolGate {
     /// 询问只有一条通道，一次只等一个审批，所以在这里一次问清，执行时不再把关
     pub(super) async fn apply_pre_hooks<'a>(
         &self,
-        candidates: Vec<CandidateCall<'a>>,
+        candidates: Vec<(CandidateCall<'a>, Decision)>,
         scope_id: &str,
         working_dir: &std::path::Path,
         scheduled: &mut Vec<Scheduled<'a>>,
     ) {
         let hooks = self.hooks_snapshot();
-        for candidate in candidates {
+        for (candidate, mut decision) in candidates {
             let CandidateCall {
                 call,
                 entry,
                 args,
                 note,
                 footprint,
-                mut decision,
             } = candidate;
             // 引擎已经拒绝：钩子只能收紧，收不动一个拒绝，脚本不必再跑
             if let Decision::Deny { .. } = decision {
@@ -252,28 +264,39 @@ impl ToolGate {
                 });
                 continue;
             }
-            // 只剩 Ask：Deny 在上面已经出局
-            scheduled.push(Scheduled::Ask {
-                call: CandidateCall {
-                    call,
-                    entry,
-                    args,
-                    note,
-                    footprint,
-                    decision,
-                },
-            });
+            // 只剩 Ask：Deny 与 Allow 在上面已经出局
+            if let Decision::Ask {
+                message,
+                reason,
+                suggestions,
+            } = decision
+            {
+                scheduled.push(Scheduled::Ask {
+                    call: CandidateCall {
+                        call,
+                        entry,
+                        args,
+                        note,
+                        footprint,
+                    },
+                    ask: AskPrompt {
+                        message,
+                        reason,
+                        suggestions,
+                    },
+                });
+            }
         }
     }
 }
 
 /// PreToolUse hook 的 ask 转成权限引擎的一次询问：一条审批通道、一种等待语义
-///（取消 / 超时 / 无通道一律按拒绝）。决策原因用 SafetyCheck——协议里的这一格
-/// 就是「一次检查要求确认」，hook 正是这个检查；不为此新增协议变体
+///（取消 / 超时 / 无通道一律按拒绝）。决策原因用 Hook——界面与日志因此能区分
+/// 「脚本在问」与「内置危险识别在问」
 fn hook_ask(tool_name: &str, reason: String) -> Decision {
     Decision::Ask {
         message: format!("PreToolUse hook 要求确认后再使用 {tool_name}"),
-        reason: DecisionReason::SafetyCheck { reason },
+        reason: DecisionReason::Hook { reason },
         suggestions: Vec::new(),
     }
 }

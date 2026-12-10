@@ -33,7 +33,7 @@ use super::control::SessionControl;
 use super::session::Session;
 use super::session_deps::SessionDeps;
 use super::types::ReloadSummary;
-use crate::agent::runtime::AgentRuntime;
+use crate::agent::runtime::{AgentRuntime, AgentRuntimeInit};
 
 use crate::repo::session_repo::SessionSummary;
 
@@ -323,14 +323,19 @@ impl SessionRegistry {
             let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
             current.models.resolve_window(&config.model).1
         };
-        let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(
-            config.context_policy.clone(),
+        let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(AgentRuntimeInit {
+            kind: crate::agent::AgentKind::Main,
+            id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
+            parent: None,
+            context_policy: config.context_policy.clone(),
             window,
-            &self.deps.global_policy,
-            viewed,
-            session_cancel.clone(),
+            // 主 agent 出生：权限引擎由内核造并定归属
+            permission: None,
+            global_policy: self.deps.global_policy.clone(),
+            initial_context: viewed,
+            scope_cancel: session_cancel.clone(),
             deps,
-        )));
+        })));
         let session = Arc::new(Session::new(super::session::SessionInit {
             id: id.clone(),
             configs,

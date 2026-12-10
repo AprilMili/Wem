@@ -21,6 +21,12 @@ use crate::agent::runtime::AgentRuntime;
 
 use super::state::Session;
 
+/// 目录扫描上限：先排序再截断，所以要扫够一个目录组；400 条足够覆盖
+/// 单层里被界面展示的 200 条与排在它们前面的目录
+const READDIR_SCAN_LIMIT: usize = 400;
+/// 回给界面的条数：@ 文件候选一层最多这么多（与桌面端 fs:readdir 对齐）
+const READDIR_RETURN_LIMIT: usize = 200;
+
 /// 手动占用运行态时的兜底复位。正常路径会先同步复位再 disarm；
 /// 只有「future 被取消 / 压缩内 panic」这类走不到末尾的情形才由 Drop 兜底，
 /// 避免会话永久停在 Running（之后用户消息只会静默入队、没人起轮）
@@ -83,7 +89,7 @@ impl Session {
 
     /// 列工作目录（或其中某子目录）的一层内容（session.list_files RPC；
     /// webview 的 @ 文件候选数据源）。只允许工作目录内；隐藏文件跳过
-    ///（对齐桌面端 fs:readdir 的行为）；一层最多 200 条
+    ///（对齐桌面端 fs:readdir 的行为）；一层最多 READDIR_RETURN_LIMIT 条
     pub async fn list_files(&self, subdir: Option<&str>) -> Result<Vec<FileEntry>, String> {
         let runtime = self.runtime();
         let _ = &runtime;
@@ -112,7 +118,15 @@ impl Session {
             .await
             .map_err(|e| format!("读取目录失败：{e}"))?;
         let mut out = Vec::new();
-        while let Ok(Some(entry)) = entries.next_entry().await {
+        loop {
+            let next = match entries.next_entry().await {
+                Ok(next) => next,
+                // 读目录中途出错要报出来：当成「读完了」会返回半份列表
+                Err(error) => return Err(format!("读取目录失败：{error}")),
+            };
+            let Some(entry) = next else {
+                break;
+            };
             // 隐藏文件跳过（与桌面端 main 的 fs:readdir 一致）
             if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
@@ -126,7 +140,7 @@ impl Session {
                 is_directory: ft.is_dir(),
                 is_file: ft.is_file(),
             });
-            if out.len() >= 400 {
+            if out.len() >= READDIR_SCAN_LIMIT {
                 break;
             }
         }
@@ -138,7 +152,7 @@ impl Session {
                 .cmp(&a.is_directory)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-        out.truncate(200);
+        out.truncate(READDIR_RETURN_LIMIT);
         Ok(out)
     }
 

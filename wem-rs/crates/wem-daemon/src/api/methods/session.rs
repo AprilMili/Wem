@@ -155,7 +155,6 @@ pub(crate) async fn send_to_sub_agent(params: &Value, state: &WsState) -> Result
     to_value(Ack::DONE)
 }
 
-/// session.abort：中断当前这一轮
 pub(crate) async fn abort(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
     state
@@ -199,7 +198,6 @@ pub(crate) async fn compact(params: &Value, state: &WsState) -> Result<Value, Ap
     to_value(Ack::DONE)
 }
 
-/// session.dequeue：撤回一条排队输入
 pub(crate) async fn dequeue(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: DequeueParams = decode(params)?;
     let text = state
@@ -342,7 +340,6 @@ pub(crate) async fn rewind_conversation(
     to_value(Ack::DONE)
 }
 
-/// session.search：会话内历史检索
 pub(crate) async fn search(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SearchParams = decode(params)?;
     let hits = state

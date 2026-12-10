@@ -346,22 +346,24 @@ impl Session {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(agent_id.clone(), config.clone());
-        AgentRuntime::new_sub(
-            agent_id,
-            MAIN_AGENT_ID.to_string(),
-            config.context_policy.clone(),
-            {
+        AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
+            kind: crate::agent::AgentKind::Sub,
+            id: agent_id,
+            parent: Some(MAIN_AGENT_ID.to_string()),
+            context_policy: config.context_policy.clone(),
+            window: {
                 crate::agent::sessions::runtime_config::load(&self.deps.config)
                     .models
                     .resolve_window(&config.model)
                     .1
             },
-            permission,
-            &self.deps.global_policy,
+            // 子 agent 与主 agent 共用同一份权限引擎（审批沉淀留在会话那份上）
+            permission: Some(permission),
+            global_policy: self.deps.global_policy.clone(),
             initial_context,
-            self.session_cancel.clone(),
+            scope_cancel: self.session_cancel.clone(),
             deps,
-        )
+        })
     }
 
     /// 给子 agent 起一个执行（spawn 出生 / 派活 / 唤醒后复用）。

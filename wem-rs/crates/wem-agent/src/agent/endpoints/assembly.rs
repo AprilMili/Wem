@@ -1,4 +1,4 @@
-//! 端点装配 —— 产品配置（[agent] 段 + providers 列表）→ 模型注册表
+//! 产品配置（[agent] 段 + providers 列表）→ 模型注册表。
 //!
 //! 这是产品侧的编排，不属于 provider 模块：把全局默认与每个服务商的局域
 //! 配置合流成 ProviderConfig，交给 Provider 构造入口，
@@ -127,7 +127,6 @@ pub fn build_registry(
 /// 端点条目：ProviderConfig 模板 + 它的端点描述
 type EndpointRoute = (ProviderConfig, ProviderInfo);
 
-/// 逐个服务商合流出 Turn 配置模板
 fn build_endpoints(
     cfg: &AgentSettings,
     prompt: &dyn PromptText,

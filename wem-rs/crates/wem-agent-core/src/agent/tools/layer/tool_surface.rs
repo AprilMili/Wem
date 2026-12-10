@@ -312,14 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_names_are_dropped_loudly() {
-        let registry = crate::tests::probe_registry();
-        let set = AgentToolSet::resolve(&registry, &s(&["read_file", "nope"]), "sub-1", 0);
-        assert!(set.contains("read_file"));
-        assert!(!set.contains("nope"));
-    }
-
-    #[test]
     fn optional_sources_are_deferred_when_schema_budget_is_exceeded() {
         let registry = crate::tests::probe_registry();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");

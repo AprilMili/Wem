@@ -1,14 +1,13 @@
-//! 工具名纠错 — 模型写错工具名时给最近邻建议（业务侧的事，内核不猜）。
+//! 工具名纠错：模型写错工具名时给最近邻建议（内核不猜）。
 //!
 //! read/read_file 这类近似名是模型的常见失误；让模型下一步就能自纠，
 //! 而不是接着猜。纠正只影响「拒绝时回给模型的那句话」，不放宽名单。
 
-/// 本步可用的工具名：纠错建议与可用清单都从这里取
 pub fn available_tools(names: &[String]) -> Vec<&str> {
     names.iter().map(String::as_str).collect()
 }
 
-/// 名字写错时回给模型的一段话：最近邻建议，或可用清单
+/// 有最近邻就给一句建议，没有就是 None
 pub fn tool_hint(name: &str, available: &[&str]) -> Option<String> {
     if let Some(suggestion) = suggest_tool(name, available) {
         return Some(format!(
@@ -23,7 +22,6 @@ pub fn tool_name_token(name: &str) -> &str {
     name.split(['(', ' ', ':']).next().unwrap_or(name)
 }
 
-/// 最近邻：先按名称距离找，再按词序重排找，最后按家族名找
 pub fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
     let token = tool_name_token(name);
     let mut best: Option<(usize, &str)> = None;
@@ -59,7 +57,6 @@ pub fn name_distance(name: &str, candidate: &str) -> usize {
     }
 }
 
-/// 同一组词换个顺序（file_read ↔ read_file）
 pub fn same_words_in_any_order(a: &str, b: &str) -> bool {
     let mut first: Vec<&str> = a.split('_').filter(|part| !part.is_empty()).collect();
     let mut second: Vec<&str> = b.split('_').filter(|part| !part.is_empty()).collect();
@@ -71,12 +68,11 @@ pub fn same_words_in_any_order(a: &str, b: &str) -> bool {
     first == second
 }
 
-/// 家族名：下划线分段的第一段（read_file / read_files → read）
 pub fn tool_family(name: &str) -> &str {
     name.split('_').next().unwrap_or(name)
 }
 
-/// 编辑距离（按字符，不走字节）
+/// 按字符算，不走字节
 pub fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -99,7 +95,6 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 mod tests {
     use super::*;
 
-    /// 短名 → 最近的完整名；差太远的名字不瞎猜
     #[test]
     fn suggest_tool_picks_nearest_name() {
         let available = ["read_file", "write_file", "shell_exec", "grep"];
@@ -121,7 +116,6 @@ mod tests {
         assert_eq!(edit_distance("read", "write"), 4);
     }
 
-    /// 完全对不上的名字给出「不认识」+ 建议（有就带）
     #[test]
     fn unknown_tool_names_get_a_suggestion_or_nothing() {
         let available = ["read_file", "grep"];
@@ -139,7 +133,6 @@ mod tests {
         );
     }
 
-    /// 词序不同也算近似（file_read ↔ read_file）
     #[test]
     fn reordered_words_are_suggested() {
         let available = ["read_file"];
@@ -149,7 +142,6 @@ mod tests {
         );
     }
 
-    /// 名字带参数说明时按第一段纠正
     #[test]
     fn tool_name_with_arguments_is_advised_by_its_first_token() {
         let available = ["read_file"];

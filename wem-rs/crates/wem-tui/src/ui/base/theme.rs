@@ -1,15 +1,7 @@
-//! 配色方案模块 —— 可切换的多主题系统
-//!
-//! 内置 6 套经典终端配色（终端 coding 场景流行方案）：
-//! - Fresh（默认）— 清新薄荷青调，明亮活泼
-//! - Tokyo Night — 深色蓝紫调，对比度高
-//! - Catppuccin Mocha — 柔和温暖深色
-//! - Nord — 冷色北欧极简
-//! - Gruvbox Dark — 复古暖色
-//! - One Dark — 经典 IDE 蓝（Atom）
+//! 可切换的多主题配色。
 //!
 //! 切换方式：tui-state.json 里的主题名（启动时读取），或 /theme <名称> 命令
-//! （运行时切换并写回）。TUI 不读 wem.json——那是 daemon 的配置文件
+//! （运行时切换并写回）。TUI 不读 wem.json——那是 daemon 的配置文件。
 
 use std::sync::{OnceLock, RwLock, RwLockReadGuard};
 

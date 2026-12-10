@@ -52,10 +52,8 @@ pub struct AssembleRequest {
 pub struct PreviewRequest {
     pub user_context: UserContext,
     pub working_dir: std::path::PathBuf,
-    pub model: String,
     pub agent_id: String,
     pub system_prompt_override: Option<String>,
-    pub context_policy: Option<ContextPolicy>,
     pub tools: Arc<ToolRegistry>,
     pub tool_names: Vec<String>,
     pub context_budget: u32,
@@ -723,41 +721,6 @@ mod tests {
         )
     }
 
-    /// 环境比对的状态机：首次建基线（调用方把快照拼进 system），之后只有
-    /// 变化才给注入文本。
-    #[test]
-    fn environment_baseline_is_established_on_first_observation() {
-        let mut cm = cm_with(ContextPolicy::default());
-        let env = EnvironmentSnapshot {
-            working_dir: "/p".into(),
-            git_branch: Some("main".into()),
-            git_dirty: 0,
-            ..Default::default()
-        };
-        assert!(matches!(
-            cm.observe_environment(&env),
-            EnvironmentDelta::First
-        ));
-        // 同一份快照：不再产生注入，也不再进 system
-        assert!(matches!(
-            cm.observe_environment(&env),
-            EnvironmentDelta::Unchanged
-        ));
-        // 变了：给注入文本，并更新基线
-        let dirty = EnvironmentSnapshot {
-            git_dirty: 3,
-            ..env.clone()
-        };
-        assert!(matches!(
-            cm.observe_environment(&dirty),
-            EnvironmentDelta::Changed(_)
-        ));
-        assert!(matches!(
-            cm.observe_environment(&dirty),
-            EnvironmentDelta::Unchanged
-        ));
-    }
-
     /// 后台摘要的起跑门槛：没有在途、没有待应用、压不动未达上限。
     /// 判据是 summary_gate（决策读它），取走请求本身不再带闸门
     #[test]
@@ -878,10 +841,8 @@ mod tests {
             .preview(crate::agent::context::PreviewRequest {
                 user_context: Default::default(),
                 working_dir: working_dir.path().to_path_buf(),
-                model: "test".into(),
                 agent_id: String::new(),
                 system_prompt_override: None,
-                context_policy: None,
                 tools: Arc::new(tools),
                 tool_names,
                 context_budget: 1_000,

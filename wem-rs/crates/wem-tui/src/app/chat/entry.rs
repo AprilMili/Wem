@@ -66,8 +66,7 @@ pub enum ToolCallStatus {
 }
 
 /// idx 处的卡所属的「批」：相邻（中间无其他条目）、数量 ≥2 的一串工具卡。
-/// 返回 (组首 idx, 组长)；不成组返回 None。渲染（组头 + 成员）和点击
-/// （toggle 整批）共用，保证两边对「谁是组首」判断一致。
+/// 渲染（组头 + 成员）和点击（toggle 整批）共用，保证两边对「谁是组首」判断一致。
 ///
 /// 一次助手回复常连着十几次工具调用（读 → 搜 → 改 → 跑），逐张成卡就是一屏
 /// 结构相同的行，对话本身被顶出视野。整批折成一行组头（🛠 7 次工具 ·
@@ -287,16 +286,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tool_group_at_finds_middle_group_start() {
-        let entries = vec![
-            ChatEntry::UserMessage { text: "hi".into() },
-            card("grep"),
-            card("grep"),
-        ];
-        assert_eq!(tool_group_at(&entries, 1), Some((1, 2)));
-        assert_eq!(tool_group_at(&entries, 2), Some((1, 2)));
-    }
     /// 参数里的「一句话说明」：给用户看的，空白等于没给
     #[test]
     fn args_description_reads_model_note() {

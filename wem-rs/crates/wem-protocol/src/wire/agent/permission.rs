@@ -84,6 +84,10 @@ pub enum DecisionReason {
     SafetyCheck {
         reason: String,
     },
+    /// 钩子要求确认（与安全检查分开：界面与日志要能区分是谁在问）
+    Hook {
+        reason: String,
+    },
     /// 免打扰（bypass）开关放行——与「无规则命中」可区分，日志/界面
     /// 才能回答「为什么没问我权限」
     Bypass,

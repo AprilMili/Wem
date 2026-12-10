@@ -85,6 +85,7 @@ export type DecisionReason =
   | { type: 'rule'; rule: PermissionRule }
   | { type: 'mode'; mode: PermissionMode }
   | { type: 'safety_check'; reason: string }
+| { type: 'hook'; reason: string }
   | { type: 'default' }
 
 /** 规则更新 — 后端 #[serde(tag = "type", rename_all = "snake_case")] */
@@ -165,8 +166,8 @@ export interface PendingQuestionSnapshot {
 }
 
 export interface AgentUsageSnapshot {
-  input_tokens: number
-  output_tokens: number
+  input_tokens: number | null
+  output_tokens: number | null
   context_used: number
   context_max: number
 }

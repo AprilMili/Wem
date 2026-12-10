@@ -274,6 +274,7 @@ mod tests {
 
         result.spill(&crate::tests::TestArtifactStore).await;
 
+        // split 至少产出一段：取不到首段是不可能的
         let head = result.content.split("\n\n[...").next().unwrap_or_default();
         assert_eq!(head.chars().count(), SPILL_PREVIEW_CHARS);
         assert!(content.starts_with(head));

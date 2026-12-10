@@ -24,7 +24,6 @@ pub(crate) enum DisclosureStatus {
 }
 
 impl DisclosureStatus {
-    /// 抬头里的短标签
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Direct => "direct",

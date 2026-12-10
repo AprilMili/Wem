@@ -7,7 +7,6 @@ use rusqlite::Connection;
 use crate::DbInitError;
 use crate::sqlite::{SqliteDb, create_session_schema, ensure_knowledge_schema};
 
-/// 打开文件数据库并建好会话与 agent 的表。
 pub fn init_db(path: &str) -> Result<crate::Db, DbInitError> {
     let conn = super::open(path)?;
     create_session_schema(&conn)?;

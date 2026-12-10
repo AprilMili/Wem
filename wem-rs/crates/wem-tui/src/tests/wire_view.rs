@@ -379,7 +379,7 @@ pub(crate) fn context_view(
             tools_over_budget: *tools_over_budget,
         },
         compact: compact_view(*compact),
-        last_usage: usage_sample_view(last_usage),
+        last_usage: last_usage.as_ref().map(usage_sample_view),
         recent_usage: recent_usage.iter().map(usage_sample_view).collect(),
     }
 }
@@ -570,10 +570,12 @@ fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInpu
 
 fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshot {
     AgentUsageSnapshot {
-        input_tokens: samples.last_usage.input_tokens,
-        output_tokens: samples.last_usage.output_tokens,
-        cached_input_tokens: samples.last_usage.cached_input_tokens,
-        cache_creation_input_tokens: samples.last_usage.cache_creation_input_tokens,
+        input_tokens: samples.last_usage.map(|usage| usage.input_tokens),
+        output_tokens: samples.last_usage.map(|usage| usage.output_tokens),
+        cached_input_tokens: samples.last_usage.map(|usage| usage.cached_input_tokens),
+        cache_creation_input_tokens: samples
+            .last_usage
+            .map(|usage| usage.cache_creation_input_tokens),
         context_used: samples.used,
         context_max: samples.max,
     }
@@ -629,6 +631,9 @@ fn decision_reason_view(reason: &wem_agent::agent::permission::DecisionReason) -
                 reason: reason.clone(),
             }
         }
+        wem_agent::agent::permission::DecisionReason::Hook { reason } => DecisionReason::Hook {
+            reason: reason.clone(),
+        },
         wem_agent::agent::permission::DecisionReason::Bypass => DecisionReason::Bypass,
         wem_agent::agent::permission::DecisionReason::Default => DecisionReason::Default,
     }

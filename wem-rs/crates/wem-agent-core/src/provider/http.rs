@@ -71,6 +71,7 @@ pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, Provider
     }
     let code = status.as_u16();
     let retry_after = crate::provider::response_retry_after(&response);
+    // 错误体读失败时按空体上报：状态码与重试建议才是判定依据
     let body = response.text().await.unwrap_or_default();
     Err(status_error(code, retry_after.as_deref(), body))
 }

@@ -1,9 +1,5 @@
 //! 接入层：解参数、调应用层、把结果和错误翻成线上的形状。业务判断不在这里。
 //!
-//! - wire — 线上那半边：握手与鉴权、回包形状、发送队列、订阅与事件转发
-//! - methods — 一个协议命名空间一个文件（文件名就是命名空间前缀），一个方法一个函数
-//! - error — 领域错误 ↔ JSON-RPC 错误码，全 crate 唯一的翻译处
-//!
 //! 唯一的 method → 处理函数的路由表是本文件的 dispatch：wem_protocol::wire::rpc::methods 的方法名
 //! 常量是唯一来源，每个方法名一条臂。没有按前缀猜归属的第二张表。
 //!
@@ -33,7 +29,6 @@ use wire::{reply, stream};
 /// 一次回多少条历史：agent.history 与 agent.subscribe 共用的缺省（客户端不传 limit 时）
 pub(crate) const DEFAULT_HISTORY_LIMIT: u64 = 100;
 
-/// 一条请求的出路：按方法名找处理函数，应答按请求 id 编号。
 pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -> Response {
     let Request {
         id, method, params, ..

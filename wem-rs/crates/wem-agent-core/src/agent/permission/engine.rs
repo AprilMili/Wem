@@ -284,6 +284,7 @@ impl PermissionEngine {
                     PermissionConfig::default()
                 }
             })
+            // 家目录解析不到 = 没有全局配置，用默认规则集（读取失败已单独记日志）
             .unwrap_or_default();
         let folder = match PermissionConfig::load(&folder_config_path(working_dir)) {
             Ok(config) => config,

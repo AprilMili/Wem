@@ -35,7 +35,6 @@ impl IndexStore {
 
     // ─── 写 ──────────────────────────────────────────────────────
 
-    /// 按篇替换索引行，同时记下它在哪个文件里。
     pub fn replace(&self, doc: &DocRows, path: &str, file: FileFacts) -> Result<(), IndexError> {
         self.0.replace_doc(doc, path, file)?;
         Ok(())

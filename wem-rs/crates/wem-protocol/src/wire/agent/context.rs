@@ -18,7 +18,8 @@ pub struct ContextSnapshot {
     pub stats: ContextEntryStats,
     pub tokens: ContextTokenUsage,
     pub compact: CompactStatus,
-    pub last_usage: ContextUsageSample,
+    /// 最近一次真实上报的用量（null = 还没收到样本）
+    pub last_usage: Option<ContextUsageSample>,
     pub recent_usage: Vec<ContextUsageSample>,
 }
 

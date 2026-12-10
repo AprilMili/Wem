@@ -323,10 +323,8 @@ impl Session {
             .preview(crate::agent::context::PreviewRequest {
                 user_context,
                 working_dir: agent_config.working_dir.clone(),
-                model: agent_config.model.clone(),
                 agent_id: agent_id.to_string(),
                 system_prompt_override: agent_config.system_prompt_override.clone(),
-                context_policy: agent_config.context_policy.clone(),
                 tools: self.deps.tools.clone(),
                 tool_names,
                 context_budget,

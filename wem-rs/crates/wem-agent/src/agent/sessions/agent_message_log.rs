@@ -1,4 +1,4 @@
-//! AgentMessageLog — 一个 Agent 的 append-only LedgerMessage 历史门面。
+//! 一个 Agent 的 append-only LedgerMessage 历史门面。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

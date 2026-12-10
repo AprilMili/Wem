@@ -9,7 +9,6 @@ use crate::api::wire::projection::outbound;
 use crate::api::wire::reply::{decode, decode_base64, to_value};
 use crate::knowledge::Knowledge;
 
-/// assets.put：把一份资源放进文档的包里，交回资源 ID 和这一版文档。
 /// 进包要改文件，和改文档一样走工作空间的锁
 pub(crate) fn put(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: AssetsPutParams = decode(params)?;

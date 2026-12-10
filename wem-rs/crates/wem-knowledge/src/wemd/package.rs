@@ -13,7 +13,6 @@ use super::assets::{Asset, AssetId};
 use super::body::{self, BodyError};
 use crate::tree::DocTree;
 
-/// 文档包的扩展名。
 pub const EXTENSION: &str = "wemd";
 
 // ─── 错误 ────────────────────────────────────────────────────────

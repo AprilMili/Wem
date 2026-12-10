@@ -1,17 +1,8 @@
-//! ChatClient — 统一的 OpenAI Chat Completions 兼容协议客户端（手动 reqwest + SSE）
+//! OpenAI Chat Completions 兼容协议客户端（手动 reqwest + SSE）。
 //!
 //! 手动 SSE 解析（而非 SDK 强类型 delta），从而能拿到 reasoning_content
 //! （GLM/DeepSeek/Kimi 的思考链）、cache 命中等任意字段——delta 是 serde_json::Value，
 //! 任意字段都能解析。
-//!
-//! 【数据流】
-//! ```text
-//! Provider::stream_generation()
-//!   ├─ convert_messages: Message → OpenAI JSON（思考链回传 reasoning_content 等顶层字段）
-//!   ├─ reqwest POST {base_url}/chat/completions (stream:true)
-//!   ├─ bytes_stream → eventsource → SSE event
-//!   └─ ChatStreamParser: delta.{reasoning_content,content,tool_calls} → GenerationEvent
-//! ```
 
 use async_trait::async_trait;
 use reqwest::Client;
@@ -42,7 +33,6 @@ pub struct ChatClient {
 
 impl ChatClient {
     pub fn new(cfg: ProviderConfig) -> Self {
-        // headers 若含 Authorization，视为用户接管鉴权（Azure api-key 等），不再自动加 Bearer
         let has_authorization_header = cfg
             .http_headers
             .keys()
@@ -82,7 +72,6 @@ impl ChatClient {
         for msg in messages {
             match msg.role {
                 Role::System => {
-                    // 已有顶层 system，额外的 system 消息也并入
                     if let Some(t) = msg.text_content() {
                         out.push(json!({ "role": "system", "content": t }));
                     }
@@ -325,9 +314,7 @@ impl Provider for ChatClient {
     }
 }
 
-/// Image 块 → Chat 的 user 消息（image_url 块，data URL 内嵌 base64）。
-/// 用户贴图与工具结果图片共用（后者拆相邻 user 消息，见 convert_messages 注释）。
-/// 物化失败降级为纯文字提示。
+/// 用户贴图与工具结果图片共用；物化失败降级为纯文字提示。
 fn chat_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
     // 非 vision 模型发图会被 400，降级为文字占位（模型仍能从文件读取结果文字部分了解情况）
     if !vision {
@@ -354,13 +341,7 @@ fn chat_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
 /// 该调用的首个 chunk 出现，后续 chunk 只带 index + arguments 片段——
 /// 并行多调用时必须记住 index→id 映射，Delta 事件才能带上正确 id，
 /// AgentLoop 才能按 id 分槽拼参数（否则参数会串到别的调用上）。
-///
-/// 关键字段：
-/// - choices[].delta.reasoning_content → Thinking（CHAT_THINKING_FIELD）
-/// - choices[].delta.content → TextDelta
-/// - choices[].delta.tool_calls[] → ToolCallBegin/Delta（Delta 带 id）
-/// - choices[].finish_reason == "tool_calls" → ToolCallEnd（id 空 = 全部收口）
-/// - usage（include_usage 的末尾 chunk）→ Done
+
 struct ChatStreamParser {
     thinking_key: &'static str,
     /// tool_calls[index] → call id（各调用的首个 chunk 学到）
@@ -438,6 +419,7 @@ impl ChatStreamParser {
                             && !args.is_empty()
                         {
                             events.push(Ok(GenerationEvent::ToolCallDelta {
+                                // 首个 chunk 还没到时 id 未知：空 id 交给拼装端兜底（见 ReplyAccumulator）
                                 id: self.tool_ids.get(&index).cloned().unwrap_or_default(),
                                 args_json: args.to_string(),
                             }));
@@ -550,7 +532,6 @@ mod tests {
             ]}}]}"#,
         );
         assert_eq!(begin.len(), 2);
-        // 两调用的参数片段交错到达
         let d1 = p.parse_event(
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]}}]}"#,
         );
@@ -598,7 +579,6 @@ mod tests {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
-        // vision=true：content 数组 + image_url 块（data URL 内嵌 base64）
         let on = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(on[1]["content"][0]["type"], "image_url");
         assert!(

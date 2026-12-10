@@ -1,25 +1,11 @@
-//! AnthropicClient — Claude / 兼容 API 的流式实现
+//! Claude / 兼容 API 的流式实现。
 //!
-//! 【整体思路】
-//! 这个文件实现了 Provider trait，专门对接 Anthropic Claude API。
-//!
-//! 【为什么不直接用 SDK 的 streaming？】
+//! 为什么不直接用 SDK 的 streaming：
 //! SDK 的流式接口借用 &self 和 &body，生命周期无法满足 Provider::stream_generation()
 //! 返回 'static stream 的要求。所以手动实现：HTTP 层用 reqwest +
 //! eventsource-stream 自己管理，SSE 事件 JSON 用 serde_json::Value 解析。
 //!
-//! 【数据流】
-//! ```text
-//! Provider::stream_generation()
-//!   │
-//!   ├─ 1. 把内部 Message 转成 Anthropic JSON 格式
-//!   ├─ 2. reqwest POST → Anthropic API
-//!   ├─ 3. byte stream → SSE 事件流 (eventsource_stream)
-//!   ├─ 4. SSE JSON → SDK GenerationEvent (serde 反序列化)
-//!   └─ 5. SDK GenerationEvent → 我们的 GenerationEvent (统一输出)
-//! ```
-
-//! 【deepseek Anthropic 端点（官方文档，2026-08）】
+//! deepseek Anthropic 端点（官方文档，2026-08）：
 //! base_url https://api.deepseek.com/anthropic（endpoint 拼接后 /anthropic/messages），
 //! 模型名自动映射：claude-opus* → deepseek-v4-pro，claude-haiku/sonnet* → deepseek-v4-flash，
 //! 未知模型名 → v4-flash。x-api-key 全支持；anthropic-version/beta header 忽略；
@@ -127,6 +113,7 @@ impl AnthropicClient {
         let status = resp.status();
         if !status.is_success() {
             let retry_after = crate::provider::response_retry_after(&resp);
+            // 错误体只是给排查的补充：读失败按空体继续，状态码与重试建议已拿到
             let body_text = resp.text().await.unwrap_or_default();
             return Err(crate::provider::http::status_error(
                 status.as_u16(),
@@ -350,8 +337,7 @@ fn mark_last_block_cache_breakpoint(messages: &mut [serde_json::Value]) {
     }
 }
 
-/// Image 块 → Anthropic image 块（base64 source）；物化失败降级 text 块。
-/// user 消息和 tool_result.content 里通用（两处 wire 形状相同）。
+/// user 消息和 tool_result.content 里通用；物化失败降级 text 块。
 fn anthropic_image_block(path: &str, vision: bool, no_vision: &str) -> serde_json::Value {
     // 非 vision 模型发图会被 400，降级为 text 块占位
     if !vision {
@@ -416,6 +402,7 @@ impl Provider for AnthropicClient {
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
             let retry_after = crate::provider::response_retry_after(&resp);
+            // 这里要用错误体判断「是不是 cache_control 被拒」：读失败按空体即「不是」
             let body_text = resp.text().await.unwrap_or_default();
             if status_code == 400 && body_text.contains("cache_control") {
                 let plain = self.build_body(system, messages, vision, &sdk_tools, false, true);
@@ -431,6 +418,7 @@ impl Provider for AnthropicClient {
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
             let retry_after = crate::provider::response_retry_after(&resp);
+            // 错误体只是给排查的补充：读失败按空体上报
             let body_text = resp.text().await.unwrap_or_default();
             return Err(crate::provider::http::status_error(
                 status_code,
@@ -526,14 +514,6 @@ fn is_404_shell_body(body: &str) -> bool {
 /// （tool_use）带 id + name，后续 input_json_delta 只带 index——并行多个
 /// tool_use 块时（Claude 单条消息可含多个工具调用），必须记住 index→id 映射，
 /// Delta 事件才能带上正确 id（AgentLoop 按 id 分槽拼参数）。
-///
-/// 关键事件：
-/// - content_block_start（tool_use）→ ToolCallBegin；（thinking 且自带 signature）→ ThinkingSignature
-/// - content_block_delta（text_delta / input_json_delta / thinking_delta / signature_delta）→ TextDelta / ToolCallDelta / ThinkingDelta / ThinkingSignature
-/// - content_block_stop → ToolCallEnd
-/// - message_delta（usage）→ Done
-/// - message_stop / [DONE] → Done
-/// - error → Err
 struct AnthropicStreamParser {
     /// content block index → tool_use id（content_block_start 学到）
     tool_ids: std::collections::HashMap<u32, String>,
@@ -866,8 +846,6 @@ mod tests {
         assert_eq!(stripped[0]["content"], "ok");
     }
 
-    /// 缓存断点：cache=true 时 system / tools / 最后消息三段都带 cache_control；
-    /// cache=false（兼容端点降级路径）干净无断点、system 回字符串形态
     #[test]
     fn cache_breakpoints_marked_or_plain() {
         let client = AnthropicClient::new(ProviderConfig {
@@ -914,8 +892,6 @@ mod tests {
         );
     }
 
-    /// 字符串形态的 content 打断点时转数组形态（断点只能挂块上）；
-    /// 空消息列表不打断点、不 panic
     #[test]
     fn cache_breakpoint_on_string_content() {
         let mut messages = vec![serde_json::json!({ "role": "user", "content": "hi" })];

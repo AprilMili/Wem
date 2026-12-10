@@ -450,6 +450,7 @@ fn probe_read_paths(
                 .map(|path| working_dir.join(path))
                 .collect()
         })
+        // 探针：参数里没有 files 列表就没有要读的路径
         .unwrap_or_default()
 }
 
@@ -780,6 +781,7 @@ impl crate::agent::context::EnvironmentProbe for TestProbe {
     fn folder_name(&self, dir: &std::path::Path) -> String {
         dir.file_name()
             .map(|name| name.to_string_lossy().into_owned())
+            // 探针：根目录没有名字，空串即「没有」
             .unwrap_or_default()
     }
 

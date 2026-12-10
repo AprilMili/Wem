@@ -45,6 +45,7 @@ pub(crate) fn compose(
     entries.extend(messages.into_iter().map(|message| match message.kind() {
         MessageKind::Environment => ContextEntry::Runtime {
             initial: false,
+            // 环境条目没有文本块时正文为空：空环境段就是它本来的样子
             content: message.text_content().unwrap_or_default().to_string(),
         },
         MessageKind::Hook => ContextEntry::Hook(message),
@@ -71,7 +72,7 @@ pub trait ContextProject: Send + Sync {
 
 /// 默认投影：System 条目与首次 Runtime 基线拼成 system 字段；消息、Hook 与
 /// 后续 Runtime 更新按列表顺序投影成消息。结构不变量（基线在前缀、更新在尾部）
-/// 由 compose 出口的 validate 守着，这里只做翻译
+/// 由构造顺序保证：ModelContext 只在 compose 里组装，system 恒在最前
 pub struct ContextProjector;
 
 impl ContextProject for ContextProjector {
@@ -199,7 +200,7 @@ mod tests {
     #[test]
     fn tool_declarations_are_byte_stable_across_resolves() {
         let encode = |set: &crate::agent::tools::AgentToolSet| {
-            serde_json::to_string(set.defs()).unwrap_or_default()
+            serde_json::to_string(set.defs()).expect("工具声明必须可序列化")
         };
         let first_registry = crate::agent::tools::ToolRegistry::new();
         let second_registry = crate::agent::tools::ToolRegistry::new();
@@ -266,12 +267,12 @@ mod tests {
             "system 字段每轮都必须逐字节相同"
         );
         let defs = |context: &ModelContext| {
-            serde_json::to_string(context.tool_set.defs()).unwrap_or_default()
+            serde_json::to_string(context.tool_set.defs()).expect("工具声明必须可序列化")
         };
         assert_eq!(defs(&first), defs(&second), "工具声明每轮都必须逐字节相同");
 
-        let encoded_first =
-            serde_json::to_string(&ContextProjector.project(&first).messages).unwrap_or_default();
+        let encoded_first = serde_json::to_string(&ContextProjector.project(&first).messages)
+            .expect("投影消息必须可序列化");
         let prefix: Vec<_> = ContextProjector
             .project(&second)
             .messages
@@ -280,7 +281,7 @@ mod tests {
             .collect();
         assert_eq!(
             encoded_first,
-            serde_json::to_string(&prefix).unwrap_or_default(),
+            serde_json::to_string(&prefix).expect("投影消息必须可序列化"),
             "上一轮的消息必须原样留在下一轮的前缀里"
         );
         assert_eq!(ContextProjector.project(&second).messages.len(), 4);

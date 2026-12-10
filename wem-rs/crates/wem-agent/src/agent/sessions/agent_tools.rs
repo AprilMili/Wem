@@ -740,10 +740,9 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
                 if allowed.is_empty() {
                     return keep(base);
                 }
-                let allowed = registry.canonicalize_names(allowed);
                 let mut names: Vec<String> = base
                     .into_iter()
-                    .filter(|name| allowed.iter().any(|candidate| candidate == name))
+                    .filter(|name| allowed_canonical.iter().any(|candidate| candidate == name))
                     .collect();
                 // 回传通道不受白名单裁剪（见 RETURN_CHANNEL）
                 if all.iter().any(|registered| registered == RETURN_CHANNEL)
@@ -751,7 +750,7 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
                 {
                     names.push(RETURN_CHANNEL.to_string());
                 }
-                for name in &allowed {
+                for name in &allowed_canonical {
                     let Some(entry) = registry.get(name) else {
                         continue;
                     };

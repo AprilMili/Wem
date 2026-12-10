@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::registry::SessionRegistry;
 
-/// 后台维护任务入口。当前只有闲置回收，后续定时压缩/清理也归这里。
+/// 后台维护任务入口。
 pub struct MaintenanceScheduler {
     sessions: Arc<SessionRegistry>,
 }
@@ -47,7 +47,6 @@ pub(crate) async fn maintenance_round(sessions: &SessionRegistry, idle: Duration
     unloaded
 }
 
-/// 闲置回收循环：隔一个扫描周期跑一轮
 pub async fn maintain_sessions(sessions: Arc<SessionRegistry>) {
     loop {
         let idle = sessions.idle_timeout();
@@ -86,7 +85,6 @@ mod tests {
             .expect("create session")
     }
 
-    /// 扫描周期跟着空闲超时走，但夹在 30 秒到 5 分钟之间
     #[test]
     fn scan_period_follows_the_timeout_within_the_cadence_bounds() {
         assert_eq!(super::scan_period(Duration::ZERO), Duration::from_secs(30));
@@ -100,7 +98,6 @@ mod tests {
         );
     }
 
-    /// 一轮回收只换出「闲置满、且没有活」的会话：运行中的和闲置未满的原样留着
     #[tokio::test]
     async fn a_round_unloads_only_the_sessions_that_are_idle_and_free() {
         let hub = hub(0);

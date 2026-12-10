@@ -4,4 +4,4 @@ import type { PermissionRule } from "./PermissionRule";
 /**
  * 决策原因 — 供 UI 呈现"为什么问/为什么允许"，也用于审计与排查
  */
-export type DecisionReason = { "type": "rule", rule: PermissionRule, } | { "type": "safety_check", reason: string, } | { "type": "bypass" } | { "type": "default" };
+export type DecisionReason = { "type": "rule", rule: PermissionRule, } | { "type": "safety_check", reason: string, } | { "type": "hook", reason: string, } | { "type": "bypass" } | { "type": "default" };

@@ -286,6 +286,7 @@ impl RunHandle {
         if *self.done.borrow() {
             return;
         }
+        // watch 发送端已丢 = 这一轮已经收尾，等不到变化正是结束
         let _ = self.done.changed().await;
     }
 }
@@ -305,6 +306,7 @@ impl PreparedRun {
     pub fn spawn(self) -> RunHandle {
         let (start_tx, start_rx) = tokio::sync::oneshot::channel();
         let run = self.spawn_after(start_rx);
+        // 接收端被丢 = run 在起跑前就被取消，没人等着开跑
         let _ = start_tx.send(());
         run
     }
@@ -321,6 +323,8 @@ impl PreparedRun {
         } = self;
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
+            // 只等「可以起跑」这一下：Err 的唯一来源是发送端被丢（调用方在起跑前
+            // 取消了），那时按停止处理就是正确语义
             let _ = start.await;
             // 执行任务先接管读租约，再开始 loop。回调也在租约内执行：
             // destroy 必须等子 agent 的待机/失败落库与通知发出后才能删除事实。
@@ -433,101 +437,76 @@ pub struct AgentRuntime {
     sent_to_main_this_run: bool,
 }
 
-impl AgentRuntime {
-    /// 主 agent 构造。global_policy 是全局默认的 context 策略（wem.json
-    /// [agent].context_policy），会话覆盖（config.context_policy）优先于它。
-    /// initial_context 是恢复场景的重放产物（新建场景传空）。
-    /// scope_cancel 是作用域级令牌（业务持有原件，这里持 clone）
-    ///
-    /// 权限引擎在这里出生，也在这里定下归属：会话里只有这一份实例，子 agent
-    /// 出生时由调用方把同一个 Arc 传进 new_sub / from_checkpoint。让子 agent
-    /// 自己新造一个引擎，审批沉淀的 AllowAlways / DenyAlways 就留在副本上，
-    /// 主 agent 再也看不到
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        context_policy: Option<ContextPolicy>,
-        window: Option<u32>,
-        global_policy: &ContextPolicy,
-        initial_context: Vec<LedgerMessage>,
-        scope_cancel: CancellationToken,
-        deps: RuntimeDeps,
-    ) -> Self {
-        let permission = Arc::new(Mutex::new(PermissionEngine::new(
-            &deps.working_dir,
-            deps.sensitive_files.clone(),
-        )));
-        Self::new_for_kind(
-            AgentKind::Main,
-            "main".to_string(),
-            None,
-            context_policy,
-            window,
-            permission,
-            global_policy,
-            initial_context,
-            scope_cancel,
-            deps,
-        )
-    }
+/// 一次出生（主/子 agent 与快照恢复）所需的全部输入：字段有名字，不再靠位置记。
+///
+/// permission 留空时由 [`AgentRuntime::new`] 当场造一份（只该发生在主 agent 出生）；
+/// 子 agent 与快照恢复必须交出会话里那一份——审批沉淀留在同一份引擎上
+pub struct AgentRuntimeInit {
+    pub kind: AgentKind,
+    pub id: String,
+    pub parent: Option<String>,
+    pub context_policy: Option<ContextPolicy>,
+    pub window: Option<u32>,
+    pub permission: Option<Arc<Mutex<PermissionEngine>>>,
+    pub global_policy: ContextPolicy,
+    pub initial_context: Vec<LedgerMessage>,
+    pub scope_cancel: CancellationToken,
+    pub deps: RuntimeDeps,
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn new_for_kind(
-        kind: AgentKind,
-        id: String,
-        parent: Option<String>,
-        context_policy: Option<ContextPolicy>,
-        window: Option<u32>,
-        permission: Arc<Mutex<PermissionEngine>>,
-        global_policy: &ContextPolicy,
-        initial_context: Vec<LedgerMessage>,
-        scope_cancel: CancellationToken,
-        deps: RuntimeDeps,
-    ) -> Self {
-        let policy = context_policy
+impl AgentRuntime {
+    /// 出生：主/子 agent 共用这一份输入
+    pub fn new(init: AgentRuntimeInit) -> Self {
+        // 权限引擎的归属在这里定下：留空 = 主 agent 出生，造这一份会话引擎
+        let permission = init.permission.clone().unwrap_or_else(|| {
+            Arc::new(Mutex::new(PermissionEngine::new(
+                &init.deps.working_dir,
+                init.deps.sensitive_files.clone(),
+            )))
+        });
+        let init = AgentRuntimeInit {
+            permission: Some(permission),
+            ..init
+        };
+        let policy = init
+            .context_policy
             .clone()
-            .unwrap_or_else(|| global_policy.clone());
+            .unwrap_or_else(|| init.global_policy.clone());
         // 出生窗口由业务给（它知道这个 agent 选的是哪个模型），窗口只是额度输入
-        let model_window = window;
+        let kind = init.kind;
+        let model_window = init.window;
         let context_budget = {
-            let limits = deps.globals.context_limits();
+            let limits = init.deps.globals.context_limits();
             effective_context_budget(kind, model_window, &limits)
         };
         let mut cm = ContextManager::with_max(
             policy,
             context_budget,
-            deps.prompt.clone(),
-            deps.probe.clone(),
+            init.deps.prompt.clone(),
+            init.deps.probe.clone(),
         );
-        cm.set_messages(initial_context);
+        cm.set_messages(init.initial_context.clone());
         let context_manager = Arc::new(Mutex::new(cm));
-        Self::from_parts(
-            kind,
-            id,
-            parent,
-            context_policy,
-            permission,
-            context_manager,
-            scope_cancel,
-            deps,
-        )
+        Self::from_parts(init, context_manager)
     }
 
     /// 全字段直构点：出生（new / new_sub）与快照恢复（checkpoint.rs 的
     /// from_checkpoint）共用——差异只在各自备好的成品件（permission /
     /// context_manager），字段清单只此一份
-    // 参数就是字段清单本身（构造器语义），不是流程入参——拆成结构体
-    // 只是把同一份清单挪个名字，反而离「一处直构」的设计更远
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_parts(
-        kind: AgentKind,
-        id: String,
-        parent: Option<String>,
-        context_policy: Option<ContextPolicy>,
-        permission: Arc<Mutex<PermissionEngine>>,
+        init: AgentRuntimeInit,
         context_manager: Arc<Mutex<ContextManager>>,
-        scope_cancel: CancellationToken,
-        deps: RuntimeDeps,
     ) -> Self {
+        let AgentRuntimeInit {
+            kind,
+            id,
+            parent,
+            context_policy,
+            permission,
+            scope_cancel,
+            deps,
+            ..
+        } = init;
         // 轮级令牌是作用域令牌的子令牌：销毁作用域取消 scope_cancel 时，
         // 即使关闭竞态里刚好又起了一轮，新 Run 也会立即被同一信号取消。
         // 子令牌仍可被 abort 单独取消，不影响兄弟轮次或后续轮次。
@@ -537,7 +516,7 @@ impl AgentRuntime {
             kind,
             parent,
             context_policy,
-            permission,
+            permission: permission.expect("出生路径必须带上权限引擎（new 已兜好）"),
             context_manager,
             state: AgentRunState::Idle,
             pending_interaction: InteractionSlot::default(),
@@ -549,38 +528,6 @@ impl AgentRuntime {
             run_generation: 0,
             sent_to_main_this_run: false,
         }
-    }
-
-    /// 子 agent 构造（派发出生）：id 分配、parent 记启动者、
-    /// initial_context = 任务指令（fork 出生走快照，同用此构造——差异只在 initial_context）
-    ///
-    /// permission 必须由调用方交出（会话里恒为主 agent 的那一份）：子 agent 与
-    /// 主 agent 共用权限引擎是构造前提，不是构造完再补的一步——先造一个自己的、
-    /// 再被外部覆盖，等于给「两条出生路径权限语义一致」留了一条靠约定守的路
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_sub(
-        id: String,
-        parent: String,
-        context_policy: Option<ContextPolicy>,
-        window: Option<u32>,
-        permission: Arc<Mutex<PermissionEngine>>,
-        global_policy: &ContextPolicy,
-        initial_context: Vec<LedgerMessage>,
-        scope_cancel: CancellationToken,
-        deps: RuntimeDeps,
-    ) -> Self {
-        Self::new_for_kind(
-            AgentKind::Sub,
-            id,
-            Some(parent),
-            context_policy,
-            window,
-            permission,
-            global_policy,
-            initial_context,
-            scope_cancel,
-            deps,
-        )
     }
 
     /// 准备一轮执行所需数据。准备阶段不修改状态、不创建任务；调用方完成
@@ -718,6 +665,7 @@ impl AgentRuntime {
             wake,
         } = delivery;
         let id = uuid::Uuid::new_v4().simple().to_string();
+        // 推送挂起的输入时广播的正文：没有文本块（纯附件）时为空
         let text = message.text_content().unwrap_or_default().to_string();
         let (start, position) = {
             let mut rt = runtime.lock().await;
@@ -903,14 +851,18 @@ mod tests {
             input_persist_fn: Arc::new(|_| Ok(())),
             history: Arc::new(NoHistory),
         };
-        AgentRuntime::new(
-            None,
-            None,
-            &ContextPolicy::default(),
-            Vec::new(),
-            CancellationToken::new(),
+        AgentRuntime::new(AgentRuntimeInit {
+            kind: AgentKind::Main,
+            id: "main".to_string(),
+            parent: None,
+            context_policy: None,
+            window: None,
+            permission: None,
+            global_policy: ContextPolicy::default(),
+            initial_context: Vec::new(),
+            scope_cancel: CancellationToken::new(),
             deps,
-        )
+        })
     }
 
     fn push(rt: &mut AgentRuntime, id: &str, timing: DeliveryTiming) {

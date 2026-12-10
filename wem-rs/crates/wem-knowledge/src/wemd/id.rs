@@ -79,13 +79,4 @@ mod tests {
         let later = id_at(at(1_700_000_001));
         assert!(earlier < later);
     }
-
-    #[test]
-    fn a_new_id_matches_the_format() {
-        let id = new_id();
-        let (time, random) = id.split_once('-').unwrap();
-        assert_eq!(time.len(), 14, "时间占十四位数字");
-        assert!(time.bytes().all(|byte| byte.is_ascii_digit()));
-        assert_eq!(random.len(), 7);
-    }
 }

@@ -345,18 +345,12 @@ mod tests {
                 assert!(assess(hit).is_some(), "[{}] 应命中: {hit}", p.allow_key);
             }
             for miss in p.misses {
-                // miss 样例不仅不该命中本条，也不该命中任何条（否则表有交叉污染）
-                assert!(
-                    assess(miss).map(|hit| std::ptr::eq(hit, p)).unwrap_or(true),
-                    "[{}] 不该命中: {miss}（实际命中了 {}）",
-                    p.allow_key,
-                    assess(miss).map(|h| h.allow_key).unwrap_or_default()
-                );
-                // 严格版：miss 不命中任何形态
+                // miss 样例不命中任何形态（否则表有交叉污染）
                 assert!(
                     assess(miss).is_none(),
                     "miss 样例 {} 命中了别的形态 {}",
                     miss,
+                    // miss 样例本就没有命中：不存在 allow_key
                     assess(miss).map(|h| h.allow_key).unwrap_or_default()
                 );
             }

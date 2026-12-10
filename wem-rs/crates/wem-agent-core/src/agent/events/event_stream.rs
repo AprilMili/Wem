@@ -498,6 +498,7 @@ mod tests {
             "事件还在路上：订阅者没取走之前不算闲置"
         );
 
+        // 断言的是 expect；这里只是把那条事件取走
         let _ = events.try_recv().expect("事件应已送达");
         assert!(stream.is_idle_for(Duration::ZERO), "取走之后才是闲置");
     }

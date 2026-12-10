@@ -18,14 +18,12 @@ use crate::api::error::AppError;
 use crate::api::wire::projection::outbound::{audio_status_view, transcribe_segment_view};
 use crate::api::wire::reply::{decode, decode_base64, to_value};
 
-/// audio.status：当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
 pub(crate) fn status() -> Result<Value, AppError> {
     let cfg = crate::config::file::load();
     let audio = crate::config::kernel::audio_config(&cfg.audio);
     to_value(audio_status_view(&wem_agent::audio::status(&audio)))
 }
 
-/// audio.transcribe：整段音频（base64）转成分段文本
 pub(crate) async fn transcribe(params: &Value) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
     let audio = decode_base64(&p.audio_b64)

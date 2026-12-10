@@ -90,7 +90,6 @@ mod tests {
 
     use super::*;
 
-    /// 认领是幂等的：停泊流在就沿用（同一个纪元），被回收了就新建，两条路都不报错
     #[test]
     fn taking_a_member_stream_reuses_the_parked_one_or_starts_a_new_epoch() {
         let mut parked = SessionChannels::fresh(AgentEventStream::new("s1", "main"));
@@ -116,7 +115,6 @@ mod tests {
         );
     }
 
-    /// 订阅者只看活着的接收端：主流、元数据、任一子 Agent 的流上有人就算有人在看
     #[test]
     fn subscribers_on_any_channel_keep_the_parked_channels_alive() {
         let mut parked = SessionChannels::fresh(AgentEventStream::new("s1", "main"));

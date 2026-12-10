@@ -7,13 +7,11 @@ use serde_json::{Map, Value};
 /// 包格式的版本。格式变了就写一次性的迁移把所有包升上去，不留两种读法。
 pub(super) const FORMAT: u32 = 1;
 
-/// 清单的条目名，固定的。
 pub(super) const MANIFEST_ENTRY: &str = "manifest.json";
 
-/// 新包里正文条目的名字。老包的清单里写的是哪个条目，就读哪个。
+/// 新包用这个名字；老包的清单里写的是哪个条目，就读哪个。
 pub(super) const TEXT_ENTRY: &str = "doc.json";
 
-/// 清单读出来的三样东西。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Manifest {
     pub(super) format: u32,

@@ -7,7 +7,6 @@
 
 use crate::process::{logging, process_lifetime};
 
-/// 启动 daemon 服务（阻塞常驻）。参数由 wem 主入口解析后传入。
 pub async fn run_daemon(host: &str, port: u16) -> Result<(), std::io::Error> {
     logging::init();
     process_lifetime::install();

@@ -104,6 +104,7 @@ impl BackgroundRegistry {
                 return;
             };
             if let Some(stop) = task.stop.clone() {
+                // 任务可能已自行结束：停不下来就是它已经停了
                 let _ = stop.stop().await;
             }
             self.notify(BackgroundNotice {

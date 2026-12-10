@@ -1,4 +1,4 @@
-//! SessionDeps — daemon 注入给 Session 的共享依赖
+//! daemon 注入给 Session 的共享依赖。
 //!
 //! SessionRegistry 装配：create/load 会话时一次性注入 Session，之后 Session
 //! 独立编排（起 loop / 子 agent 池 / 压缩 / 落盘），不再回调 SessionRegistry。
@@ -67,7 +67,6 @@ fn to_tool_record(record: MessageRecord) -> ToolHistoryRecord {
     }
 }
 
-/// 会话依赖：持久化、模型、工具目录、hooks、统计、池参数和事件汇聚
 #[derive(Clone)]
 pub struct SessionDeps {
     /// 持久化句柄（事件写入唯一路径；None = 纯内存场景，事件丢弃）
@@ -76,7 +75,6 @@ pub struct SessionDeps {
     /// 热重载整体换一份，读的一方看到的是同一版本（不会新模型配旧钩子）
     pub config: ConfigSnapshot,
     pub tools: Arc<ToolRegistry>,
-    /// 全局统计（跨会话累计）
     pub stats: Arc<AgentStats>,
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     pub global_policy: ContextPolicy,
@@ -87,16 +85,13 @@ pub struct SessionDeps {
     pub probe: Arc<dyn wem_agent_core::agent::context::EnvironmentProbe>,
 }
 
-/// 会话装配好的一组执行服务。字段有名字，调用点不靠位置记哪个是哪个；
-/// `tasks`/`inbox` 与内核能力包、执行资源里的是同一份 Arc，只有一条来源
+/// 会话装配好的一组执行服务。tasks 与 inbox 和内核能力包、执行资源里是同一份
+/// Arc，只有一条来源
 pub(crate) struct SessionServices {
     /// 内核执行资源（文件追踪 + 后台钩子 + 产品能力包）
     pub resources: Arc<ExecutionResources>,
-    /// 后台任务登记表
     pub tasks: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
-    /// 进程执行器（起停进程的手艺）
     pub executor: Arc<crate::agent::process::ProcessExecutor>,
-    /// 会话收件箱（任务通知的去处）
     pub inbox: Arc<crate::agent::sessions::notice_bus::NoticeBus>,
 }
 

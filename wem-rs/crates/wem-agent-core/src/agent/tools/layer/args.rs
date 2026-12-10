@@ -166,6 +166,7 @@ pub(crate) fn usage_hint(tool: &dyn Tool) -> String {
     let required: Vec<&str> = schema["required"]
         .as_array()
         .map(|list| list.iter().filter_map(|v| v.as_str()).collect())
+        // schema 没声明必填项：就是没有必填
         .unwrap_or_default();
     let mut params = Vec::new();
     if let Some(properties) = schema["properties"].as_object() {
@@ -181,6 +182,7 @@ pub(crate) fn usage_hint(tool: &dyn Tool) -> String {
                 })
                 .filter(|values| !values.is_empty())
                 .map(|values| format!(" {values}"))
+                // 枚举字段没有候选值：不显示可选项
                 .unwrap_or_default();
             let mark = if required.contains(&name.as_str()) {
                 "必填"

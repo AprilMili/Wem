@@ -16,7 +16,7 @@ use crate::wemd::{BodyError, Package, canonical};
 
 // ─── 从包算出行 ──────────────────────────────────────────────────
 
-/// 从一个包算出索引行。包里的树不合法时返回错误，和保存用同一个判据。
+/// 包里的树不合法时返回错误，和保存用同一个判据
 pub fn of(package: &Package) -> Result<DocRows, BodyError> {
     let mut out = Rows {
         next_df: 0,

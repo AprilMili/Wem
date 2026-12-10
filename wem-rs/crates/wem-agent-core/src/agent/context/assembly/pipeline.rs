@@ -31,16 +31,15 @@ struct HeadInput<'a> {
 }
 
 /// 首段的两处差异，显式传，不藏在 if preview 里
-struct HeadMode {
-    /// 组装提交环境基线（变化落基线）；预览只算 delta，不改状态
-    commit_environment: bool,
-    /// 组装首次冻结指南工具（system 逐字节稳定）；预览只看冻结的那份
-    freeze_guide_tools: bool,
-    /// 本步应用过压缩：前缀允许重建，指南换成最新工具集
-    refresh_guide_first: bool,
+enum HeadMode {
+    /// 预览：只算 delta，不提交环境基线、不冻结指南（只读）
+    Preview,
+    /// 组装：提交环境基线并冻结指南。compacted = 本步刚压过，前缀允许重建，
+    /// 指南先刷新成最新工具集
+    Assemble { compacted: bool },
 }
 
-/// 首段的产物：环境段、注入消息、说明书、最新工具集与拼好的 system。
+/// 首段的产物：环境段、注入消息、最新工具集与拼好的 system。
 /// 压缩循环只在组装侧继续，首段本身两边完全同一条路
 struct Head {
     environment_section: String,
@@ -57,6 +56,10 @@ async fn build_head(
 ) -> Head {
     let mut environment_section = String::new();
     let mut inject: Vec<LedgerMessage> = Vec::new();
+    let (commit_environment, freeze_guide_tools, refresh_guide_first) = match mode {
+        HeadMode::Preview => (false, false, false),
+        HeadMode::Assemble { compacted } => (true, true, compacted),
+    };
     if cm.policy().include_environment {
         let env = collect_environment(
             cm.probe(),
@@ -66,7 +69,7 @@ async fn build_head(
             cm.global_assistant(),
         )
         .await;
-        let delta = if mode.commit_environment {
+        let delta = if commit_environment {
             cm.observe_environment(&env)
         } else {
             cm.environment_delta_for_preview(&env)
@@ -82,39 +85,55 @@ async fn build_head(
         }
     }
 
-    // system：静态模板（override 或默认结构）+ 文件夹说明书 + 初始环境段。
-    // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
-    let folder_doc = cm.folder_doc(input.working_dir).await.to_string();
+    // system：静态模板（override 或默认结构）+ 文件夹说明书 + 初始环境段
     let latest_tools = crate::agent::tools::AgentToolSet::resolve(
         tools,
         input.tool_names,
         input.agent_id,
         cm.policy().tool_schema_budget,
     );
-    if mode.refresh_guide_first {
+    if refresh_guide_first {
         cm.refresh_guide_tools(&latest_tools);
     }
-    let guide_tools = if mode.freeze_guide_tools {
+    let guide_tools = if freeze_guide_tools {
         cm.guide_tools(&latest_tools)
     } else {
         cm.frozen_guide_tools()
             .cloned()
             .unwrap_or_else(|| latest_tools.clone())
     };
-    let system = super::system::assemble(
+    let system = assemble_system(
+        cm,
         &guide_tools,
         input.working_dir,
         input.system_prompt_override,
-        &folder_doc,
-        cm.global_assistant(),
-        cm.prompt().as_ref(),
-    );
+    )
+    .await;
     Head {
         environment_section,
         inject,
         latest_tools,
         system,
     }
+}
+
+/// system 只在这里组装：首段与「压缩后刷新」共用同一条路
+async fn assemble_system(
+    cm: &mut ContextManager,
+    guide_tools: &crate::agent::tools::AgentToolSet,
+    working_dir: &std::path::Path,
+    system_prompt_override: Option<&str>,
+) -> String {
+    // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
+    let folder_doc = cm.folder_doc(working_dir).await.to_string();
+    super::system::assemble(
+        guide_tools,
+        working_dir,
+        system_prompt_override,
+        &folder_doc,
+        cm.global_assistant(),
+        cm.prompt().as_ref(),
+    )
 }
 
 pub(crate) async fn preview(
@@ -124,10 +143,8 @@ pub(crate) async fn preview(
     let PreviewRequest {
         user_context,
         working_dir,
-        model: _,
         agent_id,
         system_prompt_override,
-        context_policy: _,
         tools,
         tool_names,
         context_budget,
@@ -144,11 +161,7 @@ pub(crate) async fn preview(
             agent_id: &agent_id,
             system_prompt_override: system_prompt_override.as_deref(),
         },
-        HeadMode {
-            commit_environment: false,
-            freeze_guide_tools: false,
-            refresh_guide_first: false,
-        },
+        HeadMode::Preview,
     )
     .await;
     let policy = cm.policy();
@@ -210,11 +223,7 @@ pub(crate) async fn assemble(
             agent_id: &agent_id,
             system_prompt_override: system_prompt_override.as_deref(),
         },
-        HeadMode {
-            commit_environment: true,
-            freeze_guide_tools: true,
-            refresh_guide_first: compacted,
-        },
+        HeadMode::Assemble { compacted },
     )
     .await;
     let environment_section = head.environment_section;
@@ -303,16 +312,14 @@ pub(crate) async fn assemble(
                 progress.previous_used = Some(used);
                 // 压缩换掉了历史：前缀允许重建——指南换成最新工具集，与当前声明面一致
                 cm.refresh_guide_tools(&latest_tools);
-                // 说明书按 cm 缓存取（首个 step 加载过，这里零 IO）
-                let folder_doc = cm.folder_doc(&working_dir).await.to_string();
-                system = super::system::assemble(
+                // 与首段走同一个组装入口（system 只组装一处）
+                system = assemble_system(
+                    cm,
                     &latest_tools,
                     &working_dir,
                     system_prompt_override.as_deref(),
-                    &folder_doc,
-                    cm.global_assistant(),
-                    cm.prompt().as_ref(),
-                );
+                )
+                .await;
             }
         }
     };
@@ -693,6 +700,7 @@ mod tests {
         assert!(!summary, "压完已低于窗口一半，不挂摘要");
         let folded = &cm.messages()[0];
         assert_eq!(folded.kind(), MessageKind::Compact);
+        // 测试取正文：这条摘要本来就带文本块
         let text = folded.text_content().unwrap_or_default();
         assert!(
             text.contains("旧摘要：结论是 X"),
@@ -726,10 +734,8 @@ mod tests {
             .preview(PreviewRequest {
                 user_context: UserContext::default(),
                 working_dir: working_dir.path().to_path_buf(),
-                model: String::new(),
                 agent_id: String::new(),
                 system_prompt_override: None,
-                context_policy: None,
                 tools: tools.clone(),
                 tool_names: tool_names.clone(),
                 context_budget: BUDGET,

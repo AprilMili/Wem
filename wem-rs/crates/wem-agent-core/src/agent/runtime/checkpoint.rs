@@ -83,6 +83,7 @@ impl AgentRuntime {
             let limits = deps.globals.context_limits();
             effective_context_budget(AgentKind::Sub, model_window, &limits)
         };
+        let inherited_policy = cp.policy.clone();
         let mut cm = ContextManager::with_max(
             cp.policy,
             context_budget,
@@ -92,14 +93,21 @@ impl AgentRuntime {
         cm.set_messages(cp.context);
         cm.set_user_context(cp.user_context);
         AgentRuntime::from_parts(
-            AgentKind::Sub,
-            cp.id,
-            Some(cp.parent),
-            context_policy,
-            permission,
+            crate::agent::runtime::AgentRuntimeInit {
+                kind: AgentKind::Sub,
+                id: cp.id,
+                parent: Some(cp.parent),
+                context_policy,
+                window: None,
+                permission: Some(permission),
+                // from_parts 不读全局策略（快照恢复的 policy 已进 ContextManager）；
+                // 这里只需要一个占位，避免把同一份 policy 用两次
+                global_policy: inherited_policy,
+                initial_context: Vec::new(),
+                scope_cancel,
+                deps,
+            },
             Arc::new(Mutex::new(cm)),
-            scope_cancel,
-            deps,
         )
     }
 }

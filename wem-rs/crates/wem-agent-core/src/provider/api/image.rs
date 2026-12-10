@@ -63,7 +63,6 @@ pub(super) fn read_image_data(path: &str) -> Result<ImageData, String> {
         .ok_or_else(|| "not a recognized image extension".to_string())?;
     use base64::Engine as _;
 
-    // 读 + 超限缩放（mime 随缩放结果变）
     let load = || -> Result<(String, Vec<u8>), String> {
         let raw = std::fs::read(path).map_err(|e| format!("{e}"))?;
         if raw.len() as u64 > MAX_IMAGE_BYTES

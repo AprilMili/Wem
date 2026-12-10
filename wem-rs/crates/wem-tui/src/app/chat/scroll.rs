@@ -1,5 +1,3 @@
-//! ScrollState — 滚动 + 鼠标选区状态
-
 use ratatui::layout::Rect;
 
 use crate::ui::base::selection::SelectionState;

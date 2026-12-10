@@ -119,12 +119,12 @@ pub(super) fn merge_notes(first: Option<String>, second: Option<String>) -> Opti
     }
 }
 
-/// 这个工具的用法说明；名字不在工具集里就没有
-pub(super) fn usage_hint_for(tool_set: &AgentToolSet, name: &str) -> String {
+/// 这个工具的用法说明；名字不在工具集里就是 None（调用方按「没有说明」处理，
+/// 不再拼出一个空段）
+pub(super) fn usage_hint_for(tool_set: &AgentToolSet, name: &str) -> Option<String> {
     tool_set
         .get(name)
         .map(|entry| crate::agent::tools::args::usage_hint(entry.tool()))
-        .unwrap_or_default()
 }
 
 /// 被拒绝、工具不存在、参数无效的调用各回一条结果。名字写错时只说「不存在」——
@@ -461,14 +461,18 @@ mod tests {
             input_persist_fn: Arc::new(|_| Ok(())),
             history: Arc::new(NoHistory),
         };
-        let mut runtime = AgentRuntime::new(
-            None,
-            None,
-            &ContextPolicy::default(),
-            Vec::new(),
-            tokio_util::sync::CancellationToken::new(),
-            deps.clone(),
-        );
+        let mut runtime = AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
+            kind: crate::agent::AgentKind::Main,
+            id: "main".to_string(),
+            parent: None,
+            context_policy: None,
+            window: None,
+            permission: None,
+            global_policy: ContextPolicy::default(),
+            initial_context: Vec::new(),
+            scope_cancel: tokio_util::sync::CancellationToken::new(),
+            deps: deps.clone(),
+        });
         runtime.permission = Arc::new(Mutex::new(engine));
         let runtime = Arc::new(Mutex::new(runtime));
         let (cancel, context_manager, permission) = {

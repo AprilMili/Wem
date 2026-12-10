@@ -145,7 +145,7 @@ fn place(tree: &mut DocTree, to: Position, node: BlockNode) -> Result<(), OpErro
     Ok(())
 }
 
-/// 一个父块的孩子列表。父块不给就是文档根。
+/// 父块不给就是文档根
 fn children_of<'a>(
     tree: &'a mut DocTree,
     parent: Option<&str>,

@@ -1,4 +1,4 @@
-//! ModelRegistry — 模型声明与路由表
+//! 模型声明与路由表。
 //!
 //! 从各 ProviderInfo 建出「模型名到端点配置」的路由：模型名 → 走哪条 wire
 //! （ProviderConfig 模板）+ 声明的上下文预算。每个 Turn 开始时取一份配置模板，
@@ -13,7 +13,6 @@ use wem_agent_core::provider::{ProviderFactory, WireFactory, normalize_model};
 
 use super::declaration::ProviderInfo;
 
-/// 一个已注册模型对应的端点配置模板
 #[derive(Clone)]
 pub struct ModelEntry {
     config: ProviderConfig,
@@ -23,7 +22,6 @@ pub struct ModelEntry {
 
 #[derive(Clone)]
 pub struct ModelRegistry {
-    /// 规范化模型名 → 端点配置
     entries: HashMap<String, ModelEntry>,
     default_model: String,
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
@@ -32,7 +30,6 @@ pub struct ModelRegistry {
 }
 
 impl ModelRegistry {
-    /// 空路由表（测试、未配置运行时的构造基座）
     pub fn empty() -> Self {
         Self {
             entries: HashMap::new(),
@@ -42,7 +39,6 @@ impl ModelRegistry {
         }
     }
 
-    /// 从多个端点配置构建路由表，模型实现按配置里的协议现造（WireFactory）。
     pub fn from_providers(
         providers: Vec<(ProviderConfig, ProviderInfo)>,
         default_model: String,
@@ -91,7 +87,7 @@ impl ModelRegistry {
         })
     }
 
-    /// 按模型名找到端点；未注册返回 None。空模型名回退默认模型。
+    /// 空模型名回退默认模型
     pub fn resolve(&self, model: &str) -> Option<&ModelEntry> {
         if model.is_empty() {
             return self.resolve_default();
@@ -136,7 +132,6 @@ impl ModelRegistry {
             })
     }
 
-    /// 默认模型的路由条目；registry 为空时返回 None。
     pub fn default_entry(&self) -> Option<&ModelEntry> {
         self.resolve_default()
     }

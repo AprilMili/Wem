@@ -20,7 +20,6 @@ pub struct BlockNode {
     /// 指向资源、别的块或别的文档，用在引用块上。
     #[serde(rename = "ref", default)]
     pub reference: Option<String>,
-    /// 类型相关的属性。
     #[serde(default)]
     pub props: BlockProps,
     #[serde(default)]

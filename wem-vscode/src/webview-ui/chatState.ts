@@ -31,16 +31,17 @@ export function emptyChatState(sessionId: string | null = null): ChatState {
 
 /** 订阅快照里的上一轮占用：打开会话即可显示百分比，不必等下一条 usage 事件。 */
 export function usageFromSnapshot(usage: AgentUsageSnapshot): ChatUsage {
-  const reported = usage.input_tokens > 0 || usage.output_tokens > 0
+  // 没有样本时四个 token 是 null：不显示数字，也不拿 0 冒充一次测量
+  const reported = usage.input_tokens != null || usage.output_tokens != null
   return {
     used: usage.context_used,
     max: usage.context_max,
     report: reported
       ? {
-          input: usage.input_tokens,
-          output: usage.output_tokens,
-          cached: usage.cached_input_tokens,
-          cacheCreation: usage.cache_creation_input_tokens,
+          input: usage.input_tokens ?? 0,
+          output: usage.output_tokens ?? 0,
+          cached: usage.cached_input_tokens ?? 0,
+          cacheCreation: usage.cache_creation_input_tokens ?? 0,
         }
       : null,
   }

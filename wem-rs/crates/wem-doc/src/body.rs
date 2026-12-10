@@ -75,7 +75,6 @@ impl Document {
     }
 }
 
-/// 读正文，核对结构。
 pub(super) fn read(text: &str) -> Result<Body, BodyError> {
     let mut value: Value =
         serde_json::from_str(text).map_err(|error| BodyError::Json(error.to_string()))?;

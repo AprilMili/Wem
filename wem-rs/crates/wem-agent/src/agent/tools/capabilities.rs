@@ -19,14 +19,12 @@ pub(crate) struct ToolCapabilities {
     pub inbox: Arc<NoticeBus>,
 }
 
-/// 能力包的取回：只有会话装配会构 ToolContext，所以一定是 ToolCapabilities
 fn tool_capabilities(ctx: &ToolContext) -> &ToolCapabilities {
     ctx.capabilities
         .downcast_ref::<ToolCapabilities>()
         .expect("ToolContext.capabilities 必须是会话装配塞入的 ToolCapabilities")
 }
 
-/// 工具取回能力包的入口
 pub(crate) trait ToolContextCapabilities {
     fn background(&self) -> &Arc<ProcessExecutor>;
     fn tasks(&self) -> &Arc<BackgroundRegistry>;

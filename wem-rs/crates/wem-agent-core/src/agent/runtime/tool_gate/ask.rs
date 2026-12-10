@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::permission::{ApprovalDecision, Decision, DecisionReason};
+use crate::agent::permission::ApprovalDecision;
 use crate::agent::runtime::{AgentRunState, ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::tools::question::{Question, QuestionReply, QuestionResolution};
 use crate::agent::tools::{AgentToolSet, EventSink, ToolResult};
@@ -29,9 +29,9 @@ impl ToolGate {
             if self.cancel.is_cancelled() {
                 break;
             }
-            if let Scheduled::Ask { call } = item {
+            if let Scheduled::Ask { call, ask } = item {
                 results.push(
-                    self.ask_then_run(call, tool_set, working_dir, scope_id)
+                    self.ask_then_run(call, ask, tool_set, working_dir, scope_id)
                         .await,
                 );
             }
@@ -42,20 +42,15 @@ impl ToolGate {
     pub(super) async fn ask_then_run(
         &self,
         call: &CandidateCall<'_>,
+        ask: &super::judge::AskPrompt,
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
     ) -> ToolCallOutcome {
-        // 从 Ask 决策取出说明、原因与建议，随事件广播给客户端呈现
-        let (message, reason, suggestions) = match &call.decision {
-            Decision::Ask {
-                message,
-                reason,
-                suggestions,
-            } => (message.clone(), reason.clone(), suggestions.clone()),
-            // 不是 Ask 的调用不该走到这里
-            _ => ("需要确认".to_string(), DecisionReason::Default, Vec::new()),
-        };
+        // 要问的三件事随 Ask 载荷带下来，随事件广播给客户端呈现
+        let message = ask.message.clone();
+        let reason = ask.reason.clone();
+        let suggestions = ask.suggestions.clone();
 
         let approval_id = uuid::Uuid::new_v4().simple().to_string();
         let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<ApprovalDecision>();
@@ -267,12 +262,18 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         Arc::new(Mutex::new(AgentRuntime::new(
-            None,
-            None,
-            &ContextPolicy::default(),
-            Vec::new(),
-            tokio_util::sync::CancellationToken::new(),
-            deps,
+            crate::agent::runtime::AgentRuntimeInit {
+                kind: crate::agent::AgentKind::Main,
+                id: "main".to_string(),
+                parent: None,
+                context_policy: None,
+                window: None,
+                permission: None,
+                global_policy: ContextPolicy::default(),
+                initial_context: Vec::new(),
+                scope_cancel: tokio_util::sync::CancellationToken::new(),
+                deps,
+            },
         )))
     }
 
