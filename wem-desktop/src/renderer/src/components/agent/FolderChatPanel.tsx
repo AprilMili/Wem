@@ -4,7 +4,7 @@
  * 多会话流程（agentStore）：绑定当前文件夹，可切换 / 新建 / 删除，
  * 可跨文件夹查看全部会话（助手会话不在视野内）。渲染委托 ChatView。
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Sparkles, History, Plus, Trash2, Folder } from 'lucide-react'
 import { useAgentStore } from '@/stores/agentStore'
 import { useModelStore } from '@/stores/modelStore'
@@ -22,13 +22,25 @@ const FOLDER_COMMANDS: ChatCommand[] = [
 ]
 
 export function FolderChatPanel() {
-  const store = useAgentStore()
+  // 只订阅渲染要用的切片：整个 store 订阅会让每个 token 都重渲染整个面板
+  const ctx = useAgentStore((s) => s.ctx)
+  const model = useAgentStore((s) => s.model)
+  const thinking = useAgentStore((s) => s.thinking)
   const models = useModelStore((s) => s.models)
   const dir = useFolderStore((s) => s.dir)
+  // store 的方法引用恒定：取一次快照当回调，ChatView 的 props 不再每次渲染换身份
+  const actions = useMemo(() => useAgentStore.getState(), [])
 
   useEffect(() => {
     void useAgentStore.getState().init()
   }, [])
+
+  const onCommand = useCallback((name: string) => {
+    if (name === '/new') void actions.newSession()
+    else if (name === '/compact') void actions.compact()
+    else if (name === '/permissions') void actions.showPermissions()
+    else if (name === '/clear') actions.clearEntries()
+  }, [actions])
 
   // 文件夹 tab 未打开文件夹：引导（助手 tab 不受影响——这正是双入口的意义）
   if (!dir) {
@@ -47,47 +59,43 @@ export function FolderChatPanel() {
     )
   }
 
-  const onCommand = (name: string) => {
-    const s = useAgentStore.getState()
-    if (name === '/new') void s.newSession()
-    else if (name === '/compact') void s.compact()
-    else if (name === '/permissions') void s.showPermissions()
-    else if (name === '/clear') s.clearEntries()
-  }
-
   return (
     <ChatView
-      ctx={store.ctx}
+      ctx={ctx}
       variant="folder"
       models={models}
-      model={store.model}
-      thinking={store.thinking}
+      model={model}
+      thinking={thinking}
       commands={FOLDER_COMMANDS}
       placeholder="发送消息…（/ 命令 · @ 引用）"
       emptyTitle="开始对话"
       emptyHint="可以读写文件、编辑知识库文档、执行命令、搜索网页"
       header={<SessionHeader />}
-      onSend={(text) => void store.send(text)}
-      onAbort={() => void store.abort()}
-      onApprove={(d) => void store.approve(d)}
-      onAnswerQuestions={(answers) => void store.answerQuestions(answers)}
-      onToggleEntry={(id) => store.toggleEntry(id)}
+      onSend={actions.send}
+      onAbort={actions.abort}
+      onApprove={actions.approve}
+      onAnswerQuestions={actions.answerQuestions}
+      onToggleEntry={actions.toggleEntry}
       onCommand={onCommand}
-      onSetModel={(m) => void store.setModel(m)}
-      onSetThinking={(t) => void store.setThinking(t)}
+      onSetModel={actions.setModel}
+      onSetThinking={actions.setThinking}
     />
   )
 }
 
 /** 头部：会话切换 Popover + 新建（文件夹多会话专属） */
 function SessionHeader() {
-  const store = useAgentStore()
+  const sessions = useAgentStore((s) => s.sessions)
+  const sessionId = useAgentStore((s) => s.ctx.sessionId)
+  const agents = useAgentStore((s) => s.agents)
+  const selectedAgent = useAgentStore((s) => s.selectedAgent)
   const dir = useFolderStore((s) => s.dir)
+  const actions = useMemo(() => useAgentStore.getState(), [])
   const [open, setOpen] = useState(false)
   const [scopeAll, setScopeAll] = useState(false)
   const sep = /[\\/]/
   const folderName = dir ? dir.split(sep).filter(Boolean).pop() : null
-  const current = store.sessions.find((s) => s.id === store.ctx.sessionId)
+  const current = sessions.find((s) => s.id === sessionId)
 
   return (
     <>
@@ -96,7 +104,7 @@ function SessionHeader() {
           render={
             <button
               className="flex-1 flex items-center gap-1.5 text-sm px-2 py-1 rounded-md hover:bg-accent/40 cursor-pointer text-left min-w-0"
-              title={store.ctx.sessionId ?? ''}
+              title={sessionId ?? ''}
             />
           }
         >
@@ -108,27 +116,27 @@ function SessionHeader() {
         </PopoverTrigger>
         <PopoverContent align="start" className="p-0">
           <SessionList
-            sessions={store.sessions}
-            currentId={store.ctx.sessionId}
+            sessions={sessions}
+            currentId={sessionId}
             scopeAll={scopeAll}
-            onPick={async (id) => { setOpen(false); await store.switchSession(id) }}
-            onDelete={async (id) => { await store.destroySession(id) }}
+            onPick={async (id) => { setOpen(false); await actions.switchSession(id) }}
+            onDelete={async (id) => { await actions.destroySession(id) }}
             onToggleScope={() => {
               const next = !scopeAll
               setScopeAll(next)
-              void store.refreshSessions(next ? 'all' : 'folder')
+              void actions.refreshSessions(next ? 'all' : 'folder')
             }}
           />
         </PopoverContent>
       </Popover>
-      {store.agents.length > 1 && (
+      {agents.length > 1 && (
         <select
-          value={store.selectedAgent}
-          onChange={(event) => void store.selectAgent(event.target.value)}
+          value={selectedAgent}
+          onChange={(event) => void actions.selectAgent(event.target.value)}
           className="shrink-0 max-w-[128px] rounded-md border border-border bg-background px-1.5 py-1 text-[11px]"
           title="切换主/子 Agent"
         >
-          {store.agents.map((agent) => (
+          {agents.map((agent) => (
             <option key={agent.id} value={agent.id}>
               {agent.id === 'main'
                 ? '主 Agent'
@@ -138,7 +146,7 @@ function SessionHeader() {
         </select>
       )}
       <button
-        onClick={() => void store.newSession()}
+        onClick={() => void actions.newSession()}
         title="新建会话"
         className="shrink-0 w-7 h-7 flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
       >

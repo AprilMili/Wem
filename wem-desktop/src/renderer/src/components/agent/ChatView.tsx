@@ -8,22 +8,20 @@
  *
  * 状态全部在容器侧的 store（卸载/切 tab 不丢）；本组件只持输入态。
  */
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
 import type { ReactNode } from 'react'
 import {
   ChevronRight, ChevronDown, Check, X, Loader2, Wrench,
   Square, Copy, FileText, AtSign, Brain, Gauge, Sparkles, History,
-  Plus, ShieldCheck, ArrowUp,
+  Plus, ShieldCheck, ArrowUp, ArrowDown,
 } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import rehypeHighlight from 'rehype-highlight'
-import 'highlight.js/styles/github-dark.css'
 import {
   type SessionContext,
   type Entry,
   type ThinkingLevel,
   THINKING_OPTIONS,
+  blocksText,
+  thinkingText,
 } from '@/stores/chat-kit'
 import type { ApprovalDecision, QuestionAnswer, UserQuestion } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -32,6 +30,15 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { listDocuments } from '@/api/knowledge'
 import { readDir, showOpenDialog, isElectron } from '@/api/fs'
 import type { DocumentSummary } from '@/types/knowledge'
+import {
+  type FollowSignal,
+  isOwnWrite,
+  nextFollowing,
+  scrollGeometry,
+  stickScrollTop,
+} from './followIntent'
+import { BlockView } from './chatBlocks'
+import { toolCardFor } from './toolCards'
 
 // ─── Props ─────────────────────────────────────────────────────
 
@@ -78,18 +85,38 @@ export function ChatView(props: ChatViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  // 自动滚动：新增条目或流式追加时贴底；折叠 toggle 不触发
-  const prevLenRef = useRef(0)
-  useEffect(() => {
-    const grew = entries.length > prevLenRef.current
-    const streamed =
-      entries.length === prevLenRef.current &&
-      streaming &&
-      entries[entries.length - 1]?.kind === 'assistant'
-    prevLenRef.current = entries.length
-    if (!grew && !streamed) return
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [entries, streaming])
+  /**
+   * 要不要贴住底部。只有用户能改它：滚到离底不足阈值置真、离开置假、点「回到底部」置真。
+   * 程序化滚动与内容变化都不改它（判定见 followIntent.ts）。
+   */
+  const [following, setFollowing] = useState(true)
+  /** 上次程序化写入的 scrollTop：用来认出「这条 scroll 事件是我们自己造的」 */
+  const writtenTopRef = useRef<number | null>(null)
+
+  const onMessageScroll = useCallback(() => {
+    const el = scrollRef.current
+    if (el === null) return
+    const written = writtenTopRef.current
+    writtenTopRef.current = null
+    const geometry = scrollGeometry(el)
+    const signal: FollowSignal = isOwnWrite(geometry.scrollTop, written)
+      ? { kind: 'programmatic-scroll' }
+      : { kind: 'user-scroll', geometry }
+    setFollowing((current) => nextFollowing(current, signal))
+  }, [])
+
+  /**
+   * 跟随中贴底。不用 smooth：流式时每次追加都排一段动画，会叠成持续抖动；
+   * 直接写 scrollTop 一帧到位。entries 的数组身份每次追加都会换，靠它触发。
+   */
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (el === null) return
+    const top = stickScrollTop(following, scrollGeometry(el))
+    if (top === null || el.scrollTop === top) return
+    writtenTopRef.current = top
+    el.scrollTop = top
+  }, [following, entries, streaming])
 
   // textarea auto-grow
   useEffect(() => {
@@ -310,43 +337,58 @@ export function ChatView(props: ChatViewProps) {
         {header}
       </div>
 
-      {/* 消息流 */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 min-h-0">
-        {entries.length === 0 && !streaming && (
-          <div className="flex flex-col items-center justify-center h-full text-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
-              {variant === 'assistant'
-                ? <Sparkles className="h-6 w-6 text-primary" />
-                : <History className="h-6 w-6 text-primary" />}
+      {/* 消息流：跟随意图由用户决定；不跟随时浮出「回到底部」 */}
+      <div className="relative flex-1 min-h-0">
+        <div
+          ref={scrollRef}
+          onScroll={onMessageScroll}
+          className="h-full overflow-y-auto px-4 py-3"
+        >
+          {entries.length === 0 && !streaming && (
+            <div className="flex flex-col items-center justify-center h-full text-center gap-3">
+              <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
+                {variant === 'assistant'
+                  ? <Sparkles className="h-6 w-6 text-primary" />
+                  : <History className="h-6 w-6 text-primary" />}
+              </div>
+              <div>
+                <p className="text-sm font-medium text-foreground">{props.emptyTitle}</p>
+                <p className="text-xs text-muted-foreground mt-1 max-w-[260px]">{props.emptyHint}</p>
+              </div>
             </div>
-            <div>
-              <p className="text-sm font-medium text-foreground">{props.emptyTitle}</p>
-              <p className="text-xs text-muted-foreground mt-1 max-w-[260px]">{props.emptyHint}</p>
-            </div>
+          )}
+          <div className="space-y-2.5">
+            {entries.map((entry, index) => (
+              <EntryView
+                key={entry.id}
+                entry={entry}
+                active={streaming && index === entries.length - 1 && entry.kind === 'assistant'}
+                onToggle={props.onToggleEntry}
+              />
+            ))}
+            {lastNotice && (
+              <div className="ml-6 text-[11px] text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
+                {lastNotice}
+              </div>
+            )}
+            {/* 进行时状态行（当前动作；纯文本流式段只留光标） */}
+            {streaming && (activity || entries[entries.length - 1]?.kind !== 'assistant') && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>{activity ?? '思考中…'}</span>
+              </div>
+            )}
           </div>
-        )}
-        <div className="space-y-2.5">
-          {entries.map((entry) => (
-            <EntryView
-              key={entry.id}
-              entry={entry}
-              streaming={streaming}
-              onToggle={() => props.onToggleEntry(entry.id)}
-            />
-          ))}
-          {lastNotice && (
-            <div className="ml-6 text-[11px] text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
-              {lastNotice}
-            </div>
-          )}
-          {/* 进行时状态行（当前动作；纯文本流式段只留光标） */}
-          {streaming && (activity || entries[entries.length - 1]?.kind !== 'assistant') && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              <span>{activity ?? '思考中…'}</span>
-            </div>
-          )}
         </div>
+        {!following && (
+          <button
+            onClick={() => setFollowing(true)}
+            title="回到底部并继续跟随新消息"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border border-border bg-background/95 px-2.5 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground transition-colors cursor-pointer"
+          >
+            <ArrowDown className="h-3 w-3" /> 回到底部
+          </button>
+        )}
       </div>
 
       {/* 审批卡 */}
@@ -689,33 +731,42 @@ function QuestionPanel({
   )
 }
 
-function EntryView({
-  entry, streaming, onToggle,
+/**
+ * 一条消息。memo：流式时只有末尾那条的 entry 身份会变（chat-kit 的归约只替换
+ * 最后一条，其余条目原样返回），历史消息的 ReactMarkdown 不必重解析。
+ * active 只给「流式中的最后一条 assistant」，光标不会跑到历史消息上。
+ */
+const EntryView = memo(function EntryViewImpl({
+  entry, active, onToggle,
 }: {
   entry: Entry
-  streaming: boolean
-  onToggle: () => void
+  active: boolean
+  onToggle: (id: string) => void
 }) {
   switch (entry.kind) {
-    case 'user':
+    case 'user': {
+      const text = blocksText(entry.blocks)
       // ZCode 桌面式：右对齐圆角气泡，hover 出复制
       return (
         <div className="group flex items-start justify-end gap-1.5">
-          <div className="max-w-[78%] rounded-2xl rounded-br-md border border-primary/15 bg-primary/10 px-3.5 py-2">
-            <p className="text-sm text-foreground/90 whitespace-pre-wrap leading-relaxed">
-              {entry.content}
-            </p>
+          <div className="max-w-[78%] rounded-2xl rounded-br-md border border-primary/15 bg-primary/10 px-3.5 py-2 space-y-1">
+            {entry.blocks.map((block, index) => (
+              <BlockView key={index} block={block} mode="plain" />
+            ))}
           </div>
-          <CopyButton text={entry.content} />
+          {text && <CopyButton text={text} />}
         </div>
       )
-    case 'assistant':
+    }
+    case 'assistant': {
+      const thinking = thinkingText(entry.blocks)
+      const text = blocksText(entry.blocks)
       return (
         <div className="group flex gap-2.5">
           <div className="flex-1 min-w-0 pt-0.5">
-            {entry.thinking && (
+            {thinking && (
               <button
-                onClick={onToggle}
+                onClick={() => onToggle(entry.id)}
                 className="flex items-center gap-1.5 text-xs text-muted-foreground/80 hover:text-foreground cursor-pointer mb-1"
               >
                 {entry.thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
@@ -723,46 +774,34 @@ function EntryView({
                 <span>思考{entry.thinkingMs ? ` · ${thinkingDuration(entry.thinkingMs)}` : ''}</span>
               </button>
             )}
-            {entry.thinkingOpen && entry.thinking && (
+            {entry.thinkingOpen && thinking && (
               <div className="text-xs text-muted-foreground italic border-l-2 border-border pl-2.5 mb-1.5 whitespace-pre-wrap leading-relaxed">
-                {entry.thinking}
+                {thinking}
               </div>
             )}
-            {entry.content && (
-              <div className="text-sm text-foreground leading-relaxed">
-                <div className="prose prose-sm dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 prose-pre:bg-muted prose-pre:rounded-md prose-code:text-xs prose-p:my-1.5">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
-                    {entry.content}
-                  </ReactMarkdown>
-                </div>
-                {streaming && <span className="inline-block w-2 h-4 -mb-0.5 bg-primary animate-pulse rounded-sm" />}
-              </div>
-            )}
+            <div className="text-sm text-foreground leading-relaxed space-y-1">
+              {/* 思考已抽到上面统一折叠，这里按块顺序排剩下的内容 */}
+              {entry.blocks.map((block, index) =>
+                block.kind === 'thinking' ? null : (
+                  <BlockView key={index} block={block} mode="markdown" />
+                ),
+              )}
+              {active && text && (
+                <span className="inline-block w-2 h-4 -mb-0.5 bg-primary animate-pulse rounded-sm" />
+              )}
+            </div>
           </div>
-          {entry.content && <CopyButton text={entry.content} />}
+          {text && <CopyButton text={text} />}
         </div>
       )
-    case 'tool':
-      return (
-        <div className="ml-6 group">
-          <button
-            onClick={onToggle}
-            className="flex items-center gap-2 text-xs cursor-pointer w-full text-left py-1 px-2 rounded-md hover:bg-accent/40 transition-colors"
-          >
-            {entry.open ? <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" /> : <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />}
-            {entry.status === 'running' ? (
-              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-yellow-500" />
-            ) : (
-              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${entry.status === 'done' ? 'bg-green-500' : 'bg-red-500'}`} />
-            )}
-            <span className="font-medium text-foreground/90">{entry.name}</span>
-            {entry.argsSummary && <span className="text-muted-foreground text-[11px] truncate font-mono">{entry.argsSummary}</span>}
-          </button>
-          {entry.open && entry.result && (
-            <ToolResult result={entry.result} name={entry.name} />
-          )}
-        </div>
-      )
+    }
+    case 'tool': {
+      // 名字 → 卡片：表在 toolCards.tsx，没注册的工具名吃默认卡
+      const ToolCard = toolCardFor(entry.name)
+      // 表里存的是模块级组件，引用恒定，remount 不会发生；规则看不见表的内容
+      // eslint-disable-next-line react-hooks/static-components
+      return <ToolCard tool={entry} onToggle={onToggle} />
+    }
     case 'notice':
       return (
         <div className="ml-6 text-[11px] text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
@@ -776,7 +815,7 @@ function EntryView({
         </div>
       )
   }
-}
+})
 
 /** hover 复制按钮（消息右缘） */
 function CopyButton({ text }: { text: string }) {
@@ -794,38 +833,6 @@ function CopyButton({ text }: { text: string }) {
     >
       {copied ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
     </button>
-  )
-}
-
-/** 工具结果：编辑类工具的 unified diff 行级着色，其他等宽块 */
-function ToolResult({ result, name }: { result: string; name: string }) {
-  const isDiff = name === 'file_edit' || name === 'apply_patch'
-  if (!isDiff) {
-    return (
-      <div className="mt-0.5 ml-5 text-[11px] font-mono text-muted-foreground whitespace-pre-wrap max-h-48 overflow-y-auto bg-muted/30 rounded-md p-2 border border-border/50">
-        {result}
-      </div>
-    )
-  }
-  const lines = result.split('\n').slice(0, 200)
-  return (
-    <div className="mt-0.5 ml-5 text-[11px] font-mono max-h-64 overflow-y-auto bg-muted/30 rounded-md p-2 border border-border/50">
-      {lines.map((line, i) => {
-        let cls = 'text-muted-foreground'
-        if (line.startsWith('@@')) cls = 'text-sky-500'
-        else if (line.startsWith('+')) cls = 'text-green-600 bg-green-500/10'
-        else if (line.startsWith('-')) cls = 'text-red-500 bg-red-500/10'
-        else if (line.startsWith('---') || line.startsWith('+++')) cls = 'text-foreground/80'
-        return (
-          <div key={i} className={`whitespace-pre-wrap ${cls}`}>
-            {line || ' '}
-          </div>
-        )
-      })}
-      {result.split('\n').length > 200 && (
-        <div className="text-muted-foreground/60 pt-1">…（截断，完整结果见对话记录）</div>
-      )}
-    </div>
   )
 }
 

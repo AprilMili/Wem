@@ -3,36 +3,68 @@
  *
  * 助手会话与文件夹会话在 store 层完全解耦（各自生命周期、互不引用），
  * 但渲染单元与事件语义是同一套：条目模型、事件归约（applyEvent）、
- * 历史重建（rebuildEntries）全部收在这里——零 zustand、零 API 依赖，
+ * 历史重建（entriesOf）全部收在这里——零 zustand、零 API 依赖，
  * 两个 store + ChatView 共用，改一处两端同步。
+ *
+ * 归约只有一套：历史（entriesOf 读协议 ContentBlock）与实时流（applyEvent）
+ * 都把内容落成同一组 Block，所以「历史丢块、实时不丢」这种分叉不会出现。
  */
 
 import type {
   AgentErrorNotification,
   AgentEvent,
   ContentBlock,
-  MessageRole,
   UserQuestion,
 } from '@/api/types'
 import type { Message as ProtocolMessage } from '@/api/generated/Message'
 import type { AgentHistoryPage } from '@/api/generated/AgentHistoryPage'
+import type { ToolArtifactRef } from '@/api/generated/ToolArtifactRef'
 
 // ─── 条目模型（渲染单元；稳定 id 作 React key） ─────────────────
 
+/**
+ * 消息内容块的界面形态，与协议 ContentBlock 一一对应。
+ * 协议将来加新块类型时落成 raw：界面宁可摊出原始 JSON，也不静默少一段。
+ */
+export type Block =
+  | { kind: 'text'; text: string }
+  | { kind: 'thinking'; text: string }
+  /**
+   * 本消息调用了这个工具。工具卡片自己是一行（结果要独立展示与折叠），
+   * 这个块只保留调用发生在消息里的位置。
+   */
+  | { kind: 'tool-ref'; toolUseId: string }
+  | { kind: 'image'; path: string }
+  | { kind: 'raw'; blockType: string; json: string }
+
 export type Entry =
-  | { kind: 'user'; id: string; content: string }
-  | { kind: 'assistant'; id: string; content: string; thinking?: string; thinkingOpen?: boolean; thinkingMs?: number }
+  | { kind: 'user'; id: string; blocks: Block[] }
+  | {
+      kind: 'assistant'
+      id: string
+      blocks: Block[]
+      /** 思考折叠态（默认收起）与结算后的思考时长 */
+      thinkingOpen?: boolean
+      thinkingMs?: number
+    }
   | {
       kind: 'tool'
+      /** 就是协议里的 tool_use id：历史回填与实时流共用同一套身份 */
       id: string
       name: string
       argsSummary: string
       status: 'running' | 'done' | 'error'
-      result?: string
+      /** 结果的块（文本 / 图片占位 / 未知块）；空 = 还没结果 */
+      result: Block[]
+      /** 完整结果已落盘时的引用，卡片里单独一行说明去哪看全文 */
+      artifact: ToolArtifactRef | null
       open?: boolean
     }
   | { kind: 'notice'; id: string; text: string }
   | { kind: 'error'; id: string; message: string }
+
+/** 工具行（工具卡片组件的入参类型） */
+export type ToolEntry = Extract<Entry, { kind: 'tool' }>
 
 export interface PendingApproval {
   approvalId: string
@@ -72,6 +104,16 @@ export function emptyContext(): SessionContext {
   }
 }
 
+/**
+ * 没有协议身份的行的 key：乐观插入的用户消息、提示行、错误行，以及实时流里
+ * 还没落盘的那条 assistant。身份就是「它在列表里的位置」——entries 只追加、
+ * 不插入不删除（clearEntries 清空后重新计数），所以同一次会话内不会撞。
+ * 历史回填不用它：那边有消息 seq，重建多少次结果都一样。
+ */
+export function localEntryId(entries: readonly Entry[]): string {
+  return `l${entries.length}`
+}
+
 // ─── 思考档位（会话级单旋钮；协议映射在后端 RequestOptions::from_thinking） ───
 
 /** 'default' = 跟随端点配置（不发覆盖） */
@@ -90,194 +132,288 @@ export function thinkingToRpc(t: ThinkingLevel): string | null {
   return t === 'default' ? null : t
 }
 
-// ─── 条目 id 与工具参数摘要 ────────────────────────────────────
+// ─── 块查询（渲染层要的三个投影） ──────────────────────────────
 
-/** 条目 id 发生器（会话切换重置；同流内单调） */
-let entrySeq = 0
-export function nextId(prefix: string): string {
-  entrySeq += 1
-  return `${prefix}-${entrySeq}`
-}
-export function resetEntrySeq(): void {
-  entrySeq = 0
+/** 正文（复制按钮用；思考与工具引用不算正文） */
+export function blocksText(blocks: readonly Block[]): string {
+  return blocks
+    .filter((block) => block.kind === 'text')
+    .map((block) => block.text)
+    .join('\n')
 }
 
-export function protocolMessagesToSessionMessages(
-  messages: ProtocolMessage[],
-): RebuildMessage[] {
-  return messages.map((message) => ({
-    role:
-      message.kind === 'assistant'
-        ? 'assistant'
-        : message.sender === 'system'
-          ? 'system'
-          : 'user',
-    content: message.content,
-  }))
+/** 思考正文（一个 assistant 行一个折叠区，块按出现顺序拼起来） */
+export function thinkingText(blocks: readonly Block[]): string {
+  return blocks
+    .filter((block) => block.kind === 'thinking')
+    .map((block) => block.text)
+    .join('\n\n')
 }
 
-export interface RebuildMessage {
-  role: MessageRole
-  content: ContentBlock[]
+export function hasThinking(blocks: readonly Block[]): boolean {
+  return blocks.some((block) => block.kind === 'thinking')
+}
+
+// ─── 协议块 → 界面块 ──────────────────────────────────────────
+
+function asBlock(block: ContentBlock): Block {
+  switch (block.type) {
+    case 'text':
+      return { kind: 'text', text: block.text }
+    case 'thinking':
+      return { kind: 'thinking', text: block.text }
+    case 'image':
+      return { kind: 'image', path: block.path }
+    default: {
+      // 类型上到不了这里（联合里只剩 tool_use / tool_result，它们另走分支），
+      // 但线上可能出现更新的块类型：保留原文比丢掉更能说明「这里少显示了一段」。
+      const unknown = block as { type: string }
+      return { kind: 'raw', blockType: unknown.type, json: JSON.stringify(block) }
+    }
+  }
 }
 
 function formatArgs(args: unknown): string {
   if (args && typeof args === 'object' && !Array.isArray(args)) {
     return Object.entries(args as Record<string, unknown>)
       .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
-      .join(', ')
       .slice(0, 100)
+      .join(', ')
   }
   return ''
 }
 
-/** 一页历史里显示出来的消息，重建成界面上的条目。从快照重建会话时用 */
-export function entriesOf(history: AgentHistoryPage): Entry[] {
-  resetEntrySeq()
-  return rebuildEntries(
-    protocolMessagesToSessionMessages(
-      history.entries.flatMap((entry) => (entry.type === 'message' ? [entry.message] : [])),
-    ),
-  )
-}
-
 // ─── 历史重建（会话恢复） ──────────────────────────────────────
 
-/** 历史消息 → 渲染条目（工具配对回填；摘要消息落 notice） */
-export function rebuildEntries(messages: RebuildMessage[]): Entry[] {
+/** 一页历史里的消息，重建成界面上的条目。key 取自协议，重建两次结果一致 */
+export function entriesOf(history: AgentHistoryPage): Entry[] {
   const entries: Entry[] = []
-  const toolIndex = new Map<string, number>()
-  for (const msg of messages) {
-    for (const block of msg.content) {
-      if (block.type === 'text') {
-        if (!block.text) continue
-        if (msg.role === 'user') {
-          if (block.text.startsWith('[Summary of earlier conversation')) {
-            entries.push({ kind: 'notice', id: nextId('n'), text: '␡ ' + block.text })
-          } else {
-            entries.push({ kind: 'user', id: nextId('u'), content: block.text })
-          }
-        } else if (msg.role === 'assistant') {
-          entries.push({ kind: 'assistant', id: nextId('a'), content: block.text })
-        }
-      } else if (block.type === 'tool_use') {
-        const id = nextId('t')
-        toolIndex.set(block.id, entries.length)
-        entries.push({
-          kind: 'tool',
-          id,
-          name: block.name,
-          argsSummary: formatArgs(block.input),
-          status: 'running',
-        })
-      } else if (block.type === 'tool_result') {
-        const idx = toolIndex.get(block.tool_use_id)
-        if (idx !== undefined) {
-          const e = entries[idx]
-          if (e.kind === 'tool') {
-            e.status = block.is_error ? 'error' : 'done'
-            const result = block.content
-              .map((sub) => {
-                if (sub.type === 'text') return sub.text
-                if (sub.type === 'image') return `[image] ${sub.path}`
-                return ''
-              })
-              .filter(Boolean)
-              .join('\n')
-            e.result = block.artifact
-              ? [result, `[full output saved to: ${block.artifact.path} (${block.artifact.original_bytes} bytes)]`]
-                  .filter(Boolean)
-                  .join('\n')
-              : result
-          }
-        }
-      }
-    }
+  /** 工具行按 tool_use id 索引：结果在后面的消息里回来时按它回填 */
+  const tools = new Map<string, ToolEntry>()
+  for (const item of history.entries) {
+    // 压缩边界 / 清空 / 回退 / 运行终态暂不进时间线
+    if (item.type === 'message') pushMessage(entries, tools, item.seq, item.message)
   }
   return entries
 }
 
+function pushMessage(
+  entries: Entry[],
+  tools: Map<string, ToolEntry>,
+  seq: number,
+  message: ProtocolMessage,
+): void {
+  // 角色由消息语义类别决定：助手回复归 Wem，system 发送者不进时间线，其余归用户
+  if (message.kind === 'assistant') {
+    pushAssistantMessage(entries, tools, seq, message)
+    return
+  }
+  if (message.sender === 'system') return
+  pushUserMessage(entries, tools, seq, message)
+}
+
+function pushAssistantMessage(
+  entries: Entry[],
+  tools: Map<string, ToolEntry>,
+  seq: number,
+  message: ProtocolMessage,
+): void {
+  const blocks: Block[] = []
+  const calls: ToolEntry[] = []
+  for (const block of message.content) {
+    if (block.type === 'tool_use') {
+      blocks.push({ kind: 'tool-ref', toolUseId: block.id })
+      calls.push({
+        kind: 'tool',
+        id: block.id,
+        name: block.name,
+        argsSummary: formatArgs(block.input),
+        status: 'running',
+        result: [],
+        artifact: null,
+      })
+      continue
+    }
+    if (block.type === 'tool_result') {
+      // 助手消息里不该有结果块；历史是外部数据，能对上就回填，对不上不猜
+      fillResult(tools.get(block.tool_use_id), block)
+      continue
+    }
+    const block0 = asBlock(block)
+    if (block0.kind === 'text' && !block0.text) continue
+    blocks.push(block0)
+  }
+  // 只有工具引用的消息不单独成行：工具卡片自己就是那一行
+  if (blocks.some((block) => block.kind !== 'tool-ref')) {
+    entries.push({ kind: 'assistant', id: `m${seq}`, blocks })
+  }
+  for (const call of calls) {
+    tools.set(call.id, call)
+    entries.push(call)
+  }
+}
+
+function pushUserMessage(
+  entries: Entry[],
+  tools: Map<string, ToolEntry>,
+  seq: number,
+  message: ProtocolMessage,
+): void {
+  const blocks: Block[] = []
+  for (const block of message.content) {
+    if (block.type === 'tool_result') {
+      fillResult(tools.get(block.tool_use_id), block)
+      continue
+    }
+    if (block.type === 'tool_use') {
+      // 用户消息里不该有调用；保留成 raw 而不是丢掉（有东西发生过，只是不认识）
+      blocks.push({ kind: 'raw', blockType: block.type, json: JSON.stringify(block) })
+      continue
+    }
+    const block0 = asBlock(block)
+    if (block0.kind === 'text' && !block0.text) continue
+    blocks.push(block0)
+  }
+  // 只带工具结果的消息不是用户说的话，不占一行
+  if (blocks.length === 0) return
+  const text = blocksText(blocks)
+  if (blocks.every((block) => block.kind === 'text') && text.startsWith('[Summary of earlier conversation')) {
+    entries.push({ kind: 'notice', id: `m${seq}`, text: '␡ ' + text })
+    return
+  }
+  entries.push({ kind: 'user', id: `m${seq}`, blocks })
+}
+
+function fillResult(
+  tool: ToolEntry | undefined,
+  block: Extract<ContentBlock, { type: 'tool_result' }>,
+): void {
+  if (tool === undefined) return
+  tool.status = block.is_error ? 'error' : 'done'
+  tool.result = block.content.map(asBlock)
+  tool.artifact = block.artifact
+}
+
 // ─── 事件归约（纯函数：ctx + event → 新 ctx） ───────────────────
 
-/** 思考结算：最后一条 assistant 带思考且未计时 → 写入思考时长 */
+/**
+ * 思考结算：最后一条 assistant 带思考且未计时 → 写入思考时长。
+ * 一次 assistant 消息只会结算一次，所以时长记在条目上而不是块上。
+ */
 function settleThinking(
   entries: Entry[],
   startedAt: number | null,
-): { entries: Entry[]; thinkingMs: number | null } {
+): Entry[] {
   const last = entries[entries.length - 1]
-  if (startedAt !== null && last?.kind === 'assistant' && last.thinking && last.thinkingMs === undefined) {
-    const ms = Date.now() - startedAt
-    return { entries: [...entries.slice(0, -1), { ...last, thinkingMs: ms }], thinkingMs: ms }
+  if (
+    startedAt === null ||
+    last?.kind !== 'assistant' ||
+    last.thinkingMs !== undefined ||
+    !hasThinking(last.blocks)
+  ) {
+    return entries
   }
-  return { entries, thinkingMs: null }
+  return [...entries.slice(0, -1), { ...last, thinkingMs: Date.now() - startedAt }]
+}
+
+type AssistantEntry = Extract<Entry, { kind: 'assistant' }>
+
+/** 尾部是同类块就接着写，否则另起一块：块边界就是内容边界 */
+function appendText(entry: AssistantEntry, text: string): AssistantEntry {
+  const blocks = entry.blocks
+  const last = blocks[blocks.length - 1]
+  if (last?.kind === 'text') {
+    return { ...entry, blocks: [...blocks.slice(0, -1), { kind: 'text', text: last.text + text }] }
+  }
+  return { ...entry, blocks: [...blocks, { kind: 'text', text }] }
+}
+
+function appendThinking(entry: AssistantEntry, text: string): AssistantEntry {
+  const blocks = entry.blocks
+  const last = blocks[blocks.length - 1]
+  if (last?.kind === 'thinking') {
+    return { ...entry, blocks: [...blocks.slice(0, -1), { kind: 'thinking', text: last.text + text }] }
+  }
+  return { ...entry, blocks: [...blocks, { kind: 'thinking', text }] }
+}
+
+/**
+ * 追加正文/思考的目标行：最后一条 assistant，没有就新建。
+ *
+ * 这里不是启发式：协议里 tool_use 结束一条 assistant 消息，工具之后的新正文
+ * 是下一条消息，本来就该另起一行。所以「最后一条不是 assistant」= 新消息。
+ */
+function appendToAssistant(entries: Entry[], write: (entry: AssistantEntry) => AssistantEntry): Entry[] {
+  const last = entries[entries.length - 1]
+  if (last?.kind === 'assistant') {
+    return [...entries.slice(0, -1), write(last)]
+  }
+  const fresh: AssistantEntry = { kind: 'assistant', id: localEntryId(entries), blocks: [] }
+  return [...entries, write(fresh)]
 }
 
 export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext {
   switch (ev.type) {
     case 'text_delta': {
-      const last = ctx.entries[ctx.entries.length - 1]
       // 思考结束转正文：顺手把思考时长结算进条目
       const settled = settleThinking(ctx.entries, ctx.thinkingStartedAt)
-      const thinkingMs = settled.thinkingMs
-      if (last?.kind === 'assistant') {
-        return {
-          ...ctx,
-          activity: null,
-          thinkingStartedAt: null,
-          entries: [
-            ...ctx.entries.slice(0, -1),
-            { ...last, content: last.content + ev.text, ...(thinkingMs !== null ? { thinkingMs } : {}) },
-          ],
-        }
-      }
       return {
         ...ctx,
         activity: null,
         thinkingStartedAt: null,
-        entries: [...ctx.entries, { kind: 'assistant', id: nextId('a'), content: ev.text }],
+        entries: appendToAssistant(settled, (entry) => appendText(entry, ev.text)),
       }
     }
     case 'thinking_delta': {
-      const last = ctx.entries[ctx.entries.length - 1]
       const startedAt = ctx.thinkingStartedAt ?? Date.now()
-      if (last?.kind === 'assistant') {
-        return {
-          ...ctx,
-          activity: '思考中…',
-          thinkingStartedAt: startedAt,
-          entries: [...ctx.entries.slice(0, -1), { ...last, thinking: (last.thinking ?? '') + ev.text }],
-        }
-      }
       return {
         ...ctx,
         activity: '思考中…',
         thinkingStartedAt: startedAt,
-        entries: [...ctx.entries, { kind: 'assistant', id: nextId('a'), content: '', thinking: ev.text }],
+        entries: appendToAssistant(ctx.entries, (entry) => appendThinking(entry, ev.text)),
       }
     }
     case 'tool_call_begin': {
       const settled = settleThinking(ctx.entries, ctx.thinkingStartedAt)
+      // 调用发生在哪条消息里：记成块；这条消息只有工具调用时不留空行（那行由卡片自己占）
+      const last = settled[settled.length - 1]
+      const entries =
+        last?.kind === 'assistant'
+          ? [
+              ...settled.slice(0, -1),
+              { ...last, blocks: [...last.blocks, { kind: 'tool-ref' as const, toolUseId: ev.id }] },
+            ]
+          : settled
       return {
         ...ctx,
         activity: `正在执行 ${ev.name}…`,
         thinkingStartedAt: null,
         entries: [
-          ...settled.entries,
-          { kind: 'tool', id: ev.id, name: ev.name, argsSummary: formatArgs(ev.args), status: 'running' as const },
+          ...entries,
+          {
+            kind: 'tool',
+            id: ev.id,
+            name: ev.name,
+            argsSummary: formatArgs(ev.args),
+            status: 'running' as const,
+            result: [],
+            artifact: null,
+          },
         ],
       }
     }
     case 'tool_call_end':
       return {
         ...ctx,
-        entries: ctx.entries.map((e) =>
-          e.kind === 'tool' && e.id === ev.id
+        entries: ctx.entries.map((entry) =>
+          entry.kind === 'tool' && entry.id === ev.id
             ? {
-                ...e,
-                status: ev.result_summary.startsWith('Error:') ? ('error' as const) : ('done' as const),
-                result: ev.result_summary,
+                ...entry,
+                // is_error 是协议给的结构化判决，不再从文案前缀猜
+                status: ev.is_error ? ('error' as const) : ('done' as const),
+                result: [{ kind: 'text' as const, text: ev.result_summary }],
               }
-            : e,
+            : entry,
         ),
       }
     case 'permission_required':
@@ -313,10 +449,13 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
         streaming: false,
         activity: null,
         thinkingStartedAt: null,
-        entries: [...ctx.entries, { kind: 'error', id: nextId('e'), message: ev.message }],
+        entries: [
+          ...ctx.entries,
+          { kind: 'error', id: localEntryId(ctx.entries), message: ev.message },
+        ],
       }
     default:
-      // step_progress / phase_changed：暂不展示
+      // step_progress / phase_changed / tool_progress / input_*：暂不展示
       return ctx
   }
 }

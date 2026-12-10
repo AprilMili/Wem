@@ -1,0 +1,30 @@
+{
+  // 测试文件单独一份配置：它们跑在 node --test 里（要 node 类型），又可能引到
+  // 渲染进程的纯函数模块。渲染进程的 tsconfig.web 不能带 node 类型——界面里不该
+  // 存在任何 Node 全局——所以测试文件从这里单独过一遍类型检查。
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "types": ["node"],
+    "skipLibCheck": true,
+
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/renderer/src/*"]
+    },
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true
+  },
+  "include": ["src/**/*.test.ts"]
+}

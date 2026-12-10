@@ -35,9 +35,9 @@ import {
   type ThinkingLevel,
   applyEvent,
   emptyContext,
-  nextId,
   entriesOf,
-  resetEntrySeq,
+  hasThinking,
+  localEntryId,
   thinkingToRpc,
   errorToEvent,
   type Entry,
@@ -289,7 +289,6 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         })
         // 先订阅再发：daemon 的事件只投给订阅过的连接
         await subscribeSession(sessionId)
-        resetEntrySeq()
         set({ ctx: { ...emptyContext(), sessionId } })
         await get().refreshSessions()
       } catch (e) {
@@ -299,7 +298,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
     const ctx = get().ctx
     if (!ctx.sessionId) return
-    const user: Entry = { kind: 'user', id: nextId('u'), content: trimmed }
+    const user: Entry = {
+      kind: 'user',
+      id: localEntryId(ctx.entries),
+      blocks: [{ kind: 'text', text: trimmed }],
+    }
     set({
       ctx: { ...ctx, entries: [...ctx.entries, user], streaming: true, activity: '思考中…' },
     })
@@ -317,7 +320,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           ...cur,
           streaming: false,
           activity: null,
-          entries: [...cur.entries, { kind: 'error', id: nextId('e'), message: String(e) }],
+          entries: [
+            ...cur.entries,
+            { kind: 'error', id: localEntryId(cur.entries), message: String(e) },
+          ],
         },
       })
     }
@@ -340,7 +346,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         activity: null,
         thinkingStartedAt: null,
         entries: cur.streaming
-          ? [...cur.entries, { kind: 'notice', id: nextId('n'), text: '已停止' }]
+          ? [...cur.entries, { kind: 'notice', id: localEntryId(cur.entries), text: '已停止' }]
           : cur.entries,
       },
     })
@@ -424,7 +430,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         ...ctx,
         entries: ctx.entries.map((e) => {
           if (e.id !== id) return e
-          if (e.kind === 'assistant' && e.thinking) return { ...e, thinkingOpen: !e.thinkingOpen }
+          if (e.kind === 'assistant' && hasThinking(e.blocks)) {
+            return { ...e, thinkingOpen: !e.thinkingOpen }
+          }
           if (e.kind === 'tool') return { ...e, open: !e.open }
           return e
         }),

@@ -30,9 +30,9 @@ import {
   type ThinkingLevel,
   applyEvent,
   emptyContext,
-  nextId,
   entriesOf,
-  resetEntrySeq,
+  hasThinking,
+  localEntryId,
   thinkingToRpc,
   errorToEvent,
   type Entry,
@@ -120,7 +120,6 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
       showSession(set, latest.id, await subscribeSession(latest.id))
     } else {
       // 空白对话：会话在第一句话发出时才建立（见 send）
-      resetEntrySeq()
       set({ ctx: emptyContext() })
     }
   },
@@ -146,7 +145,6 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
           thinking: thinkingToRpc(thinking) ?? undefined,
         })
         await subscribeSession(sessionId)
-        resetEntrySeq()
         set({ ctx: { ...emptyContext(), sessionId } })
       } catch (e) {
         console.error('[assistant] create session', e)
@@ -155,7 +153,11 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
     }
     const ctx = get().ctx
     if (!ctx.sessionId) return
-    const user: Entry = { kind: 'user', id: nextId('u'), content: trimmed }
+    const user: Entry = {
+      kind: 'user',
+      id: localEntryId(ctx.entries),
+      blocks: [{ kind: 'text', text: trimmed }],
+    }
     set({
       ctx: { ...ctx, entries: [...ctx.entries, user], streaming: true, activity: '思考中…' },
     })
@@ -169,7 +171,10 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
           ...cur,
           streaming: false,
           activity: null,
-          entries: [...cur.entries, { kind: 'error', id: nextId('e'), message: String(e) }],
+          entries: [
+            ...cur.entries,
+            { kind: 'error', id: localEntryId(cur.entries), message: String(e) },
+          ],
         },
       })
     }
@@ -188,7 +193,7 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
         activity: null,
         thinkingStartedAt: null,
         entries: cur.streaming
-          ? [...cur.entries, { kind: 'notice', id: nextId('n'), text: '已停止' }]
+          ? [...cur.entries, { kind: 'notice', id: localEntryId(cur.entries), text: '已停止' }]
           : cur.entries,
       },
     })
@@ -272,7 +277,9 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
         ...ctx,
         entries: ctx.entries.map((e) => {
           if (e.id !== id) return e
-          if (e.kind === 'assistant' && e.thinking) return { ...e, thinkingOpen: !e.thinkingOpen }
+          if (e.kind === 'assistant' && hasThinking(e.blocks)) {
+            return { ...e, thinkingOpen: !e.thinkingOpen }
+          }
           if (e.kind === 'tool') return { ...e, open: !e.open }
           return e
         }),

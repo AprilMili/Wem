@@ -29,5 +29,5 @@
     }
   },
   "include": ["src/renderer/src", "src/shared"],
-  "exclude": ["src/renderer/src/_archive"]
+  "exclude": ["src/renderer/src/_archive", "**/*.test.ts"]
 }
