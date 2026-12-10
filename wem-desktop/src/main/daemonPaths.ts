@@ -21,6 +21,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 /** 桌面端拉起的 sidecar 的 stdout/stderr 落点（daemon 自己的日志另有文件） */
 const SIDECAR_LOG_NAME = 'desktop-daemon.log'
 
+/** 桌面端自己的日志：退出告警、收走失败这类不来自子进程的事 */
+const DESKTOP_LOG_NAME = 'desktop.log'
+
 /** 发现文件：daemon 侧还没开始写它，读不到就当没有 */
 const DISCOVERY_FILE_NAME = 'daemon.json'
 
@@ -46,6 +49,11 @@ export function daemonLogDir(): string {
 /** sidecar 的日志文件：路径固定，失败时原样交给界面去打开 */
 export function daemonSidecarLog(): string {
   return path.join(daemonLogDir(), SIDECAR_LOG_NAME)
+}
+
+/** 桌面端自己的日志文件（托盘的「打开日志目录」把两份日志一起暴露给用户） */
+export function desktopLog(): string {
+  return path.join(daemonLogDir(), DESKTOP_LOG_NAME)
 }
 
 /** 发现文件路径（内容格式待 daemon 侧落定，见 supervisor/discovery.ts） */

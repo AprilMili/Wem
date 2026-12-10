@@ -11,7 +11,11 @@
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import path from 'node:path'
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
+import { readConfig, writeConfig } from '../config'
 import type { DaemonSupervisor } from '../supervisor'
+
+/** 布局是一段 JSON；上限只防界面把配置文件撑爆，正常布局不到 2KB */
+const MAX_LAYOUT_BYTES = 64 * 1024
 
 export function registerIpc(supervisor: DaemonSupervisor): void {
   // ─── daemon ────────────────────────────────────────────────
@@ -41,6 +45,20 @@ export function registerIpc(supervisor: DaemonSupervisor): void {
   })
   ipcMain.handle(IPC_CHANNELS.appRevealInFolder, (_event, target: unknown) => {
     shell.showItemInFolder(absolutePath(target, IPC_CHANNELS.appRevealInFolder))
+  })
+
+  // ─── 布局（界面的本地配置，与窗口尺寸同一份文件）────────────────
+  ipcMain.handle(IPC_CHANNELS.layoutRead, () => {
+    const { layout } = readConfig()
+    return layout === undefined ? null : JSON.stringify(layout)
+  })
+  ipcMain.handle(IPC_CHANNELS.layoutWrite, (_event, raw: unknown) => {
+    if (typeof raw !== 'string' || raw.length > MAX_LAYOUT_BYTES) {
+      throw new Error(`${IPC_CHANNELS.layoutWrite} 只接受不超过 ${MAX_LAYOUT_BYTES} 字节的 JSON 字符串`)
+    }
+    // 解析失败直接抛回界面：布局坏了要让人知道，不能静默丢掉用户排好的位置
+    const layout: unknown = JSON.parse(raw)
+    writeConfig({ ...readConfig(), layout })
   })
 }
 

@@ -9,15 +9,19 @@
  * 别人（TUI 起的）那一个。
  */
 
-import { app, BrowserWindow, session } from 'electron'
+import { app, BrowserWindow, Notification, session, shell } from 'electron'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { initConsoleEncoding, writeConsole } from './consoleEncoding'
 import { resolveDaemonPort } from './daemonPort'
-import { daemonDiscoveryFile, daemonSidecarLog, repoRoot } from './daemonPaths'
+import { daemonDiscoveryFile, daemonLogDir, daemonSidecarLog, desktopLog, repoRoot } from './daemonPaths'
 import { registerIpc } from './ipc'
+import { shutdownForExit } from './shutdown'
 import { DaemonSupervisor } from './supervisor'
 import type { SidecarSpec } from './supervisor/process'
+import { createTray } from './tray'
+import type { AppTray } from './tray'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -37,6 +41,11 @@ const DAEMON_PORT = resolveDaemonPort(!app.isPackaged)
 declare const __WEM_GIT_VERSION__: string
 
 let mainWindow: BrowserWindow | null = null
+let appTray: AppTray | null = null
+/** 正在走退出流程：window 的 close 要放行，不能拦成「收进托盘」 */
+let isQuitting = false
+/** 首次关窗的提示只给一次 */
+let trayHintShown = false
 
 const supervisor = new DaemonSupervisor({
   expectedVersion: __WEM_GIT_VERSION__,
@@ -91,6 +100,29 @@ function sidecarSpec(): SidecarSpec {
 
 // ─── 窗口 ───────────────────────────────────────────────────
 
+/** 唤出窗口：最小化/隐藏的都恢复，没有窗口就重建 */
+function showMainWindow(): void {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+  mainWindow.webContents.send(IPC_CHANNELS.windowOnTrayToggle)
+}
+
+/** 首次收进托盘时提示一次：窗口消失不是退出了 */
+function notifyHiddenToTray(): void {
+  if (trayHintShown) return
+  trayHintShown = true
+  if (!Notification.isSupported()) return
+  new Notification({
+    title: 'Wem 仍在后台运行',
+    body: '点托盘图标可以重新打开；从托盘菜单退出会先让后台任务收尾。',
+  }).show()
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -112,6 +144,13 @@ function createWindow(): void {
   mainWindow.on('closed', () => {
     mainWindow = null
   })
+  mainWindow.on('close', (event) => {
+    // 关窗 = 收进托盘（后台任务继续跑）；真正的退出只从托盘菜单走
+    if (isQuitting) return
+    event.preventDefault()
+    mainWindow?.hide()
+    notifyHiddenToTray()
+  })
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   if (!RENDERER_URL) {
     // 生产 renderer 始终是本地构建产物；禁止页面跳到远端后复用同一窗口。
@@ -125,9 +164,54 @@ function createWindow(): void {
   }
 }
 
+// ─── 托盘 ───────────────────────────────────────────────────
+
+/** 托盘图标：打包版随 extraResources 落在 resources 根下；开发版用仓库里同一份文件 */
+function trayIconPath(): string {
+  if (app.isPackaged) return path.join(process.resourcesPath, 'tray.png')
+  return path.join(repoRoot(), 'wem-desktop', 'resources', 'tray.png')
+}
+
+/**
+ * 等后台任务落定。
+ *
+ * 今天没有可查的来源：daemon 的「还有没有活」只在它进程内部（sessions.can_retire），
+ * 既没有对外 RPC，桌面端也没有能读它的 IPC 通道（白名单只有十项）。所以这里直接
+ * 报「已落定」。退出流程里的 30 秒上限与告警是活的（单测走过两条路径），等 daemon
+ * 侧给出查询后只换这一个实现，流程不动。
+ */
+async function waitForSessionsToSettle(_timeoutMs: number): Promise<boolean> {
+  return true
+}
+
+/** 退出告警：终端一份、数据根日志一份（托盘的「打开日志目录」就是它） */
+function warnShutdown(message: string): void {
+  writeConsole(`[shutdown] ${message}\n`, true)
+  try {
+    mkdirSync(daemonLogDir(), { recursive: true })
+    appendFileSync(desktopLog(), `${new Date().toISOString()} ${message}\n`)
+  } catch (error) {
+    writeConsole(`[shutdown] 写日志失败：${String(error)}\n`, true)
+  }
+}
+
+async function quitFromTray(): Promise<void> {
+  await shutdownForExit({
+    isDaemonOwned: () => supervisor.isOwned(),
+    waitForSessionsToSettle,
+    stopDaemon: () => supervisor.stop(),
+    warn: warnShutdown,
+    quit: () => {
+      isQuitting = true
+      app.quit()
+    },
+  })
+}
+
 // ─── 生命周期 ───────────────────────────────────────────────
 
-app.whenReady().then(async () => {
+async function startApp(): Promise<void> {
+  await app.whenReady()
   // 控制台编码检测先于一切 [backend] 输出（GBK 终端中文转码依赖它）
   await initConsoleEncoding()
   // 麦克风权限：无 handler 时 Electron 默认拒绝 getUserMedia（语音输入
@@ -154,26 +238,45 @@ app.whenReady().then(async () => {
     if (mainWindow !== null && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC_CHANNELS.daemonOnStatus, status)
     }
+    // owned 会变：菜单里「重启 daemon」的可用状态跟着刷新
+    appTray?.refresh()
   })
   // 先出窗口再管 daemon：M1 要求 3 秒内出窗口，内核慢慢起不该让人对着白屏等
   createWindow()
+  appTray = createTray(trayIconPath(), {
+    isDaemonOwned: () => supervisor.isOwned(),
+    showWindow: showMainWindow,
+    openLogDir: () => void shell.openPath(daemonLogDir()),
+    restartDaemon: () => void supervisor.restart(),
+    quit: () => void quitFromTray().catch((error: unknown) => {
+      warnShutdown(`退出流程异常：${String(error)}`)
+      isQuitting = true
+      app.quit()
+    }),
+  })
   // 结果与失败原因都由上面那个 onStatus 订阅播报，这里只负责发令
   void supervisor.ensureStarted().catch((error: unknown) => {
     writeConsole(`[backend] 拉起流程异常：${String(error)}\n`, true)
   })
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
-})
+  app.on('activate', showMainWindow)
+}
 
-app.on('window-all-closed', () => {
-  // 托盘常驻在下一步接；现在关窗即退出，自己拉起的 daemon 一起收走。
-  // 不等它退完：SIGTERM 已经发出，daemon 自己落定后台任务，退出流程不能挂住
-  void supervisor.stop()
-  if (process.platform !== 'darwin') app.quit()
-})
+// ─── 单实例 ─────────────────────────────────────────────────
+//
+// 两个实例会各拉一套窗口，第二个还抢不到 daemon 端口、连不上同一个会话：
+// 抢不到锁就把自己交出去，已有实例在 second-instance 里把窗口唤到前台。
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', showMainWindow)
+  void startApp()
+}
 
 app.on('before-quit', () => {
+  // 不走托盘菜单的退出（Cmd+Q、系统关机）也不能把 owned 的 daemon 留成孤儿。
+  // 不等它退完：SIGTERM 已经发出，daemon 自己落定后台任务，退出流程不能挂住
+  isQuitting = true
   void supervisor.stop()
 })

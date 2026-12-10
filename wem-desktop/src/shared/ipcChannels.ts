@@ -19,6 +19,8 @@ export const IPC_CHANNELS = {
   dialogOpenPath: 'dialog.openPath',
   appOpenExternal: 'app.openExternal',
   appRevealInFolder: 'app.revealInFolder',
+  layoutRead: 'layout.read',
+  layoutWrite: 'layout.write',
 } as const
 
 /** 选文件/目录的参数：只要路径，不返回内容 */
@@ -45,5 +47,10 @@ export interface WemBridge {
   app: {
     openExternal(target: string): Promise<void>
     revealInFolder(target: string): Promise<void>
+  }
+  /** 界面布局的本地配置（主进程存一份，窗口尺寸同住一份文件） */
+  layout: {
+    read(): Promise<string | null>
+    write(json: string): Promise<void>
   }
 }

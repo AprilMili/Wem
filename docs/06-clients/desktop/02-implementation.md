@@ -74,8 +74,12 @@ interface Supervisor {
 | `dialog.openPath` | 请求 | 选文件/目录（返回路径，不返回内容） |
 | `app.openExternal` | 请求 | 用系统默认应用打开文件 |
 | `app.revealInFolder` | 请求 | 在资源管理器里定位 |
+| `layout.read` | 请求 | 读界面布局（区数、标签、尺寸、折叠） |
+| `layout.write` | 请求 | 写界面布局（原子落盘，去抖） |
 
 不在这张表里的一律拒绝。**没有任何“任意 fs / 任意 spawn”通道**——文件读写与命令执行都走 daemon 的 RPC。
+
+布局与窗口尺寸走主进程的本地配置文件，不放 `localStorage`：主进程要能把两者一起读写，且重启后要能在窗口创建前就用上。
 
 ### 3. 贡献点类型
 

@@ -102,6 +102,11 @@ export class DaemonSupervisor {
     return this.options.logFile
   }
 
+  /** daemon 的生命周期是否归我们：退出流程与托盘菜单据此决定要不要动它 */
+  isOwned(): boolean {
+    return this.owned
+  }
+
   /** 状态订阅：返回取消订阅。界面靠它把手上的状态与主进程对齐 */
   onStatus(listener: (status: DaemonStatus) => void): () => void {
     this.listeners.add(listener)

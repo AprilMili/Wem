@@ -12,6 +12,7 @@
     "build:win": "electron-vite build && electron-builder --win",
     "build:mac": "electron-vite build && electron-builder --mac",
     "e2e": "node e2e/smoke.ts",
+    "tray:icon": "node scripts/make-tray-icon.mjs",
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck:node": "tsc -p tsconfig.node.json --noEmit",
     "typecheck:web": "tsc -p tsconfig.web.json --noEmit",
@@ -58,6 +59,7 @@
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-markdown": "^10.1.0",
+    "react-resizable-panels": "^2.1.9",
     "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1",
     "shadcn": "^4.1.2",
@@ -95,6 +97,10 @@
       {
         "from": "../wem-rs/target/release/wem.exe",
         "to": "backend/wem.exe"
+      },
+      {
+        "from": "resources/tray.png",
+        "to": "tray.png"
       }
     ],
     "win": {

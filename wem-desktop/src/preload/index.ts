@@ -45,6 +45,10 @@ const bridge: WemBridge = {
     openExternal: (target: string) => ipcRenderer.invoke(IPC_CHANNELS.appOpenExternal, target),
     revealInFolder: (target: string) => ipcRenderer.invoke(IPC_CHANNELS.appRevealInFolder, target),
   },
+  layout: {
+    read: () => ipcRenderer.invoke(IPC_CHANNELS.layoutRead),
+    write: (json: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutWrite, json),
+  },
 }
 
 contextBridge.exposeInMainWorld('wem', bridge)
