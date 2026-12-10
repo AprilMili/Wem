@@ -235,6 +235,12 @@ impl PromptText for DefaultPrompt {
         "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话".to_string()
     }
 
+    fn budget_exceeded(&self, cap: u64) -> String {
+        format!(
+            "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
+        )
+    }
+
     fn fold_digest(&self, digest: &FoldDigest) -> String {
         let mut out = String::from(
             "更早的对话已压缩：工具调用、工具输出与推理草稿已移除，以下保留对话正文（按来源标注）。\

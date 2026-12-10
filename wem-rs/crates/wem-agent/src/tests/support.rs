@@ -69,6 +69,9 @@ pub(crate) fn test_execution(session_id: &str) -> Arc<ExecutionResources> {
         session_id.to_string(),
         tasks.clone(),
         None,
+        // 真进程启动在慢机器上可达数秒（powershell -NoProfile 实测约 2.5 秒）：
+        // 窗口放宽到分钟级，前台路径的断言才不会随负载抖动
+        std::time::Duration::from_secs(60),
     ));
     let execution = Arc::new(ExecutionResources::new(
         Arc::new(

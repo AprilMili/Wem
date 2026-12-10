@@ -563,9 +563,9 @@ impl AgentLoop {
         if let Some(cap) = state.budget
             && state.budget_used > cap
         {
-            return Err(AgentError::ProviderError(format!(
-                "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
-            )));
+            return Err(AgentError::ProviderError(
+                self.deps.prompt.budget_exceeded(cap),
+            ));
         }
         self.broadcast_usage(reported).await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用

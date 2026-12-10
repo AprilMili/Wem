@@ -1,18 +1,15 @@
-//! 文件夹说明书 — AGENTS.md 系列的加载与合并
+//! 文件夹说明书 — 沿目录链逐级收集并合并
 //!
 //! 收集顺序：用户级（数据根/AGENTS.md）→ 仓库根（向上找到最近的 .git）
 //! → … → 工作目录。越深越靠后，深者形成覆盖语义；每段带来源路径标注。
-//! 每级目录按 .wem/AGENTS.md > AGENTS.md > CLAUDE.md 取第一个命中
-//!（兼容 Claude Code 生态的既有文件）。
+//! 每级的候选文件名由探针给（名字是产品约定，内核不认识），按给定的优先级
+//! 取第一个命中。
 //! 总量上限 32KB：超大文件截断并注明，防挤占上下文预算。
 
 use std::path::{Path, PathBuf};
 
 /// 说明书总量上限（字节；超出截断）
 const MAX_TOTAL_BYTES: usize = 32 * 1024;
-
-/// 单级目录的候选文件名（按优先级）
-const DOC_NAMES: &[&str] = &[".wem/AGENTS.md", "AGENTS.md", "CLAUDE.md"];
 
 /// 加载并合并文件夹说明书。无任何文件时返回空串
 /// （调用方通常在会话首个 step 加载一次并缓存——说明书在会话期视作稳定）
@@ -68,8 +65,9 @@ async fn collect(
     }
 
     // 文件夹级：仓库根 → 工作目录，逐级取第一个命中
+    let names = probe.doc_names();
     for dir in chain_dirs(working_dir, probe) {
-        if let Some((path, text)) = read_first_in_dir(&dir).await {
+        if let Some((path, text)) = read_first_in_dir(&dir, &names).await {
             parts.push((path, text));
         }
     }
@@ -98,9 +96,9 @@ fn chain_dirs(working_dir: &Path, probe: &dyn super::probe::EnvironmentProbe) ->
     chain
 }
 
-/// 单级目录取第一个命中的说明书（.wem/ 下优先，其次 AGENTS.md，再次 CLAUDE.md）
-async fn read_first_in_dir(dir: &Path) -> Option<(PathBuf, String)> {
-    for name in DOC_NAMES {
+/// 单级目录按探针给的优先级取第一个命中的说明书
+async fn read_first_in_dir(dir: &Path, names: &[String]) -> Option<(PathBuf, String)> {
+    for name in names {
         let path = dir.join(name);
         if let Ok(text) = tokio::fs::read_to_string(&path).await {
             return Some((path, text));
@@ -139,6 +137,14 @@ mod tests {
 
         fn user_instructions(&self) -> Option<PathBuf> {
             self.0.clone()
+        }
+
+        /// 测试替身用这套名字（生产是业务给的清单）
+        fn doc_names(&self) -> Vec<String> {
+            [".wem/AGENTS.md", "AGENTS.md", "CLAUDE.md"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
         }
     }
 

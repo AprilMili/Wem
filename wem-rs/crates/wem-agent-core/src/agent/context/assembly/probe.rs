@@ -21,4 +21,10 @@ pub trait EnvironmentProbe: Send + Sync {
     fn user_instructions(&self) -> Option<PathBuf> {
         None
     }
+
+    /// 每级目录的候选说明书文件名（按优先级，相对该级目录）。
+    ///
+    /// 哪些文件算「文件夹说明书」是产品约定：内核只负责沿目录链逐级找、按顺序
+    /// 取第一个命中、合并且封顶，不认识具体名字
+    fn doc_names(&self) -> Vec<String>;
 }

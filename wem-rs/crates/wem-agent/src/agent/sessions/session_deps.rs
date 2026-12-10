@@ -126,6 +126,7 @@ impl SessionDeps {
             session_id,
             tasks.clone(),
             ledger,
+            crate::agent::tools::builtin::shell_exec::DEFAULT_FOREGROUND_WAIT,
         ));
         // 持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对「读过/写过
         // 哪些文件」的记忆不清零——重启后继续打补丁不需要从头重读每个文件
@@ -255,7 +256,12 @@ impl SessionDeps {
             ),
             prompt: self.prompt.clone(),
             probe: self.probe.clone(),
-            sensitive_files: vec![wem_layout::CONFIG_FILE_NAME.to_string()],
+            // 本产品的敏感名：配置目录 .wem（权限规则、hooks、commands 都在里面）
+            // 与配置文件 wem.json。名字是产品约定，内核只按它做路径判定
+            sensitive_files: vec![
+                wem_layout::CONFIG_DIR_NAME.to_string(),
+                wem_layout::CONFIG_FILE_NAME.to_string(),
+            ],
             persist_fn,
             input_persist_fn,
             history: self.history_query_source(),

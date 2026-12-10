@@ -107,6 +107,12 @@ pub struct ProcessExecutor {
     scope_id: String,
     /// 持久登记（None = 测试态，内存自足）
     ledger: Option<Arc<dyn BackgroundLedger>>,
+    /// 前台命令的等待窗口基线：工具等这么久还没结束就把同一任务转后台。
+    /// 基线不写死在工具里，因为它取决于这台机器起进程要多久——慢机器上
+    /// 解释器启动可达数秒（powershell -NoProfile 实测约 2.5 秒），固定窗口会让
+    /// 前台路径的断言随负载抖动。产品装配传 5 秒（见 shell_exec 的默认值），
+    /// 测试装配放宽到分钟级
+    foreground_wait: Duration,
     /// 本作用域的后台执行任务 + 关闭标记。销毁时必须等它们全部收尾；
     /// 只关闭、不取走（取走会让后续 spawn 新建一个挡不住新任务的表）。
     /// 「是否已关闭」与收编在同一把锁里判读：spawn 与 shutdown 交错时，
@@ -136,16 +142,23 @@ impl ProcessExecutor {
         scope_id: String,
         registry: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
         ledger: Option<Arc<dyn BackgroundLedger>>,
+        foreground_wait: Duration,
     ) -> Self {
         Self {
             registry,
             scope_id,
             ledger,
+            foreground_wait,
             gate: Mutex::new(TrackerGate {
                 tracker: TaskTracker::new(),
                 closed: false,
             }),
         }
+    }
+
+    /// 前台等待窗口的基线（工具读它决定等多久；模型的 timeout_secs 只能在它之内更小）
+    pub fn foreground_wait(&self) -> Duration {
+        self.foreground_wait
     }
 
     /// 收编一个后台执行任务。返回 false = 执行器已关闭（作用域销毁中），
@@ -676,7 +689,12 @@ mod tests {
             bus.clone(),
             Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
         ));
-        let executor = Arc::new(ProcessExecutor::new(scope, registry.clone(), ledger));
+        let executor = Arc::new(ProcessExecutor::new(
+            scope,
+            registry.clone(),
+            ledger,
+            Duration::from_secs(5),
+        ));
         (executor, registry, bus)
     }
 

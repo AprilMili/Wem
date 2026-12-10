@@ -5,7 +5,8 @@
 //!
 //! 防御层次（检查顺序对应 checkPathSafetyForAutoEdit）：
 //! 1. Windows 可疑模式（UNC / 长前缀 / ADS / 8.3 短名 / 尾点尾空格 / DOS 设备 / 三点）
-//! 2. 危险目录段（.git / .vscode / .idea / .wem）
+//! 2. 危险目录段（跨产品的 .git / .vscode / .idea / .ssh…，加上装配时交给引擎的
+//!    产品目录名，如 .wem）
 //! 3. 危险文件名（shell rc / .gitconfig / .mcp.json，加上装配时交给引擎的产品配置文件名）
 //!
 //! 不变量：所有路径比较前大小写归一化（防 .WEM/.Git 绕过 macOS/Windows
@@ -44,12 +45,10 @@ const DANGEROUS_FILE_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx"];
 
 /// 危险目录 — 含敏感配置或可执行扩展，bypass-immune
 ///
-/// .wem 替换 Claude Code 的 .claude（Wem 配置目录，含 permissions/commands/hooks/skills）；
-/// .ssh/.aws/.gnupg 为凭据目录（3.2）。
-pub const DANGEROUS_DIRECTORIES: &[&str] = &[
-    ".git", ".vscode", ".idea", ".wem", // .wem 是 Wem 配置目录
-    ".ssh", ".aws", ".gnupg",
-];
+/// 只列跨产品通用的：.ssh/.aws/.gnupg 为凭据目录（3.2）。
+/// 产品自己的配置目录（如 Wem 的 .wem，含 permissions/commands/hooks/skills）
+/// 由装配时经 sensitive_files 交进来——内核不认识它叫什么
+pub const DANGEROUS_DIRECTORIES: &[&str] = &[".git", ".vscode", ".idea", ".ssh", ".aws", ".gnupg"];
 
 /// 大小写归一化（大小写不敏感 FS 防绕过）
 ///
@@ -121,14 +120,20 @@ fn has_suspicious_windows_pattern(path: &str) -> bool {
 
 /// 路径是否命中危险目录段（任一路径段等于危险目录名，大小写归一）
 ///
-/// 对照 isDangerousFilePathToAutoEdit 的目录段扫描。
-fn is_in_dangerous_directory(path: &Path) -> bool {
+/// 两处来源同等对待：跨产品的 DANGEROUS_DIRECTORIES，以及装配时交给引擎的
+/// sensitive_files。**语义：路径中任意一个目录段命中即敏感**（与文件名检查
+/// 分开：那边比的是最后一段）。选「任一段命中」而不是「完整前缀匹配」，
+/// 是因为工作目录本身可以在任意深度下，写死前缀会随 cwd 变化而失效
+fn is_in_dangerous_directory(path: &Path, sensitive_files: &[String]) -> bool {
     for comp in path.components() {
         if let Component::Normal(name) = comp {
             let name_lower = normalize_case(&name.to_string_lossy());
             if DANGEROUS_DIRECTORIES
                 .iter()
                 .any(|d| normalize_case(d) == name_lower)
+                || sensitive_files
+                    .iter()
+                    .any(|d| normalize_case(d) == name_lower)
             {
                 return true;
             }
@@ -184,7 +189,8 @@ fn paths_to_check(path: &Path) -> Vec<PathBuf> {
 /// 即使处于 Bypass 模式）。
 ///
 /// 对照 checkPathSafetyForAutoEdit。sensitive_files 是装配时交给引擎的产品
-/// 配置文件名（含密钥那类），与通用名单同等对待
+/// 敏感名（配置文件名与配置目录名，含密钥那类），与通用名单同等对待：
+/// 任一路径段命中即敏感
 pub fn check_path_safety(path: &Path, sensitive_files: &[String]) -> Option<&'static str> {
     for p in paths_to_check(path) {
         let s = p.to_string_lossy();
@@ -193,8 +199,8 @@ pub fn check_path_safety(path: &Path, sensitive_files: &[String]) -> Option<&'st
                 "path contains a suspicious pattern (UNC/8.3/ADS/trailing-dot) requiring manual approval",
             );
         }
-        if is_in_dangerous_directory(&p) {
-            return Some("path is inside a sensitive directory (.git/.vscode/.idea/.wem)");
+        if is_in_dangerous_directory(&p, sensitive_files) {
+            return Some("path is inside a sensitive directory (.git/.vscode/.idea)");
         }
         if is_dangerous_file_name(&p, sensitive_files) {
             return Some("path targets a sensitive file (wem.json/shell config/.mcp.json)");

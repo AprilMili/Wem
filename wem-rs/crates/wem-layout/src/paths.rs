@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// 配置文件名（各级查找共用）
 pub const CONFIG_FILE_NAME: &str = "wem.json";
 
+/// 文件夹级配置目录名（.wem/permissions.json 就住这里）
+pub const CONFIG_DIR_NAME: &str = ".wem";
+
 /// 开发 / 生产模式判定：WEM_ENV 显式指定优先；没设时看编译类型——
 /// debug 编译（cargo run / cargo test / 桌面端开发模式跑的 target/debug exe）
 /// 是开发模式，release（安装版）是生产模式

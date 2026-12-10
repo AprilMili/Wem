@@ -651,21 +651,34 @@ mod tests {
         }
     }
 
-    /// 普通命令不受影响（判定放宽，不能误杀）
+    /// 普通命令不受影响（判定放宽，不能误杀）。走后台路径断言内容，
+    /// 不受前台窗口与解释器启动耗时影响
     #[tokio::test]
     async fn ordinary_command_still_runs() {
         let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
         let out = ShellExec
             .execute(
                 serde_json::json!({
                     "command": "echo hi",
                     "description": "验证普通命令放行",
+                    "run_in_background": true,
                 }),
                 &ctx,
             )
             .await;
         assert!(!out.is_error(), "{out:?}");
-        assert!(out.content.contains("hi"), "{out:?}");
+        assert!(out.content.contains("Background task"), "{out:?}");
+
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(60), notices.recv())
+            .await
+            .expect("后台命令应发完成通知")
+            .expect("通知通道应保持打开");
+        assert!(
+            notice.text.contains("hi"),
+            "命令输出应在通知里：{}",
+            notice.text
+        );
     }
 
     #[test]

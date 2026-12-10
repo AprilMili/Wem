@@ -90,6 +90,15 @@ impl EnvironmentProbe for GitProbe {
     fn user_instructions(&self) -> Option<PathBuf> {
         Some(wem_layout::data_root().join("AGENTS.md"))
     }
+
+    /// 本产品的说明书文件名（按优先级）：.wem 下的优先，其次是各生态通用的
+    /// AGENTS.md / CLAUDE.md
+    fn doc_names(&self) -> Vec<String> {
+        [".wem/AGENTS.md", "AGENTS.md", "CLAUDE.md"]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
 }
 
 /// 极简 TTL 缓存：键 → (采集时刻, 值)。只服务 git 状态的采集——

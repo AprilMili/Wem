@@ -46,6 +46,9 @@ pub trait PromptText: Send + Sync {
     fn stop_hook_block(&self, reason: &str) -> String;
     /// 压缩多次仍接近窗口上限的警告
     fn compact_stalled(&self) -> String;
+    /// 单次 Run 的 token 预算用完之后给模型的收尾说明（cap = 预算上限）。
+    /// 措辞里怎么指路（改哪个配置项、还是换会话）是产品的事
+    fn budget_exceeded(&self, cap: u64) -> String;
     /// 机械折叠的摘要：丢了什么、留了什么（正文按来源标注）
     fn fold_digest(&self, digest: &FoldDigest) -> String;
     /// 重复工具结果的占位（指向上文那条原文）

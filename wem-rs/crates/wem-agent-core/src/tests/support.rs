@@ -373,6 +373,9 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     fn compact_stalled(&self) -> String {
         "<compact-stalled>".into()
     }
+    fn budget_exceeded(&self, cap: u64) -> String {
+        format!("<budget-exceeded:{cap}>")
+    }
     fn fold_digest(&self, digest: &crate::agent::prompt_text::FoldDigest) -> String {
         self.folds
             .lock()
@@ -787,6 +790,11 @@ impl crate::agent::context::EnvironmentProbe for TestProbe {
 
     fn git_status(&self, _: &std::path::Path) -> (Option<String>, u32) {
         (None, 0)
+    }
+
+    /// 测试替身不认识产品文件名：给空清单，说明书加载按「没有」处理
+    fn doc_names(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 

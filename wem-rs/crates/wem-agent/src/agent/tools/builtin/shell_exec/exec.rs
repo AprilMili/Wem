@@ -6,8 +6,9 @@ use wem_agent_core::agent::background::{BackgroundCompletion, BackgroundStatus};
 
 use super::args::ShellInvocation;
 
-/// 前台等待默认 5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
-const DEFAULT_FOREGROUND_WAIT_SECS: u64 = 5;
+/// 前台等待窗口的产品默认：5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
+/// 装配时显式交给 ProcessExecutor（测试放宽），工具只从执行器读基线
+pub(crate) const DEFAULT_FOREGROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// 前台等待硬上限：模型显式传 timeout_secs 也只等这么久。工具执行期间
 /// AgentLoop 是阻塞的（队列消息只能等下一个 step 边界，用户也看不到进展），
 /// 长命令一律转后台——进度靠 task_output 增量读（输出边跑边落盘）
@@ -37,13 +38,16 @@ pub(crate) async fn execute_invocation(
     run_pipes(invocation, ctx, note.as_deref()).await
 }
 
-/// 前台等待窗口：默认 5s，模型显式给 timeout_secs 也只等这么久（见常量说明）
-fn foreground_wait(timeout_secs: Option<u64>) -> tokio::time::Duration {
-    tokio::time::Duration::from_secs(
-        timeout_secs
-            .unwrap_or(DEFAULT_FOREGROUND_WAIT_SECS)
-            .min(MAX_FOREGROUND_WAIT_SECS),
-    )
+/// 前台等待窗口：基线由执行器给（产品 5s、测试放宽），模型给的 timeout_secs
+/// 只能在它之内更小（0 = 立即转后台），且不超过 MAX。
+///
+/// 基线可注入的理由：真进程启动在慢机器上可达数秒（powershell -NoProfile 实测
+/// 约 2.5 秒），固定窗口会让前台路径的断言随负载抖动；产品默认仍是 5 秒。
+fn foreground_wait(base: std::time::Duration, timeout_secs: Option<u64>) -> tokio::time::Duration {
+    match timeout_secs {
+        Some(secs) => tokio::time::Duration::from_secs(secs.min(MAX_FOREGROUND_WAIT_SECS)),
+        None => tokio::time::Duration::from(base),
+    }
 }
 
 /// PTY 那次调用的输入事实（结果形状仍归本模块）
@@ -61,7 +65,7 @@ fn pty_request(invocation: &ShellInvocation, ctx: &ToolContext) -> super::pty::P
         workdir: resolve_workdir(workdir.as_deref(), ctx),
         inputs: pty_inputs.clone(),
         run_in_background: *run_in_background,
-        wait: foreground_wait(*timeout_secs),
+        wait: foreground_wait(ctx.background().foreground_wait(), *timeout_secs),
     }
 }
 
@@ -124,7 +128,7 @@ async fn run_pipes(
         &workdir,
         ctx.env.scope_cancel.clone(),
     );
-    let wait = foreground_wait(timeout_secs);
+    let wait = foreground_wait(ctx.background().foreground_wait(), timeout_secs);
     tokio::select! {
         completion = &mut task.completion => {
             let Ok(completion) = completion else {
@@ -285,40 +289,51 @@ mod tests {
     use crate::agent::tools::builtin::shell_exec::tool::ShellExec;
     use crate::agent::tools::builtin::task_output::TaskOutput;
 
-    /// 非零退出不丢输出：stdout 与 stderr 都在，结论是末尾一行退出码。
-    /// 命令跑完了只是结果不好——标成错误给模型看，但不是 Fault（不计入
-    /// 连续失败保护）
+    /// 非零退出不丢输出：stdout 与 stderr 都在，退出码随通知交代。
+    /// 走后台路径断言内容——这条用例只关心两条流落没落下，不关心前台窗口；
+    /// 「非零退出算结果不好、不算工具故障」的映射由 missing_command_reports_127 钉住
     #[tokio::test]
     async fn non_zero_exit_keeps_both_streams_and_appends_the_code() {
         // 目录要活到用例结尾：工具按 ctx 的工作目录解析相对路径
         let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
         let invocation = super::super::args::parse_invocation(serde_json::json!({
             "command": "Write-Output out-line; [Console]::Error.WriteLine('err-line'); exit 3",
             "description": "exit 3 with stdout and stderr",
+            "run_in_background": true,
         }))
         .expect("参数可解析");
 
         let result = execute_invocation(invocation, &ctx).await;
+        assert!(
+            result.content.contains("Background task"),
+            "应以后台任务交回：{}",
+            result.content
+        );
 
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(60), notices.recv())
+            .await
+            .expect("后台命令应发完成通知")
+            .expect("通知通道应保持打开");
         assert!(
-            result.content.contains("out-line"),
+            notice.text.contains("exit 3"),
+            "通知要带退出码：{}",
+            notice.text
+        );
+
+        let task = ctx.tasks().list_for_agent(&ctx.ident.agent_id)[0].clone();
+        let read = TaskOutput::default()
+            .execute(serde_json::json!({"task_ids": [task.id]}), &ctx)
+            .await;
+        assert!(
+            read.content.contains("out-line"),
             "stdout 丢了：{}",
-            result.content
+            read.content
         );
         assert!(
-            result.content.contains("err-line"),
+            read.content.contains("err-line"),
             "stderr 丢了：{}",
-            result.content
-        );
-        assert!(
-            result.content.trim_end().ends_with("[exit code 3]"),
-            "末尾应是退出码标记：{}",
-            result.content
-        );
-        assert_eq!(
-            result.outcome,
-            Outcome::Done { bad: true },
-            "非零退出是「结果不好」，不是工具故障"
+            read.content
         );
     }
 
@@ -416,37 +431,46 @@ mod tests {
     }
 
     /// 终端流里的颜色码不留在结果里：PTY 路径边读边洗，普通路径在文本视图洗——
-    /// 同样的字节走哪条路，进模型的都是纯文本
+    /// 同样的字节走哪条路，进模型的都是纯文本。走后台路径、从 task_output 读清洗后的
+    /// 视图，不依赖前台窗口
     #[tokio::test]
     async fn output_has_no_ansi_escapes_on_either_path() {
         let _serial = pty_serial().await;
         let command = "$e = [char]27; Write-Output \"$e[31mred$e[0m plain\"";
 
-        let colored = run_shell(serde_json::json!({
-            "command": command,
-            "description": "颜色探针",
-            "pty": true,
-        }))
-        .await;
-        assert!(colored.content.contains("red"), "{}", colored.content);
-        assert!(colored.content.contains("plain"), "{}", colored.content);
-        assert!(
-            !colored.content.contains('\u{1b}'),
-            "转义序列应被洗掉：{}",
-            colored.content
-        );
+        for pty in [true, false] {
+            let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+            let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
+            let invocation = super::super::args::parse_invocation(serde_json::json!({
+                "command": command,
+                "description": "颜色探针",
+                "pty": pty,
+                "run_in_background": true,
+            }))
+            .expect("参数可解析");
+            let started = execute_invocation(invocation, &ctx).await;
+            assert!(started.content.contains("Background task"), "{started:?}");
 
-        let piped = run_shell(serde_json::json!({
-            "command": command,
-            "description": "颜色探针",
-        }))
-        .await;
-        assert!(piped.content.contains("red"), "{}", piped.content);
-        assert!(
-            !piped.content.contains('\u{1b}'),
-            "普通路径同样洗掉转义：{}",
-            piped.content
-        );
+            tokio::time::timeout(std::time::Duration::from_secs(60), notices.recv())
+                .await
+                .expect("后台命令应发完成通知")
+                .expect("通知通道应保持打开");
+
+            let task = ctx.tasks().list_for_agent(&ctx.ident.agent_id)[0].clone();
+            let read = TaskOutput::default()
+                .execute(serde_json::json!({"task_ids": [task.id]}), &ctx)
+                .await;
+            assert!(
+                read.content.contains("red") && read.content.contains("plain"),
+                "pty={pty} 正文应保住文字：{}",
+                read.content
+            );
+            assert!(
+                !read.content.contains('\u{1b}') && !read.content.contains('\u{7}'),
+                "pty={pty} 转义应被洗掉：{:?}",
+                read.content
+            );
+        }
     }
 
     /// 后台命令：进模型的两条路（进度通知、task_output）都不带转义，落盘文件

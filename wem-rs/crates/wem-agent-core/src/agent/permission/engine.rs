@@ -882,12 +882,14 @@ mod tests {
 
     #[test]
     fn dangerous_path_asks() {
+        // 产品的敏感名由装配方给：配置文件 wem.json 与配置目录 .wem（后者是目录段，
+        // 命中路径里任意一段即算敏感）
         let mut eng = PermissionEngine::from_parts(
             RuleSet::default(),
             Path::new("."),
             Vec::new(),
             false,
-            vec!["wem.json".into()],
+            vec![".wem".into(), "wem.json".into()],
         );
         // wem.json 即使 bypass 也 Ask
         assert!(matches!(
@@ -905,6 +907,11 @@ mod tests {
                 PathBuf::from("src/main.rs"),
                 PathBuf::from(".wem/permissions.json")
             ])),
+            Decision::Ask { .. }
+        ));
+        // 目录段语义：.wem 出现在中间任何一级都算（不要求完整前缀）
+        assert!(matches!(
+            eng.check(&call_read(&[PathBuf::from("proj/sub/.wem/hooks/pre.sh")])),
             Decision::Ask { .. }
         ));
     }

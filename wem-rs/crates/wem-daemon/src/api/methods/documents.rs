@@ -149,7 +149,12 @@ mod tests {
         let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge).unwrap();
         assert_eq!(
             listed["documents"],
-            json!([{ "doc_id": doc_id, "title": "第一篇", "folder": "" }])
+            json!([{
+                "doc_id": doc_id,
+                "title": "第一篇",
+                "folder": "",
+                "path": "第一篇.wemd",
+            }])
         );
     }
 
