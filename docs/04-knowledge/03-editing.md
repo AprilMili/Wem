@@ -142,6 +142,6 @@ Wem 自己的界面每一步都带。直接调接口时可以不带。给 AI 用
 
 换到另一篇文档之前，还没发出去的正文先发完。
 
-实现放在 `wem-web/src/renderer/src/components/editor/core/Commands.ts` 和 `WemEditor.tsx`。
+实现放在 `wem-desktop/src/renderer/src/components/editor/core/Commands.ts` 和 `WemEditor.tsx`。
 
 回到开头。回车是两步，拖动是一步，每一步各自走一遍打开、改、存、更新索引，失败时文件不变。另一个窗口收到「这一篇变了」，重新打开，版本号不一样就换上新的树。

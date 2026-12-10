@@ -1,4 +1,4 @@
-# Web 桌面端（wem-web，Electron）
+# 桌面端（wem-desktop，Electron）
 
 ## 这个端是做什么的
 

@@ -130,7 +130,7 @@ async function buildBackend(): Promise<void> {
 
 /** 仓库根（dev 计算；packaged 不用）。锚定 main 脚本自身位置：
  *  out/main/index.js 向上三级 = 仓库根。不依赖 app.getAppPath()——
- *  它随启动方式（从 wem-web 内 or 仓库根/IDE 启动）返回不同深度，
+ *  它随启动方式（从 wem-desktop 内 or 仓库根/IDE 启动）返回不同深度，
  *  曾把仓库根算成上级目录导致 spawn 的 exe 路径少一层而 ENOENT */
 function repoRoot(): string {
   return path.resolve(__dirname, '../../..')

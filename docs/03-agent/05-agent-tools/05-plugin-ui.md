@@ -2,7 +2,7 @@
 
 插件只扩展界面：加面板、页面、命令。工具一律走 MCP——stdio 子进程，或者 Streamable HTTP 加 `tools/list`——没有工具插件，也没有第二套插件协议。Rust 没有稳定 ABI，进程内加载第三方代码不成立；另立一套比 MCP 只会把「装一个外部工具来源」这件事说两遍。内核能力（provider、存储、上下文策略）同样是编译进 daemon 的第一方代码，不经过插件机制。
 
-界面插件的类型全在 `wem-web/src/renderer/src/plugins/types.ts`，主进程的扫描在 `wem-web/src/main/plugins.ts`。
+界面插件的类型全在 `wem-desktop/src/renderer/src/plugins/types.ts`，主进程的扫描在 `wem-desktop/src/main/plugins.ts`。
 
 ## 一、生命周期
 

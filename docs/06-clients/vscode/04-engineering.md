@@ -18,11 +18,11 @@ wem-vscode/
     webview/            # Vite 产出的 webview 代码
 ```
 
-它不通过 Vite alias、TypeScript path 或相对路径引用 `wem-web`。依赖规则只有一条：
+它不通过 Vite alias、TypeScript path 或相对路径引用 `wem-desktop`。依赖规则只有一条：
 
 ```text
 wem-vscode → daemon 协议 → wem daemon
-wem-vscode 不依赖 wem-web
+wem-vscode 不依赖 wem-desktop
 ```
 
 两个前端可以使用同名 RPC 方法，也可以实现相似的状态机，但源码和构建图必须分离。协议是服务边界，前端库不是共享边界。

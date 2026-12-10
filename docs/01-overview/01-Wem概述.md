@@ -51,7 +51,7 @@ Wem 是一个典型的前后端分离架构。后端是一个内核，由前端�
 ```mermaid
 flowchart TB
     tui["终端界面<br/>wem-tui"]
-    web["桌面端<br/>wem-web"]
+    web["桌面端<br/>wem-desktop"]
     vsc["VSCode 插件<br/>wem-vscode"]
     daemon["内核<br/>会话、模型接入、工具、知识库"]
     tui -- WebSocket --> daemon
@@ -140,7 +140,7 @@ flowchart TB
 
 | 层    | 家                                                                                                                  | 里面怎么分                                                                               |
 | ---- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| 界面   | `wem-tui`、`wem-web`、`wem-vscode`                                                                                   | 终端：`run.rs` 是循环，`app/` 是状态，`ui/` 是画面。桌面端：`api/` 连内核，`stores/` 是状态，`components/` 是画面 |
+| 界面   | `wem-tui`、`wem-desktop`、`wem-vscode`                                                                               | 终端：`run.rs` 是循环，`app/` 是状态，`ui/` 是画面。桌面端：`api/` 连内核，`stores/` 是状态，`components/` 是画面 |
 | 接入   | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                            | 收请求、解参数、翻译结果和错误                                                                     |
 | 应用   | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、settings）                | 一个用例一个入口。会话、子 agent、装配都在这层                                                      |
 | 执行   | `wem-agent-core/src/agent/runtime/`                                                                                | 一轮怎么跑。循环只认接口，不认识工具本体、不认识会话                                                |
@@ -162,7 +162,7 @@ Wem/
 ├── wem-rs/          内核、接口、终端界面：一个 Rust 工作区
 │   ├── crates/       十个 crate
 │   └── scripts/      从接口生成两个前端的类型，并检查有没有落后
-├── wem-web/         桌面端
+├── wem-desktop/     桌面端
 ├── wem-vscode/      VSCode 插件
 ├── docs/            这套文档
 └── README.md        仓库的入口
@@ -393,7 +393,7 @@ wem-rs/crates/wem/src/
 #### 两个前端
 
 ```
-wem-web/src/
+wem-desktop/src/
 ├── main/             Electron 的主进程：起内核、开窗口、装插件
 ├── preload/          主进程交给界面用的几个入口
 └── renderer/src/     界面
@@ -404,7 +404,7 @@ wem-web/src/
     ├── pages/        整页
     ├── plugins/      加载和运行插件
     └── types/        手写的类型，其余都从接口生成
-wem-web/e2e/          自测台：起一个隔离的内核，用浏览器驱动界面
+wem-desktop/e2e/      自测台：起一个隔离的内核，用浏览器驱动界面
 ```
 
 ```

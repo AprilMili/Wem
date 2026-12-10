@@ -30,7 +30,7 @@ daemon 是唯一状态权威。扩展宿主不保存会话事实，只做连接�
 
 ## 独立前端
 
-`wem-vscode` 是独立 TypeScript 工程，不从 `wem-web` 源码引用组件、store、API 或样式。它维护自己的：
+`wem-vscode` 是独立 TypeScript 工程，不从 `wem-desktop` 源码引用组件、store、API 或样式。它维护自己的：
 
 | 模块 | 职责 |
 |---|---|

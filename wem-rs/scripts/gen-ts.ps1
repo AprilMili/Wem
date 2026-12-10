@@ -10,7 +10,7 @@ $root = Split-Path -Parent $crate              # repo root, where git lives
 Push-Location $crate
 try {
     & cargo run -q -p wem-protocol --bin gen-ts -- `
-        ..\wem-web\src\renderer\src\api\generated `
+        ..\wem-desktop\src\renderer\src\api\generated `
         ..\wem-vscode\src\webview-ui\generated
     if ($LASTEXITCODE -ne 0) { throw "gen-ts failed (exit $LASTEXITCODE)" }
 }
@@ -20,9 +20,9 @@ finally {
 
 if ($Check) {
     # Compare against HEAD, with repo-relative paths. The old version ran git inside
-    # wem-rs with "..\wem-web\..." pathspecs, which matched no files, so it always passed.
+    # wem-rs with "..\wem-desktop\..." pathspecs, which matched no files, so it always passed.
     & git -C $root diff --exit-code HEAD -- `
-        wem-web/src/renderer/src/api/generated `
+        wem-desktop/src/renderer/src/api/generated `
         wem-vscode/src/webview-ui/generated
     if ($LASTEXITCODE -ne 0) {
         throw "generated types differ from HEAD: run scripts\gen-ts.ps1 and commit the result"

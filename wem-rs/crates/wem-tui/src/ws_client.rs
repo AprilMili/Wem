@@ -1,7 +1,7 @@
 //! AgentClient — CLI 连 daemon 的 WebSocket JSON-RPC 客户端
 //!
 //! CLI（wem-tui）走这里连 daemon 的 /ws，不再进程内直连 wem-core。
-//! 与桌面端（wem-web 的 ws.ts）走同一条协议，共享同一个 daemon 的运行态。
+//! 与桌面端（wem-desktop 的 ws.ts）走同一条协议，共享同一个 daemon 的运行态。
 //!
 //! 结构：
 //! - 通用 AgentClient::rpc：发 JSON-RPC 请求，按 id 匹配响应
