@@ -380,6 +380,7 @@ content\n\
                     content: vec![ContentBlock::Text { text: "ok".into() }],
                     is_error: false,
                     artifact: None,
+                    metadata: None,
                 }],
             ),
             LedgerMessage::user("TAIL-MARK 尾部不进摘要"),

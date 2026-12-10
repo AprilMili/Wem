@@ -732,6 +732,7 @@ mod tests {
                 ],
                 is_error: false,
                 artifact: None,
+                metadata: None,
             }],
         }];
         let out = AnthropicClient::convert_messages(&msgs, true, true, false, "<no-vision>");

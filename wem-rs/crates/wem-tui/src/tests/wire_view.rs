@@ -83,6 +83,7 @@ fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock 
             content,
             is_error,
             artifact,
+            metadata: _,
         } => ContentBlock::ToolResult {
             tool_use_id: tool_use_id.clone(),
             content: content.iter().map(block_view).collect(),

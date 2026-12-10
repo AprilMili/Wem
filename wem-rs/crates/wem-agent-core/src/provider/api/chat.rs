@@ -608,6 +608,7 @@ mod tests {
                 ],
                 is_error: false,
                 artifact: None,
+                metadata: None,
             }],
         }];
         let out = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
@@ -639,6 +640,7 @@ mod tests {
                     ],
                     is_error: false,
                     artifact: None,
+                    metadata: None,
                 },
                 ContentBlock::ToolResult {
                     tool_use_id: "call_b".into(),
@@ -647,6 +649,7 @@ mod tests {
                     }],
                     is_error: false,
                     artifact: None,
+                    metadata: None,
                 },
             ],
         }];

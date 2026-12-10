@@ -75,6 +75,7 @@ impl LedgerMessage {
                 }],
                 is_error,
                 artifact: None,
+                metadata: None,
             }],
         )
     }

@@ -55,6 +55,10 @@ pub struct ToolResult {
     /// 落盘，所以判据随每次调用算，不能挂在工具声明上。
     #[serde(default)]
     pub from_artifact: bool,
+    /// 工具自带的附加事实（JSON，形状由产生它的业务定义）。core 只原样落账、
+    /// 原样交还，不解析也不解释里面是什么
+    #[serde(default)]
+    pub metadata: Option<String>,
     pub outcome: Outcome,
 }
 
@@ -65,6 +69,7 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
+            metadata: None,
             outcome: Outcome::Done { bad: false },
         }
     }
@@ -75,6 +80,7 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
+            metadata: None,
             outcome: Outcome::Fault,
         }
     }
@@ -84,6 +90,7 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
+            metadata: None,
             outcome: Outcome::Denied,
         }
     }
@@ -94,6 +101,7 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
+            metadata: None,
             outcome: Outcome::Done { bad: true },
         }
     }
@@ -104,8 +112,14 @@ impl ToolResult {
             images,
             artifact: None,
             from_artifact: false,
+            metadata: None,
             outcome: Outcome::Done { bad: false },
         }
+    }
+    /// 挂上业务给的附加事实（不透明字符串，core 不碰内容）
+    pub fn with_metadata(mut self, metadata: Option<String>) -> Self {
+        self.metadata = metadata;
+        self
     }
     /// 给模型看的错误标记
     pub fn is_error(&self) -> bool {

@@ -117,6 +117,8 @@ fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock 
             content,
             is_error,
             artifact,
+            // 附加事实是不透明字符串：这一版不搬它（线上还没有承载它的字段）
+            metadata: _,
         } => ContentBlock::ToolResult {
             tool_use_id: tool_use_id.clone(),
             content: content.iter().map(block_view).collect(),
@@ -1194,6 +1196,7 @@ mod tests {
                             path: "out.log".into(),
                             original_bytes: 9,
                         }),
+                        metadata: None,
                     }],
                 ),
                 json!({

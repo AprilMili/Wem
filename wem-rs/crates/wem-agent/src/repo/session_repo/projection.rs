@@ -1317,6 +1317,7 @@ mod tests {
                 content: vec![ContentBlock::Text { text: "ok".into() }],
                 is_error: false,
                 artifact: None,
+                metadata: None,
             }],
         );
         let seq_user = append(&db, "s1", Some("s1"), &LedgerMessage::user("hi"), "t").unwrap();

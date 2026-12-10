@@ -56,6 +56,7 @@ impl ProviderMessage {
                 content,
                 is_error,
                 artifact: None,
+                metadata: None,
             }],
         }
     }

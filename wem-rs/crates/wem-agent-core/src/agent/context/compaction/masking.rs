@@ -154,6 +154,7 @@ mod tests {
                 }],
                 is_error,
                 artifact: None,
+                metadata: None,
             }],
         )
     }

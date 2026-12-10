@@ -88,6 +88,10 @@ pub enum ContentBlock {
         /// 完整结果已落盘时的结构化引用；provider 投影时转成模型可读文本。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         artifact: Option<ToolArtifactRef>,
+        /// 工具自带的附加事实（JSON，形状由产生它的业务定义）。内核只原样落账、
+        /// 原样交还，不解析也不解释里面是什么
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<String>,
     },
     /// 图片输入（只存路径；投影时读文件转 base64，媒体类型按扩展名推断）
     Image {

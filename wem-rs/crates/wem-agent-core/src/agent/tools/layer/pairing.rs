@@ -525,6 +525,7 @@ mod tests {
             }],
             is_error: false,
             artifact: Some(artifact.clone()),
+            metadata: None,
         };
         let mut messages = vec![tool_result_message(vec![result])];
 
@@ -566,6 +567,7 @@ mod tests {
             }],
             is_error: false,
             artifact: Some(artifact.clone()),
+            metadata: None,
         };
         let mut messages = vec![
             tool_result_message(vec![with_artifact]),
@@ -595,6 +597,7 @@ mod tests {
             ],
             is_error: false,
             artifact: None,
+            metadata: None,
         }]);
         // 用户消息带同体量的正文（历史遗留形态）→ 来源不是 ToolResult，不截
         let user_msg_with_result = LedgerMessage::user("a".repeat(30_000));
@@ -640,6 +643,7 @@ mod tests {
             content: vec![ContentBlock::Text { text }],
             is_error: false,
             artifact: None,
+            metadata: None,
         }
     }
 }

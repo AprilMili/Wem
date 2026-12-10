@@ -1044,6 +1044,8 @@ impl AgentLoop {
                 }],
                 is_error: true,
                 artifact: None,
+                // 工具没执行过：没有附加事实可报，空就是空
+                metadata: None,
             })
             .collect();
         let msg = LedgerMessage::tool_results(MessageSender::new(MessageSender::TOOL), content);
@@ -1071,6 +1073,8 @@ impl AgentLoop {
                     content: blocks,
                     is_error: o.result.is_error(),
                     artifact: o.result.artifact.clone(),
+                    // 附加事实由业务填，core 只搬运
+                    metadata: o.result.metadata.clone(),
                 }
             })
             .collect();
