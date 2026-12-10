@@ -156,18 +156,26 @@ pub enum VerifyError {
     Modified { recorded: u64, current: u64 },
 }
 
+impl VerifyError {
+    /// 给模型看的说明。措辞归产品（PromptText），内核只决定说哪一种
+    pub fn describe(&self, prompt: &dyn crate::agent::prompt_text::PromptText) -> String {
+        match self {
+            Self::NotRead => prompt.file_not_read(),
+            Self::Modified { recorded, current } => {
+                prompt.file_modified_since_read(*recorded, *current)
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for VerifyError {
+    /// 诊断用的中性措辞：给模型的那两句在 PromptText，这里不掺产品口吻
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotRead => write!(
-                f,
-                "File has not been read by this agent. Use read_file first to see current content."
-            ),
-            Self::Modified { recorded, current } => write!(
-                f,
-                "File has been modified since last read (size {recorded} → {current} bytes). \
-                 Re-read it with read_file before editing."
-            ),
+            Self::NotRead => f.write_str("file not read in this session"),
+            Self::Modified { recorded, current } => {
+                write!(f, "file changed since last read (size {recorded} → {current})")
+            }
         }
     }
 }
@@ -264,7 +272,13 @@ mod tests {
 
         let err = tracker.verify("main", &path, cwd, 7, 42).unwrap_err();
         assert_eq!(err, VerifyError::NotRead);
-        assert!(err.to_string().contains("has not been read"), "{err}");
+        // 给模型的措辞在 PromptText：这里只钉「是哪一种拒绝」，不钉文案
+        assert!(
+            err.describe(&crate::tests::TestPrompt::default())
+                .contains("<file-not-read>"),
+            "{}",
+            err.describe(&crate::tests::TestPrompt::default())
+        );
     }
 
     /// 内存出口：记下最近一次写穿的整份指纹，load 原样交回

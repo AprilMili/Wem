@@ -49,6 +49,10 @@ pub trait PromptText: Send + Sync {
     /// 单次 Run 的 token 预算用完之后给模型的收尾说明（cap = 预算上限）。
     /// 措辞里怎么指路（改哪个配置项、还是换会话）是产品的事
     fn budget_exceeded(&self, cap: u64) -> String;
+    /// 编辑类工具的前置拒绝：这个文件本 agent 还没读过
+    fn file_not_read(&self) -> String;
+    /// 编辑类工具的前置拒绝：读之后文件变了（大小与上次记录不同）
+    fn file_modified_since_read(&self, recorded: u64, current: u64) -> String;
     /// 机械折叠的摘要：丢了什么、留了什么（正文按来源标注）
     fn fold_digest(&self, digest: &FoldDigest) -> String;
     /// 重复工具结果的占位（指向上文那条原文）

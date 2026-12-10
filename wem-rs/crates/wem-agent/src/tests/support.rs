@@ -143,6 +143,7 @@ pub(crate) fn test_ctx_with(
     let artifacts =
         Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session_id));
     ToolContext {
+        prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
         ident: ToolIdent {
             call_id: "test-call".to_string(),
             scope_id: session_id,

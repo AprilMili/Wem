@@ -376,6 +376,12 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     fn budget_exceeded(&self, cap: u64) -> String {
         format!("<budget-exceeded:{cap}>")
     }
+    fn file_not_read(&self) -> String {
+        "<file-not-read>".to_string()
+    }
+    fn file_modified_since_read(&self, recorded: u64, current: u64) -> String {
+        format!("<file-modified:{recorded}->{current}>")
+    }
     fn fold_digest(&self, digest: &crate::agent::prompt_text::FoldDigest) -> String {
         self.folds
             .lock()

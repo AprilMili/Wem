@@ -241,6 +241,18 @@ impl PromptText for DefaultPrompt {
         )
     }
 
+    fn file_not_read(&self) -> String {
+        "File has not been read by this agent. Use read_file first to see current content."
+            .to_string()
+    }
+
+    fn file_modified_since_read(&self, recorded: u64, current: u64) -> String {
+        format!(
+            "File has been modified since last read (size {recorded} → {current} bytes). \
+             Re-read it with read_file before editing."
+        )
+    }
+
     fn fold_digest(&self, digest: &FoldDigest) -> String {
         let mut out = String::from(
             "更早的对话已压缩：工具调用、工具输出与推理草稿已移除，以下保留对话正文（按来源标注）。\

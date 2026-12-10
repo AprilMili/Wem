@@ -43,6 +43,7 @@ impl ToolGate {
         let snap = self.context_manager.lock().await.snapshot();
         let scope_cancel = self.runtime.lock().await.scope_cancel.clone();
         ToolContext {
+            prompt: self.deps.prompt.clone(),
             ident: ToolIdent {
                 call_id,
                 scope_id: scope_id.to_string(),

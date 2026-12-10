@@ -120,6 +120,8 @@ impl FsTool for FileWrite {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 文案从 PromptText 取：断言要比对它的输出，方法在 trait 上
+    use wem_agent_core::agent::prompt_text::PromptText as _;
 
     /// write_file 守卫：未读过的既有文件被拒；读过（touch）后放行且回带 diff；
     /// 新建文件直接放行
@@ -139,7 +141,9 @@ mod tests {
             )
             .await;
         assert!(r.is_error(), "未读过应拒绝");
-        assert!(r.content.contains("has not been read"), "{}", r.content);
+        // 文案归产品（PromptText）：断言比对上下文里那份 prompt 的输出，不钉英文字面量
+        let expected = crate::agent::sessions::prompt_text::DefaultPrompt.file_not_read();
+        assert!(r.content.contains(&expected), "{}", r.content);
 
         // 标记读过 → 覆盖成功且回带 diff
         let meta = std::fs::metadata(&target).unwrap();

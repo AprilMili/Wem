@@ -35,7 +35,7 @@ pub async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result<(), St
             meta.len(),
             super::file_tracker::content_hash(&bytes),
         )
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.describe(ctx.prompt.as_ref()))
 }
 
 /// apply_patch 的守卫：只有「从未读过」才拒。内容变了（格式化工具重写、
@@ -68,7 +68,7 @@ pub async fn refresh_for_patch(ctx: &ToolContext, path: &Path) -> Result<bool, S
             );
             Ok(true)
         }
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(err.describe(ctx.prompt.as_ref())),
     }
 }
 

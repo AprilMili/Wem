@@ -154,6 +154,8 @@ pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 文案从 PromptText 取：断言要比对它的输出，方法在 trait 上
+    use wem_agent_core::agent::prompt_text::PromptText as _;
 
     /// 读后被外部改过（fmt 重写 / 别的 agent 动过）不再一律拒绝：补丁按
     /// 当前内容做上下文匹配，匹配得上就应用，并在结果里提示一句。
@@ -201,7 +203,8 @@ mod tests {
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(r.is_error(), "未读过仍应拒绝");
-        assert!(r.content.contains("has not been read"), "{}", r.content);
+        let expected = crate::agent::sessions::prompt_text::DefaultPrompt.file_not_read();
+        assert!(r.content.contains(&expected), "{}", r.content);
     }
 
     /// 删除与编辑同一纪律：未读过的文件拒绝删除（原样保留）；
@@ -219,7 +222,8 @@ mod tests {
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(r.is_error(), "未读过应拒绝删除");
-        assert!(r.content.contains("has not been read"), "{}", r.content);
+        let expected = crate::agent::sessions::prompt_text::DefaultPrompt.file_not_read();
+        assert!(r.content.contains(&expected), "{}", r.content);
         assert!(target.exists(), "被拒的删除不得动文件");
 
         // 标记读过 → 删除成功，追踪条目随删除消失（verify 回到「未读过」）
