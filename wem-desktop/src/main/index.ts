@@ -14,6 +14,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { initConsoleEncoding, writeConsole } from './consoleEncoding'
+import { waitForDaemonIdle } from './daemonActivity'
 import { resolveDaemonPort } from './daemonPort'
 import { daemonDiscoveryFile, daemonLogDir, daemonSidecarLog, desktopLog, repoRoot } from './daemonPaths'
 import { registerIpc } from './ipc'
@@ -172,16 +173,9 @@ function trayIconPath(): string {
   return path.join(repoRoot(), 'wem-desktop', 'resources', 'tray.png')
 }
 
-/**
- * 等后台任务落定。
- *
- * 今天没有可查的来源：daemon 的「还有没有活」只在它进程内部（sessions.can_retire），
- * 既没有对外 RPC，桌面端也没有能读它的 IPC 通道（白名单只有十项）。所以这里直接
- * 报「已落定」。退出流程里的 30 秒上限与告警是活的（单测走过两条路径），等 daemon
- * 侧给出查询后只换这一个实现，流程不动。
- */
-async function waitForSessionsToSettle(_timeoutMs: number): Promise<boolean> {
-  return true
+/** 等后台任务落定：轮询 daemon.activity，两个计数都归零才算（30 秒上限由调用方给） */
+async function waitForSessionsToSettle(timeoutMs: number): Promise<boolean> {
+  return waitForDaemonIdle(DAEMON_PORT, timeoutMs)
 }
 
 /** 退出告警：终端一份、数据根日志一份（托盘的「打开日志目录」就是它） */

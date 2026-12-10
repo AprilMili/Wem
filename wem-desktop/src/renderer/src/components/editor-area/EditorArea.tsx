@@ -11,7 +11,7 @@ import { Fragment, memo, useCallback, useEffect, useRef } from 'react'
 import { useTabStore, type TabGroup, type TabInfo } from '@/stores/tabStore'
 import { TabBar } from '@/components/layout/TabBar'
 import EditorPage from '@/pages/EditorPage'
-import { FileViewer } from '@/components/file-viewer/FileViewer'
+import { CodePreview } from '@/components/file-viewer/CodePreview'
 import { AssistantPanel } from '@/components/agent/AssistantPanel'
 import { FolderChatPanel } from '@/components/agent/FolderChatPanel'
 import { PluginPage } from '@/plugins/PluginPage'
@@ -26,7 +26,7 @@ function TabContent({ tab, active }: { tab: TabInfo; active: boolean }) {
         <EditorPage documentId={tab.id} workspace={tab.workspace} active={active} />
       ) : null
     case 'file':
-      return tab.filePath ? <FileViewer filePath={tab.filePath} /> : null
+      return tab.filePath ? <CodePreview filePath={tab.filePath} /> : null
     case 'agent':
       return <FolderChatPanel />
     case 'assistant':

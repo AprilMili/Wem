@@ -63,6 +63,10 @@ export const rpcMethods = {
   folders_list: "folders.list",
   server_info: "server.info",
   folder_info: "folder.info",
+  fs_list: "fs.list",
+  fs_read: "fs.read",
+  fs_stat: "fs.stat",
+  daemon_activity: "daemon.activity",
 } as const;
 export const rpcNotifications = {
   agent_event: "agent.event",

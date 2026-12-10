@@ -28,7 +28,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useFolderStore } from '@/stores/folderStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { listDocuments } from '@/api/knowledge'
-import { readDir, showOpenDialog, isElectron } from '@/api/fs'
+import { listDir, showOpenDialog, isElectron } from '@/api/fs'
 import type { DocumentSummary } from '@/types/knowledge'
 import {
   type FollowSignal,
@@ -168,15 +168,16 @@ export function ChatView(props: ChatViewProps) {
         .then((docs) => setDocCandidates({ workspace, docs }))
         .catch(() => setDocCandidates({ workspace, docs: [] }))
     }
-    const d = useFolderStore.getState().dir
-    if (d && isElectron()) {
-      readDir(d).then((ents) =>
+    // 文件候选走 daemon 的 fs.list（会话作用域）：拿不到会话就没有候选，不退回本地读盘
+    const sessionId = ctx.sessionId
+    if (sessionId !== null) {
+      listDir(sessionId, '').then((listing) =>
         setFileCandidates(
-          ents.filter((e) => e.isFile).map((e) => e.name).slice(0, 50),
+          listing.entries.filter((entry) => !entry.is_directory).map((entry) => entry.name).slice(0, 50),
         ),
       ).catch(() => setFileCandidates([]))
     }
-  }, [mentionQuery, docCandidates, workspace])
+  }, [mentionQuery, docCandidates, workspace, ctx.sessionId])
 
   const mentionItems = useMemo(() => {
     if (mentionQuery === null) return []

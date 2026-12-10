@@ -1,50 +1,82 @@
 /**
- * FileTree — 文件夹面板（本地文件夹树）
+ * FileTree — 文件夹面板（工作目录树）
  *
- * 文件功能即文件夹功能：顶部是文件夹对话入口（chat session——该文件夹与 AI
- * 协作的会话，点击打开对话标签页），下方懒加载递归列出目录
- * （展开时才 readdir）。点击文件 → openTab({ type: 'file' })。
- * 无文件夹时提示选择目录。
+ * 数据全部走 daemon 的 fs.list（会话作用域，一层一层拉，展开才拉）：渲染进程不碰
+ * 本地文件系统。daemon 单层有上限，超了会给 truncated——这里如实写「还有更多」，
+ * 不把半个目录当成整个目录。
+ *
+ * 点文件按扩展名分派（lib/openPathTab）：笔记进编辑器、代码进预览、其余交系统。
  */
 
 import { useEffect, useState } from 'react'
-import { ChevronRight, File, Folder, FolderOpen, MessagesSquare } from 'lucide-react'
-import { readDir, type DirEntry } from '@/api/fs'
+import { ChevronRight, File, Folder, FolderOpen, MessagesSquare, NotebookPen } from 'lucide-react'
+import { listDir } from '@/api/fs'
+import type { DirectoryListing } from '@/api/fs'
+import { fileKind } from '@/api/fileKind'
+import { openPathAsTab } from '@/lib/openPathTab'
 import { useFolderStore } from '@/stores/folderStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
 import { useAgentStore } from '@/stores/agentStore'
 
-/** 单个目录/文件节点（懒加载：展开时才读 children） */
-function TreeNode({ entry, depth }: { entry: DirEntry; depth: number }) {
-  const [expanded, setExpanded] = useState(false)
-  const [children, setChildren] = useState<DirEntry[] | null>(null)
-  const openTab = useTabStore((s) => s.openTab)
+const HINT = 'px-3 py-2 text-xs text-muted-foreground'
 
-  // 是否当前活跃的文件 tab（高亮）
+/** 只看笔记时：目录都留，文件只留 .wemd */
+function visibleEntries(listing: DirectoryListing, notesOnly: boolean) {
+  return notesOnly
+    ? listing.entries.filter((entry) => entry.is_directory || fileKind(entry.path) === 'note')
+    : listing.entries
+}
+
+/** 目录里「被截断」的那句话：说清上限在哪、现在能做什么 */
+function TruncatedHint() {
+  return (
+    <p className="px-2 py-1 text-[10px] text-amber-600">
+      还有更多：这一层超过 daemon 的单层上限（500 条），只显示了前面的部分
+    </p>
+  )
+}
+
+function TreeNode({
+  sessionId,
+  entry,
+  depth,
+  notesOnly,
+  workspace,
+}: {
+  sessionId: string
+  entry: DirectoryListing['entries'][number]
+  depth: number
+  notesOnly: boolean
+  workspace: string | null
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [listing, setListing] = useState<DirectoryListing | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const isActive = useTabStore((s) => {
-    const g = s.groups.find((x) => x.id === s.activeGroupId)
-    const t = g?.tabs.find((x) => x.id === g.activeTabId)
-    return t?.type === 'file' && t.filePath === entry.path
+    const group = s.groups.find((candidate) => candidate.id === s.activeGroupId)
+    const tab = group?.tabs.find((candidate) => candidate.id === group.activeTabId)
+    return tab?.type === 'file' && tab.filePath === entry.path
   })
 
-  const toggle = async () => {
-    // 文件：直接打开
-    if (!entry.isDirectory) {
-      openTab({ id: entry.path, title: entry.name, type: 'file', filePath: entry.path })
+  const toggle = async (): Promise<void> => {
+    if (!entry.is_directory) {
+      await openPathAsTab(entry.path, workspace)
       return
     }
-    // 目录：展开时懒加载 children
-    if (!expanded && children === null) {
+    if (!expanded && listing === null) {
       try {
-        setChildren(await readDir(entry.path))
-      } catch {
-        setChildren([])
+        setListing(await listDir(sessionId, entry.path))
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause))
       }
     }
     setExpanded(!expanded)
   }
 
-  const Icon = entry.isDirectory ? (expanded ? FolderOpen : Folder) : File
+  const Icon = entry.is_directory ? (expanded ? FolderOpen : Folder) : File
+  const size =
+    entry.size_bytes === null ? '' : ` · ${Math.max(1, Math.round(Number(entry.size_bytes) / 1024))} KB`
 
   return (
     <div>
@@ -54,84 +86,123 @@ function TreeNode({ entry, depth }: { entry: DirEntry; depth: number }) {
         }`}
         style={{ paddingLeft: `${depth * 14 + 8}px`, paddingRight: '4px' }}
       >
-        {entry.isDirectory ? (
-          <span className="shrink-0 w-5 flex items-center justify-center text-muted-foreground">
+        <span className="w-5 shrink-0 flex items-center justify-center text-muted-foreground">
+          {entry.is_directory && (
             <ChevronRight className={`h-3 w-3 transition-transform ${expanded ? 'rotate-90' : ''}`} />
-          </span>
-        ) : (
-          <span className="shrink-0 w-5" />
-        )}
-        <Icon className="h-3.5 w-3.5 shrink-0 mr-1.5 text-muted-foreground" />
+          )}
+        </span>
+        <Icon className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <button
-          onClick={toggle}
-          className="flex-1 text-left py-1.5 truncate cursor-pointer"
-          title={entry.name}
+          onClick={() => void toggle()}
+          className="flex-1 truncate py-1.5 text-left cursor-pointer"
+          title={`${entry.path}${size}`}
         >
           {entry.name}
         </button>
       </div>
-      {expanded && children?.map((c) => <TreeNode key={c.path} entry={c} depth={depth + 1} />)}
+      {expanded && (
+        <div>
+          {error !== null && <p className="px-2 py-1 text-[10px] text-destructive">读不出来：{error}</p>}
+          {listing !== null && listing.entries.length === 0 && (
+            <p className="px-2 py-1 text-[10px] text-muted-foreground">空目录</p>
+          )}
+          {listing !== null &&
+            visibleEntries(listing, notesOnly).map((child) => (
+              <TreeNode
+                key={child.path}
+                sessionId={sessionId}
+                entry={child}
+                depth={depth + 1}
+                notesOnly={notesOnly}
+                workspace={workspace}
+              />
+            ))}
+          {listing !== null && listing.truncated && <TruncatedHint />}
+        </div>
+      )}
     </div>
   )
 }
 
-/** 文件夹目录树顶层：读 folderStore.dir 列出根条目 */
 export function FileTree() {
+  const sessionId = useAgentStore((s) => s.ctx.sessionId)
   const dir = useFolderStore((s) => s.dir)
-  const openTab = useTabStore((s) => s.openTab)
-  const [roots, setRoots] = useState<DirEntry[] | null>(null)
-  // 切换目录时在渲染期清空旧树（官方模式，无级联渲染）
-  const [loadedDir, setLoadedDir] = useState(dir)
-  if (loadedDir !== dir) {
-    setLoadedDir(dir)
-    setRoots(null)
+  const workspace = useWorkspaceStore((s) => s.current)
+  const [notesOnly, setNotesOnly] = useState(false)
+  const [listing, setListing] = useState<DirectoryListing | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  // 换会话或换目录：旧树作废（渲染期重置，不产生级联渲染）
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
+  if (loadedFor !== sessionId) {
+    setLoadedFor(sessionId)
+    setListing(null)
+    setError(null)
   }
 
-  // 异步列目录（回调里的 setState = 订阅外部系统，合法）
   useEffect(() => {
-    if (!dir) return
+    if (sessionId === null) return
     let cancelled = false
-    readDir(dir)
-      .then((entries) => { if (!cancelled) setRoots(entries) })
-      .catch(() => { if (!cancelled) setRoots([]) })
-    return () => { cancelled = true }
-  }, [dir])
-
-  if (!dir) {
-    return (
-      <div className="px-2 py-4 text-center">
-        <p className="text-sm text-muted-foreground mb-2">尚未打开文件夹</p>
-        <p className="text-xs text-muted-foreground/60">点击顶部「打开文件夹」打开本地目录</p>
-      </div>
-    )
-  }
-
-  if (roots === null) {
-    return <p className="text-sm text-muted-foreground px-3 py-2">加载中…</p>
-  }
+    listDir(sessionId, '')
+      .then((next) => {
+        if (!cancelled) setListing(next)
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
 
   return (
     <div className="p-2">
-      {/* 文件夹对话入口：恢复本文件夹会话并打开文件夹对话 tab（与助手 tab 分开） */}
-      <button
-        onClick={() => {
-          void useAgentStore.getState().ensureFolder()
-          openTab(AGENT_TAB)
-        }}
-        className="mb-2 w-full flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-2 text-sm text-foreground hover:bg-primary/20 transition-colors cursor-pointer"
-        title="打开本文件夹的对话"
-      >
-        <MessagesSquare className="h-4 w-4 shrink-0 text-primary" />
-        <span className="font-medium">对话</span>
-      </button>
-      {roots.length === 0 && (
-        <p className="text-sm text-muted-foreground px-1 py-2">（空目录）</p>
-      )}
-      <div className="space-y-0.5">
-        {roots.map((e) => (
-          <TreeNode key={e.path} entry={e} depth={0} />
-        ))}
+      <div className="mb-1 flex items-center gap-2 px-1">
+        {/* 文件夹对话入口：恢复本文件夹会话并打开对话标签（与助手标签分开） */}
+        <button
+          onClick={() => {
+            void useAgentStore.getState().ensureFolder()
+            useTabStore.getState().openTab(AGENT_TAB)
+          }}
+          className="flex flex-1 items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground hover:bg-accent/40 cursor-pointer"
+          title={dir ?? undefined}
+        >
+          <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          文件夹对话
+        </button>
+        <button
+          onClick={() => setNotesOnly((current) => !current)}
+          className={`flex items-center gap-1 rounded px-1.5 py-1 text-[11px] cursor-pointer ${
+            notesOnly ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent/40'
+          }`}
+          title="只看 .wemd 笔记"
+        >
+          <NotebookPen className="h-3 w-3" /> 只看笔记
+        </button>
       </div>
+
+      {sessionId === null ? (
+        <p className={HINT}>文件属于会话的工作目录：先在上方开一个文件夹对话</p>
+      ) : error !== null ? (
+        <p className={`${HINT} text-destructive`}>列目录失败：{error}</p>
+      ) : listing === null ? (
+        <p className={HINT}>加载中…</p>
+      ) : (
+        <>
+          {visibleEntries(listing, notesOnly).map((entry) => (
+            <TreeNode
+              key={entry.path}
+              sessionId={sessionId}
+              entry={entry}
+              depth={0}
+              notesOnly={notesOnly}
+              workspace={workspace}
+            />
+          ))}
+          {listing.truncated && <TruncatedHint />}
+          {listing.entries.length === 0 && <p className={HINT}>这个目录是空的</p>}
+        </>
+      )}
     </div>
   )
 }

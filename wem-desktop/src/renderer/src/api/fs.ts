@@ -1,28 +1,39 @@
 /**
- * 本地文件系统 —— 能力待 daemon 提供
+ * 工作目录的只读视图 —— 全部走 daemon 的 fs.* RPC
  *
- * 旧实现走 preload 的 fs:readdir / fs:readFile / fs:stat（任意路径的读写）。
- * preload 白名单只留契约里的十项之后这条通道没了（docs/06-clients/desktop/
- * 02-implementation.md 的 IPC 通道表），文件读取要由 daemon 的 RPC 提供（第 6 步
- * 的代码文件浏览）。这里保留调用形状，真实能力接上之前一律显式报错——不静默
- * 返回空，那不是「没有文件」，是「还没接线」。
+ * 渲染进程不碰本地文件系统（白名单里也没有）：路径边界与权限门都在 daemon 的会话层
+ * 判（fs.list / fs.read / fs.stat，复用 read_file 工具那同一个权限引擎）。所以每个
+ * 调用都要带会话 id——文件属于会话的工作目录，不是「这台机器」。
+ *
+ * 截断由 daemon 表达：目录给 truncated，文件给 truncated + size_bytes + returned_bytes，
+ * 二进制只给标记不给正文。界面必须把这三样如实显示出来，不许静默截断。
  */
 
+import type { DirectoryListing } from './generated/DirectoryListing'
+import type { FileContent } from './generated/FileContent'
+import type { FileStat } from './generated/FileStat'
+import { rpcMethods } from './generated/rpcMethods'
 import { wemBridge } from './wemBridge'
-import type { WemBridge } from '../../../shared/ipcChannels'
+import { wsClient } from './ws'
 
-export interface DirEntry {
-  name: string
-  path: string
-  isDirectory: boolean
-  isFile: boolean
+export type { DirectoryEntry } from './generated/DirectoryEntry'
+export type { DirectoryListing } from './generated/DirectoryListing'
+export type { FileContent } from './generated/FileContent'
+export type { FileStat } from './generated/FileStat'
+
+/** 列一层目录。path 为空串 = 会话的工作目录本身 */
+export function listDir(sessionId: string, path = ''): Promise<DirectoryListing> {
+  return wsClient.rpc<DirectoryListing>(rpcMethods.fs_list, { session_id: sessionId, path })
 }
 
-export interface FileStat {
-  size: number
-  isFile: boolean
-  isDirectory: boolean
-  mtime: string
+/** 读一个文件。超过 daemon 的上限时 content 是前一段，truncated 为真 */
+export function readFile(sessionId: string, path: string): Promise<FileContent> {
+  return wsClient.rpc<FileContent>(rpcMethods.fs_read, { session_id: sessionId, path })
+}
+
+/** 存在性、大小、修改时间、是文件还是目录 */
+export function statFile(sessionId: string, path: string): Promise<FileStat> {
+  return wsClient.rpc<FileStat>(rpcMethods.fs_stat, { session_id: sessionId, path })
 }
 
 /** 桌面端（有 preload 白名单桥）才有下面这些位；纯浏览器调试没有 */
@@ -30,85 +41,23 @@ export function isElectron(): boolean {
   return wemBridge() !== null
 }
 
-function bridge(): WemBridge {
-  const bridge = wemBridge()
-  if (bridge === null) throw new Error('只在桌面端可用')
-  return bridge
-}
-
-function notWired(what: string): Error {
-  return new Error(
-    `${what}还没接线：本地文件读写要走 daemon 的 RPC（docs/06-clients/desktop/02-implementation.md 第 6 步）`,
-  )
-}
-
-export function readDir(_dirPath: string): Promise<DirEntry[]> {
-  return Promise.reject(notWired('列目录'))
-}
-
-export function readFileContent(_filePath: string): Promise<string> {
-  return Promise.reject(notWired('读文件'))
-}
-
-export function statFile(_filePath: string): Promise<FileStat> {
-  return Promise.reject(notWired('看文件信息'))
-}
-
 /** 系统对话框选目录：只拿路径，不拿内容（契约通道 dialog.openPath） */
 export function showOpenDialog(): Promise<string | null> {
-  return bridge().dialog.openPath({ kind: 'directory' })
+  const bridge = wemBridge()
+  if (bridge === null) throw new Error('只在桌面端可用')
+  return bridge.dialog.openPath({ kind: 'directory' })
 }
 
-// ─── 语言检测 ──────────────────────────────────────────────────
-
-const EXT_MAP: Record<string, string> = {
-  ts: 'typescript', tsx: 'typescript',
-  js: 'javascript', jsx: 'javascript', mjs: 'javascript',
-  json: 'json',
-  md: 'markdown', mdx: 'markdown',
-  html: 'html', htm: 'html',
-  css: 'css', scss: 'scss', less: 'less',
-  py: 'python',
-  rs: 'rust',
-  go: 'go',
-  java: 'java',
-  sql: 'sql',
-  yaml: 'yaml', yml: 'yaml',
-  xml: 'xml',
-  toml: 'ini',
-  sh: 'shell', bash: 'shell',
-  dockerfile: 'dockerfile',
-  makefile: 'makefile',
-  lua: 'lua',
-  c: 'c', h: 'c',
-  cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
-  rb: 'ruby',
-  php: 'php',
-  swift: 'swift',
-  kt: 'kotlin',
-  scala: 'scala',
-  r: 'r',
+/** 交给系统默认应用打开（通道 app.openExternal，主进程 shell.openPath） */
+export function openExternally(path: string): Promise<void> {
+  const bridge = wemBridge()
+  if (bridge === null) return Promise.reject(new Error('只在桌面端可用'))
+  return bridge.app.openExternal(path)
 }
 
-export function languageFromPath(filePath: string): string {
-  const name = filePath.split(/[\\/]/).pop() ?? ''
-  const lower = name.toLowerCase()
-  if (lower === 'dockerfile') return 'dockerfile'
-  if (lower === 'makefile') return 'makefile'
-  const ext = lower.split('.').pop() ?? ''
-  return EXT_MAP[ext] ?? 'plaintext'
-}
-
-const BINARY_EXTS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'svg', 'webp',
-  'mp3', 'mp4', 'wav', 'avi', 'mov', 'mkv', 'flac', 'ogg',
-  'zip', 'tar', 'gz', 'bz2', 'xz', '7z', 'rar',
-  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
-  'exe', 'dll', 'so', 'dylib', 'bin', 'dat',
-  'woff', 'woff2', 'ttf', 'otf', 'eot',
-])
-
-export function isBinaryPath(filePath: string): boolean {
-  const ext = filePath.split('.').pop()?.toLowerCase() ?? ''
-  return BINARY_EXTS.has(ext)
+/** 在资源管理器里定位（通道 app.revealInFolder） */
+export function revealInFolder(path: string): Promise<void> {
+  const bridge = wemBridge()
+  if (bridge === null) return Promise.reject(new Error('只在桌面端可用'))
+  return bridge.app.revealInFolder(path)
 }

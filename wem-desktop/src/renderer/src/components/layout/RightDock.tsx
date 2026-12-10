@@ -11,6 +11,7 @@ import { Fragment, useState } from 'react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { ChevronLeft, ChevronsLeft, RotateCcw } from 'lucide-react'
 import { useAgentStore } from '@/stores/agentStore'
+import { DiffPanel } from '@/components/agent/DiffPanel'
 import { OutlinePanel } from '@/components/editor/dock/OutlinePanel'
 import { PropertiesPanel } from '@/components/editor/dock/PropertiesPanel'
 import {
@@ -244,7 +245,7 @@ function TabBody({ tab }: { tab: DockTab | null }) {
     case 'properties':
       return <PropertiesPanel />
     case 'diff':
-      return hint('agent 改过的文件会在这里按文件列出来')
+      return <DiffPanel />
     case 'plugin':
       return hint('插件面板落在这里（插件系统排在后面做）')
     default:
