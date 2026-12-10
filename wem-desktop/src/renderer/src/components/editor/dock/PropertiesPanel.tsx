@@ -3,7 +3,7 @@
  *
  * 数据源是编辑器写进 session 的那棵树——它就是屏幕上正在显示的这份，与 blocks.lookup
  * 对同一次打开返回的内容一致，但不为此多发一次 RPC。blocks.lookup 留给「不在当前
- * 打开的文档里」的块（例如反链跳过去的引用块）。
+ * 打开的文档里」的块。
  */
 
 import { useMemo } from 'react'

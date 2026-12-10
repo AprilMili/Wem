@@ -374,6 +374,18 @@ impl Session {
         self.active_work.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 
+    /// 名下还在跑的后台任务数（后台命令、长时间工具）
+    pub fn running_tasks(&self) -> usize {
+        self.tasks.list_active().len()
+    }
+
+    /// 这一刻有没有活没干完：有在途的工作租约（一个 Run 持一个），或名下有还在跑
+    /// 的后台任务。排队输入与没到点的提醒不算——它们归 can_unload，是「能不能
+    /// 卸载」，不是「有没有在跑」
+    pub fn is_running(&self) -> bool {
+        self.has_readers() || self.running_tasks() > 0
+    }
+
     /// 停机（销毁路径）：先关通知泵、取消会话令牌与全部成员的 runtime，
     /// 再排干在途读者、关掉本会话的后台任务。
     ///

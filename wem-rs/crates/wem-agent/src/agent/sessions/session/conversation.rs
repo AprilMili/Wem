@@ -1,4 +1,4 @@
-//! 对话事实：清空、回退（编辑快照 / 对话）、手动压缩、历史与目录列举
+//! 对话事实：清空、回退（编辑快照 / 对话）、手动压缩、历史
 //!
 //! 变化的理由：用户怎么整理自己的对话——清空、退回某个点、压缩、翻历史。
 //! 这里每一处都同时动持久事实（消息流事件）与内存窗口，两者必须成对。
@@ -11,7 +11,6 @@ use crate::agent::events::AgentUpdate;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::MessageSender;
 use crate::agent::runtime::AgentRunState;
-use crate::agent::sessions::FileEntry;
 use crate::repo::agent_repo::main_agent_key;
 use crate::repo::session_repo::{RewindPoint, RewindPointKind};
 
@@ -20,12 +19,6 @@ use crate::agent::ledger::PersistFn;
 use crate::agent::runtime::AgentRuntime;
 
 use super::state::Session;
-
-/// 目录扫描上限：先排序再截断，所以要扫够一个目录组；400 条足够覆盖
-/// 单层里被界面展示的 200 条与排在它们前面的目录
-const READDIR_SCAN_LIMIT: usize = 400;
-/// 回给界面的条数：@ 文件候选一层最多这么多（与桌面端 fs:readdir 对齐）
-const READDIR_RETURN_LIMIT: usize = 200;
 
 /// 手动占用运行态时的兜底复位。正常路径会先同步复位再 disarm；
 /// 只有「future 被取消 / 压缩内 panic」这类走不到末尾的情形才由 Drop 兜底，
@@ -85,75 +78,6 @@ impl Session {
     /// 列出本会话的编辑快照点（/rewind 的列表数据源；按时间倒序）
     pub fn list_snapshots(&self) -> Vec<(String, crate::agent::sessions::SnapshotManifest)> {
         self.snapshots.list_points()
-    }
-
-    /// 列工作目录（或其中某子目录）的一层内容（session.list_files RPC；
-    /// webview 的 @ 文件候选数据源）。只允许工作目录内；隐藏文件跳过
-    ///（对齐桌面端 fs:readdir 的行为）；一层最多 READDIR_RETURN_LIMIT 条
-    pub async fn list_files(&self, subdir: Option<&str>) -> Result<Vec<FileEntry>, String> {
-        let runtime = self.runtime();
-        let _ = &runtime;
-        let wd = self
-            .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
-            .map(|config| config.working_dir)
-            .unwrap_or_default();
-        let wd = tokio::fs::canonicalize(&wd)
-            .await
-            .map_err(|e| format!("读取工作目录失败：{e}"))?;
-        let requested = match subdir {
-            Some(s) if !s.is_empty() => {
-                // 相对 = 工作目录下；绝对 = 原样（仍须在工作目录内——
-                // webview 的 readdir 调用面传绝对路径）
-                // 越界检查（.. 组件与包含性）——与编辑守卫同一份实现
-                wem_layout::contained_path(&wd, std::path::Path::new(s))?
-            }
-            _ => wd.clone(),
-        };
-        let base = tokio::fs::canonicalize(&requested)
-            .await
-            .map_err(|e| format!("读取目录失败：{e}"))?;
-        // 符号链接解析之后再判一次：canonicalize 会把链接展开到真实位置
-        wem_layout::contained_path(&wd, &base)?;
-        let mut entries = tokio::fs::read_dir(&base)
-            .await
-            .map_err(|e| format!("读取目录失败：{e}"))?;
-        let mut out = Vec::new();
-        loop {
-            let next = match entries.next_entry().await {
-                Ok(next) => next,
-                // 读目录中途出错要报出来：当成「读完了」会返回半份列表
-                Err(error) => return Err(format!("读取目录失败：{error}")),
-            };
-            let Some(entry) = next else {
-                break;
-            };
-            // 隐藏文件跳过（与桌面端 main 的 fs:readdir 一致）
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let Ok(ft) = entry.file_type().await else {
-                continue;
-            };
-            out.push(FileEntry {
-                name: entry.file_name().to_string_lossy().into_owned(),
-                path: entry.path().to_string_lossy().into_owned(),
-                is_directory: ft.is_dir(),
-                is_file: ft.is_file(),
-            });
-            if out.len() >= READDIR_SCAN_LIMIT {
-                break;
-            }
-        }
-        // 先排序再截断（目录在前，同组按名排序——与桌面端一致）。
-        // 先截后排只对任意子集成立：目录多时截断发生在 readdir 顺序里，
-        // 排在后面的文件整组被漏掉
-        out.sort_by(|a, b| {
-            b.is_directory
-                .cmp(&a.is_directory)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        out.truncate(READDIR_RETURN_LIMIT);
-        Ok(out)
     }
 
     // ─── 回退点（编辑快照 + 对话回退）───────────

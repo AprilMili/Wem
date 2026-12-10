@@ -10,6 +10,7 @@ use wem_protocol::wire::agent::audio::AudioSection;
 use wem_protocol::wire::agent::config::AgentSection;
 use wem_protocol::wire::agent::context::ContextSnapshot;
 use wem_protocol::wire::agent::event::AgentStreamEvent;
+use wem_protocol::wire::agent::files::{DirectoryEntry, DirectoryListing, FileContent, FileStat};
 use wem_protocol::wire::agent::mcp::McpStatus;
 use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
 use wem_protocol::wire::agent::session::{
@@ -17,6 +18,7 @@ use wem_protocol::wire::agent::session::{
     SessionSnapshot,
 };
 use wem_protocol::wire::agent::snapshot::TaskOutputResult;
+use wem_protocol::wire::server_info::DaemonActivity;
 
 use wem_protocol::wire::knowledge::{
     AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlockSearch,
@@ -51,6 +53,13 @@ fn main() {
         export::<SessionList>(&dir);
         export::<CreatedSession>(&dir);
         export::<AgentErrorNotification>(&dir);
+        // 文件系统只读视图（fs.list / fs.read / fs.stat）：桌面端文件树与代码预览
+        export::<DirectoryListing>(&dir);
+        export::<DirectoryEntry>(&dir);
+        export::<FileContent>(&dir);
+        export::<FileStat>(&dir);
+        // daemon.activity：桌面端退出前判断能不能收 daemon
+        export::<DaemonActivity>(&dir);
         export::<AgentSection>(&dir);
         export::<AudioSection>(&dir);
         export::<McpStatus>(&dir);

@@ -7,7 +7,6 @@
  * 打开一篇文档拿到整棵树和版本号。每一次改动都可以带上版本号，交回改完的树和新的
  * 版本号。文档在调用方读过之后被别人改过，带上旧版本号的改动会被拒绝，见 isStale。
  */
-import type { Backlink } from './generated/Backlink'
 import type { BlockLookup } from './generated/BlockLookup'
 import type { BlockSearch } from './generated/BlockSearch'
 import type { DocumentChangeNotification } from './generated/DocumentChangeNotification'
@@ -216,21 +215,6 @@ export const DOCUMENT_CHANGED = rpcNotifications.document_changed
 export const DOCUMENT_DELETED = rpcNotifications.document_deleted
 /** 打开或关闭了一个工作空间。不带参数，收到的界面重新列一遍。 */
 export const WORKSPACES_CHANGED = rpcNotifications.workspaces_changed
-
-// ─── 引用 ────────────────────────────────────────────────────────
-
-/**
- * 谁引用了它。给 block_id 查指向这个块的引用，给 doc_id 查指向这篇文档本身的
- * 和指向它任意一个块的引用，两个只能给一个。每一条带着引用方的正文和它所在文档的标题。
- */
-export function blockRefs(
-  workspace: string,
-  target: { block_id: string } | { doc_id: string },
-): Promise<Backlink[]> {
-  return wsClient
-    .rpc<{ refs: Backlink[] }>(rpcMethods.blocks_refs, { workspace, ...target })
-    .then((result) => result.refs)
-}
 
 /**
  * 按 ID 找块：它所在的文档，和块本身。给悬浮预览和失效引用检查用。

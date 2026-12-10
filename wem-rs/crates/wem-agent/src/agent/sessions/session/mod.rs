@@ -13,7 +13,8 @@
 //! - roster — 对外视图：成员表查询与寻址、全景 / 快照 / 元数据投影
 //! - permission — 审批与提问：权限快照、决定路由、用户上下文
 //! - config — 配置落库：模型、思考档位、来源开关与持久化
-//! - conversation — 对话事实：清空、回退、压缩、历史与目录列举
+//! - conversation — 对话事实：清空、回退、压缩、历史
+//! - files — 工作目录的只读视图：列目录、读文件、取元信息（边界与权限只有一份）
 //! - subagents — 子 agent 池：出生、生命周期、通信、休眠与唤醒
 //!
 //! 对外接口的数据形状（错误类型等）在 types.rs；数据侧在 agent_messages /
@@ -22,6 +23,7 @@
 mod chat;
 mod config;
 mod conversation;
+mod files;
 mod notify;
 mod permission;
 mod roster;

@@ -1,13 +1,13 @@
-//! folders.list / server.info / folder.info：服务与文件夹的只读信息。
+//! folders.list / server.info / folder.info / daemon.activity：服务与文件夹的只读信息。
 //!
-//! 这三个方法没有共同前缀，归一个文件是因为它们同一类东西：客户端展示用的只读查询，
-//! 谁都不属于会话、知识库或配置。
+//! 这几个方法没有共同前缀，归一个文件是因为它们同一类东西：客户端展示与生命周期
+//! 判断用的只读查询，谁都不属于会话、知识库或配置。
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use wem_protocol::wire::folder_info::{FolderInfo, FolderList};
-use wem_protocol::wire::server_info::ServerInfo;
+use wem_protocol::wire::server_info::{DaemonActivity, ServerInfo};
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
@@ -59,5 +59,14 @@ pub(crate) async fn folder_info(params: &Value) -> Result<Value, AppError> {
         name,
         git_branch: branch,
         git_dirty: dirty,
+    })
+}
+
+/// daemon.activity：在跑的会话数与后台任务数。桌面端退出前用它决定能不能把
+/// daemon 一起收掉——还有活在跑就必须留着，否则任务会连进程一起消失
+pub(crate) fn daemon_activity(state: &WsState) -> Result<Value, AppError> {
+    to_value(DaemonActivity {
+        running_sessions: state.daemon.session_manager.running_sessions(),
+        running_tasks: state.daemon.session_manager.running_tasks(),
     })
 }

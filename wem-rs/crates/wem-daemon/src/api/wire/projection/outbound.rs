@@ -15,7 +15,9 @@ use wem_protocol::wire::agent::context::{
     ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextUsageSample,
 };
 use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
-use wem_protocol::wire::agent::files::FileEntry;
+use wem_protocol::wire::agent::files::{
+    DirectoryEntry, DirectoryListing, FileContent, FileEntry, FileStat,
+};
 use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use wem_protocol::wire::agent::permission::{
@@ -869,6 +871,75 @@ pub(crate) fn file_entry_view(entry: &wem_agent::agent::sessions::FileEntry) -> 
         path: path.clone(),
         is_directory: *is_directory,
         is_file: *is_file,
+    }
+}
+
+/// fs.list 的一项：名字、路径、种类、大小、修改时间一一对应
+pub(crate) fn directory_entry_view(
+    entry: &wem_agent::agent::sessions::DirectoryEntry,
+) -> DirectoryEntry {
+    let wem_agent::agent::sessions::DirectoryEntry {
+        name,
+        path,
+        is_directory,
+        size_bytes,
+        modified_at,
+    } = entry;
+    DirectoryEntry {
+        name: name.clone(),
+        path: path.clone(),
+        is_directory: *is_directory,
+        size_bytes: *size_bytes,
+        modified_at: modified_at.clone(),
+    }
+}
+
+/// fs.list 的返回：条目逐条投影，截断标记原样带过去
+pub(crate) fn directory_listing_view(
+    listing: &wem_agent::agent::sessions::DirectoryListing,
+) -> DirectoryListing {
+    DirectoryListing {
+        entries: listing.entries.iter().map(directory_entry_view).collect(),
+        truncated: listing.truncated,
+    }
+}
+
+/// fs.read 的返回：编码由「是不是二进制」翻成线上那一档，不做转码
+pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileView) -> FileContent {
+    let wem_agent::agent::sessions::FileView {
+        path,
+        size_bytes,
+        is_binary,
+        content,
+        truncated,
+        returned_bytes,
+    } = file;
+    FileContent {
+        path: path.clone(),
+        size_bytes: *size_bytes,
+        is_binary: *is_binary,
+        encoding: if *is_binary { "binary" } else { "utf-8" }.to_string(),
+        content: content.clone(),
+        truncated: *truncated,
+        returned_bytes: *returned_bytes,
+    }
+}
+
+/// fs.stat 的返回：五个字段一一对应
+pub(crate) fn file_stat_view(stat: &wem_agent::agent::sessions::FileStat) -> FileStat {
+    let wem_agent::agent::sessions::FileStat {
+        path,
+        is_file,
+        is_directory,
+        size_bytes,
+        modified_at,
+    } = stat;
+    FileStat {
+        path: path.clone(),
+        is_file: *is_file,
+        is_directory: *is_directory,
+        size_bytes: *size_bytes,
+        modified_at: modified_at.clone(),
     }
 }
 

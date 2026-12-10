@@ -36,4 +36,7 @@ pub use edit_snapshot::{SnapshotManifest, SnapshotStore};
 pub use fingerprint_store::FileFingerprintStore;
 pub use notice_bus::{Notice, NoticeBus, NoticeReceiver, interruption_notice};
 pub use registry::{SessionRegistry, SessionRegistryConfig};
-pub use types::{FileEntry, ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError};
+pub use types::{
+    DirectoryEntry, DirectoryListing, FileEntry, FileStat, FileView, FileViewError, ReloadSummary,
+    ResolveQuestionError, SnapshotError, StartChatError,
+};

@@ -83,3 +83,60 @@ pub struct FileEntry {
     pub is_directory: bool,
     pub is_file: bool,
 }
+
+// ─── 文件系统只读视图（fs.list / fs.read / fs.stat）────────────────
+
+/// 目录里的一项（fs.list）：比 @ 候选多带大小与修改时间，文件树右侧要显示它们。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub name: String,
+    /// 绝对路径：客户端后续的 fs.read / fs.stat 直接把它回传
+    pub path: String,
+    pub is_directory: bool,
+    /// 文件大小（字节）；目录为 None
+    pub size_bytes: Option<u64>,
+    /// 修改时间（RFC3339）；读不到就是 None
+    pub modified_at: Option<String>,
+}
+
+/// 一层目录的内容 + 有没有被上限截断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryListing {
+    pub entries: Vec<DirectoryEntry>,
+    pub truncated: bool,
+}
+
+/// 一个文件的内容视图。二进制只给标记，不给正文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileView {
+    pub path: String,
+    /// 文件总大小（截断与否都报真实的那个数）
+    pub size_bytes: u64,
+    pub is_binary: bool,
+    pub content: String,
+    pub truncated: bool,
+    pub returned_bytes: u64,
+}
+
+/// 一个路径的元信息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileStat {
+    pub path: String,
+    pub is_file: bool,
+    pub is_directory: bool,
+    /// 文件大小；目录为 0
+    pub size_bytes: u64,
+    pub modified_at: Option<String>,
+}
+
+/// 只读视图的失败。分开「不存在」与「不许看」：前者客户端刷新列表，
+/// 后者它要说清是被权限门拒了（换个路径没用，得改规则）
+#[derive(Debug, thiserror::Error)]
+pub enum FileViewError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Denied(String),
+    #[error("{0}")]
+    BadRequest(String),
+}

@@ -106,6 +106,19 @@ pub mod methods {
     /// 客户端不自己跑 git
     pub const FOLDER_INFO: &str = "folder.info";
 
+    // ─── 文件系统只读视图（fs.*）─────────────────────────────────
+    // 桌面端本地文件树与代码预览的数据源。三条都只读，没有写入接口；
+    // 路径要过权限门（与 read_file 工具同一套规则），越界与敏感路径一律拒。
+
+    pub const FS_LIST: &str = "fs.list";
+    pub const FS_READ: &str = "fs.read";
+    pub const FS_STAT: &str = "fs.stat";
+
+    // ─── daemon 自身状态（daemon.*）──────────────────────────────
+
+    /// 在跑的会话数与后台任务数：桌面端退出前据此决定能不能收 daemon
+    pub const DAEMON_ACTIVITY: &str = "daemon.activity";
+
     /// daemon 支持的全部方法名。一致性测试拿它逐条核对路由——客户端只用其中
     /// 一部分（另一半是给桌面端 / Web 端 / 将来的扩展留的），但每一个都必须能
     /// 路由到处理组，否则就是「有名字没实现」的悬空方法
@@ -173,6 +186,10 @@ pub mod methods {
         FOLDERS_LIST,
         SERVER_INFO,
         FOLDER_INFO,
+        FS_LIST,
+        FS_READ,
+        FS_STAT,
+        DAEMON_ACTIVITY,
     ];
 }
 
@@ -221,6 +238,8 @@ mod tests {
     const WORKSPACES_PREFIX: &str = "workspaces.";
     const SETTINGS_PREFIX: &str = "settings.";
     const AUDIO_PREFIX: &str = "audio.";
+    const FS_PREFIX: &str = "fs.";
+    const DAEMON_PREFIX: &str = "daemon.";
 
     /// 方法名不重复；前缀归类互不包含（session. 是 sessions. 的前缀？
     /// 不是——但 session. 会匹配 session.send，sessions. 只匹配复数组，
@@ -240,6 +259,8 @@ mod tests {
                 WORKSPACES_PREFIX,
                 SETTINGS_PREFIX,
                 AUDIO_PREFIX,
+                FS_PREFIX,
+                DAEMON_PREFIX,
             ]
             .iter()
             .any(|p| m.starts_with(p))

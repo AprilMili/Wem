@@ -14,7 +14,10 @@ use crate::agent::sessions::FileEntry;
 
 use super::registry::SessionRegistry;
 use super::session::Session;
-use super::types::{ResolvePermissionError, SnapshotError, StartChatError, UpdateContextError};
+use super::types::{
+    DirectoryListing, FileStat, FileView, FileViewError, ResolvePermissionError, SnapshotError,
+    StartChatError, UpdateContextError,
+};
 
 pub struct SessionCommandService<'a> {
     manager: &'a SessionRegistry,
@@ -184,6 +187,31 @@ impl SessionRegistry {
             .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.list_files(subdir).await
+    }
+
+    // ─── 文件系统只读视图（fs.list / fs.read / fs.stat）─────────
+
+    /// fs.list：列一层目录。边界与权限都在 Session 里判，这里只负责装载与纠错
+    pub async fn fs_list(&self, id: &str, path: &str) -> Result<DirectoryListing, FileViewError> {
+        self.loaded(id).await?.fs_list(path).await
+    }
+
+    /// fs.read：读一个文件的内容视图（二进制只给标记，超上限给截断标记）
+    pub async fn fs_read(&self, id: &str, path: &str) -> Result<FileView, FileViewError> {
+        self.loaded(id).await?.fs_read(path).await
+    }
+
+    /// fs.stat：存在性、大小、修改时间与种类
+    pub async fn fs_stat(&self, id: &str, path: &str) -> Result<FileStat, FileViewError> {
+        self.loaded(id).await?.fs_stat(path).await
+    }
+
+    /// 只读视图的统一装载：会话不在（内存与库都没有）就是找不到
+    async fn loaded(&self, id: &str) -> Result<Arc<Session>, FileViewError> {
+        self.commands()
+            .load(id)
+            .await
+            .ok_or_else(|| FileViewError::NotFound(format!("会话 {id}")))
     }
 
     /// 读长任务输出（session.task_output RPC；offset = 增量起点）

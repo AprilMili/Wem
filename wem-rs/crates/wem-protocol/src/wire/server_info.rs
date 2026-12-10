@@ -5,6 +5,7 @@
 //! dirty 标记）分辨不了这件事，它只说明「这是哪一次编译」。
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// server.info 的返回。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,4 +14,16 @@ pub struct ServerInfo {
     pub version: String,
     /// 协议语义版本（wire::jsonrpc::PROTOCOL_VERSION）
     pub protocol_version: u32,
+}
+
+/// daemon.activity 的返回：此刻有多少活在跑。
+///
+/// 桌面端退出时用它决定「能不能把 daemon 一起收掉」：还有活在跑就得留着，
+/// 否则正在执行的任务会连进程一起消失
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DaemonActivity {
+    /// 有在途 Run、或名下有还在跑的后台任务的会话数
+    pub running_sessions: usize,
+    /// 在跑的后台任务数（含后台命令与长时间工具）
+    pub running_tasks: usize,
 }

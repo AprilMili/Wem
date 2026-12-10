@@ -588,6 +588,25 @@ impl SessionRegistry {
             .sum()
     }
 
+    /// daemon.activity 的第一半：有活在跑的会话数（在途 Run，或名下有跑着的任务）。
+    /// 桌面端退出时据此决定能不能把 daemon 一起收掉——收掉就等于掐掉这些工作
+    pub fn running_sessions(&self) -> usize {
+        self.catalog
+            .list()
+            .iter()
+            .filter(|session| session.is_running())
+            .count()
+    }
+
+    /// daemon.activity 的第二半：在跑的后台任务数（后台命令、长时间工具）
+    pub fn running_tasks(&self) -> usize {
+        self.catalog
+            .list()
+            .iter()
+            .map(|session| session.running_tasks())
+            .sum()
+    }
+
     /// 闲置回收一轮：闲置满 idle、且此刻可以卸载的会话全部换出内存，返回换出的
     /// 个数。顺手回收没人订阅的停泊通道。由维护循环调用（watchers）
     ///
@@ -1385,5 +1404,186 @@ mod tests {
         assert!(!mgr.load_session(&id).await, "配置行缺失同样拒绝装载");
         assert!(mgr.get_session(&id).is_none(), "失败后不得留下会话");
         Ok(())
+    }
+
+    // ─── 文件系统只读视图（fs.list / fs.read / fs.stat）─────────
+
+    /// 一个工作目录在临时目录里的会话
+    fn session_in(dir: &std::path::Path) -> (SessionRegistry, String) {
+        // 家目录与数据根搬到临时目录：权限引擎读的是那里的全局规则
+        crate::tests::init_test_data_root();
+        let mgr = registry_with_db();
+        let id = mgr
+            .create_session(AgentConfig {
+                working_dir: dir.to_path_buf(),
+                ..Default::default()
+            })
+            .expect("create session");
+        (mgr, id)
+    }
+
+    /// 越界一律拒：`..` 与工作目录之外的绝对路径都进不去（与 read_file 同一条边界）
+    #[tokio::test]
+    async fn fs_paths_outside_the_working_dir_are_refused() {
+        use crate::agent::sessions::FileViewError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mgr, id) = session_in(dir.path());
+        std::fs::write(dir.path().join("inside.txt"), "hi").unwrap();
+        let outside = dir.path().parent().unwrap().join("wem-fs-outside.txt");
+        std::fs::write(&outside, "nope").unwrap();
+
+        for path in ["../wem-fs-outside.txt", outside.to_str().unwrap()] {
+            let error = mgr.fs_read(&id, path).await.expect_err("越界必须拒");
+            assert!(
+                matches!(error, FileViewError::Denied(_)),
+                "{path} 应被边界拒: {error}"
+            );
+        }
+        assert!(
+            mgr.fs_stat(&id, "sub/../../escape.txt").await.is_err(),
+            "带 .. 的路径不展开就拒"
+        );
+        // 工作目录内的相对路径照常
+        assert_eq!(mgr.fs_read(&id, "inside.txt").await.unwrap().content, "hi");
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    /// 大目录：到上限就报 truncated（不是悄悄只给一半），隐藏文件照样列出来
+    #[tokio::test]
+    async fn fs_list_marks_a_truncated_directory_and_keeps_hidden_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mgr, id) = session_in(dir.path());
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join(".hidden"), "x").unwrap();
+        for index in 0..520 {
+            std::fs::write(dir.path().join(format!("f{index:04}.txt")), "x").unwrap();
+        }
+
+        let listing = mgr.fs_list(&id, "").await.expect("列目录");
+        assert!(listing.truncated, "520 个条目超过一层上限，必须报截断");
+        assert_eq!(listing.entries.len(), 500);
+        assert!(
+            listing.entries.iter().any(|entry| entry.name == ".hidden"),
+            "文件树要看见隐藏文件（@ 候选才跳过它们）"
+        );
+        assert!(listing.entries[0].is_directory, "目录排在最前");
+
+        // 小目录不报截断
+        let small = mgr.fs_list(&id, "sub").await.expect("列子目录");
+        assert!(!small.truncated);
+        assert!(small.entries.is_empty());
+    }
+
+    /// 大文件：正文只给一段，截断标记与真实总大小一起交出去（前端据此出「打开全部」）
+    #[tokio::test]
+    async fn fs_read_marks_truncation_and_reports_the_real_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mgr, id) = session_in(dir.path());
+
+        // 行数超上限
+        let body: String = (0..6000).map(|line| format!("line {line}\n")).collect();
+        std::fs::write(dir.path().join("many_lines.txt"), &body).unwrap();
+        let many = mgr.fs_read(&id, "many_lines.txt").await.expect("读文件");
+        assert!(many.truncated, "行数超上限必须报截断");
+        assert_eq!(many.size_bytes, body.len() as u64, "总大小报真实的那个");
+        assert!(many.returned_bytes < many.size_bytes);
+        assert!(many.content.starts_with("line 0\n"));
+        assert!(!many.is_binary);
+
+        // 字节超上限（单行、没有换行，行数上限管不到）
+        let long = "x".repeat(300 * 1024);
+        std::fs::write(dir.path().join("one_line.txt"), &long).unwrap();
+        let wide = mgr.fs_read(&id, "one_line.txt").await.expect("读长行");
+        assert!(wide.truncated, "字节超上限必须报截断");
+        assert_eq!(wide.size_bytes, long.len() as u64);
+        assert!(wide.returned_bytes < wide.size_bytes);
+
+        // 小文件原样给全
+        std::fs::write(dir.path().join("small.txt"), "hello\n").unwrap();
+        let small = mgr.fs_read(&id, "small.txt").await.expect("读小文件");
+        assert!(!small.truncated);
+        assert_eq!(small.content, "hello\n");
+        assert_eq!(small.returned_bytes, small.size_bytes);
+    }
+
+    /// 二进制：只给标记与大小，不回正文（不当文本硬塞一坨乱码）
+    #[tokio::test]
+    async fn fs_read_returns_a_marker_for_binary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mgr, id) = session_in(dir.path());
+        std::fs::write(dir.path().join("blob.bin"), [0u8, 159, 146, 150, 0, 1, 2]).unwrap();
+
+        let file = mgr.fs_read(&id, "blob.bin").await.expect("读二进制");
+        assert!(file.is_binary);
+        assert!(file.content.is_empty(), "二进制不返回正文");
+        assert_eq!(file.size_bytes, 7);
+    }
+
+    /// fs.stat：大小、种类、修改时间；不存在的路径报「找不到」，不是「不许看」
+    #[tokio::test]
+    async fn fs_stat_reports_kind_and_missing_paths_are_not_found() {
+        use crate::agent::sessions::FileViewError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mgr, id) = session_in(dir.path());
+        std::fs::write(dir.path().join("a.txt"), "abc").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+
+        let file = mgr.fs_stat(&id, "a.txt").await.expect("stat 文件");
+        assert!(file.is_file && !file.is_directory);
+        assert_eq!(file.size_bytes, 3);
+        assert!(file.modified_at.is_some(), "修改时间读得到就给");
+
+        let folder = mgr.fs_stat(&id, "sub").await.expect("stat 目录");
+        assert!(folder.is_directory && !folder.is_file);
+
+        let missing = mgr
+            .fs_stat(&id, "nope.txt")
+            .await
+            .expect_err("不存在的路径");
+        assert!(
+            matches!(missing, FileViewError::NotFound(_)),
+            "缺文件是找不到，不是被拒: {missing}"
+        );
+    }
+
+    /// daemon.activity：在跑的会话与后台任务各算各的，落定之后归零
+    #[tokio::test]
+    async fn activity_counts_sessions_with_work_in_flight() {
+        use wem_agent_core::agent::background::{BackgroundKind, BackgroundStatus, BackgroundTask};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mgr, id) = session_in(dir.path());
+        assert_eq!((mgr.running_sessions(), mgr.running_tasks()), (0, 0));
+
+        let session = mgr.get_session(&id).expect("会话在内存里");
+        session.tasks.register(BackgroundTask {
+            id: "t1".into(),
+            agent_id: "main".into(),
+            kind: BackgroundKind::background_command(),
+            summary: "sleep 60".into(),
+            status: BackgroundStatus::Running,
+            output: None,
+            stop: None,
+            started_at: "10:00".into(),
+            updated_at: "10:00".into(),
+        });
+        assert_eq!(
+            (mgr.running_sessions(), mgr.running_tasks()),
+            (1, 1),
+            "有任务在跑就计入"
+        );
+
+        assert!(
+            session
+                .tasks
+                .settle("t1", BackgroundStatus::Done { exit: Some(0) })
+        );
+        assert_eq!(
+            (mgr.running_sessions(), mgr.running_tasks()),
+            (0, 0),
+            "落定之后不再算在跑"
+        );
     }
 }

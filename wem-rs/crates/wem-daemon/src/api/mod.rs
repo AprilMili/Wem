@@ -21,7 +21,7 @@ use wem_protocol::wire::jsonrpc::{Request, Response};
 use wem_protocol::wire::rpc::methods as m;
 
 use methods::{
-    agent, assets, audio, blocks, documents, info, session, sessions, settings, workspaces,
+    agent, assets, audio, blocks, documents, fs, info, session, sessions, settings, workspaces,
 };
 use wire::connection::Connection;
 use wire::{reply, stream};
@@ -118,6 +118,11 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::FOLDERS_LIST => reply::answer(id, info::folders_list(state)),
         m::SERVER_INFO => reply::answer(id, info::server_info()),
         m::FOLDER_INFO => reply::answer(id, info::folder_info(&params).await),
+        m::DAEMON_ACTIVITY => reply::answer(id, info::daemon_activity(state)),
+        // ─── 文件系统只读视图（fs.*）────────────────────────────
+        m::FS_LIST => reply::answer(id, fs::list(&params, state).await),
+        m::FS_READ => reply::answer(id, fs::read(&params, state).await),
+        m::FS_STAT => reply::answer(id, fs::stat(&params, state).await),
         _ => error::to_response(
             id,
             AppError::MethodNotFound(format!("未知 method: {method}")),

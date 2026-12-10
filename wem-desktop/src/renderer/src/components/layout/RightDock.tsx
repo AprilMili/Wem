@@ -11,7 +11,6 @@ import { Fragment, useState } from 'react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { ChevronLeft, ChevronsLeft, RotateCcw } from 'lucide-react'
 import { useAgentStore } from '@/stores/agentStore'
-import { BacklinksPanel } from '@/components/editor/dock/BacklinksPanel'
 import { OutlinePanel } from '@/components/editor/dock/OutlinePanel'
 import { PropertiesPanel } from '@/components/editor/dock/PropertiesPanel'
 import {
@@ -242,8 +241,6 @@ function TabBody({ tab }: { tab: DockTab | null }) {
       return hint('任务输出会接在底栏，这里留给独立终端')
     case 'outline':
       return <OutlinePanel />
-    case 'backlinks':
-      return <BacklinksPanel />
     case 'properties':
       return <PropertiesPanel />
     case 'diff':
