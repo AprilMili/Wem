@@ -14,7 +14,7 @@ import { EditorDock } from '@/components/editor/dock/EditorDock'
 import { WemEditor } from '@/components/editor'
 import { useEditorSession } from '@/components/editor/core/session'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { useTabStore } from '@/stores/tabStore'
+import { useRegionStore } from '@/layout/regionStore'
 
 interface Props {
   documentId: string
@@ -28,7 +28,7 @@ export default function EditorPage({ documentId, workspace, active }: Props) {
   const title = useEditorSession(
     (state) => (state.docId === documentId && state.workspace === workspace ? state.title : ''),
   )
-  const updateTab = useTabStore((state) => state.updateTab)
+  const retitle = useRegionStore((state) => state.retitle)
   const settings = useSettingsStore((state) => state.settings)
   const dock = useEditorDock()
 
@@ -42,8 +42,8 @@ export default function EditorPage({ documentId, workspace, active }: Props) {
 
   // 标题变了，标签页上的名字跟着改
   useEffect(() => {
-    if (title) updateTab(documentId, { title })
-  }, [documentId, title, updateTab])
+    if (title) retitle(documentId, title)
+  }, [documentId, title, retitle])
 
   const commitTitle = useCallback(() => {
     const next = draft.trim()

@@ -130,7 +130,7 @@ function createWindow(): void {
     height: 832,
     minWidth: 800,
     minHeight: 600,
-    titleBarStyle: 'hiddenInset',
+
     backgroundColor: '#ffffff',
     show: false,
     webPreferences: {

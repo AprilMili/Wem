@@ -40,7 +40,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { pickFolderToOpen, WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useTabStore } from '@/stores/tabStore'
+import { useRegionStore } from '@/layout/regionStore'
 import type { DocumentSummary } from '@/types/knowledge'
 import { cn } from '@/lib/utils'
 
@@ -378,9 +378,9 @@ const NEW_DOC_TITLE = '无标题文档'
 type Listing = { workspace: string; docs: DocumentSummary[] } | { workspace: string; error: string }
 
 export function Sidebar({ activeId }: SidebarProps) {
-  const openTab = useTabStore((s) => s.openTab)
-  const closeTab = useTabStore((s) => s.closeTab)
-  const updateTab = useTabStore((s) => s.updateTab)
+  const openTab = useRegionStore((s) => s.openTab)
+  const closeTab = useRegionStore((s) => s.closeTab)
+  const retitle = useRegionStore((s) => s.retitle)
 
   const workspaces = useWorkspaceStore((s) => s.workspaces)
   const workspace = useWorkspaceStore((s) => s.current)
@@ -468,7 +468,15 @@ export function Sidebar({ activeId }: SidebarProps) {
 
   const actions: TreeActions = {
     open: (doc) => {
-      if (workspace) openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
+      if (workspace) {
+        openTab({
+          id: doc.doc_id,
+          kind: 'note',
+          title: doc.title || '无标题',
+          documentId: doc.doc_id,
+          workspace,
+        })
+      }
     },
     createIn: (folder) => {
       if (!workspace) return
@@ -478,7 +486,13 @@ export function Sidebar({ activeId }: SidebarProps) {
           setFilter('')
           if (folder) setExpanded((prev) => withPath(prev, folder))
           setEditingId(doc.id)
-          openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
+          openTab({
+            id: doc.id,
+            kind: 'note',
+            title: doc.title || '无标题',
+            documentId: doc.id,
+            workspace,
+          })
           return refresh()
         })
         .catch((e: unknown) => fail('新建文档', e))
@@ -490,7 +504,7 @@ export function Sidebar({ activeId }: SidebarProps) {
       if (!workspace) return
       renameDocument(workspace, doc.doc_id, title)
         .then(() => {
-          updateTab(doc.doc_id, { title })
+          retitle(doc.doc_id, title)
           return refresh()
         })
         .catch((e: unknown) => fail('改名', e))

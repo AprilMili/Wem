@@ -7,7 +7,8 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { FilePlus, FileText, MessagesSquare, Puzzle, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
-import { useTabStore, AGENT_TAB, ASSISTANT_TAB } from '@/stores/tabStore'
+import { CHAT_TAB } from '@/layout/regionModel'
+import { useRegionStore } from '@/layout/regionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { useAgentStore } from '@/stores/agentStore'
@@ -40,7 +41,7 @@ export function CommandPalette({
       setSelectedIndex(0)
     }
   }
-  const openTab = useTabStore((s) => s.openTab)
+  const openTab = useRegionStore((s) => s.openTab)
   const workspace = useWorkspaceStore((s) => s.current)
 
   // 插件命令：manifest 声明的页面（未加载也可打开）+ 已注册命令（已加载插件）
@@ -86,20 +87,20 @@ export function CommandPalette({
 
   const handleCreateDoc = useCallback(async (workspace: string) => {
     const { document: doc } = await knowledgeApi.createDocument(workspace, '无标题文档')
-    openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
+    openTab({ id: doc.id, kind: 'note', title: doc.title || '无标题', documentId: doc.id, workspace })
     onClose()
   }, [openTab, onClose])
 
   const handleOpenDoc = useCallback(
     (workspace: string, doc: DocumentSummary) => {
-      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
+      openTab({ id: doc.doc_id, kind: 'note', title: doc.title || '无标题', documentId: doc.doc_id, workspace })
       onClose()
     },
     [openTab, onClose],
   )
 
   const commands: Command[] = useMemo(() => {
-    // 对话入口（与 ActivityBar/文件面板一致；命令面板可达）
+    // 对话入口：与文件树里的入口一致，命令面板也能到
     const chatCmds: Command[] = [
       {
         id: 'chat-assistant',
@@ -107,7 +108,7 @@ export function CommandPalette({
         icon: Sparkles,
         hint: '对话',
         action: () => {
-          openTab(ASSISTANT_TAB)
+          openTab({ id: 'assistant', kind: 'assistant', title: '助手' })
           onClose()
         },
       },
@@ -118,7 +119,7 @@ export function CommandPalette({
         hint: '对话',
         action: () => {
           void useAgentStore.getState().ensureFolder()
-          openTab(AGENT_TAB)
+          openTab(CHAT_TAB)
           onClose()
         },
       },

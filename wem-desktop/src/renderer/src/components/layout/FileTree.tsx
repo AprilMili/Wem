@@ -16,7 +16,8 @@ import { fileKind } from '@/api/fileKind'
 import { openPathAsTab } from '@/lib/openPathTab'
 import { useFolderStore } from '@/stores/folderStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
+import { CHAT_TAB, panesOf } from '@/layout/regionModel'
+import { useRegionStore } from '@/layout/regionStore'
 import { useAgentStore } from '@/stores/agentStore'
 
 const HINT = 'px-3 py-2 text-xs text-muted-foreground'
@@ -53,11 +54,9 @@ function TreeNode({
   const [expanded, setExpanded] = useState(false)
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const isActive = useTabStore((s) => {
-    const group = s.groups.find((candidate) => candidate.id === s.activeGroupId)
-    const tab = group?.tabs.find((candidate) => candidate.id === group.activeTabId)
-    return tab?.type === 'file' && tab.filePath === entry.path
-  })
+  const isActive = useRegionStore((s) =>
+    panesOf(s.layout).some((pane) => pane.activeTabId === entry.path),
+  )
 
   const toggle = async (): Promise<void> => {
     if (!entry.is_directory) {
@@ -162,7 +161,7 @@ export function FileTree() {
         <button
           onClick={() => {
             void useAgentStore.getState().ensureFolder()
-            useTabStore.getState().openTab(AGENT_TAB)
+            useRegionStore.getState().openTab(CHAT_TAB)
           }}
           className="flex flex-1 items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground hover:bg-accent/40 cursor-pointer"
           title={dir ?? undefined}

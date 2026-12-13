@@ -9,7 +9,7 @@ import { ChevronDown, Folder, FolderOpen, FolderPlus, X } from 'lucide-react'
 import { isElectron, showOpenDialog } from '@/api/fs'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useTabStore } from '@/stores/tabStore'
+import { useRegionStore } from '@/layout/regionStore'
 import { cn } from '@/lib/utils'
 
 /** 弹系统的目录对话框选一个文件夹，选了就打开成工作空间。这个对话框只在桌面版里有。 */
@@ -27,7 +27,7 @@ export function WorkspaceSwitcher() {
   const current = useWorkspaceStore((s) => s.current)
   const setCurrent = useWorkspaceStore((s) => s.setCurrent)
   const close = useWorkspaceStore((s) => s.close)
-  const closeTabsOfWorkspace = useTabStore((s) => s.closeTabsOfWorkspace)
+  const closeTabsOfWorkspace = useRegionStore((s) => s.closeWorkspace)
   const [open, setOpen] = useState(false)
 
   const currentWorkspace = workspaces?.find((workspace) => workspace.id === current)

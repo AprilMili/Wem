@@ -202,7 +202,8 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
+/** 设置的内容本体：分类导航 + 当前分类。对话框与「设置」标签共用这一份 */
+export function SettingsBody() {
   const [active, setActive] = useState<Category>('editor')
 
   const panel = {
@@ -216,45 +217,47 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   }[active]
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="sm:max-w-2xl h-[520px] p-0 gap-0 overflow-hidden"
-      >
-        <DialogTitle className="sr-only">设置</DialogTitle>
-        <div className="flex h-full">
-          {/* 左侧分类导航 */}
-          <nav className="w-44 shrink-0 border-r border-border/50 bg-muted/20 py-4 px-2">
-            {CATEGORIES.map((cat) => {
-              const Icon = cat.icon
-              const isActive = active === cat.id
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setActive(cat.id)}
-                  className={`
-                    w-full flex items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors cursor-pointer
-                    ${isActive
-                      ? 'bg-accent text-foreground'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
-                    }
-                  `}
-                >
-                  <Icon className="h-4 w-4" />
-                  {cat.label}
-                </button>
-              )
-            })}
-          </nav>
+    <div className="flex h-full min-h-0">
+      {/* 左侧分类导航 */}
+      <nav className="w-44 shrink-0 border-r border-border/50 bg-muted/20 py-4 px-2">
+        {CATEGORIES.map((cat) => {
+          const Icon = cat.icon
+          const isActive = active === cat.id
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setActive(cat.id)}
+              className={`
+                w-full flex items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors cursor-pointer
+                ${isActive
+                  ? 'bg-accent text-foreground'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
+                }
+              `}
+            >
+              <Icon className="h-4 w-4" />
+              {cat.label}
+            </button>
+          )
+        })}
+      </nav>
 
-          {/* 右侧设置内容 */}
-          <div className="flex-1 overflow-y-auto p-6">
-            <h2 className="text-lg font-semibold mb-4">
-              {CATEGORIES.find((c) => c.id === active)?.label}
-            </h2>
-            {panel}
-          </div>
-        </div>
+      {/* 右侧设置内容 */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+        <h2 className="text-lg font-semibold mb-4">{CATEGORIES.find((c) => c.id === active)?.label}</h2>
+        {panel}
+      </div>
+    </div>
+  )
+}
+
+export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl h-[520px] p-0 gap-0 overflow-hidden">
+        <DialogTitle className="sr-only">设置</DialogTitle>
+        <SettingsBody />
       </DialogContent>
     </Dialog>
   )

@@ -10,7 +10,7 @@ import { fileBaseName, fileKind } from '@/api/fileKind'
 import { openExternally } from '@/api/fs'
 import { listDocuments } from '@/api/knowledge'
 import { wemdFileName } from '@/api/wemdPath'
-import { useTabStore } from '@/stores/tabStore'
+import { useRegionStore } from '@/layout/regionStore'
 
 /** 相对工作空间的路径（两边都换成 / 再比）；不在工作空间里返回 null */
 function relativeToWorkspace(path: string, workspace: string): string | null {
@@ -38,14 +38,20 @@ async function matchDocumentId(path: string, workspace: string): Promise<string 
 }
 
 export async function openPathAsTab(path: string, workspace: string | null): Promise<void> {
-  const { openTab } = useTabStore.getState()
+  const { openTab } = useRegionStore.getState()
   const name = fileBaseName(path)
   const kind = fileKind(path)
 
   if (kind === 'note' && workspace !== null) {
     const docId = await matchDocumentId(path, workspace)
     if (docId !== null) {
-      openTab({ id: docId, title: name.replace(/\.wemd$/i, ''), type: 'document', workspace })
+      openTab({
+        id: docId,
+        kind: 'note',
+        title: name.replace(/\.wemd$/i, ''),
+        documentId: docId,
+        workspace,
+      })
       return
     }
   }
@@ -57,5 +63,5 @@ export async function openPathAsTab(path: string, workspace: string | null): Pro
     return
   }
 
-  openTab({ id: path, title: name, type: 'file', filePath: path })
+  openTab({ id: path, kind: 'code', title: name, filePath: path })
 }

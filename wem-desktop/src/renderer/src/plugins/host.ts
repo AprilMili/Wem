@@ -25,7 +25,6 @@ import type {
   PluginStorage,
 } from './types'
 import { usePluginStore } from '@/stores/pluginStore'
-import { useTabStore } from '@/stores/tabStore'
 import { pluginBridgeUnavailable } from './bridge'
 
 /** 已加载的插件 */
@@ -294,11 +293,11 @@ export async function openPluginPage(pluginName: string, pageId: string): Promis
   await ensurePluginLoaded(pluginName)
   const manifest = usePluginStore.getState().manifests.find((m) => m.name === pluginName)
   const page = manifest?.pages?.find((p) => p.id === pageId)
-  useTabStore.getState().openTab({
-    id: pluginPageTabId(pluginName, pageId),
-    title: page?.title ?? pluginName,
-    type: 'plugin',
-  })
+  // 插件页面在 M1 的 preload 白名单收窄后已经没有容器（M3 的插件宿主重做）；
+  // 这里只留痕，不假装能打开
+  console.warn(
+    `[plugins] 插件页面 ${pluginName}:${pageId}（${page?.title ?? ''}）暂时没有宿主标签，等 M3`,
+  )
 }
 
 // ─── 事件分发（宿主事件源调用 emitPluginEvent，这里保留兼容）──
