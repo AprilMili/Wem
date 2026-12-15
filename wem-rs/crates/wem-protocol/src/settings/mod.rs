@@ -19,7 +19,7 @@ mod secrets;
 
 pub use agent::{MAIN_AGENT_KEY_PREFIX, main_agent_key};
 pub use audio::{AudioBackend, AudioConfig, AudioProvider};
-pub use config::{AgentSettings, Config, DatabaseConfig, Profile, ProfileTable};
+pub use config::{AgentSettings, Config, DatabaseConfig, HarnessConfig, HarnessConfigTable};
 pub use context::{ContextLimits, ContextPolicy};
 pub use hook::{HookConfig, HookEvent};
 pub use mcp::McpServerConfig;

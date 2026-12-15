@@ -147,7 +147,7 @@ pub fn insert_running(ledger: &Option<Arc<dyn BackgroundLedger>>, identity: Pers
 // status 列取值：写（label）与读（from_row）共用这一份，改字面量只改这里
 const PERSISTED_DONE: &str = "done";
 const PERSISTED_FAILED_COMMAND: &str = "failed-command";
-const PERSISTED_FAILED_SUB_AGENT: &str = "failed-subagent";
+const PERSISTED_FAILED_AGENT: &str = "failed-agent";
 const PERSISTED_FAILED_OUTPUT: &str = "failed-output";
 const PERSISTED_INTERRUPTED: &str = "interrupted";
 const PERSISTED_CANCELLED: &str = "cancelled";
@@ -160,7 +160,7 @@ const PERSISTED_TIMED_OUT: &str = "timed-out";
 pub enum PersistedOutcome {
     Done { exit: Option<i32> },
     FailedCommand(String),
-    FailedSubAgent(String),
+    FailedAgent(String),
     FailedOutput(String),
     Interrupted(String),
     Cancelled(String),
@@ -184,9 +184,7 @@ impl PersistedOutcome {
             BackgroundFailureReason::CommandFailed { reason } => {
                 Self::FailedCommand(reason.clone())
             }
-            BackgroundFailureReason::SubAgentFailed { reason } => {
-                Self::FailedSubAgent(reason.clone())
-            }
+            BackgroundFailureReason::AgentFailed { reason } => Self::FailedAgent(reason.clone()),
             BackgroundFailureReason::OutputPersistenceFailed { reason } => {
                 Self::FailedOutput(reason.clone())
             }
@@ -210,7 +208,7 @@ impl PersistedOutcome {
             PERSISTED_FAILED_COMMAND => {
                 Self::FailedCommand(text_or(raw, "unknown command failure"))
             }
-            PERSISTED_FAILED_SUB_AGENT => Self::FailedSubAgent(text_or(raw, "sub agent failed")),
+            PERSISTED_FAILED_AGENT => Self::FailedAgent(text_or(raw, "agent failed")),
             PERSISTED_FAILED_OUTPUT => {
                 Self::FailedOutput(text_or(raw, "output persistence failed"))
             }
@@ -230,7 +228,7 @@ impl PersistedOutcome {
         match self {
             Self::Done { .. } => PERSISTED_DONE,
             Self::FailedCommand(_) => PERSISTED_FAILED_COMMAND,
-            Self::FailedSubAgent(_) => PERSISTED_FAILED_SUB_AGENT,
+            Self::FailedAgent(_) => PERSISTED_FAILED_AGENT,
             Self::FailedOutput(_) => PERSISTED_FAILED_OUTPUT,
             Self::Interrupted(_) => PERSISTED_INTERRUPTED,
             Self::Cancelled(_) => PERSISTED_CANCELLED,
@@ -247,7 +245,7 @@ impl PersistedOutcome {
                     .unwrap_or_else(|| "unknown".into())
             ),
             Self::FailedCommand(reason)
-            | Self::FailedSubAgent(reason)
+            | Self::FailedAgent(reason)
             | Self::FailedOutput(reason)
             | Self::Interrupted(reason)
             | Self::Cancelled(reason) => reason.clone(),
@@ -261,8 +259,8 @@ impl PersistedOutcome {
             Self::FailedCommand(reason) => {
                 BackgroundStatus::Failed(BackgroundFailureReason::command(reason.clone()))
             }
-            Self::FailedSubAgent(reason) => {
-                BackgroundStatus::Failed(BackgroundFailureReason::sub_agent(reason.clone()))
+            Self::FailedAgent(reason) => {
+                BackgroundStatus::Failed(BackgroundFailureReason::agent(reason.clone()))
             }
             Self::FailedOutput(reason) => BackgroundStatus::Failed(
                 BackgroundFailureReason::output_persistence(reason.clone()),
@@ -325,7 +323,7 @@ mod tests {
             BackgroundStatus::Done { exit: Some(130) },
             BackgroundStatus::Done { exit: None },
             BackgroundStatus::Failed(BackgroundFailureReason::command("spawn failed")),
-            BackgroundStatus::Failed(BackgroundFailureReason::sub_agent("agent crashed")),
+            BackgroundStatus::Failed(BackgroundFailureReason::agent("agent crashed")),
             BackgroundStatus::Failed(BackgroundFailureReason::output_persistence("disk full")),
             BackgroundStatus::Failed(BackgroundFailureReason::daemon_interrupted("daemon 重启")),
             BackgroundStatus::Cancelled,

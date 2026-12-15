@@ -58,7 +58,7 @@ ContentRef {
 
 ```
 CapabilityBundle =
-    Profile            // 预设：这个 agent 能用哪些工具、什么权限、哪个模型
+    HarnessConfig      // harness 配置（预设）：这个 agent 能用哪些工具、什么权限、哪个模型
   + FocusContext       // 当下：正在看什么，据此补工具、注入环境事实
   → ToolSurface + 环境注入
 ```
@@ -66,7 +66,7 @@ CapabilityBundle =
 ```mermaid
 flowchart LR
     focus["焦点上下文<br/>（客户端每轮送来）"] --> assemble["装配"]
-    profile["Profile<br/>（用户配置的预设）"] --> assemble
+    harness["harness 配置<br/>（用户配置的预设）"] --> assemble
     assemble --> surface["工具面<br/>模型这一步看得到什么"]
     assemble --> env["环境事实<br/>注入进 system"]
     assemble --> perm["权限门<br/>规则不变，边界可能收窄"]
@@ -75,8 +75,8 @@ flowchart LR
 **核心不变量：焦点只能补，不能越。**
 
 - 焦点能补上「这篇文档的编辑工具」；
-- 焦点加不出 Profile 里被禁的工具；
-- 权限规则永远来自 Profile 与用户设置，焦点只可能让它更窄（比如限定「只能动这一篇」），不可能更宽。
+- 焦点加不出 harness 配置里被禁的工具；
+- 权限规则永远来自 harness 配置与用户设置，焦点只可能让它更窄（比如限定「只能动这一篇」），不可能更宽。
 
 这条不成立，整个权限体系就是摆设。
 
@@ -167,7 +167,7 @@ read_document(locator, range?) -> { text, structure, next? }
 
 ## 七、待核（落地前必须先确认）
 
-1. 现有 `Profile`（`wem-protocol/src/settings/`）有哪些字段，能不能承载工具白名单与权限模式；
+1. 现有 `HarnessConfig`（`wem-protocol/src/settings/`）有哪些字段，能不能承载工具白名单与权限模式；
 2. `blocks.*` 的编辑操作有没有版本号与批次概念，还是每次 op 直接落库；
 3. 每年一轮输入现在走哪个方法（`session.send`？），`FocusContext` 挂在哪一层参数上；
 4. 桌面端已有的 `contentEditable` 编辑器是否已有「版本冲突」判定，能否复用为共编的冲突粒度；

@@ -185,11 +185,11 @@ sequenceDiagram
 
 ### 2.4 工具与子 Agent
 
-工具调用在当前 Step 内执行。普通工具的参数和结果作为 `ToolUse`、`ToolResult` 内容块写回消息历史。耗时命令可以转入后台，并通过 TaskRegistry 提供状态、输出和停止入口；后台命令另写 `background_tasks`，重启后能恢复登记，旧 daemon 留下的运行中进程会标记为中断。子 Agent 的 TaskRecord 由成员表现场投影，不另存一份状态。任务完成后的通知回到当前 Session 的主 Agent，完整输出仍通过任务 id 读取。
+工具调用在当前 Step 内执行。普通工具的参数和结果作为 `ToolUse`、`ToolResult` 内容块写回消息历史。耗时命令可以转入后台，由后台作业登记表（`BackgroundRegistry`）登记，`task_list / task_output / task_terminate` 三个工具经产品能力包读同一张表给出状态、输出和停止入口；后台命令另写 `background_tasks`，重启后能恢复登记，旧 daemon 留下的运行中进程会标记为中断。子 Agent 的状态由成员表现场投影，不另存一份。任务完成后的通知回到发起它的 Agent，完整输出仍通过任务 id 读取。
 
 主 Agent 可以创建子 Agent。创建时 Session 增加一个 `AgentEntry`，子 Agent 获得自己的 agent id、Runtime 和 AgentMessageLog。子 Agent 的执行过程留在自己的消息流中，完成后向主 Agent 发送汇报。
 
-后台命令和子 Agent 都表现为“长任务”，但它们的生命周期来源不同。命令的状态来自进程和输出文件，子 Agent 的状态来自成员 Runtime 和消息历史。TaskRegistry 因此提供统一查询入口，子 Agent 的状态却按需从成员表投影；这样模型查询任务时看到的是同一套结果，系统内部又不需要维护两份会分叉的成员状态。
+后台命令和子 Agent 都表现为“长任务”，但它们的生命周期来源不同。命令的状态来自进程和输出文件，子 Agent 的状态来自成员 Runtime 和消息历史。会话的名册（`Session::roster`）因此是统一查询入口：命令取自登记表，子 Agent 的状态按需从成员表投影；这样界面与模型看到的执行单元是同一套结果，系统内部又不需要维护两份会分叉的成员状态。
 
 任务完成后，通知先进入本 Session 的通知队列，由 Session 自己的通知循环取走，投递给发起它的 Agent（主 Agent 或子 Agent）。要不要唤醒空闲的 Agent 由通知的来源决定：任务完成、定时唤醒、子 Agent 汇报会唤醒；任务的周期进度只入队，等下一次本来就要动起来的 Step 边界再被看到——进度若也唤醒，任务通知就成了自激循环。自激的真正防线在别处：进度不唤醒、`task_output` 节流、提示词里不写等待型任务、子 Agent 可以在等任务时结束本轮。
 
@@ -387,7 +387,7 @@ flowchart LR
 | ---------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------- |
 | `workspace`                                                    | Session              | 随 `sessions` 索引保存，决定会话归属哪个文件夹                         |
 | `working_dir`                                                  | AgentConfig          | 随 Agent 配置保存，决定实际执行目录                                    |
-| 模型、温度、思考档位、工具范围、上下文策略、fallback、token 预算 | 单个 Agent           | 写入 `agents`；下一 Turn 读取当前配置                                |
+| 模型、温度、思考档位、工具范围、上下文策略、压缩策略名、fallback、token 预算 | 单个 Agent           | 写入 `agents`；下一 Turn 读取当前配置                                |
 | 权限规则                                                         | AgentRuntime         | 全局与文件夹规则在 Runtime 建立时加载，会话级规则随 Runtime 生命周期生效 |
 | 当前文件、光标、选区等 IDE 信息                                  | 当前 Step            | 从 `UserContext` 采集，进入环境上下文                                |
 | git 状态和系统环境                                               | 当前 Step            | 每步重新采集，变化作为运行时消息注入                                   |
@@ -410,12 +410,12 @@ flowchart LR
 | 会话管理   | `SessionRegistry`                      | 创建、装载、列出、卸载和销毁 Session                                                | `wem-rs/crates/wem-agent/src/agent/sessions/registry.rs`                                                         |
 | 会话       | `Session`                              | 保存会话身份、成员表、关闭门和执行资源                                              | `wem-rs/crates/wem-agent/src/agent/sessions/session/state.rs`                                                    |
 | 成员       | `AgentEntry`                        | 保存主/子 Agent 的身份、事件流、Runtime 和 Run 句柄；协议状态按 Runtime 投影        | `wem-rs/crates/wem-agent/src/agent/sessions/session/state.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/event.rs`  |
-| 执行现场   | `AgentRuntime`、`AgentRunState`      | 保存配置、上下文、输入队列、取消令牌和当前 Run 状态                                 | `wem-rs/crates/wem-agent/src/agent/runtime/agent.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/event.rs`           |
+| 执行现场   | `AgentRuntime`、`AgentRunState`      | 保存上下文、输入队列、取消令牌和当前 Run 状态（内核类型，不认识「主/子」）          | `wem-rs/crates/wem-agent-core/src/agent/runtime/agent.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/event.rs`       |
 | 消息历史   | `AgentMessageLog`、`Message`         | 追加消息并按压缩、清空、回退边界派生有效历史                                        | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/message.rs` |
 | 历史分页   | `AgentHistoryPage`                     | 按 opaque cursor 提供消息和压缩、清空、回退、Run 收尾边界                           | `wem-rs/crates/wem-protocol/src/wire/agent/snapshot.rs`                                                              |
-| 会话依赖   | `SessionDeps`                          | 注入数据库、模型、工具池、Hooks、统计和上下文策略                                      | `wem-rs/crates/wem-agent/src/agent/sessions/session_deps.rs`                                                     |
-| 执行资源   | `ExecutionResources`                   | 保存任务登记、后台命令和文件读取状态                                                | `wem-rs/crates/wem-agent/src/agent/runtime/resources.rs`                                                         |
-| 长任务     | `TaskRegistry`                         | 提供后台命令和子 Agent 的查询、输出和停止入口；子 Agent 状态按需投影                | `wem-rs/crates/wem-agent/src/agent/tasks/registry.rs`                                                            |
-| 取消与关闭 | `RunHandle`、`WorkLease`             | 等待 Run 退出，协调工作与卸载、销毁                                                 | `wem-rs/crates/wem-agent/src/agent/runtime/agent.rs`                                                             |
+| 会话依赖   | `SessionDeps`                          | 注入数据库、模型、工具池、Hooks、统计、上下文策略与 harness 配置表                       | `wem-rs/crates/wem-agent/src/agent/sessions/session_deps.rs`                                                     |
+| 执行资源   | `ExecutionResources`                   | 文件读取追踪、后台作业钩子（`BackgroundWork`）与产品能力包                            | `wem-rs/crates/wem-agent-core/src/agent/runtime/resources.rs`                                                     |
+| 后台作业   | `BackgroundRegistry`                   | 作业的登记、终态与通知；查询与停止由工具经能力包读同一张表                            | `wem-rs/crates/wem-agent-core/src/agent/background/`                                                              |
+| 取消与关闭 | `RunHandle`、`WorkLease`             | 等待 Run 退出，协调工作与卸载、销毁                                                 | `wem-rs/crates/wem-agent-core/src/agent/runtime/agent.rs`                                                         |
 | 会话快照   | `SessionSnapshot`                      | 提供成员表、排队输入和主 Agent 快照；主 Agent 配置只在 `main_agent.config` 中提供 | `wem-rs/crates/wem-protocol/src/wire/agent/session.rs`                                                                |
 | Agent 快照 | `AgentSnapshot`、`AgentStreamEvent`  | 恢复单个 Agent 的状态，并继续接收该 Agent 的实时事件                                | `wem-rs/crates/wem-protocol/src/wire/agent/snapshot.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/event.rs`        |

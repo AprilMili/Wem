@@ -113,17 +113,20 @@ impl Session {
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
     /// 任务指令作为初始上下文注入（kind=User，sender=agent:main）。
     /// name：主 agent 给的可读标签（展示 + 寻址）；空 = 无名。本会话内唯一
+    /// harness：按名读一份 harness 配置来装这个子 agent；None = 从主 agent 的配置派生
     pub async fn spawn_sub_agent(
         self: &Arc<Self>,
         task: &str,
         tools_override: Option<Vec<String>>,
         name: Option<String>,
+        harness: Option<String>,
     ) -> Result<String, String> {
         self.spawn_sub_agent_with(
             crate::agent::sessions::agent_tools::SpawnOrigin::Fresh,
             task,
             tools_override,
             name,
+            harness,
         )
         .await
     }
@@ -134,12 +137,14 @@ impl Session {
         task: &str,
         tools_override: Option<Vec<String>>,
         name: Option<String>,
+        harness: Option<String>,
     ) -> Result<String, String> {
         self.spawn_sub_agent_with(
             crate::agent::sessions::agent_tools::SpawnOrigin::Copy,
             task,
             tools_override,
             name,
+            harness,
         )
         .await
     }
@@ -151,6 +156,7 @@ impl Session {
         task: &str,
         tools_override: Option<Vec<String>>,
         name: Option<String>,
+        harness: Option<String>,
     ) -> Result<String, String> {
         use crate::agent::sessions::agent_tools::SpawnOrigin;
         let work_lease = self
@@ -177,6 +183,40 @@ impl Session {
         // 到顶需先释放一个（鼓励主动释放）；报错时直接列出候选，模型不必
         // 再查一次 agent_list 才知道能释放谁
         self.ensure_sub_pool_slot("新建", true).await?;
+        // 配置一律从主 agent 那份派生：给了 harness 就按那份装（模型、工具、提示词、
+        // 预算、压缩都从它来），没给就照旧。越出主 agent 范围的在那里当场拒
+        let main_config = self
+            .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+            .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
+        let mut config = main_config.clone();
+        let harness = self.harness_config_of(harness)?;
+        if let Some((harness_name, shape)) = &harness {
+            use crate::agent::tools::ToolSurface;
+            let surface_main = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+                self.enabled_sources.clone(),
+                crate::agent::AgentKind::Main,
+            );
+            let surface_sub = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+                self.enabled_sources.clone(),
+                crate::agent::AgentKind::Sub,
+            );
+            // 工具名先过注册表别名表归一，收窄检查与落下的名单都按规范名
+            let tools = shape
+                .tools
+                .as_ref()
+                .map(|tools| self.deps.tools.canonicalize_names(tools));
+            let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+            crate::agent::harness::apply_to(
+                &mut config,
+                harness_name,
+                shape,
+                tools.as_deref(),
+                &surface_main.names(&main_config.allowed_tools, &self.deps.tools),
+                &surface_sub.names(&[], &self.deps.tools),
+                &current.models.list_models(),
+                &self.deps.global_policy,
+            )?;
+        }
         // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
         // 缺省直接继承策略。子角色特有的排除项在每次 Step 组装时统一应用。
         let narrow = |inherited: Vec<String>| -> Result<Vec<String>, String> {
@@ -196,28 +236,28 @@ impl Session {
                 }
             }
         };
+        config.allowed_tools = narrow(config.allowed_tools)?;
+        let harness_prompt = harness
+            .as_ref()
+            .and_then(|(_, shape)| shape.prompt.as_deref());
         let initial_message = LedgerMessage::user(task.to_string());
         let (config, initial_context, checkpointed) = match origin {
             // 白纸：只给任务书
             SpawnOrigin::Fresh => {
-                let mut config = self
-                    .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
-                    .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
-                config.allowed_tools = narrow(config.allowed_tools)?;
-                config.system_prompt_override =
-                    Some(self.deps.prompt.sub_agent_identity(MAIN_AGENT_ID, task));
+                config.system_prompt_override = Some(with_harness_prompt(
+                    crate::agent::sessions::prompt_text::DefaultPrompt
+                        .sub_agent_identity(MAIN_AGENT_ID, task),
+                    harness_prompt,
+                ));
                 (config, vec![initial_message.clone()], None)
             }
             // 复制：全量继承调用方此刻的上下文——不裁历史、不重排、不换前缀
             // （与主 agent 逐字节相同才吃得到前缀缓存），任务书接在末尾
             SpawnOrigin::Copy => {
-                let main_config = self
-                    .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
-                    .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
-                let mut config = main_config.clone();
-                config.allowed_tools = narrow(config.allowed_tools)?;
-                config.system_prompt_override =
-                    Some(self.deps.prompt.copy_identity(MAIN_AGENT_ID, task));
+                config.system_prompt_override = Some(with_harness_prompt(
+                    self.deps.prompt.copy_identity(MAIN_AGENT_ID, task),
+                    harness_prompt,
+                ));
                 let cp = main_runtime.lock().await.checkpoint().await;
                 let mut context = cp.context.clone();
                 context.push(initial_message.clone());
@@ -228,7 +268,6 @@ impl Session {
         let runtime = match checkpointed {
             Some(mut cp) => {
                 cp.id = agent_id.clone();
-                cp.parent = MAIN_AGENT_ID.to_string();
                 cp.context = initial_context.clone();
                 let deps = self.deps.runtime_deps(
                     Arc::new(event_tx.clone()),
@@ -241,6 +280,7 @@ impl Session {
                     &self.configs,
                     &crate::repo::agent_repo::main_agent_key(&self.id),
                     &config,
+                    &agent_id,
                     self.enabled_sources.clone(),
                 );
                 Arc::new(Mutex::new(AgentRuntime::from_checkpoint(
@@ -317,6 +357,35 @@ impl Session {
         Ok(agent_id)
     }
 
+    /// 按名读一份 harness 配置。读不到就把可用的名字列出来——不静默退回默认：
+    /// 派发的人得能一眼看出是名字写错了，还是配置里根本没这一份
+    fn harness_config_of(
+        &self,
+        name: Option<String>,
+    ) -> Result<Option<(String, crate::agent::harness::HarnessConfig)>, String> {
+        let Some(name) = name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+        else {
+            return Ok(None);
+        };
+        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        match current.harness.get(&name) {
+            Some(shape) => Ok(Some((name, shape.clone()))),
+            None => {
+                let names = current.harness.names();
+                let available = if names.is_empty() {
+                    "（还没有配置任何一份 harness）".to_string()
+                } else {
+                    names.join("、")
+                };
+                Err(format!(
+                    "没有名为「{name}」的 harness 配置；可用的有：{available}（配在 wem.json 的 agent.harness 段）"
+                ))
+            }
+        }
+    }
+
     /// 构造子 agent 的 runtime（spawn 出生 / 唤醒重建共用）。
     /// 事件流由成员身份持有，休眠唤醒时沿用同一个 epoch。
     async fn build_sub_runtime(
@@ -337,6 +406,7 @@ impl Session {
             &self.configs,
             &crate::repo::agent_repo::main_agent_key(&self.id),
             &config,
+            &agent_id,
             self.enabled_sources.clone(),
         );
         // 权限继承：运行时规则（审批沉淀）随主 agent 走，子 agent 与主共用同一引擎
@@ -347,9 +417,7 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .insert(agent_id.clone(), config.clone());
         AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
-            kind: crate::agent::AgentKind::Sub,
             id: agent_id,
-            parent: Some(MAIN_AGENT_ID.to_string()),
             context_policy: config.context_policy.clone(),
             window: {
                 crate::agent::sessions::runtime_config::load(&self.deps.config)
@@ -610,7 +678,6 @@ impl Session {
             .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
         let mut cp = main_runtime.lock().await.checkpoint().await;
         cp.id = agent_id.clone();
-        cp.parent = MAIN_AGENT_ID.to_string();
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let sub_tx = self.new_member_stream(&agent_id);
         let deps = self.deps.runtime_deps(
@@ -624,6 +691,7 @@ impl Session {
             &self.configs,
             &crate::repo::agent_repo::main_agent_key(&self.id),
             &main_config,
+            &agent_id,
             self.enabled_sources.clone(),
         );
         // fork 与 spawn 共用主 agent 那一个权限引擎（构造时交出，不是构造后覆盖）
@@ -962,4 +1030,13 @@ where
 /// 名字是单行条上的短标签，不是句子（越界的截断，不报错）
 fn normalize_agent_name(raw: Option<&str>) -> String {
     crate::text::truncate_chars(raw.unwrap_or("").trim(), 32)
+}
+
+/// 身份段后面接上 harness 配置给的角色说明。身份段不能丢——子 agent 得知道
+/// 结果要交回谁；这一句只是加在它后面
+fn with_harness_prompt(identity: String, prompt: Option<&str>) -> String {
+    match prompt.map(str::trim).filter(|prompt| !prompt.is_empty()) {
+        Some(prompt) => format!("{identity}\n\n{prompt}"),
+        None => identity,
+    }
 }

@@ -173,10 +173,9 @@ impl Session {
         // 锁纪律（同 agent_snapshot / clear_conversation）：rt 锁内只取快照，
         // cm 锁单独拿——压缩在 cm 锁内跨网络 await（最长 120s），嵌套持 rt 锁
         // 等 cm 会把 deliver / abort / 通知注入一起拖住
-        let (kind, old_config, context_manager) = {
+        let (old_config, context_manager) = {
             let rt = runtime.lock().await;
             (
-                rt.kind,
                 self.config_of(agent_id).unwrap_or_default(),
                 rt.context_manager.clone(),
             )
@@ -202,14 +201,17 @@ impl Session {
 
         // surface 解析与校验都在锁外
         // 新旧各用一个临时工具面（来源开关就是它读的那份名单）
-        let surface_old = crate::agent::sessions::agent_tools::SessionToolSurface::new(Arc::new(
-            std::sync::RwLock::new(old_config.enabled_sources.clone()),
-        ));
-        let surface_new = crate::agent::sessions::agent_tools::SessionToolSurface::new(Arc::new(
-            std::sync::RwLock::new(new_config.enabled_sources.clone()),
-        ));
-        let old_names = surface_old.names(kind, &old_config.allowed_tools, &self.deps.tools);
-        let new_names = surface_new.names(kind, &new_config.allowed_tools, &self.deps.tools);
+        let kind = crate::agent::sessions::role_of(agent_id);
+        let surface_old = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            Arc::new(std::sync::RwLock::new(old_config.enabled_sources.clone())),
+            kind,
+        );
+        let surface_new = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            Arc::new(std::sync::RwLock::new(new_config.enabled_sources.clone())),
+            kind,
+        );
+        let old_names = surface_old.names(&old_config.allowed_tools, &self.deps.tools);
+        let new_names = surface_new.names(&new_config.allowed_tools, &self.deps.tools);
         let current_surface = crate::agent::tools::AgentToolSet::resolve(
             &self.deps.tools,
             &old_names,

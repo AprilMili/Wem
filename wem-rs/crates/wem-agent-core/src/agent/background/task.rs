@@ -60,7 +60,7 @@ impl BackgroundKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackgroundFailureReason {
     CommandFailed { reason: String },
-    SubAgentFailed { reason: String },
+    AgentFailed { reason: String },
     OutputPersistenceFailed { reason: String },
     DaemonInterrupted { reason: String },
 }
@@ -78,8 +78,8 @@ impl BackgroundFailureReason {
         }
     }
 
-    pub fn sub_agent(reason: impl Into<String>) -> Self {
-        Self::SubAgentFailed {
+    pub fn agent(reason: impl Into<String>) -> Self {
+        Self::AgentFailed {
             reason: reason.into(),
         }
     }
@@ -93,7 +93,7 @@ impl BackgroundFailureReason {
     pub(crate) fn reason(&self) -> &str {
         match self {
             Self::CommandFailed { reason }
-            | Self::SubAgentFailed { reason }
+            | Self::AgentFailed { reason }
             | Self::OutputPersistenceFailed { reason }
             | Self::DaemonInterrupted { reason } => reason,
         }
@@ -102,7 +102,7 @@ impl BackgroundFailureReason {
     fn label(&self) -> String {
         let kind = match self {
             Self::CommandFailed { .. } => "command failed",
-            Self::SubAgentFailed { .. } => "sub agent failed",
+            Self::AgentFailed { .. } => "agent failed",
             Self::OutputPersistenceFailed { .. } => "output persistence failed",
             Self::DaemonInterrupted { .. } => "daemon interrupted",
         };

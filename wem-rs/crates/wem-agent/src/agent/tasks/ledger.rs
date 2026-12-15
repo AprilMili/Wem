@@ -157,7 +157,7 @@ mod tests {
             BackgroundStatus::Failed(BackgroundFailureReason::command(
                 "spawn failed: no such file",
             )),
-            BackgroundStatus::Failed(BackgroundFailureReason::sub_agent("agent crashed")),
+            BackgroundStatus::Failed(BackgroundFailureReason::agent("agent crashed")),
             BackgroundStatus::Failed(BackgroundFailureReason::output_persistence("disk full")),
             BackgroundStatus::Failed(BackgroundFailureReason::daemon_interrupted("daemon 重启")),
             BackgroundStatus::Cancelled,

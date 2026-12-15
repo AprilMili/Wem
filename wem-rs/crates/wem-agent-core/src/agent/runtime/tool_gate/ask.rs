@@ -238,10 +238,12 @@ mod tests {
 
     async fn runtime() -> Arc<Mutex<AgentRuntime>> {
         let deps = RuntimeDeps {
+            agent_id: None,
             router: Arc::new(crate::tests::TestRouter::empty()),
             compact_provider: None,
             working_dir: std::env::temp_dir(),
             budget_tokens: None,
+            context_max_tokens: None,
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             tools: Arc::new(ToolRegistry::new()),
@@ -264,9 +266,7 @@ mod tests {
         };
         Arc::new(Mutex::new(AgentRuntime::new(
             crate::agent::runtime::AgentRuntimeInit {
-                kind: crate::agent::AgentKind::Main,
                 id: "main".to_string(),
-                parent: None,
                 context_policy: None,
                 window: None,
                 permission: None,

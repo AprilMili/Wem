@@ -64,7 +64,7 @@ impl Notice {
         Self {
             target_agent_id: Some(MAIN_AGENT_ID.to_string()),
             text,
-            source: InboundSource::SubAgent {
+            source: InboundSource::Agent {
                 id: agent_id.to_string(),
                 name,
             },
@@ -146,8 +146,8 @@ impl Notice {
             InboundSource::TaskProgress { id } => {
                 LedgerMessage::notice(MessageSender::new(format!("task-progress:{id}")), text)
             }
-            InboundSource::SubAgent { id, .. } => {
-                LedgerMessage::sub_agent(MessageSender::agent(id), text)
+            InboundSource::Agent { id, .. } => {
+                LedgerMessage::agent(MessageSender::agent(id), text)
             }
             InboundSource::Timer => LedgerMessage::notice(MessageSender::new("timer"), text),
             InboundSource::System => LedgerMessage::notice(MessageSender::new("system"), text),

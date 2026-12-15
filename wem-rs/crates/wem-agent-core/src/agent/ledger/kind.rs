@@ -16,7 +16,10 @@ pub enum MessageKind {
     Environment,
     Hook,
     Compact,
-    SubAgent,
+    /// 另一个 agent 发来的消息：内核只认「这是条 agent 来的」，谁发的、什么角色是
+    /// 业务的事。持久串仍是 sub_agent——库里老行写的就是它，换名只换枚举不换数据
+    #[serde(rename = "sub_agent")]
+    Agent,
     Notice,
 }
 
@@ -25,7 +28,7 @@ impl MessageKind {
     pub fn is_history_visible(self) -> bool {
         matches!(
             self,
-            Self::User | Self::Assistant | Self::ToolResult | Self::SubAgent | Self::Notice
+            Self::User | Self::Assistant | Self::ToolResult | Self::Agent | Self::Notice
         )
     }
 
@@ -45,7 +48,7 @@ impl MessageKind {
             ),
             Self::ToolResult => matches!(block, ContentBlock::ToolResult { .. }),
             // 注入类与系统提示只有正文：模型区分「谁在说」靠 sender，不靠种类
-            Self::Environment | Self::Hook | Self::Compact | Self::SubAgent | Self::Notice => {
+            Self::Environment | Self::Hook | Self::Compact | Self::Agent | Self::Notice => {
                 matches!(block, ContentBlock::Text { .. })
             }
         }
@@ -61,7 +64,8 @@ impl std::fmt::Display for MessageKind {
             Self::Environment => "environment",
             Self::Hook => "hook",
             Self::Compact => "compact",
-            Self::SubAgent => "sub_agent",
+            // 库里的 kind 列：老行写的就是这个串，中性的枚举名不改数据
+            Self::Agent => "sub_agent",
             Self::Notice => "notice",
         })
     }

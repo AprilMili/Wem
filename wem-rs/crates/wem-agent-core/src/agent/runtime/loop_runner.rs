@@ -43,7 +43,6 @@ use std::sync::Arc;
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
-use crate::agent::AgentKind;
 use crate::agent::context::{
     AssembleRequest, ContextManager, ProviderInput, effective_context_budget,
 };
@@ -163,11 +162,10 @@ impl GenerationFailure {
 pub struct AgentLoop {
     /// 业务作用域的关联键（消息历史寻址；上层句柄不进来——运行期只需要 id）
     scope_id: String,
-    /// 本 loop 属于哪个 agent（None = 主 agent；子 agent 写日志与广播都带它）
-    pub(crate) agent_id: Option<String>,
-    /// 共享执行依赖（models/tools/context_limits/execution/hooks/stats/
+    /// 共享执行依赖（models/tools/context_max_tokens/execution/hooks/stats/
     /// sink/persist_fn/input_persist_fn/history）——与 AgentRuntime 的
-    /// deps 同源，组装点（prepare_run_locked）一次传入
+    /// deps 同源，组装点（prepare_run_locked）一次传入。本 loop 属于哪个 agent
+    /// 也在里面（agent_id）
     pub(crate) deps: RuntimeDeps,
     /// 工具执行出口：权限、并发、审批、审计全在实现里，循环只交活拿结果
     tool_runner: Arc<dyn ToolRunner>,
@@ -233,7 +231,7 @@ impl AgentLoop {
         let (model, provider, model_window) = match self
             .deps
             .router
-            .resolve(self.agent_id.as_deref().unwrap_or(""))
+            .resolve(self.deps.agent_id.as_deref().unwrap_or(""))
         {
             Ok(route) => (route.model, Some(route.provider), route.window),
             Err(failure) => {
@@ -247,18 +245,7 @@ impl AgentLoop {
                 (failure.requested, None, failure.window)
             }
         };
-        let context_budget = {
-            let limits = self.deps.globals.context_limits();
-            effective_context_budget(
-                if self.agent_id.is_some() {
-                    AgentKind::Sub
-                } else {
-                    AgentKind::Main
-                },
-                model_window,
-                &limits,
-            )
-        };
+        let context_budget = effective_context_budget(model_window, self.deps.context_max_tokens);
         Turn {
             model,
             provider,
@@ -267,11 +254,10 @@ impl AgentLoop {
     }
 
     /// 依赖单包直传（RuntimeDeps 与 AgentRuntime 的 deps 同源）。本实例
-    /// 特有的是身份（scope_id/agent_id）、轮级令牌、agent 级的上下文
+    /// 特有的是作用域键（scope_id）、轮级令牌、agent 级的上下文
     /// 管理器、执行门（ToolRunner）与 runtime 句柄
     pub(crate) fn new(
         scope_id: String,
-        agent_id: Option<String>,
         deps: RuntimeDeps,
         cancel: tokio_util::sync::CancellationToken,
         context_manager: Arc<Mutex<ContextManager>>,
@@ -280,7 +266,6 @@ impl AgentLoop {
     ) -> Self {
         Self {
             scope_id,
-            agent_id,
             deps,
             tool_runner,
             context_manager,
@@ -339,7 +324,7 @@ impl AgentLoop {
         // 「这一轮干了多久、成没成」有单一记录点
         tracing::info!(
             session = %self.scope_id,
-            agent = %self.agent_id.as_deref().unwrap_or("main"),
+            agent = %self.deps.agent_id.as_deref().unwrap_or("main"),
             elapsed_ms = started.elapsed().as_millis() as u64,
             ok = result.is_ok(),
             "loop end"
@@ -352,7 +337,7 @@ impl AgentLoop {
     async fn run_inner(&self) -> Result<(), AgentError> {
         tracing::info!(
             session = %self.scope_id,
-            agent = %self.agent_id.as_deref().unwrap_or("main"),
+            agent = %self.deps.agent_id.as_deref().unwrap_or("main"),
             "loop start"
         );
         let mut phase = LoopPhase::Initializing;
@@ -649,7 +634,7 @@ impl AgentLoop {
     /// 子 agent 结束前必须回报，没回报就催一次并继续。等后台任务时允许先结束，
     /// 完成通知会把它唤醒。催有上限：模型坚持不回报时放行并留痕，比一轮轮空转划算
     async fn needs_report_nudge(&self, state: &mut LoopState) -> Result<bool, AgentError> {
-        if self.agent_id.is_none() || state.report_nudges >= MAX_REPORT_NUDGES {
+        if self.deps.agent_id.is_none() || state.report_nudges >= MAX_REPORT_NUDGES {
             return Ok(false);
         }
         if self.runtime.lock().await.sent_to_main_this_run()
@@ -772,15 +757,10 @@ impl AgentLoop {
 
         // 工具面由业务装配：每步按最新注册表重算（MCP 来源在线增减、来源开关
         // 都只在下一次解析生效），内核只认这份名单
-        let tool_names = self.deps.surface.names(
-            if self.agent_id.is_some() {
-                crate::agent::AgentKind::Sub
-            } else {
-                crate::agent::AgentKind::Main
-            },
-            &self.deps.allowed_tools,
-            &self.deps.tools,
-        );
+        let tool_names = self
+            .deps
+            .surface
+            .names(&self.deps.allowed_tools, &self.deps.tools);
         // 上下文只有一个出口：统一走组装器。模型未注册时 provider 为 None，
         // 组装照常产出合法上下文，到 generate_model_output 再报「模型未注册」
         let assembled = self
@@ -792,7 +772,7 @@ impl AgentLoop {
                 working_dir: self.deps.working_dir.clone(),
                 model: turn_model.model.clone(),
                 // 主 agent 没有 id（只是关联键）：空串就是「主」
-                agent_id: self.agent_id.clone().unwrap_or_default(),
+                agent_id: self.deps.agent_id.clone().unwrap_or_default(),
                 system_prompt_override: self.deps.system_prompt_override.clone(),
                 context_policy,
                 tools: self.deps.tools.clone(),
@@ -856,7 +836,7 @@ impl AgentLoop {
     /// 这就是子 agent 的「等待」状态：允许它结束本轮、回 Idle，
     /// 任务完成通知（steer）会在下一步边界唤醒它继续
     async fn has_running_background_tasks(&self) -> bool {
-        let Some(agent_id) = self.agent_id.as_deref() else {
+        let Some(agent_id) = self.deps.agent_id.as_deref() else {
             return false;
         };
         self.deps.execution.background.has_running(agent_id).await
@@ -1200,7 +1180,7 @@ impl AgentLoop {
         let route = self
             .deps
             .router
-            .fallback(self.agent_id.as_deref().unwrap_or(""))?;
+            .fallback(self.deps.agent_id.as_deref().unwrap_or(""))?;
         if route.model == input.model {
             return None;
         }
@@ -1373,11 +1353,9 @@ mod tests {
                 self.permission.clone(),
                 self.context_manager.clone(),
                 self.cancel.clone(),
-                None,
             ));
             AgentLoop::new(
                 self.scope_id.clone(),
-                None,
                 self.deps.clone(),
                 self.cancel.clone(),
                 self.context_manager.clone(),
@@ -1403,10 +1381,12 @@ mod tests {
         let recorder = Arc::new(RecordingSink::default());
         let sink: Arc<dyn EventSink> = recorder.clone();
         let deps = RuntimeDeps {
+            agent_id: None,
             router: Arc::new(router),
             compact_provider: None,
             working_dir: dir.path().to_path_buf(),
             budget_tokens: None,
+            context_max_tokens: None,
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             tools: Arc::new(ToolRegistry::new()),
@@ -1429,9 +1409,7 @@ mod tests {
         };
         let runtime = Arc::new(Mutex::new(AgentRuntime::new(
             crate::agent::runtime::AgentRuntimeInit {
-                kind: crate::agent::AgentKind::Main,
                 id: "main".to_string(),
-                parent: None,
                 context_policy: Some(crate::agent::context::ContextPolicy::default()),
                 window: None,
                 permission: None,

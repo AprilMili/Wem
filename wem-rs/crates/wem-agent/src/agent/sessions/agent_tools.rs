@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::agent::AgentKind;
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 use super::session::RosterEntry;
@@ -31,6 +32,7 @@ pub trait AgentControl: Send + Sync {
         task: &str,
         tools: Option<Vec<String>>,
         name: Option<String>,
+        harness: Option<String>,
     ) -> Result<String, String>;
 
     /// 复制 agent：上下文克隆自调用方此刻的现场。与 spawn 同一条造人路径，
@@ -41,6 +43,7 @@ pub trait AgentControl: Send + Sync {
         task: &str,
         tools: Option<Vec<String>>,
         name: Option<String>,
+        harness: Option<String>,
     ) -> Result<String, String>;
 
     /// 释放（完全删除）——腾出池名额
@@ -107,6 +110,13 @@ struct SpawnAgentArgs {
     /// 可用工具名列表（缺省继承当前工具集；子 agent 不能再派发）
     #[serde(default)]
     tools: Option<Vec<String>>,
+    /// 用哪一份 harness 配置（wem.json 的 agent.harness 段里的名字）装这个子 agent。
+    /// 给了就按它装：模型、工具名单、角色说明、压缩策略、预算都从它来，缺的沿用
+    /// 你自己的；不给就从你的配置派生。它必须是你的子集——工具超出你的可用范围、
+    /// 预算超过你的、模型没注册，都会当场拒（不静默夹）。名字不存在时错误里会
+    /// 列出可用的那几份
+    #[serde(default)]
+    harness: Option<String>,
     /// 起点上下文：fresh（默认）从零开始，只给任务书；copy 克隆你此刻的完整
     /// 上下文，适合「这项活依赖我现在已经查到的现场」——省掉重复探索，
     /// 代价是它要装下你这份历史
@@ -147,6 +157,10 @@ impl Tool for SpawnAgent {
          this agent apart from its siblings — it shows on the task bar and in messages, and you \
         can address the agent by that name later. It must send its complete result through \
         send_to_main; do not ask sub agents to write extra report files.\n\
+         Pass `harness` to give the sub agent one of the configured presets (model, tool list, \
+         role prompt, compaction strategy, token budget) instead of your own settings; it has to \
+         be a subset of what you have — a tool outside your range or a larger budget is refused, \
+         and an unknown name comes back with the ones that do exist.\n\
          Track it with agent_list; steer it with send_to_sub_agent; free its slot with \
          release_agent. The pool is limited — release agents you won't reuse."
     }
@@ -203,11 +217,11 @@ impl Tool for SpawnAgent {
             .map(|n| format!("「{n}」"));
         let dispatched = match a.origin {
             SpawnOrigin::Fresh => {
-                ctrl.spawn_sub_agent(&ctx.ident.scope_id, &a.task, a.tools, a.name)
+                ctrl.spawn_sub_agent(&ctx.ident.scope_id, &a.task, a.tools, a.name, a.harness)
                     .await
             }
             SpawnOrigin::Copy => {
-                ctrl.spawn_copy_agent(&ctx.ident.scope_id, &a.task, a.tools, a.name)
+                ctrl.spawn_copy_agent(&ctx.ident.scope_id, &a.task, a.tools, a.name, a.harness)
                     .await
             }
         };
@@ -675,16 +689,23 @@ const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &[RETURN_CHANNEL];
 /// - 子 agent：正向清单 ∩ 注册表，再按白名单（spawn 的 tools 参数 narrow 后）
 ///   收窄；白名单里点名可选来源的 operation（MCP 工具按需授予）是清单之外
 ///   唯一的开口
-#[derive(Default)]
 pub(crate) struct SessionToolSurface {
     /// 已启用的可选来源 id（会话级；`source_set_enabled` 写它）。
     /// 来源开不开是产品配置，内核不认识这个概念——它只看到这份名单
     enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
+    /// 这份工具面属于谁：主 agent 拿注册表全量 − 回传通道，子 agent 拿正向清单
+    kind: AgentKind,
 }
 
 impl SessionToolSurface {
-    pub(crate) fn new(enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>) -> Self {
-        Self { enabled_sources }
+    pub(crate) fn new(
+        enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
+        kind: AgentKind,
+    ) -> Self {
+        Self {
+            enabled_sources,
+            kind,
+        }
     }
 }
 
@@ -699,7 +720,6 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
 
     fn names(
         &self,
-        kind: crate::agent::AgentKind,
         allowed: &[String],
         registry: &crate::agent::tools::ToolRegistry,
     ) -> Vec<String> {
@@ -725,13 +745,13 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
         let keep = |names: Vec<String>| -> Vec<String> {
             names.into_iter().filter(|name| candidate(name)).collect()
         };
-        match kind {
-            crate::agent::AgentKind::Main => keep(
+        match self.kind {
+            AgentKind::Main => keep(
                 all.into_iter()
                     .filter(|name| !MAIN_AGENT_EXCLUDED_TOOLS.contains(&name.as_str()))
                     .collect(),
             ),
-            crate::agent::AgentKind::Sub => {
+            AgentKind::Sub => {
                 let base: Vec<String> = SUB_AGENT_TOOLS
                     .iter()
                     .filter(|name| all.iter().any(|registered| registered == *name))
@@ -788,8 +808,10 @@ mod tests {
     fn unknown_tool_names_are_explained_by_the_business_surface() {
         use wem_agent_core::agent::tools::ToolSurface;
 
-        let surface =
-            super::SessionToolSurface::new(std::sync::Arc::new(std::sync::RwLock::new(Vec::new())));
+        let surface = super::SessionToolSurface::new(
+            std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
+            crate::agent::AgentKind::Main,
+        );
         let available = vec!["read_file".to_string(), "shell_exec".to_string()];
         let hint = surface
             .explain_unknown("read_fil", &available)

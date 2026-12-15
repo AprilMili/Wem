@@ -1,8 +1,9 @@
 //! AgentRuntime — 执行实体（「agent」在代码里的对应物）
 //!
-//! 主/子同型：身份（id/kind/parent）、能力（config/permission/context）、运行
+//! 每个活跃 agent 一个实例：身份（id）、能力（config/permission/context）、运行
 //! 状态（state/pending_interaction/cancel）都住这里；差异只在出生时填不同字段
-//! （new 填 main、new_sub 填 sub + 剔除派发工具），执行（run）完全复用。
+//! （谁有权限引擎、谁的工具面、谁的持久化目标都是装配方给的事实），执行（run）
+//! 完全复用。
 //!
 //! 执行资源经 RuntimeDeps 注入（models/tools/execution/hooks/stats/sink/
 //! persist_fn），run 用它起 AgentLoop——不靠外部装配。
@@ -21,10 +22,8 @@ use super::request_ledger::RequestLedger;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::AgentKind;
-
-use crate::agent::context::{ContextLimits, ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::context::{ContextManager, effective_context_budget};
+use crate::agent::context::{ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::events::AgentUpdate;
 use crate::agent::hook::HookEngine;
 use crate::agent::inbox::DeliveryTiming;
@@ -180,20 +179,21 @@ pub enum Delivered {
     AlreadyProcessed,
 }
 
-/// 全局生效配置在内核眼里的两个读口：钩子集合与上下文额度。
+/// 全局生效配置在内核眼里的读口：钩子集合。
 ///
-/// 只有两个方法是有意的——内核认识的东西越少越好。实现侧把全局配置装进
-/// 一份快照，热重载整体换一次；这里每次读到的都是同一版本内的自洽组合，
-/// 不会出现「新钩子 + 旧额度」
+/// 只有一个方法是有意的——内核认识的东西越少越好。实现侧把全局配置装进
+/// 一份快照，热重载整体换一次；这里每次读到的都是同一版本内的自洽组合
 pub trait RuntimeGlobals: Send + Sync {
     fn hooks(&self) -> HookEngine;
-    fn context_limits(&self) -> ContextLimits;
 }
 
 /// AgentRuntime 的执行依赖——起 loop 需要的外部资源（构造时注入）。
-/// 主/子同型，run 复用；差异只在出生时的身份/能力/输出端
+/// 所有 agent 同型，run 复用；差异只在装配时给的资源与输出端
 #[derive(Clone)]
 pub struct RuntimeDeps {
+    /// 本 agent 在会话里的关联键（None = 会话的主 agent）：路由按它寻址，
+    /// 日志、审计与模型输入拿它当身份标签，也据此判断谁要交回报告
+    pub agent_id: Option<String>,
     /// 模型路由：本轮用哪个模型、配哪个 provider、窗口多大（实现在业务侧）
     pub router: Arc<dyn ModelRouter>,
     /// 压缩模型用的 provider（业务装配时选好；None = 沿用本轮 provider）
@@ -202,14 +202,17 @@ pub struct RuntimeDeps {
     pub working_dir: std::path::PathBuf,
     /// 单轮预算（input+output 累计硬上限；None = 不限）
     pub budget_tokens: Option<u64>,
+    /// 这个 agent 的上下文窗口上限：装配方按自己的配置选好档算出的那一个数。
+    /// None = 跟随模型声明的窗口。内核不认识「档」，只在上限内取小
+    pub context_max_tokens: Option<u32>,
     /// 工具白名单（派发方给的收窄名单，运行期配置）
     pub allowed_tools: Vec<String>,
     /// 角色定义的客户端覆盖（None = 用默认身份段）
     pub system_prompt_override: Option<String>,
     pub tools: Arc<ToolRegistry>,
     pub execution: Arc<ExecutionResources>,
-    /// 全局生效的那份配置（钩子、上下文额度）：热重载一次整体换，内核只按需读
-    /// 当前快照——两个读口足以让内核干活，别的配置项它不认识
+    /// 全局生效的那份配置（钩子）：热重载一次整体换，内核只按需读当前快照，
+    /// 别的配置项它不认识
     pub globals: Arc<dyn RuntimeGlobals>,
     /// 工具产物的存储出口（落盘不在内核：存哪、存不存由业务实现决定）
     pub artifact_store: Arc<dyn crate::agent::tools::ArtifactStore>,
@@ -222,11 +225,11 @@ pub struct RuntimeDeps {
     pub projector: Arc<dyn ContextProject>,
     /// 压缩出口：触发、压不动通知、超窗恢复都在实现里
     pub transform: Arc<dyn ContextTransform>,
-    /// 压缩策略：装配时按 agent 类型选好（默认 ThresholdStrategy）
+    /// 压缩策略：装配时按 agent 自己那份配置里的策略名选（没配 = ThresholdStrategy）
     pub compaction: Arc<dyn crate::agent::context::compaction::strategy::CompactionStrategy>,
     /// 每步的工具名单（业务装配：哪些工具给哪个 agent 由实现决定）
     pub surface: Arc<dyn crate::agent::tools::ToolSurface>,
-    /// 模型可见文案的出口——内核里唯一的家：换档只改这一处，一个 agent 只有一套
+    /// 模型可见文案的出口——内核里唯一的家：换文案只改这一处，一个 agent 只有一套
     /// 文案。装配域的 ContextManager 与作业域的 BackgroundRegistry 都拿这一份 Arc 的
     /// 克隆（构造时从 deps 取），不各自另找来源，免得某处忘了同步
     pub prompt: Arc<dyn crate::agent::prompt_text::PromptText>,
@@ -396,17 +399,12 @@ pub type DoneCallback = Arc<
         + Sync,
 >;
 
-/// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
+/// 执行实体（每个活跃 agent 一个实例）
 ///
-/// 权限差异不靠新标识：工具筛选策略走 RuntimeDeps.allowed_tools，不写主历史走
-/// persist_fn。
+/// 权限差异不靠新标识：工具面走 RuntimeDeps.surface，不写主历史走 persist_fn。
 pub struct AgentRuntime {
-    /// 会话内唯一身份：主 agent 恒为 "main"，子 agent 派发时分配
+    /// 会话内唯一身份：主 agent 恒为 "main"，其余由装配方分配
     pub id: String,
-    /// 主/子角色：谁能收用户输入、谁能派发的判据；树状约束的执法依据
-    pub kind: AgentKind,
-    /// 派发者 id：子 agent 记主 agent，主 agent 恒 None；结果交回靠它
-    pub parent: Option<String>,
     /// 会话级上下文策略覆盖（None = 用全局默认）。策略是内核对外的唯一一面，
     /// 其余产品配置（模型、采样、白名单、身份覆盖）在 RuntimeDeps 或业务侧
     pub context_policy: Option<ContextPolicy>,
@@ -439,14 +437,12 @@ pub struct AgentRuntime {
     sent_to_main_this_run: bool,
 }
 
-/// 一次出生（主/子 agent 与快照恢复）所需的全部输入：字段有名字，不再靠位置记。
+/// 一次出生（新建与快照恢复）所需的全部输入：字段有名字，不再靠位置记。
 ///
-/// permission 留空时由 [`AgentRuntime::new`] 当场造一份（只该发生在主 agent 出生）；
-/// 子 agent 与快照恢复必须交出会话里那一份——审批沉淀留在同一份引擎上
+/// permission 留空时由 [`AgentRuntime::new`] 当场造一份（装配方没有既有引擎可共享
+/// 时）；要共享同一份引擎（审批沉淀落在同一处）就必须交出来
 pub struct AgentRuntimeInit {
-    pub kind: AgentKind,
     pub id: String,
-    pub parent: Option<String>,
     pub context_policy: Option<ContextPolicy>,
     pub window: Option<u32>,
     pub permission: Option<Arc<Mutex<PermissionEngine>>>,
@@ -457,9 +453,9 @@ pub struct AgentRuntimeInit {
 }
 
 impl AgentRuntime {
-    /// 出生：主/子 agent 共用这一份输入
+    /// 出生：所有 agent 共用这一份输入
     pub fn new(init: AgentRuntimeInit) -> Self {
-        // 权限引擎的归属在这里定下：留空 = 主 agent 出生，造这一份会话引擎
+        // 权限引擎的归属在这里定下：留空 = 当场造一份新的
         let permission = init.permission.clone().unwrap_or_else(|| {
             Arc::new(Mutex::new(PermissionEngine::new(
                 &init.deps.working_dir,
@@ -475,12 +471,7 @@ impl AgentRuntime {
             .clone()
             .unwrap_or_else(|| init.global_policy.clone());
         // 出生窗口由业务给（它知道这个 agent 选的是哪个模型），窗口只是额度输入
-        let kind = init.kind;
-        let model_window = init.window;
-        let context_budget = {
-            let limits = init.deps.globals.context_limits();
-            effective_context_budget(kind, model_window, &limits)
-        };
+        let context_budget = effective_context_budget(init.window, init.deps.context_max_tokens);
         let mut cm = ContextManager::with_max(
             policy,
             context_budget,
@@ -492,7 +483,7 @@ impl AgentRuntime {
         Self::from_parts(init, context_manager)
     }
 
-    /// 全字段直构点：出生（new / new_sub）与快照恢复（checkpoint.rs 的
+    /// 全字段直构点：出生（new）与快照恢复（checkpoint.rs 的
     /// from_checkpoint）共用——差异只在各自备好的成品件（permission /
     /// context_manager），字段清单只此一份
     pub(crate) fn from_parts(
@@ -500,9 +491,7 @@ impl AgentRuntime {
         context_manager: Arc<Mutex<ContextManager>>,
     ) -> Self {
         let AgentRuntimeInit {
-            kind,
             id,
-            parent,
             context_policy,
             permission,
             scope_cancel,
@@ -515,8 +504,6 @@ impl AgentRuntime {
         let cancel = scope_cancel.child_token();
         Self {
             id,
-            kind,
-            parent,
             context_policy,
             permission: permission.expect("出生路径必须带上权限引擎（new 已兜好）"),
             context_manager,
@@ -551,10 +538,6 @@ impl AgentRuntime {
         on_done: Option<DoneCallback>,
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
-        let agent_id = match rt.kind {
-            AgentKind::Main => None,
-            AgentKind::Sub => Some(rt.id.clone()),
-        };
         // 执行门是轮级对象：每轮新造一份，带本轮的取消令牌与一份新的编辑快照点
         let tool_runner: Arc<dyn ToolRunner> = Arc::new(ToolGate::new(
             rt.deps.clone(),
@@ -562,11 +545,9 @@ impl AgentRuntime {
             rt.permission.clone(),
             rt.context_manager.clone(),
             rt.cancel.clone(),
-            agent_id.clone(),
         ));
         let loop_runner = AgentLoop::new(
             scope_id.clone(),
-            agent_id,
             rt.deps.clone(),
             rt.cancel.clone(),
             rt.context_manager.clone(),
@@ -830,10 +811,12 @@ mod tests {
     /// 所以不必真起 provider / 工具安装 / 执行服务
     fn test_runtime() -> AgentRuntime {
         let deps = RuntimeDeps {
+            agent_id: None,
             router: Arc::new(crate::tests::TestRouter::empty()),
             compact_provider: None,
             working_dir: std::env::temp_dir(),
             budget_tokens: None,
+            context_max_tokens: None,
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             probe: Arc::new(crate::tests::TestProbe),
@@ -855,9 +838,7 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         AgentRuntime::new(AgentRuntimeInit {
-            kind: AgentKind::Main,
             id: "main".to_string(),
-            parent: None,
             context_policy: None,
             window: None,
             permission: None,

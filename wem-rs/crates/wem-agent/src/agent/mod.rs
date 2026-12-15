@@ -7,6 +7,8 @@
 pub mod config;
 pub mod endpoints;
 pub mod folder;
+pub mod harness;
+pub mod kind;
 pub mod message_index;
 pub mod process;
 pub mod sessions;
@@ -18,10 +20,11 @@ pub mod tools;
 // 内核按原路径转出：wem_agent::agent::{context, runtime, ...}。工具域三件与
 // 事件流按新家转出（agent::tools::{question, tool_source, tool_stats}、
 // agent::events::event_stream），原路径不留别名。
-pub use wem_agent_core::agent::{
-    AgentKind, AgentRuntime, PendingInteraction, background, context, events, hook, inbox, ledger,
-    permission, prompt_text, runtime,
-};
+pub use kind::AgentKind;
 // daemon / TUI 从这里拿的入口（其余类型的正确入口：crate 内走 sessions:: 全路径，
 // 客户端走 wem-protocol）
 pub use sessions::{SessionRegistry, SessionRegistryConfig};
+pub use wem_agent_core::agent::{
+    AgentRuntime, PendingInteraction, background, context, events, hook, inbox, ledger, permission,
+    prompt_text, runtime,
+};

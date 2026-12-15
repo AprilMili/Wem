@@ -31,7 +31,7 @@ pub mod watchers;
 
 pub(crate) use args_normalizer::args_normalizer;
 
-pub use agent_key::MAIN_AGENT_ID;
+pub use agent_key::{MAIN_AGENT_ID, role_of};
 pub use edit_snapshot::{SnapshotManifest, SnapshotStore};
 pub use fingerprint_store::FileFingerprintStore;
 pub use notice_bus::{Notice, NoticeBus, NoticeReceiver, interruption_notice};

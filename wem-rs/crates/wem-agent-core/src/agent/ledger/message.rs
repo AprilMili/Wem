@@ -32,7 +32,7 @@ impl LedgerMessage {
     //
     // 每个种类一个入口，种类与内容形状在入口处配好。发送者在构造时定下：
     // 单一声部的种类（用户 / 助手 / 工具 / 环境 / hook）不暴露它，带来源的
-    // 种类（notice / sub_agent / compact）与块式入口按参数收。
+    // 种类（notice / agent / compact）与块式入口按参数收。
 
     pub fn user(text: impl Into<String>) -> Self {
         Self::build(
@@ -114,11 +114,11 @@ impl LedgerMessage {
         )
     }
 
-    /// 发送者是那个子 agent 的 id
-    pub fn sub_agent(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
+    /// 发送者是发来这条消息的那个 agent 的 id
+    pub fn agent(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
         Self::build(
             sender,
-            MessageKind::SubAgent,
+            MessageKind::Agent,
             vec![ContentBlock::Text { text: text.into() }],
         )
     }

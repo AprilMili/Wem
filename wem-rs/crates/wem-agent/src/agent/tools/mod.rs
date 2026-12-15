@@ -97,11 +97,11 @@ mod tests {
         let registry = assembled_registry();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
         // 来源没启用 → 工具面不给它候选；内核只按名单吸附
-        let names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
+        let names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            Default::default(),
             crate::agent::AgentKind::Main,
-            &[],
-            &registry,
-        );
+        )
+        .names(&[], &registry);
         let set = AgentToolSet::resolve(
             &registry,
             &names,

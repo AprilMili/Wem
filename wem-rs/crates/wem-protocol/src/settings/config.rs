@@ -34,16 +34,30 @@ fn default_idle_timeout_secs() -> u64 {
     300
 }
 
-/// 一个 agent 档：这次要什么样的 agent。字段全可缺省，缺省 = 代码里的常量——
-/// 不写 profile 段就是今天的行为。档只在会话开始时生效，中途不换（前缀缓存）。
+/// 一套 harness 配置：这次装配要什么样的 agent。字段全可缺省，缺省 = 代码里的常量——
+/// 不写 harness 段就是今天的行为。它是 RuntimeDeps 的具名预设：装配时被翻成
+/// 那几个逐 agent 参数，只在会话开始时生效，中途不换（前缀缓存）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct Profile {
-    /// 工具名单（缺省 = 默认清单）。名字必须是注册表里的规范名或别名
+pub struct HarnessConfig {
+    /// 模型名（缺省 = 跟主 agent 用同一个）。必须是已注册的模型
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 工具名单（缺省 = 继承主 agent 的可用范围）。名字必须是注册表里的规范名或别名，
+    /// 且落在主 agent 的可用范围之内——子 agent 只能是主 agent 的子集
     #[serde(default)]
     pub tools: Option<Vec<String>>,
+    /// 角色说明：接在子 agent 的身份段之后进 system（缺省 = 只留身份段）
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// 单次 Run 的 token 预算（缺省 = 跟主 agent 一样）。不能超过主 agent 的
+    #[serde(default)]
+    pub budget_tokens: Option<u64>,
     /// 压缩线：占上下文窗口的比例，越线起后台摘要
     #[serde(default)]
     pub compact_threshold: Option<f32>,
+    /// 压缩策略名（缺省 = core 的阈值策略；今天只有 "threshold"）
+    #[serde(default)]
+    pub compaction: Option<String>,
     /// 热区下限（token）：压缩后保留的最近窗口不小于它
     #[serde(default)]
     pub hot_window_floor_tokens: Option<u32>,
@@ -55,39 +69,39 @@ pub struct Profile {
     pub sub_agent_concurrency: Option<usize>,
 }
 
-/// 档表：档名 → 档。重复档名在反序列化时就报错——serde 的 map 对重复键默认
-/// 后者覆盖，静默覆盖比重名报错难查得多
+/// harness 配置表：配置名 → 一套配置。重名在反序列化时就报错——serde 的 map
+/// 对重复键默认后者覆盖，静默覆盖比重名报错难查得多
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ProfileTable(pub BTreeMap<String, Profile>);
+pub struct HarnessConfigTable(pub BTreeMap<String, HarnessConfig>);
 
-impl ProfileTable {
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Profile)> {
+impl HarnessConfigTable {
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &HarnessConfig)> {
         self.0.iter()
     }
 }
 
-impl<'de> Deserialize<'de> for ProfileTable {
+impl<'de> Deserialize<'de> for HarnessConfigTable {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::{Error, MapAccess, Visitor};
 
         struct TableVisitor;
 
         impl<'de> Visitor<'de> for TableVisitor {
-            type Value = ProfileTable;
+            type Value = HarnessConfigTable;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("档名到 agent 档的映射")
+                formatter.write_str("harness 配置的名字到一套 harness 配置的映射")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut table = BTreeMap::new();
-                while let Some((name, profile)) = map.next_entry::<String, Profile>()? {
+                while let Some((name, config)) = map.next_entry::<String, HarnessConfig>()? {
                     if table.contains_key(&name) {
-                        return Err(A::Error::custom(format!("profile 档名重复：{name}")));
+                        return Err(A::Error::custom(format!("harness 配置名字重复：{name}")));
                     }
-                    table.insert(name, profile);
+                    table.insert(name, config);
                 }
-                Ok(ProfileTable(table))
+                Ok(HarnessConfigTable(table))
             }
         }
 
@@ -148,9 +162,9 @@ pub struct AgentSettings {
     /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
     #[serde(default)]
     pub context_policy: ContextPolicy,
-    /// 档表（缺省 = 空表 = 全部走代码里的常量）
+    /// harness 配置表（缺省 = 空表 = 全部走代码里的常量）
     #[serde(default)]
-    pub profile: ProfileTable,
+    pub harness: HarnessConfigTable,
 }
 
 impl Default for AgentSettings {
@@ -173,7 +187,7 @@ impl Default for AgentSettings {
             providers: Vec::new(),
             context_limits: ContextLimits::default(),
             context_policy: ContextPolicy::default(),
-            profile: ProfileTable::default(),
+            harness: HarnessConfigTable::default(),
         }
     }
 }
@@ -209,6 +223,33 @@ mod tests {
 
         assert_eq!(config.agent.context_limits.main_max_tokens, None);
         assert_eq!(config.agent.context_limits.sub_agent_max_tokens, None);
+    }
+
+    /// 配置文件里的键就是 `harness`：它是形状的一部分，改名要在这里变红
+    #[test]
+    fn harness_configs_are_keyed_under_the_harness_field() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "agent": {
+                    "harness": {
+                        "reviewer": { "tools": ["read_file", "grep"] }
+                    }
+                }
+            }"#,
+        )
+        .expect("parse harness configs");
+
+        let names: Vec<&str> = config
+            .agent
+            .harness
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, vec!["reviewer"]);
+        assert_eq!(
+            config.agent.harness.0["reviewer"].tools,
+            Some(vec!["read_file".to_string(), "grep".to_string()])
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub struct ToolIdent {
     /// 业务作用域的关联键：内核不解释，只透传（hook payload、事件、日志）；
     /// 业务填的是会话 id，工具拿它做归属
     pub scope_id: String,
-    /// 执行者的 agent id（主 agent = "main"；report_to_parent 判断自己是谁用）
+    /// 执行者的 agent id（主 agent 恒为 "main"；工具据此判断调用方是谁）
     pub agent_id: String,
 }
 

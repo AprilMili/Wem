@@ -43,6 +43,10 @@ pub struct AgentConfig {
     /// 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制
     #[serde(default)]
     pub budget_tokens: Option<u64>,
+    /// 压缩策略名（来自 harness 配置；None = core 的默认阈值策略）。
+    /// 存在 agent 自己身上而不是每次现查 harness 表：休眠唤醒后策略不悄悄换一份
+    #[serde(default)]
+    pub compaction_strategy: Option<String>,
     /// 已启用的可选来源 id。核心来源不需要列出；空列表表示仅使用核心能力
     #[serde(default)]
     pub enabled_sources: Vec<String>,
@@ -61,6 +65,7 @@ impl Default for AgentConfig {
             thinking: None,
             fallback_model: None,
             budget_tokens: None,
+            compaction_strategy: None,
             enabled_sources: Vec::new(),
         }
     }

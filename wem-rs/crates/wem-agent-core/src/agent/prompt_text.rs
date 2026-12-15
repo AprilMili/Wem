@@ -14,15 +14,14 @@ pub trait PromptText: Send + Sync {
 
     /// 主 agent 身份段（角色定义 + 工作目录；不放时间——秒级时间戳会让前缀缓存失效）
     fn main_identity(&self, working_dir: &Path) -> String;
-    /// 子 agent 身份段：被派出去执行任务的 agent，产出交回启动者
-    fn sub_agent_identity(&self, parent: &str, task_summary: &str) -> String;
     /// 复制子 agent 的身份段：上下文克隆自启动者当时的现场
-    fn copy_identity(&self, parent: &str, task_summary: &str) -> String;
+    fn copy_identity(&self, origin: &str, task_summary: &str) -> String;
     fn assistant_identity(&self, working_dir: &Path) -> String;
     fn assistant_rules(&self) -> String;
     fn rules(&self) -> String;
-    /// 随身份 override 一起追加
-    fn sub_agent_rules(&self) -> String;
+    /// 身份被覆写时仍追加的行为底线：override 换的是角色，底线不随角色走，
+    /// 所以这条机制留在 core（靠机制不靠纪律）
+    fn override_rules(&self) -> String;
     /// 安全段（与角色定义分离：override 也不该失去安全底线）
     fn safety(&self) -> String;
     /// 工具指南段：本 Step 可用工具的使用说明（guides = 工具名 + 用法）

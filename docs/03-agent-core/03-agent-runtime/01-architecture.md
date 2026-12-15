@@ -8,7 +8,7 @@ Run 开始后，主 Agent 的 `AgentRuntime` 创建 `AgentLoop`。循环先组�
 
 Session 保存一段对话的范围、成员和会话级资源。每个成员由 `AgentEntry` 表示；主 Agent 和处于可执行状态的子 Agent 各自持有 `AgentRuntime`。`AgentRuntime` 执行单个 Agent 的工作，每次 Run 再创建一个 `AgentLoop`。
 
-这三个类型的家不在同一层：`AgentRuntime` 与 `AgentLoop` 是内核（wem-agent-core 的 `agent/runtime/`），`AgentEntry` 与 Session 是业务（wem-agent 的 `agent/sessions/`）。业务把执行需要的一切装成 `RuntimeDeps` 交给内核，内核从此不认识会话。
+这三个类型的家不在同一层：`AgentRuntime` 与 `AgentLoop` 是内核（wem-agent-core 的 `agent/runtime/`），`AgentEntry` 与 Session 是业务（wem-agent 的 `agent/sessions/`）。业务把执行需要的一切装成 `RuntimeDeps` 交给内核，内核从此不认识会话，也不认识「主」和「子」——主 agent 与子 agent 在内核里是同一个类型、走同一条构造，差别全在业务装进去的参数里。
 
 ```mermaid
 flowchart TB
@@ -44,8 +44,6 @@ flowchart TB
 ```rust
 pub struct AgentRuntime {
     pub id: String,
-    pub kind: AgentKind,
-    pub parent: Option<String>,
     pub context_policy: Option<ContextPolicy>,
     pub permission: Arc<Mutex<PermissionEngine>>,
     pub context_manager: Arc<Mutex<ContextManager>>,
@@ -59,19 +57,19 @@ pub struct AgentRuntime {
 }
 ```
 
-身份字段决定这个 Runtime 是谁。`id` 在会话内唯一，主 Agent 固定使用 `main`；`kind` 区分主 Agent 和子 Agent；子 Agent 的 `parent` 指向派发者。
+`id` 在会话内唯一，是业务分配的身份字符串（主 Agent 由业务固定用 `main`）。**这里没有 `kind`、没有 `parent`**：谁是主、谁是谁派的、一个会话只许一个主，都是会话域的事实，住在业务的 `AgentKind` / 成员表里；内核只看 `RuntimeDeps.agent_id`——None 表示「业务说的那个主 agent」，带 id 的那些收尾前要把报告交回去。
 
-这里没有 `AgentConfig`。模型、采样、工作目录、工具范围、身份覆盖这些产品配置全在业务侧，装配时被拆成 `RuntimeDeps` 里的那几个逐 agent 参数；内核留下的只有 `context_policy`——会话级上下文策略覆盖（None = 用全局默认），因为压缩与热区判据是内核对外的唯一一面。
+这里没有 `AgentConfig`。模型、采样、工作目录、工具范围、身份覆盖这些产品配置全在业务侧，装配时被拆成 `RuntimeDeps` 里的那几个逐 agent 参数；内核留下的只有 `context_policy`——会话级上下文策略覆盖（None = 用全局默认），因为压缩与热区判据是内核对外的唯一一面。上下文额度也一样：业务按角色挑出该用的那个上限（`AgentKind` → `ContextLimits::max_tokens_for`），交进来的是一个数（`RuntimeDeps.context_max_tokens`），内核只拿它与模型窗口取小。
 
 `permission` 和 `context_manager` 是每个 Agent 独立的执行服务。ContextManager 跨 Run 保留有效消息视图、压缩状态和 token 计量，新 AgentLoop 直接复用。`state` 描述当前 Run；`pending_interaction` 只放一个审批或提问，因为客户端同一时刻只处理一个用户交互；`pending` 保存忙碌期间到达的消息。`cancel` 是轮级令牌，只取消当前 Run；`scope_cancel` 是作用域级令牌，整段 Session 销毁时取消所有后代工作（后台压缩这类维护任务挂在它上面，轮级 abort 不带走它们）。`run_generation` 防止上一轮迟到的收尾覆盖新一轮状态。
 
-`deps` 是 `RuntimeDeps`：一半是注入的接口，一半是逐 agent 的参数（清单见「可装配 harness」一篇）。几个关键的：`router` 回答这一轮用哪个模型、配哪个 provider，`globals` 给钩子集合与上下文额度，`prompt` 给模型可见的每一句话，`surface` 给这一步的工具名单，`compaction` 给压缩判据，`transform` 给压缩的三个触点，`projector` 把内部条目翻成模型输入，`sink` 收事件，`probe` 采环境事实，`artifact_store` 与 `edit_snapshots` 决定产物和编辑快照存哪，`persist_fn` 与 `input_persist_fn` 把消息事实和输入队列写进账本。Runtime 用这些依赖创建 AgentLoop；Loop 只需要作用域关联键和 agent id 寻址，不需要反向持有 Session。
+`deps` 是 `RuntimeDeps`：一半是注入的接口，一半是逐 agent 的参数（清单见「可装配 harness」一篇）。几个关键的：`agent_id` 说这是哪个 agent（None = 主），`context_max_tokens` 是业务算好的上下文上限，`router` 回答这一轮用哪个模型、配哪个 provider，`globals` 给钩子集合，`prompt` 给模型可见的每一句话，`surface` 给这一步的工具名单，`compaction` 给压缩判据，`transform` 给压缩的三个触点，`projector` 把内部条目翻成模型输入，`sink` 收事件，`probe` 采环境事实，`artifact_store` 与 `edit_snapshots` 决定产物和编辑快照存哪，`persist_fn` 与 `input_persist_fn` 把消息事实和输入队列写进账本。Runtime 用这些依赖创建 AgentLoop；Loop 只需要作用域关联键和 agent id 寻址，不需要反向持有 Session。
 
 两条出路的性质不同：`persist_fn` 把消息事实写入 `AgentMessageLog`，`sink` 只发当前过程的增量事件。客户端从事件流看到正在生成的文本，下一次 Step 从 ContextManager 读取已经持久化的消息。两条路径分开后，逐字输出不会写成一串历史记录，恢复时也有完整事实可读。事件出口的实现要把账本落盘办完才返回——返回得早了断电会少一条。
 
-装配只有一处：`SessionDeps::runtime_deps`。业务在这一步把 `ModelRegistry`（模型名 → provider）包成 `ModelRouter`、把 `HookEngine` 与 `ContextLimits` 包成 `RuntimeGlobals`、把文案实现、工具面实现、探针、存储和持久化回调和逐 agent 参数一起装进去。`ToolRegistry` 保存已注册的工具条目，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些依赖里取当前快照。
+装配只有一处：`SessionDeps::runtime_deps`。业务在这一步先按 `role_of(agent_id)` 算出角色该有的两样东西——上下文上限（`ContextLimits` 里取主还是取子）与工具面（`SessionToolSurface` 构造时就把角色定下来，交出去的名单里不再有角色这一维）——再把 `ModelRegistry`（模型名 → provider）包成 `ModelRouter`、把 `HookEngine` 包成 `RuntimeGlobals`、把文案实现、探针、存储、持久化回调和逐 agent 参数一起装进去。`ToolRegistry` 保存已注册的工具条目，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些依赖里取当前快照。
 
-主 Agent 和子 Agent 使用同一个 `AgentRuntime` 类型。主 Agent 跟随 Session 建立和销毁；子 Agent 的身份保存在 `AgentEntry` 中，Runtime 可以在空闲后释放，下一次派遣时从配置和消息历史重建。权限、工具范围和是否允许继续派发，由 Agent 角色、配置和 `AgentToolSet` 共同约束。
+主 Agent 和子 Agent 使用同一个 `AgentRuntime` 类型，内核也不为它们分叉。谁跟随 Session 建立销毁、谁能在空闲后被释放再从配置和消息历史重建，是会话域的规矩（`AgentEntry`）；权限共用会话那一份引擎，工具范围由业务交上来的名单说话，能不能继续派发由业务给的工具集与角色规则说话——三样都不需要内核认识「角色」。
 
 ### 1.1 Run、Turn、Loop 和 Step
 
@@ -86,7 +84,7 @@ pub struct AgentRuntime {
 
 Run 是一次完整执行。忙碌期间排队的消息可以并入当前 Run，所以一个 Run 可能处理多组用户输入。
 
-Turn 是模型路由的冻结边界。Turn 开始时向 `ModelRouter` 问一次路线：`resolve(agent_id)` 回一个 `TurnModel`（模型名、provider、窗口），配上按窗口和角色额度取小算出的上下文额度，冻成本轮的一份 `Turn` 快照；这个 Turn 的所有 Step 共用同一份配置。后续输入在同一 Run 中形成新 Turn 时会重新问一次，因此切换模型或思考档位从下一个 Turn 生效，不会把同一个 Step 的上下文与请求协议中途换轨。路线解析失败时仍拿到一份 `RouteFailure`（请求的模型名、它声明的窗口、失败原因）——组装照走，生成入口再报明确的模型路由错误。
+Turn 是模型路由的冻结边界。Turn 开始时向 `ModelRouter` 问一次路线：`resolve(agent_id)` 回一个 `TurnModel`（模型名、provider、窗口），再与业务给的 `context_max_tokens` 取小，冻成本轮的一份 `Turn` 快照；这个 Turn 的所有 Step 共用同一份配置。后续输入在同一 Run 中形成新 Turn 时会重新问一次，因此切换模型或思考档位从下一个 Turn 生效，不会把同一个 Step 的上下文与请求协议中途换轨。路线解析失败时仍拿到一份 `RouteFailure`（请求的模型名、它声明的窗口、失败原因）——组装照走，生成入口再报明确的模型路由错误。
 
 Loop 是实现 Run 的循环对象，每次 Run 创建一个。它持有本 Run 的取消令牌、事件发送端和本 Step 的上下文快照。
 
@@ -204,7 +202,7 @@ Runtime / Hook 等环境内容
 
 system 与工具声明不做成条目：它们恒在、结构上必然唯一，位置不是条目顺序的事（从前靠一条运行期校验逐条查「第一个是不是 System、第二个是不是 ToolSet」，那是把类型能保证的事写成了校验）。工具声明与执行集合在这一步冻结为 `AgentToolSet`。模型看到的声明和随后执行的工具来自同一份快照，避免同一 Step 中途安装或卸载工具造成声明与实际能力不一致。
 
-本步给哪些工具由业务的 `ToolSurface` 决定（它认识角色、白名单和已启用的来源），内核只按这份名单吸附并剔除未注册的名字。核心来源直接进声明面；MCP 这类可选来源先通过 `source_list / source_get` 发现，`source_set_enabled` 之后在下一个 Step 进入声明面，超出 schema 预算的整组推迟。这样工具目录可以很大，实际 schema 仍然可控。
+本步给哪些工具由业务的 `ToolSurface` 决定：`names(allowed, registry)` 只收白名单与注册表，**不收角色**——角色是业务在构造工具面时就定下来的事（`SessionToolSurface` 按角色挑规则），内核只按交上来的名单吸附并剔除未注册的名字。核心来源直接进声明面；MCP 这类可选来源先通过 `source_list / source_get` 发现，`source_set_enabled` 之后在下一个 Step 进入声明面，超出 schema 预算的整组推迟。这样工具目录可以很大，实际 schema 仍然可控。
 
 组装同时完成 token 估算和压缩判断。完整输入超过 hard 线时，ContextManager 压缩 Message 条目并重新组装环境项。最终产物写入 `StepInput`：
 
@@ -430,6 +428,8 @@ flowchart TB
 | 后台作业框架 | `BackgroundRegistry`、`BackgroundWork`、`BackgroundNotify` | `wem-rs/crates/wem-agent-core/src/agent/background/` |
 | 执行资源 | `ExecutionResources` | `wem-rs/crates/wem-agent-core/src/agent/runtime/resources.rs` |
 | 成员与会话 | `Session`、`AgentEntry`、`SessionDeps` | `wem-rs/crates/wem-agent/src/agent/sessions/` |
+| 角色与额度 | `AgentKind`、`role_of`、`ContextLimits`（`max_tokens_for`） | `wem-rs/crates/wem-agent/src/agent/{kind.rs,sessions/agent_key.rs,settings.rs}` |
+| harness 配置 | `HarnessConfig`、`HarnessConfigTable`、`apply_to`、`COMPACTION_STRATEGIES` | `wem-rs/crates/wem-agent/src/agent/harness.rs`、`wem-rs/crates/wem-protocol/src/settings/config.rs` |
 | 消息事实 | `AgentMessageLog`、`LedgerMessage` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-agent-core/src/agent/ledger/` |
 | 模型接入 | `Provider`（三家协议适配）在 core；`ModelRegistry`、端点目录在业务 | `wem-rs/crates/wem-agent-core/src/provider/`、`wem-rs/crates/wem-agent/src/agent/endpoints/` |
 | 后台命令 | `ProcessExecutor`、`ToolCapabilities` | `wem-rs/crates/wem-agent/src/agent/process/executor.rs`、`wem-rs/crates/wem-agent/src/agent/tools/capabilities.rs` |
@@ -442,4 +442,4 @@ flowchart TB
 下面几条在任何情况下都成立。写在这里是为了让后来的人知道哪些东西是故意不在代码里出现的：看到「少了一层」的地方，先回来看这一节，不要顺手补上。
 
 - **一次 Run 恰有一个收口信号。** `RunSettled` 在成功、取消、失败三条路径上都发，且只发一次，终态由 `outcome` 携带；失败前的 `Error` 只交代原因。客户端因此只有一个地方需要等待，不必自己判断刚才的 `Error` 算不算这一轮结束，也不必等事件流关闭才知道跑完了。
-- **子 Agent 从不自己造权限引擎。** 主 Agent 出生时创建唯一的 `PermissionEngine`，子 Agent 通过 `new_sub` 和 `from_checkpoint` 的必传参数拿到同一个实例。审批沉淀的 AllowAlways 与 DenyAlways 是会话级事实；子 Agent 手里一旦是副本，一侧做出的决定另一侧就看不见。
+- **一个作用域只有一份权限引擎。** 内核只有一条「留空就当场造一份」的口子（`AgentRuntime::new` 的 `permission: None`），语义是「装配方没有既有引擎可共享」——同一个会话里只该用一次（主 agent 出生那一下）；其余出生路径（子 agent 的 `new` 与 `from_checkpoint`）必须把那一份交进来，`from_checkpoint` 的 `permission` 是必传参数正因为如此。审批沉淀的 AllowAlways 与 DenyAlways 是会话级事实；一旦有一份引擎是从头造的，一侧做出的决定另一侧就看不见。

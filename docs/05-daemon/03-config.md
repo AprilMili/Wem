@@ -47,8 +47,9 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `mcp_servers` | MCP 服务器列表（stdio：`name` + `command`/`args`/`env`；HTTP：`name` + `url` + `headers`，逐字段见下） | 空 | 热重载，但连接在后台对齐（新加的连上，删掉的断开，配置变了的按新配置重连）；保存不等连接完成 |
 | `fallback_model` | 主模型失败后的备选模型 | 无 | **要重启**（启动时拍进快照，只影响之后新建的会话） |
 | `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口 | 无（不限） | 需要重启 |
-| `context_limits` | 主/子 Agent 各自可用的上下文额度；实际额度再与模型窗口取较小值 | 无（跟随模型窗口） | 热重载，下一 Turn 生效 |
+| `context_limits` | 主/子 Agent 各自可用的上下文额度；装配时业务按角色取其中一个数交给内核，内核再与模型窗口取较小值 | 无（跟随模型窗口） | 热重载，新装配的 agent 生效（已在内存的沿用装配时那一个数） |
 | `context_policy` | 上下文策略的全局默认（压缩阈值、保留尾部等；会话可覆盖） | 代码默认 | **要重启** |
+| `harness` | harness 配置表（名字 → 一套装配预设，见下） | 空 | 热重载（下次按名读它时用新表） |
 
 （`temperature` 这个字段目前没有消费点：请求用的温度来自会话配置。写了不改变行为。）
 
@@ -66,6 +67,22 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 ```
 
 省略或写 `0` 表示跟随模型声明的 `ctx`。配置值大于模型窗口时，以模型窗口为准。
+
+### harness 配置
+
+`agent.harness` 是名字到一套**装配预设**的映射：`spawn_agent(harness: "reviewer")` 按名读它，装出那个子 agent。字段全可缺省，缺省 = 沿用主 agent 那份：
+
+| 字段 | 含义 |
+|---|---|
+| `model` | 用哪个模型（必须是已注册的） |
+| `tools` | 工具名单（必须落在主 agent 可用范围之内，且子 agent 拿得到） |
+| `prompt` | 角色说明，接在子 agent 身份段之后进 system |
+| `budget_tokens` | 单次 Run 的 token 预算（不能超过主 agent 的） |
+| `compact_threshold` | 压缩线 |
+| `compaction` | 压缩策略的名字（今天只有 `threshold`） |
+| `hot_window_floor_tokens` / `max_tool_concurrency` / `sub_agent_concurrency` | 形状与校验在，旋钮还没有（内核那边是常量） |
+
+启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」。越权的组合（工具超出主 agent、预算比主宽、模型未注册、策略名不认识）在派发那一刻拒，不静默夹掉。设计与为什么这么切见 `docs/03-agent-core/可装配harness/harness.md`。
 
 ### providers 列表
 

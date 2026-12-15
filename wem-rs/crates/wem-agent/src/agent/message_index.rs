@@ -42,13 +42,13 @@ mod tests {
     fn classifies_custom_senders_and_kinds() {
         let messages = [
             LedgerMessage::notice(MessageSender::source("shell"), ""),
-            LedgerMessage::sub_agent(MessageSender::source("shell"), ""),
+            LedgerMessage::agent(MessageSender::source("shell"), ""),
         ];
         let index = MessageIndex::from_messages(&messages);
 
         assert_eq!(index.message_count, 2);
         assert_eq!(index.by_kind[&MessageKind::Notice], 1);
-        assert_eq!(index.by_kind[&MessageKind::SubAgent], 1);
+        assert_eq!(index.by_kind[&MessageKind::Agent], 1);
         assert_eq!(index.by_sender["source:shell"], 2);
     }
 }

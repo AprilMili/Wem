@@ -1,13 +1,12 @@
 //! Agent 工具面——把进程级工具箱解析成某个 Agent 在当前 Step 可用的工具。
 //!
-//! 哪些工具给哪个 agent 是业务决定（主 / 子、profile 差异），由 ToolSurface
+//! 哪些工具给哪个 agent 是业务决定（主 / 子、harness 配置差异），由 ToolSurface
 //! 的实现给出名单；这里只按名单吸附，内核不认识任何具体工具名。
 
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::agent::AgentKind;
 use crate::agent::context::estimate_tool;
 use crate::agent::tools::tool_source::ToolSource;
 use crate::provider::ToolDef;
@@ -19,10 +18,11 @@ use super::registry::{ToolEntry, ToolRegistry};
 /// 每步都要重算，不能在装配时算一次就存下来：声明面要随运行时注册表变化
 /// （MCP 来源在线安装/卸载、来源启用开关，都只在下一次 resolve 生效——见
 /// next_resolution_sees_runtime_tool_changes）。允许名单（会话配置 / 派发方
-/// 的 tools 参数）由实现决定怎么用：主 agent 可以忽略，子 agent 只能在清单
-/// 内再收窄。
+/// 的 tools 参数）由实现决定怎么用：可以忽略，也可以在清单内再收窄。哪些工具
+/// 给哪个 agent 是装配方的事实——它在 RuntimeDeps.surface 里交出这一份名单，
+/// 内核不按角色猜
 pub trait ToolSurface: Send + Sync {
-    fn names(&self, kind: AgentKind, allowed: &[String], registry: &ToolRegistry) -> Vec<String>;
+    fn names(&self, allowed: &[String], registry: &ToolRegistry) -> Vec<String>;
 
     /// 未知工具名回给模型的说明（措辞归业务：最近邻建议、可用清单都行）。
     /// None = 内核只报「没有名为 X 的工具」——内核不认识具体工具名，不自己猜

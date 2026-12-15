@@ -53,7 +53,7 @@ pub(crate) fn message_view(message: &LedgerMessage) -> Message {
         wem_agent::agent::ledger::MessageKind::Compact => {
             Message::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::SubAgent => {
+        wem_agent::agent::ledger::MessageKind::Agent => {
             Message::sub_agent(sender, text_of(&blocks))
         }
         wem_agent::agent::ledger::MessageKind::Notice => Message::notice(sender, text_of(&blocks)),
@@ -115,7 +115,7 @@ fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageKind {
         wem_agent::agent::ledger::MessageKind::Environment => MessageKind::Environment,
         wem_agent::agent::ledger::MessageKind::Hook => MessageKind::Hook,
         wem_agent::agent::ledger::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::ledger::MessageKind::SubAgent => MessageKind::SubAgent,
+        wem_agent::agent::ledger::MessageKind::Agent => MessageKind::SubAgent,
         wem_agent::agent::ledger::MessageKind::Notice => MessageKind::Notice,
     }
 }
@@ -523,6 +523,7 @@ fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentCon
         fallback_model,
         budget_tokens,
         enabled_sources,
+        compaction_strategy: _,
     } = config;
     AgentConfig {
         model: model.clone(),

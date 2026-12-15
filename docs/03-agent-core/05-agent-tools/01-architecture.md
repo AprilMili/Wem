@@ -280,7 +280,7 @@ pub async fn sync(
 
 所以每步开工时算一次：`AgentToolSet::resolve`（`layer/tool_surface.rs`）在这一步开始时解析一次，之后模型的声明和工具的执行都用这份清单——**模型看到什么，就能调用什么**，不会中途变。
 
-名单本身是业务给的：`ToolSurface::names` 决定「这个 agent 这一步拿哪些工具」（它认识角色、白名单、已启用的来源），内核只按名单吸附——不存在的名字剔除并留痕，不额外放宽，也不认识任何一个具体工具名。下面这张图和五条规则是本产品的 `SessionToolSurface` 的做法。
+名单本身是业务给的：`ToolSurface::names(allowed, registry)` 决定「这个 agent 这一步拿哪些工具」，**它不收角色**——角色是业务在构造工具面时就定下来的事（`SessionToolSurface` 构造时拿到 `AgentKind`，名单里只剩白名单、已启用的来源这些维度），内核只按名单吸附——不存在的名字剔除并留痕，不额外放宽，也不认识任何一个具体工具名。下面这张图和五条规则是本产品的 `SessionToolSurface` 的做法（图里那个「主还是子」的判断在构造时就做完了，不在每步的 `names` 里）。
 
 ```mermaid
 flowchart TB

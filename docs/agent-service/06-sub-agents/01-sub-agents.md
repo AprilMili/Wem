@@ -2,7 +2,7 @@
 
 主 Agent 在一条对话里干活时，可能需要同时推进另一件事：查一组依赖、读长文档、验证一个猜测，或者把当前未完成的执行转到后台。子 Agent 就是为这些场景准备的执行者。
 
-分工作主从：主 Agent 负责交互、流转、路由，子 Agent 完成分任务并汇报。子 Agent 不走工具目录，也不在 `TaskRegistry` 里（那张表管的是后台命令），而是会话域的一等对象：有自己的身份、上下文、事件流和生命周期。
+分工作主从：主 Agent 负责交互、流转、路由，子 Agent 完成分任务并汇报。子 Agent 不走工具目录，也不在后台作业登记表（`BackgroundRegistry`）里——那张表管的是后台命令，子 Agent 是会话域的一等对象：有自己的身份、上下文、事件流和生命周期。
 
 ```mermaid
 flowchart TB
@@ -28,6 +28,8 @@ flowchart TB
 | AgentConfig         | 当前模型、工具策略和提示词配置     | `agents.config`                  |
 
 这样拆分的直接原因是：身份和事实要长期存在，运行现场只需要活着时存在。休眠销毁 `AgentRuntime`，不丢历史；再次派发时从事件流重建运行时。
+
+「主还是子」是会话域自己的事实，代码里就是 `agent/kind.rs` 的 `AgentKind` 与 `role_of(agent_id)`（主 agent 恒为 `main`）。内核不认识它：装配时业务按角色算出该给的东西——上下文额度取 `context_limits` 里该用的那一项（`max_tokens_for`），工具面拿哪一份（`SessionToolSurface` 构造时就定下角色）——再把结果交进去，内核只看到 `agent_id` 与 `context_max_tokens` 两个值。
 
 ## 二、生命周期
 
@@ -70,14 +72,18 @@ idle_timeout_secs = 300
 ### spawn_agent：另起一个任务
 
 ```text
-spawn_agent(task, tools?, name?)
+spawn_agent(task, tools?, name?, harness?)
   → 分配 agent id
+  → 从主 agent 的配置派生；给了 harness 就按那份 harness 配置装
+    （模型 / 工具名单 / 角色说明 / 压缩策略 / 预算；越出主 agent 范围的当场拒）
   → 创建 Sub AgentRuntime
   → 初始上下文 = 任务指令
   → 写成员表
   → 启动 AgentLoop
   → 返回 agent_id
 ```
+
+`harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。能换哪几样、收窄怎么判，见 `docs/03-agent-core/可装配harness/harness.md`。装出来的结果落在 `agents.config`（`AgentConfig`，含压缩策略名 `compaction_strategy`），休眠唤醒照它重建。
 
 任务描述是子 Agent 的唯一初始输入。它必须写清目标、边界和期望产出，否则子 Agent 只能猜。
 
@@ -124,7 +130,7 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 子 Agent 看不到 ask_user
 ```
 
-两张名单对应 `agent/tools/layer/tool_surface.rs` 的 `MAIN_AGENT_EXCLUDED_TOOLS` 与 `SUB_AGENT_EXCLUDED_TOOLS`：白名单能裁掉能力工具，但裁不掉 `send_to_main`，否则子 Agent 跑完交不回结果。
+这几条是会话域的工具面规则，住在业务侧（`agent/sessions/agent_tools.rs` 的 `SessionToolSurface`：主 agent 的排除项 `MAIN_AGENT_EXCLUDED_TOOLS`，子 agent 的正向清单 `SUB_AGENT_TOOLS`），不是内核的：内核只按业务交上来的名单吸附，不认识任何工具名，也不知道角色。白名单能裁掉能力工具，但裁不掉 `send_to_main`，否则子 Agent 跑完交不回结果。
 
 子 Agent 需要用户决策时，通过 `send_to_main` 交给主 Agent，由主 Agent 决定是否提问。
 
@@ -156,7 +162,7 @@ Hibernated：从事件流重建 Runtime，再派发
 
 子 Agent 有自己的消息窗口和事件流。主对话只看到通过 `send_to_main` 交回的完整报告，不直接展开子 Agent 的完整执行过程。
 
-子 Agent 的上下文额度由 `sub_agent_max_tokens` 单独控制，并始终受当前模型窗口约束。`spawn` 创建的子 Agent 从任务消息开始；`fork` 继承主 Agent 的安全上下文快照，如果快照已经超过子 Agent 额度，第一次组装会按 hard 阈值执行压缩，而不是退回主 Agent 的更大额度。
+子 Agent 的上下文额度由 `sub_agent_max_tokens` 单独控制，并始终受当前模型窗口约束：装配时业务按 `role_of` 取这一项，交给内核的是 `context_max_tokens` 一个数，内核再与模型窗口取小。`spawn` 创建的子 Agent 从任务消息开始；`fork` 继承主 Agent 的安全上下文快照，如果快照已经超过子 Agent 额度，第一次组装会按 hard 阈值执行压缩，而不是退回主 Agent 的更大额度。
 
 ```text
 主 Agent 事件流：
@@ -197,7 +203,7 @@ release_agent    释放池位并移出活跃成员表
 agents              成员登记与归档索引
 agents.config       子 Agent 当前配置
 agent_messages    子 Agent 对话记录
-TaskRegistry        内存控制面，不单独落库
+BackgroundRegistry  内存控制面（后台命令），不单独落库
 ```
 
 daemon 重启时：
@@ -217,9 +223,9 @@ Session 销毁时取消子 Agent、清理成员登记和任务登记，并删除
 已实施：
 
 ```text
-主/子同型 AgentRuntime
+主/子同型 AgentRuntime（内核里同一个类型，差别全在装配时给的参数）
 一层子 Agent 池
-spawn / fork / release
+spawn（含按 harness 配置装）/ fork / release
 单向通信
 Idle / Hibernated / 唤醒
 独立事件流

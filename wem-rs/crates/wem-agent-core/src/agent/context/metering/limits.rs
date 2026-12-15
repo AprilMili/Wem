@@ -2,84 +2,42 @@
 //!
 //! 各路预算（上下文窗口、工具声明、结果截断）都从它派生，数字集中在这里。
 
-use serde::{Deserialize, Serialize};
-
-use crate::agent::AgentKind;
-
 /// 默认上下文预算（模型条目未声明 ctx 时的兜底）。预算属于本次模型路由：
 /// 每轮组装前按「模型声明 > 此默认」解析，会话不保存固定预算
 pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
-/// 主 Agent 与子 Agent 可使用的上下文额度。
-///
-/// None 或 0 表示采用当前模型声明的上下文窗口；配置值大于模型窗口时，
-/// 实际仍按模型窗口执行。两类 Agent 分别计算自己的有效额度。
-///
-/// 随会话配置落进 agents 表，所以字段名是持久形状的一部分。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ContextLimits {
-    pub main_max_tokens: Option<u32>,
-    pub sub_agent_max_tokens: Option<u32>,
-}
-
 /// 计算一个 Agent 当前 Step 可以使用的上下文额度。
 ///
-/// 模型窗口是硬上限，角色配置只能在上限内收紧。None 或 0
-/// 表示不额外限制；配置错误不应制造一个无法工作的零窗口。
-pub fn effective_context_budget(
-    kind: AgentKind,
-    model_window: Option<u32>,
-    limits: &ContextLimits,
-) -> u32 {
+/// 模型窗口是硬上限，装配方给的额度只能在上限内收紧。None 或 0 表示不额外
+/// 限制；配置错误不应制造一个无法工作的零窗口。
+pub fn effective_context_budget(model_window: Option<u32>, configured_max: Option<u32>) -> u32 {
     let model_window = model_window.unwrap_or(DEFAULT_MAX_CONTEXT_TOKENS);
-    let configured = match kind {
-        AgentKind::Main => limits.main_max_tokens,
-        AgentKind::Sub => limits.sub_agent_max_tokens,
-    }
-    .filter(|value| *value > 0);
-
-    configured.map_or(model_window, |value| value.min(model_window))
+    configured_max
+        .filter(|value| *value > 0)
+        .map_or(model_window, |value| value.min(model_window))
 }
 
 #[cfg(test)]
 mod tests {
     use super::effective_context_budget;
-    use crate::agent::AgentKind;
-    use crate::agent::context::ContextLimits;
 
     #[test]
-    fn role_limits_are_independent_and_clamped_to_the_model_window() {
-        let limits = ContextLimits {
-            main_max_tokens: Some(80_000),
-            sub_agent_max_tokens: Some(140_000),
-        };
-
+    fn a_configured_cap_only_tightens_the_model_window() {
         assert_eq!(
-            effective_context_budget(AgentKind::Main, Some(120_000), &limits),
+            effective_context_budget(Some(120_000), Some(80_000)),
             80_000
         );
         assert_eq!(
-            effective_context_budget(AgentKind::Sub, Some(120_000), &limits),
+            effective_context_budget(Some(120_000), Some(140_000)),
             120_000
         );
     }
 
     #[test]
-    fn unset_or_zero_limits_follow_the_model_window() {
-        for limits in [
-            ContextLimits::default(),
-            ContextLimits {
-                main_max_tokens: Some(0),
-                sub_agent_max_tokens: Some(0),
-            },
-        ] {
+    fn unset_or_zero_caps_follow_the_model_window() {
+        for configured_max in [None, Some(0)] {
             assert_eq!(
-                effective_context_budget(AgentKind::Main, Some(64_000), &limits),
-                64_000
-            );
-            assert_eq!(
-                effective_context_budget(AgentKind::Sub, Some(64_000), &limits),
+                effective_context_budget(Some(64_000), configured_max),
                 64_000
             );
         }
@@ -87,9 +45,8 @@ mod tests {
 
     #[test]
     fn missing_model_window_uses_the_protocol_default() {
-        let limits = ContextLimits::default();
         assert_eq!(
-            effective_context_budget(AgentKind::Main, None, &limits),
+            effective_context_budget(None, None),
             crate::agent::context::DEFAULT_MAX_CONTEXT_TOKENS
         );
     }

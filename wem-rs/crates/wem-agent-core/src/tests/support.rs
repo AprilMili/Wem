@@ -15,19 +15,17 @@ use tokio::sync::Mutex;
 use crate::agent::context::{ContextManager, ContextTransform};
 use crate::agent::tools::context::ToolContext;
 
-// ─── 全局配置快照（测）：内核只认两个读口，测试按需换内容 ─────────────────
+// ─── 全局配置快照（测）：内核只认一个读口，测试按需换内容 ─────────────────
 
-/// 测试用 RuntimeGlobals：钩子与额度都可换，读的一方每次拿到当前值
+/// 测试用 RuntimeGlobals：钩子可换，读的一方每次拿到当前值
 pub(crate) struct TestGlobals {
     hooks: std::sync::RwLock<crate::agent::hook::HookEngine>,
-    limits: std::sync::RwLock<crate::agent::context::ContextLimits>,
 }
 
 impl TestGlobals {
     pub(crate) fn new() -> Self {
         Self {
             hooks: std::sync::RwLock::new(crate::agent::hook::HookEngine::new(Vec::new())),
-            limits: std::sync::RwLock::new(crate::agent::context::ContextLimits::default()),
         }
     }
 }
@@ -35,13 +33,6 @@ impl TestGlobals {
 impl crate::agent::runtime::RuntimeGlobals for TestGlobals {
     fn hooks(&self) -> crate::agent::hook::HookEngine {
         self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn context_limits(&self) -> crate::agent::context::ContextLimits {
-        self.limits
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 }
 
@@ -275,7 +266,6 @@ pub(crate) struct AllToolsSurface;
 impl crate::agent::tools::ToolSurface for AllToolsSurface {
     fn names(
         &self,
-        _kind: crate::agent::AgentKind,
         _allowed: &[String],
         registry: &crate::agent::tools::ToolRegistry,
     ) -> Vec<String> {
@@ -315,9 +305,7 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     fn main_identity(&self, _: &std::path::Path) -> String {
         "<main-identity>".into()
     }
-    fn sub_agent_identity(&self, _: &str, _: &str) -> String {
-        "<sub-agent-identity>".into()
-    }
+
     fn copy_identity(&self, _: &str, _: &str) -> String {
         "<copy-identity>".into()
     }
@@ -330,8 +318,8 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     fn rules(&self) -> String {
         "<rules>".into()
     }
-    fn sub_agent_rules(&self) -> String {
-        "<sub-agent-rules>".into()
+    fn override_rules(&self) -> String {
+        "<override-rules>".into()
     }
     fn safety(&self) -> String {
         "<safety>".into()

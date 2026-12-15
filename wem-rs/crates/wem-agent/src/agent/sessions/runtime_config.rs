@@ -6,11 +6,12 @@
 
 use std::sync::{Arc, RwLock};
 
-use wem_agent_core::agent::context::ContextLimits;
 use wem_agent_core::agent::hook::HookEngine;
 use wem_agent_core::agent::runtime::RuntimeGlobals;
 
 use crate::agent::endpoints::ModelRegistry;
+use crate::agent::harness::HarnessConfigTable;
+use crate::agent::settings::ContextLimits;
 
 /// 一次替换的全部内容：改配置就是换这一整份
 #[derive(Clone)]
@@ -20,6 +21,8 @@ pub struct RuntimeConfig {
     pub max_sub_agents: usize,
     pub idle_timeout_secs: u64,
     pub context_limits: ContextLimits,
+    /// harness 配置表：与其余事实同一批替换，读到的永远是同一版本
+    pub harness: HarnessConfigTable,
 }
 
 /// 快照的持有方式：读锁只护住「当前是哪个 Arc」，读到的内容永不原地改
@@ -37,16 +40,12 @@ pub fn load(snapshot: &ConfigSnapshot) -> Arc<RuntimeConfig> {
         .clone()
 }
 
-/// 内核眼里的全局配置：两个读口都落到同一份快照上
+/// 内核眼里的全局配置：读口落到同一份快照上
 pub struct SessionGlobals(pub ConfigSnapshot);
 
 impl RuntimeGlobals for SessionGlobals {
     fn hooks(&self) -> HookEngine {
         load(&self.0).hooks.clone()
-    }
-
-    fn context_limits(&self) -> ContextLimits {
-        load(&self.0).context_limits.clone()
     }
 }
 
@@ -62,6 +61,7 @@ mod tests {
             max_sub_agents: version,
             idle_timeout_secs: version as u64,
             context_limits: ContextLimits::default(),
+            harness: HarnessConfigTable::default(),
         }
     }
 

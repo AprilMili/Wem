@@ -221,7 +221,7 @@ let (model, provider) = registry.resolve_route("deepseek-v4-flash", &agent_confi
 
 注册时按规范化模型名去重。同一个模型名出现在两个端点会直接返回装配错误，错误信息包含两个端点 id 和模型名。没有一个可路由模型时，`resolve_route` 返回“模型未注册”。
 
-Turn 开始时，业务侧的路由实现调用 `resolve_route` 拿到模型和 Provider，再用 `registry.context_budget(model)` 读取模型声明的窗口上限，按主/子 Agent 的 `context_limits` 收紧——额度是内核按这份窗口算的，内核收到的只有那份 `TurnModel`（模型名、provider、窗口）。配置界面通过 `list_models` 展示可选模型，热重载摘要通过 `provider_count` 统计端点数。
+Turn 开始时，业务侧的路由实现调用 `resolve_route` 拿到模型和 Provider，再用 `registry.context_budget(model)` 读取模型声明的窗口上限，按主/子 Agent 的 `context_limits` 收紧：业务按角色挑出该用的那个上限，交给内核的是 `context_max_tokens` 一个数，内核再与这份窗口取小——内核收到的只有那份 `TurnModel`（模型名、provider、窗口）和那个数。配置界面通过 `list_models` 展示可选模型，热重载摘要通过 `provider_count` 统计端点数。
 
 ## 四、调用一次流式生成
 

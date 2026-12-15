@@ -21,14 +21,17 @@
 }
 ```
 
-两个字段都可以省略；省略或写 `0` 表示跟随当前模型窗口。实际生效值按 Agent 角色分别计算：
+两个字段都可以省略；省略或写 `0` 表示跟随当前模型窗口。
+
+这两项是**业务**的事实：`ContextLimits` 住在 wem-agent 的 `agent/settings.rs`，装配时业务按角色挑出该用的那一个（`role_of(agent_id)` → `max_tokens_for`），交给内核的只有一个数——`RuntimeDeps.context_max_tokens`。内核不认识「主」「子」，只把它与当前 Turn 的模型窗口取小：
 
 ```text
-主 Agent = min(模型窗口, main_max_tokens)
-子 Agent = min(模型窗口, sub_agent_max_tokens)
+有效额度 = min(模型窗口, 业务给的那个上限)
 ```
 
-两个公式都说明同一件事：角色配置只能在模型窗口内收紧。模型切换后，下一个 Turn 重新计算；有效额度变化会作废旧代际中等待应用的压缩结果。
+模型切换后，下一个 Turn 重新取小；有效额度变化会作废旧代际中等待应用的压缩结果。
+
+两个数的性质不同：模型窗口每个 Turn 现算（换模型就在下一个 Turn 反映）；业务给的上限在装配时就定下了——改了 `wem.json` 的 `context_limits` 并热重载后，对新装配的 agent 生效，已经在内存里的 agent 沿用装配时那一个数。
 
 ## 分层
 
@@ -83,13 +86,13 @@ MessageView 里的 `Message` 带发送者和消息类别。Provider 角色投影
 
 压缩（本来就要重写上下文）或进程重启时，指南换成最新的，两边重新对齐。代价只有一处且不可避免：`tools` 参数变了，prompt cache 会从工具声明处作废一次。能省的只有「别每次都抖」这一点，因此冻结的是文字，不是能力。
 
-解析输入包含 Agent 角色、`allowed_tools`、`enabled_sources` 和 `tool_schema_budget`。核心来源直接进入声明面；`mcp:<server>` 这类可选来源先通过 `source_list / source_get` 发现，再由 `source_set_enabled` 启用。已启用的可选来源如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
+解析输入的名单由业务给（角色在业务那边已经算进了名单，见 `ToolSurface`），加上 `allowed_tools`、`enabled_sources` 和 `tool_schema_budget`。核心来源直接进入声明面；`mcp:<server>` 这类可选来源先通过 `source_list / source_get` 发现，再由 `source_set_enabled` 启用。已启用的可选来源如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
 
 快照里还带一份「结果是否只由输入决定」的问答（`AgentToolSet::repeat_safe`，由工具自己声明）。组装时同一调用重复出现且结果逐字相同的只读结果，后几份会被折成一行占位——这是纯节省，不改变对话事实。
 
 ## 一个 Step 怎么组装
 
-AgentRuntime 创建时按当前角色和模型设置有效上下文额度，装载恢复后的 MessageView 时立即估算消息用量；每个 Turn 开始前再按当前模型和角色配置重算一次。模型没有声明 `ctx` 时使用默认 200k，再与主/子 Agent 的角色额度取较小值。
+AgentRuntime 创建时按业务给的上限（`RuntimeDeps.context_max_tokens`）与模型窗口取小设好有效上下文额度（`effective_context_budget`），装载恢复后的 MessageView 时立即估算消息用量；每个 Turn 开始前再按该 Turn 解析出的模型窗口与同一个上限重算一次。模型没有声明 `ctx` 时先用默认 200k，再与那个上限取小。
 
 ```mermaid
 sequenceDiagram
@@ -213,6 +216,6 @@ flowchart LR
 
 进程重启后，持久事实在日志里，运行期判断重新来。
 
-装载 Agent 时，日志重放出当前 MessageView；环境重新采集；文件夹说明书重新加载；工具按当前注册表和配置重新解析；上下文额度按当前 Agent 角色和模型窗口重算。后台压缩的运行中状态不落盘，未写入边界的摘要结果会丢弃，因为日志里没有这个事实，不能凭内存残留修改恢复后的消息列表。
+装载 Agent 时，日志重放出当前 MessageView；环境重新采集；文件夹说明书重新加载；工具按当前注册表和配置重新解析；上下文额度按业务给的上限与当前模型窗口重算。后台压缩的运行中状态不落盘，未写入边界的摘要结果会丢弃，因为日志里没有这个事实，不能凭内存残留修改恢复后的消息列表。
 
 这样恢复后的第一步与普通 Step 走同一条组装路径，不需要为「刚启动」准备另一套规则。

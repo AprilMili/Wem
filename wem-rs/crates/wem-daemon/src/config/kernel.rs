@@ -6,10 +6,11 @@
 //! ProviderInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个内核
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
 
-use wem_agent::agent::context::{ContextLimits, ContextPolicy};
+use wem_agent::agent::context::ContextPolicy;
 use wem_agent::agent::endpoints::{ModelInfo, ProviderInfo};
+use wem_agent::agent::harness::{HarnessConfig, HarnessConfigTable};
 use wem_agent::agent::hook::{HookConfig, HookEvent};
-use wem_agent::agent::settings::AgentSettings;
+use wem_agent::agent::settings::{AgentSettings, ContextLimits};
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
 use wem_agent_core::provider::WireApi;
@@ -39,7 +40,7 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         fallback_model: _,
         budget_tokens: _,
         mcp_servers: _,
-        profile: _,
+        harness,
     } = s;
     AgentSettings {
         default_model: default_model.clone(),
@@ -54,6 +55,7 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         providers: providers.iter().map(provider).collect(),
         context_limits: context_limits_view(context_limits),
         context_policy: context_policy_view(context_policy),
+        harness: harness_configs(harness),
     }
 }
 
@@ -141,6 +143,42 @@ fn context_limits_view(limits: &settings::ContextLimits) -> ContextLimits {
     ContextLimits {
         main_max_tokens: *main_max_tokens,
         sub_agent_max_tokens: *sub_agent_max_tokens,
+    }
+}
+
+// ─── harness 配置 ─────────────────────────────────────────────
+
+/// harness 配置表 → 内核要的那一份。名字原样带过去：它就是 spawn_agent 写的那个词
+fn harness_configs(table: &settings::HarnessConfigTable) -> HarnessConfigTable {
+    HarnessConfigTable::new(
+        table
+            .iter()
+            .map(|(name, config)| (name.clone(), harness_config(config)))
+            .collect(),
+    )
+}
+
+/// 一套 harness 配置：装配用得上的那几样搬过去
+fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
+    let settings::HarnessConfig {
+        model,
+        tools,
+        prompt,
+        budget_tokens,
+        compact_threshold,
+        compaction,
+        // 这三样还没有旋钮（并发上限、热区下限在内核是常量）：先只做形状与校验
+        hot_window_floor_tokens: _,
+        max_tool_concurrency: _,
+        sub_agent_concurrency: _,
+    } = config;
+    HarnessConfig {
+        model: model.clone(),
+        tools: tools.clone(),
+        prompt: prompt.clone(),
+        budget_tokens: *budget_tokens,
+        compact_threshold: *compact_threshold,
+        compaction: compaction.clone(),
     }
 }
 

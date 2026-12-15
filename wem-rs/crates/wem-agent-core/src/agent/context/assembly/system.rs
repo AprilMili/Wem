@@ -23,7 +23,7 @@ pub(crate) fn assemble(
     // 纪律随角色走：override 换的是角色，行为底线（先读后写/最小改动/验证）
     // 仍由系统追加精简版——子 agent 与自定义身份都适用
     let (identity, rules) = match system_prompt_override.filter(|s| !s.trim().is_empty()) {
-        Some(ov) => (ov.trim().to_string(), prompt.sub_agent_rules()),
+        Some(ov) => (ov.trim().to_string(), prompt.override_rules()),
         None if global_assistant => (
             prompt.assistant_identity(working_dir),
             prompt.assistant_rules(),

@@ -5,7 +5,7 @@
 //! 可以写）才是两端共享的，在 wem_protocol::settings。
 
 use wem_agent::agent::tools::ToolRegistry;
-use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig, ProfileTable};
+use wem_protocol::settings::{HarnessConfigTable, MASKED_KEY_PREFIX, McpServerConfig};
 
 /// 每条规则挡什么写在它的报错文案里，用户看得见的那一份才是唯一的一份。
 pub(crate) fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
@@ -109,54 +109,76 @@ pub(crate) fn is_masked_key(key: &str) -> bool {
     key.starts_with(MASKED_KEY_PREFIX)
 }
 
-// ─── 档 ─────────────────────────────────────────────────────────
+// ─── harness 配置 ────────────────────────────────────────────────
 
-/// 档表校验：越界与未知名当场拒，文案点名「哪个档、哪个字段、允许范围」。
-/// 只查形状与注册表可见性，不决定任何运行行为（装配在读档的那一步）
-pub(crate) fn validate_profiles(
-    table: &ProfileTable,
+/// harness 配置表校验：越界与未知名当场拒，文案点名「哪个配置、哪个字段、允许范围」。
+/// 只查形状与注册表可见性，不决定任何运行行为（装配在读配置的那一步）
+pub(crate) fn validate_harness_configs(
+    table: &HarnessConfigTable,
     registry: &ToolRegistry,
 ) -> Result<(), String> {
-    for (name, profile) in table.iter() {
+    for (name, config) in table.iter() {
         let name = name.trim();
         if name.is_empty() {
-            return Err("profile 的档名不能为空".to_string());
+            return Err("harness 配置的名字不能为空".to_string());
         }
-        if let Some(threshold) = profile.compact_threshold
+        if let Some(threshold) = config.compact_threshold
             && !(0.5..=0.95).contains(&threshold)
         {
             return Err(format!(
-                "profile「{name}」的 compact_threshold={threshold} 越界：允许 0.5–0.95"
+                "harness 配置「{name}」的 compact_threshold={threshold} 越界：允许 0.5–0.95"
             ));
         }
         for (field, value) in [
-            ("max_tool_concurrency", profile.max_tool_concurrency),
-            ("sub_agent_concurrency", profile.sub_agent_concurrency),
+            ("max_tool_concurrency", config.max_tool_concurrency),
+            ("sub_agent_concurrency", config.sub_agent_concurrency),
         ] {
             if let Some(value) = value
                 && !(1..=32).contains(&value)
             {
                 return Err(format!(
-                    "profile「{name}」的 {field}={value} 越界：允许 1–32"
+                    "harness 配置「{name}」的 {field}={value} 越界：允许 1–32"
                 ));
             }
         }
         // 0 会让热区归零、压缩退化成每步都压：「没有」不该写成 0，所以 0 必拒
-        if let Some(floor) = profile.hot_window_floor_tokens
+        if let Some(floor) = config.hot_window_floor_tokens
             && !(1_000..=100_000).contains(&floor)
         {
             return Err(format!(
-                "profile「{name}」的 hot_window_floor_tokens={floor} 越界：允许 1000–100000（0 会让热区归零、压缩退化成每步都压）"
+                "harness 配置「{name}」的 hot_window_floor_tokens={floor} 越界：允许 1000–100000（0 会让热区归零、压缩退化成每步都压）"
             ));
         }
-        if let Some(tools) = &profile.tools {
+        if let Some(tools) = &config.tools {
             for tool in tools {
                 if registry.canonicalize_names(&[tool.clone()]).is_empty() {
                     return Err(format!(
-                        "profile「{name}」的 tools 里「{tool}」不在注册表：必须是已注册的工具名（别名也算）"
+                        "harness 配置「{name}」的 tools 里「{tool}」不在注册表：必须是已注册的工具名（别名也算）"
                     ));
                 }
             }
+        }
+        // 「没有」不写成 0：预算写 0 是笔误，不是「不限」（不限就不写这个字段）
+        if config.budget_tokens == Some(0) {
+            return Err(format!(
+                "harness 配置「{name}」的 budget_tokens=0 不成立：不限预算就别写这个字段，要限就给一个正数"
+            ));
+        }
+        // 空串同理：写了字段却没填内容，删掉它才是「不加角色说明」
+        if let Some(prompt) = &config.prompt
+            && prompt.trim().is_empty()
+        {
+            return Err(format!(
+                "harness 配置「{name}」的 prompt 是空的：不要角色说明就别写这个字段"
+            ));
+        }
+        if let Some(strategy) = &config.compaction
+            && !wem_agent::agent::harness::COMPACTION_STRATEGIES.contains(&strategy.as_str())
+        {
+            return Err(format!(
+                "harness 配置「{name}」的压缩策略「{strategy}」不认识：允许 {}",
+                wem_agent::agent::harness::COMPACTION_STRATEGIES.join("、")
+            ));
         }
     }
     Ok(())
@@ -164,9 +186,9 @@ pub(crate) fn validate_profiles(
 
 #[cfg(test)]
 mod tests {
-    use super::{McpServerConfig, validate_mcp_servers, validate_profiles};
+    use super::{McpServerConfig, validate_harness_configs, validate_mcp_servers};
     use wem_agent::agent::tools::ToolRegistry;
-    use wem_protocol::settings::ProfileTable;
+    use wem_protocol::settings::HarnessConfigTable;
 
     /// 装配后的注册表：内置工具按会话装配的方式注册进来
     fn tool_registry() -> ToolRegistry {
@@ -273,25 +295,25 @@ mod tests {
         assert!(error.contains("重名: dup"), "{error}");
     }
 
-    /// 空档表 = 全部走代码里的常量：校验通过，行为不变
+    /// 空表 = 全部走代码里的常量：校验通过，行为不变
     #[test]
-    fn empty_profile_table_passes() {
+    fn empty_harness_config_table_passes() {
         let registry = tool_registry();
         assert_eq!(
-            validate_profiles(&ProfileTable::default(), &registry),
+            validate_harness_configs(&HarnessConfigTable::default(), &registry),
             Ok(())
         );
     }
 
-    /// 越界的报错要点名「档名 + 字段 + 允许范围」
+    /// 越界的报错要点名「配置名 + 字段 + 允许范围」
     #[test]
-    fn out_of_range_profile_fields_are_rejected_by_name() {
+    fn out_of_range_harness_config_fields_are_rejected_by_name() {
         let registry = tool_registry();
-        let table: ProfileTable = serde_json::from_value(serde_json::json!({
+        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
             "lax": { "compact_threshold": 0.99, "max_tool_concurrency": 0, "sub_agent_concurrency": 64 }
         }))
-        .expect("parse profiles");
-        let error = validate_profiles(&table, &registry).expect_err("越界必须拒");
+        .expect("parse harness configs");
+        let error = validate_harness_configs(&table, &registry).expect_err("越界必须拒");
         assert!(error.contains("lax"), "{error}");
         assert!(error.contains("compact_threshold"), "{error}");
         assert!(error.contains("0.5–0.95"), "{error}");
@@ -301,11 +323,11 @@ mod tests {
     #[test]
     fn unknown_tool_names_are_rejected_by_name() {
         let registry = tool_registry();
-        let table: ProfileTable = serde_json::from_value(serde_json::json!({
+        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
             "reviewer": { "tools": ["read_file", "nope"] }
         }))
-        .expect("parse profiles");
-        let error = validate_profiles(&table, &registry).expect_err("未知名必须拒");
+        .expect("parse harness configs");
+        let error = validate_harness_configs(&table, &registry).expect_err("未知名必须拒");
         assert!(
             error.contains("reviewer") && error.contains("nope"),
             "{error}"
@@ -314,9 +336,9 @@ mod tests {
 
     /// 重名在反序列化时就报错：serde 的 map 默认后者覆盖，静默覆盖比重名难查
     #[test]
-    fn duplicate_profile_names_fail_to_parse() {
-        let error =
-            serde_json::from_str::<ProfileTable>(r#"{"a": {}, "a": {}}"#).expect_err("重名必须拒");
+    fn duplicate_harness_config_names_fail_to_parse() {
+        let error = serde_json::from_str::<HarnessConfigTable>(r#"{"a": {}, "a": {}}"#)
+            .expect_err("重名必须拒");
         assert!(error.to_string().contains("a"), "{error}");
     }
 
@@ -324,13 +346,69 @@ mod tests {
     #[test]
     fn zero_hot_window_floor_is_rejected() {
         let registry = tool_registry();
-        let table: ProfileTable = serde_json::from_value(serde_json::json!({
+        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
             "tight": { "hot_window_floor_tokens": 0 }
         }))
-        .expect("parse profiles");
-        let error = validate_profiles(&table, &registry).expect_err("0 必须拒");
+        .expect("parse harness configs");
+        let error = validate_harness_configs(&table, &registry).expect_err("0 必须拒");
         assert!(error.contains("tight"), "{error}");
         assert!(error.contains("hot_window_floor_tokens"), "{error}");
         assert!(error.contains("1000–100000"), "{error}");
+    }
+
+    /// 压缩策略名必须是认识的那几个：写错当场点名，并列出允许的
+    #[test]
+    fn unknown_compaction_strategy_is_rejected_by_name() {
+        let registry = tool_registry();
+        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
+            "cheap": { "compaction": "magic" }
+        }))
+        .expect("parse harness configs");
+        let error = validate_harness_configs(&table, &registry).expect_err("未知名必须拒");
+        assert!(error.contains("cheap"), "{error}");
+        assert!(error.contains("magic"), "{error}");
+        assert!(
+            error.contains(wem_agent::agent::harness::THRESHOLD_STRATEGY),
+            "要点名允许的策略：{error}"
+        );
+    }
+
+    /// 「没有」不写成 0 或空：预算是 0、角色说明是空串都是笔误，删掉字段才是「不加」
+    #[test]
+    fn zero_budget_and_empty_prompt_are_rejected() {
+        let registry = tool_registry();
+        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
+            "broke": { "budget_tokens": 0 }
+        }))
+        .expect("parse harness configs");
+        let error = validate_harness_configs(&table, &registry).expect_err("预算 0 必须拒");
+        assert!(error.contains("broke"), "{error}");
+        assert!(error.contains("budget_tokens=0"), "{error}");
+
+        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
+            "mute": { "prompt": "   " }
+        }))
+        .expect("parse harness configs");
+        let error = validate_harness_configs(&table, &registry).expect_err("空 prompt 必须拒");
+        assert!(error.contains("mute"), "{error}");
+        assert!(error.contains("prompt"), "{error}");
+    }
+
+    /// 装得上的那一套字段：模型、工具、角色说明、预算、压缩线、压缩策略全写齐也通过
+    #[test]
+    fn a_fully_wired_harness_config_passes() {
+        let registry = tool_registry();
+        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
+            "reviewer": {
+                "model": "mock-2",
+                "tools": ["read_file", "grep"],
+                "prompt": "只读评审：只看，不改。",
+                "budget_tokens": 40000,
+                "compact_threshold": 0.6,
+                "compaction": "threshold"
+            }
+        }))
+        .expect("parse harness configs");
+        assert_eq!(validate_harness_configs(&table, &registry), Ok(()));
     }
 }

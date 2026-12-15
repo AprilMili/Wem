@@ -215,8 +215,6 @@ pub(crate) struct ToolGate {
     context_manager: Arc<Mutex<ContextManager>>,
     /// 本轮的取消令牌：并行池与审批等待据此收尾
     cancel: tokio_util::sync::CancellationToken,
-    /// 本 loop 属于哪个 agent（None = 主 agent）：执行上下文的身份与审计用它
-    agent_id: Option<String>,
     /// 本轮编辑快照状态（见 SnapshotTurnState）
     snapshot_state: Arc<std::sync::Mutex<SnapshotTurnState>>,
 }
@@ -228,7 +226,6 @@ impl ToolGate {
         permission: Arc<Mutex<PermissionEngine>>,
         context_manager: Arc<Mutex<ContextManager>>,
         cancel: tokio_util::sync::CancellationToken,
-        agent_id: Option<String>,
     ) -> Self {
         Self {
             deps,
@@ -236,7 +233,6 @@ impl ToolGate {
             permission,
             context_manager,
             cancel,
-            agent_id,
             snapshot_state: Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -307,9 +303,12 @@ impl ToolGate {
         self.deps.globals.hooks()
     }
 
-    /// 这次执行属于哪个 agent（主 agent 恒 main）
+    /// 这次执行属于哪个 agent（关联键为空的恒是会话主 agent）
     fn agent_name(&self) -> String {
-        self.agent_id.clone().unwrap_or_else(|| "main".to_string())
+        self.deps
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| "main".to_string())
     }
 }
 
@@ -438,10 +437,12 @@ mod tests {
         crate::tests::init_test_data_root();
         let session = crate::tests::unique_scope_id("gate");
         let deps = RuntimeDeps {
+            agent_id: None,
             router: Arc::new(crate::tests::TestRouter::empty()),
             compact_provider: None,
             working_dir: working_dir.to_path_buf(),
             budget_tokens: None,
+            context_max_tokens: None,
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             tools: registry.clone(),
@@ -463,9 +464,7 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         let mut runtime = AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
-            kind: crate::agent::AgentKind::Main,
             id: "main".to_string(),
-            parent: None,
             context_policy: None,
             window: None,
             permission: None,
@@ -484,7 +483,7 @@ mod tests {
                 rt.permission.clone(),
             )
         };
-        let gate = ToolGate::new(deps, runtime, permission, context_manager, cancel, None);
+        let gate = ToolGate::new(deps, runtime, permission, context_manager, cancel);
         let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         (gate, tool_set, session)
     }

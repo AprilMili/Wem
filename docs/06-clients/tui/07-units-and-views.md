@@ -102,7 +102,7 @@ pub fn update_sub_agent(&mut self, id, f) -> bool {
 
 ```mermaid
 flowchart TB
-    tr["TaskRegistry 登记 / 结束 / 移除<br/>执行单元集合发生变化的唯一途径"]
+    tr["成员表 / 后台作业登记表变化<br/>（登记、落定、移除时回调）"]
     b["广播一次「变化了」（按会话）"]
     d["daemon 每个连接都重算一次名单"]
     nt["推一条 session.roster 通知"]

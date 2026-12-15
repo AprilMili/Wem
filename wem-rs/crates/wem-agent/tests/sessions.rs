@@ -179,9 +179,9 @@ fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<Sess
 fn build_hub_with_limits(
     provider: Arc<MockProvider>,
     ctx: Option<u32>,
-    limits: wem_agent::agent::context::ContextLimits,
+    limits: wem_agent::agent::settings::ContextLimits,
 ) -> Arc<SessionRegistry> {
-    build_hub_with_models(provider, &["mock-1"], ctx, limits)
+    build_hub_with_models(provider, &["mock-1"], ctx, limits, Default::default())
 }
 
 /// 自定义模型清单的装配：models[0] 是默认模型（ctx = 每个模型声明的窗口）
@@ -189,7 +189,8 @@ fn build_hub_with_models(
     provider: Arc<MockProvider>,
     models: &[&str],
     ctx: Option<u32>,
-    limits: wem_agent::agent::context::ContextLimits,
+    limits: wem_agent::agent::settings::ContextLimits,
+    harness: wem_agent::agent::harness::HarnessConfigTable,
 ) -> Arc<SessionRegistry> {
     isolate_data_root();
     let mut info = wem_agent::agent::endpoints::ProviderInfo::blank("mock");
@@ -215,6 +216,7 @@ fn build_hub_with_models(
         db,
         SessionRegistryConfig {
             context_limits: limits,
+            harness,
             ..Default::default()
         },
         registry,
@@ -223,13 +225,52 @@ fn build_hub_with_models(
     ))
 }
 
+/// 带 harness 配置的装配：默认模型清单 mock-1 / mock-2
+fn build_hub_with_harness(
+    provider: Arc<MockProvider>,
+    harness: wem_agent::agent::harness::HarnessConfigTable,
+) -> Arc<SessionRegistry> {
+    build_hub_with_models(
+        provider,
+        &["mock-1", "mock-2"],
+        None,
+        Default::default(),
+        harness,
+    )
+}
+
+/// 一套测试用的 harness 配置：换模型、只读两个工具、加一句角色说明
+fn reviewer_harness() -> wem_agent::agent::harness::HarnessConfigTable {
+    harness_table(
+        "reviewer",
+        wem_agent::agent::harness::HarnessConfig {
+            model: Some("mock-2".to_string()),
+            tools: Some(vec!["read_file".to_string(), "grep".to_string()]),
+            prompt: Some("只读评审：只看，不改。".to_string()),
+            budget_tokens: Some(40_000),
+            compact_threshold: Some(0.6),
+            compaction: Some("threshold".to_string()),
+        },
+    )
+}
+
+fn harness_table(
+    name: &str,
+    config: wem_agent::agent::harness::HarnessConfig,
+) -> wem_agent::agent::harness::HarnessConfigTable {
+    wem_agent::agent::harness::HarnessConfigTable::new(std::collections::BTreeMap::from([(
+        name.to_string(),
+        config,
+    )]))
+}
+
 #[tokio::test]
 async fn context_snapshots_use_main_and_sub_agent_limits() {
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let hub = build_hub_with_limits(
         provider,
         Some(200_000),
-        wem_agent::agent::context::ContextLimits {
+        wem_agent::agent::settings::ContextLimits {
             main_max_tokens: Some(120_000),
             sub_agent_max_tokens: Some(60_000),
         },
@@ -245,7 +286,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
     assert_eq!(main.usage.max, 120_000);
 
     let sub_id = session
-        .spawn_sub_agent("inspect one file", None, Some("worker".into()))
+        .spawn_sub_agent("inspect one file", None, Some("worker".into()), None)
         .await
         .expect("spawn sub agent");
     let sub = session
@@ -255,18 +296,166 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
     assert_eq!(sub.usage.max, 60_000);
 }
 
+/// 按 harness 配置派发的子 agent：模型、工具面、角色说明都来自那份配置
+#[tokio::test]
+async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_harness(provider, reviewer_harness());
+    let (_dir, dir) = work_dir();
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+
+    let sub_id = session
+        .spawn_sub_agent(
+            "review the diff",
+            None,
+            Some("reviewer".into()),
+            Some("reviewer".into()),
+        )
+        .await
+        .expect("按 harness 配置派发");
+
+    // 模型是配置写的那一个（主 agent 是 mock-1）
+    let roster = session.roster().await;
+    let sub = roster
+        .sub_agents
+        .iter()
+        .find(|entry| entry.id == sub_id)
+        .expect("子 agent 在名册里");
+    assert_eq!(sub.model, "mock-2", "模型来自 harness 配置");
+    assert_eq!(roster.main_agent.model, "mock-1", "主 agent 不受影响");
+
+    // 工具面就是配置点名的那两个（回传通道照旧不受白名单裁剪）
+    let view = session
+        .context_view(&sub_id)
+        .await
+        .expect("子 agent 上下文");
+    let mut declared: Vec<&str> = view
+        .context
+        .tool_set
+        .defs()
+        .iter()
+        .map(|def| def.name.as_str())
+        .collect();
+    declared.sort_unstable();
+    assert_eq!(declared, vec!["grep", "read_file", "send_to_main"]);
+
+    // 角色说明接在身份段后面进 system；身份段还在（子 agent 得知道怎么交回结果）
+    assert!(
+        view.context.system.contains("只读评审：只看，不改。"),
+        "harness 配置的角色说明应进 system"
+    );
+    assert!(
+        view.context.system.contains("send_to_main"),
+        "身份段不能被 harness 配置顶掉"
+    );
+}
+
+/// 名字写错不静默退回默认：错误里点名错的这个名字，并列出可用的那几份
+#[tokio::test]
+async fn spawn_with_an_unknown_harness_name_lists_the_available_ones() {
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_harness(provider, reviewer_harness());
+    let (_dir, dir) = work_dir();
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+
+    let error = session
+        .spawn_sub_agent("check one file", None, None, Some("reviewr".into()))
+        .await
+        .expect_err("不存在的 harness 配置必须拒");
+    assert!(error.contains("reviewr"), "{error}");
+    assert!(error.contains("reviewer"), "错误要列出可用的名字：{error}");
+    assert!(
+        session.roster().await.sub_agents.is_empty(),
+        "拒了就不该造出成员"
+    );
+}
+
+/// 收窄不许破：工具越出主 agent 的可用范围、子 agent 拿不到、预算比主宽，一律当场拒
+#[tokio::test]
+async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
+    let narrow = |tools: Vec<&str>, budget_tokens: Option<u64>| {
+        harness_table(
+            "wide",
+            wem_agent::agent::harness::HarnessConfig {
+                model: None,
+                tools: Some(tools.into_iter().map(str::to_string).collect()),
+                prompt: None,
+                budget_tokens,
+                compact_threshold: None,
+                compaction: None,
+            },
+        )
+    };
+    let (_dir, dir) = work_dir();
+
+    // 回传通道只给子 agent（主 agent 的可用范围里没有它）
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_harness(provider, narrow(vec!["send_to_main"], None));
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+    let error = session
+        .spawn_sub_agent("t", None, None, Some("wide".into()))
+        .await
+        .expect_err("超出主 agent 可用范围必须拒");
+    assert!(error.contains("send_to_main"), "{error}");
+    assert!(error.contains("超出主 agent 的可用范围"), "{error}");
+
+    // 派发与管理只属于主 agent：主能用，子拿不到——写进配置也不会生效，直接拒
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_harness(provider, narrow(vec!["spawn_agent"], None));
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+    let error = session
+        .spawn_sub_agent("t", None, None, Some("wide".into()))
+        .await
+        .expect_err("子 agent 拿不到的工具必须拒");
+    assert!(error.contains("spawn_agent"), "{error}");
+    assert!(error.contains("子 agent 拿不到"), "{error}");
+
+    // 预算：主 agent 一万，配置写四万——只能更紧，不能更宽
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_harness(provider, narrow(vec!["read_file"], Some(40_000)));
+    let id = hub
+        .create_session(wem_agent::agent::config::AgentConfig {
+            model: "mock-1".to_string(),
+            working_dir: dir.clone(),
+            budget_tokens: Some(10_000),
+            ..Default::default()
+        })
+        .expect("create session");
+    let session = hub.get_session(&id).expect("session");
+    let error = session
+        .spawn_sub_agent("t", None, None, Some("wide".into()))
+        .await
+        .expect_err("预算超过主 agent 必须拒");
+    assert!(error.contains("40000"), "{error}");
+    assert!(error.contains("10000"), "{error}");
+    assert!(
+        session.roster().await.sub_agents.is_empty(),
+        "三次拒都没造出成员"
+    );
+}
+
 /// 子 agent 换模型（额度耗尽时的救火通道）：按名字寻址切它自己的 config，
 /// 主 agent 不受影响；roster 的 model 列显示实际生效的模型名；未注册的模型
 /// 与不存在的 agent 都当场拒绝
 #[tokio::test]
 async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
     let provider = Arc::new(MockProvider::new(Vec::new()));
-    let hub = build_hub_with_models(provider, &["mock-1", "mock-2"], None, Default::default());
+    let hub = build_hub_with_models(
+        provider,
+        &["mock-1", "mock-2"],
+        None,
+        Default::default(),
+        Default::default(),
+    );
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     session
-        .spawn_sub_agent("check one file", None, Some("worker".into()))
+        .spawn_sub_agent("check one file", None, Some("worker".into()), None)
         .await
         .expect("spawn sub agent");
 
@@ -327,7 +516,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
     let mut events = session_events(&hub, &id);
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
-        .spawn_sub_agent("inspect and report", None, Some("reporter".into()))
+        .spawn_sub_agent("inspect and report", None, Some("reporter".into()), None)
         .await
         .expect("spawn sub agent");
 
@@ -352,7 +541,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
             wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
                 if matches!(
                     source,
-                    wem_agent::agent::inbox::InboundSource::SubAgent { .. }
+                    wem_agent::agent::inbox::InboundSource::Agent { .. }
                 ) && text.contains(&report) =>
             {
                 saw_complete_report = true;
@@ -420,7 +609,7 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
         .expect("create session");
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
-        .spawn_sub_agent("read the probe file", None, None)
+        .spawn_sub_agent("read the probe file", None, None, None)
         .await
         .expect("spawn sub agent");
     // 工具调用事件走该 agent 自己的流（订阅哪个 agent 就只收哪个），
@@ -468,12 +657,12 @@ async fn failed_sub_agent_notifies_main() {
     let mut events = session_events(&hub, &id);
     let session = hub.get_session(&id).expect("session");
     session
-        .spawn_sub_agent("review the repo", None, Some("评审".into()))
+        .spawn_sub_agent("review the repo", None, Some("评审".into()), None)
         .await
         .expect("spawn sub agent");
     // 名字是寻址键：撞上主 agent 的 id 时，造人路径直接拒（不留同名影子）
     let error = session
-        .spawn_sub_agent("shadow", None, Some("main".into()))
+        .spawn_sub_agent("shadow", None, Some("main".into()), None)
         .await
         .expect_err("名字不能撞主 agent");
     assert!(error.contains("主 agent"), "{error}");
@@ -489,7 +678,7 @@ async fn failed_sub_agent_notifies_main() {
             wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
                 if matches!(
                     source,
-                    wem_agent::agent::inbox::InboundSource::SubAgent { .. }
+                    wem_agent::agent::inbox::InboundSource::Agent { .. }
                 ) && text.contains("run 失败，任务未完成") =>
             {
                 saw_failure_notice = true;
@@ -1177,7 +1366,7 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
-        .spawn_sub_agent("跑一次构建并汇报", None, Some("builder".into()))
+        .spawn_sub_agent("跑一次构建并汇报", None, Some("builder".into()), None)
         .await
         .expect("spawn sub agent");
 

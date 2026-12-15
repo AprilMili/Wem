@@ -66,7 +66,7 @@ pub(crate) fn message_view(message: &LedgerMessage) -> Message {
         wem_agent::agent::ledger::MessageKind::Compact => {
             Message::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::SubAgent => {
+        wem_agent::agent::ledger::MessageKind::Agent => {
             Message::sub_agent(sender, text_of(&blocks))
         }
         wem_agent::agent::ledger::MessageKind::Notice => Message::notice(sender, text_of(&blocks)),
@@ -87,7 +87,7 @@ pub(crate) fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageK
         wem_agent::agent::ledger::MessageKind::Environment => MessageKind::Environment,
         wem_agent::agent::ledger::MessageKind::Hook => MessageKind::Hook,
         wem_agent::agent::ledger::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::ledger::MessageKind::SubAgent => MessageKind::SubAgent,
+        wem_agent::agent::ledger::MessageKind::Agent => MessageKind::SubAgent,
         wem_agent::agent::ledger::MessageKind::Notice => MessageKind::Notice,
     }
 }
@@ -623,6 +623,8 @@ pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) 
         fallback_model,
         budget_tokens,
         enabled_sources,
+        // 压缩策略是装配期的事，不是能力面：线上配置没有这一格
+        compaction_strategy: _,
     } = config;
     AgentConfig {
         model: model.clone(),
@@ -716,7 +718,7 @@ pub(crate) fn inbound_source_view(
         wem_agent::agent::inbox::InboundSource::TaskProgress { id } => {
             InboundSource::TaskProgress { id: id.clone() }
         }
-        wem_agent::agent::inbox::InboundSource::SubAgent { id, name } => InboundSource::SubAgent {
+        wem_agent::agent::inbox::InboundSource::Agent { id, name } => InboundSource::SubAgent {
             id: id.clone(),
             name: name.clone(),
         },
@@ -1194,7 +1196,7 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::sub_agent(MessageSender::agent("sub-1"), "干完了"),
+                LedgerMessage::agent(MessageSender::agent("sub-1"), "干完了"),
                 json!({
                     "sender": "agent:sub-1",
                     "kind": "sub_agent",

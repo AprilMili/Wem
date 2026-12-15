@@ -79,7 +79,7 @@ pub struct SessionDeps {
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     pub global_policy: ContextPolicy,
     /// 模型可见文案的出口：会话装配时确定一次，RuntimeDeps 与 ExecutionResources
-    /// 都拿这一份的克隆（内核里 RuntimeDeps.prompt 是唯一的家；档换文案只换这里）
+    /// 都拿这一份的克隆（内核里 RuntimeDeps.prompt 是唯一的家；换文案只换这一处）
     pub prompt: Arc<dyn PromptText>,
     /// 环境探针：环境块与文件夹说明书的事实从哪来（本机找 .git、跑 git、带缓存）
     pub probe: Arc<dyn wem_agent_core::agent::context::EnvironmentProbe>,
@@ -207,7 +207,8 @@ impl SessionDeps {
 
     /// 从执行上下文构造 runtime 依赖。主/子共用模型、工具、执行服务、hooks
     /// 和统计；事件出口、会话令牌与持久化目标由调用方决定，投影与压缩用引擎
-    /// 的默认实现。
+    /// 的默认实现。agent_id 是装配方自己的身份：按它定角色，角色决定上下文
+    /// 额度取哪一档、工具面拿哪一份
     pub(crate) fn runtime_deps(
         &self,
         sink: Arc<dyn EventSink>,
@@ -220,8 +221,10 @@ impl SessionDeps {
         configs: &AgentConfigTable,
         main_config_key: &str,
         agent_config: &crate::agent::config::AgentConfig,
+        agent_id: &str,
         enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
     ) -> RuntimeDeps {
+        let kind = crate::agent::sessions::role_of(agent_id);
         let global_policy = &self.global_policy;
         let policy = agent_config
             .context_policy
@@ -229,19 +232,21 @@ impl SessionDeps {
             .unwrap_or_else(|| global_policy.clone());
         let current = crate::agent::sessions::runtime_config::load(&self.config);
         let compact_provider = compact_provider_of(&current.models, &policy, agent_config);
+        // 两档额度在这里定档：内核只收算好的一个数
+        let context_max_tokens = current.context_limits.max_tokens_for(kind);
         RuntimeDeps {
+            // 会话主 agent 不给关联键（内核据此知道它没有上级）；子 agent 拿自己的 id
+            agent_id: (kind == crate::agent::AgentKind::Sub).then(|| agent_id.to_string()),
             router: Arc::new(RegisteredRouter::new(
                 self.config.clone(),
                 configs.clone(),
                 main_config_key.to_string(),
             )),
             compact_provider,
-            // 压缩策略：默认阈值策略；将来按 profile / agent 类型在这里选
-            compaction: Arc::new(
-                wem_agent_core::agent::context::compaction::ThresholdStrategy::default(),
-            ),
+            compaction: compaction_strategy_of(agent_config),
             working_dir: agent_config.working_dir.clone(),
             budget_tokens: agent_config.budget_tokens,
+            context_max_tokens,
             allowed_tools: agent_config.allowed_tools.clone(),
             system_prompt_override: agent_config.system_prompt_override.clone(),
             tools: self.tools.clone(),
@@ -256,7 +261,7 @@ impl SessionDeps {
             projector: Arc::new(ContextProjector),
             transform: Arc::new(ContextCompactor::new(persist_fn.clone(), session_cancel)),
             surface: Arc::new(
-                crate::agent::sessions::agent_tools::SessionToolSurface::new(enabled_sources),
+                crate::agent::sessions::agent_tools::SessionToolSurface::new(enabled_sources, kind),
             ),
             prompt: self.prompt.clone(),
             probe: self.probe.clone(),
@@ -289,6 +294,20 @@ fn compact_provider_of(
         )
         .ok()
         .map(|(_, provider)| provider)
+}
+
+/// 压缩策略按 agent 自己那份配置选：harness 配置在装配时把名字落在这里，
+/// 没配就是 core 的阈值策略。名字认不出来只可能是手改了库里的行，退回默认并留痕
+fn compaction_strategy_of(
+    agent_config: &crate::agent::config::AgentConfig,
+) -> Arc<dyn wem_agent_core::agent::context::compaction::CompactionStrategy> {
+    let Some(name) = agent_config.compaction_strategy.as_deref() else {
+        return Arc::new(wem_agent_core::agent::context::compaction::ThresholdStrategy::default());
+    };
+    crate::agent::harness::compaction_strategy(name).unwrap_or_else(|| {
+        tracing::warn!(strategy = name, "不认识的压缩策略名，退回阈值策略");
+        Arc::new(wem_agent_core::agent::context::compaction::ThresholdStrategy::default())
+    })
 }
 
 #[cfg(test)]

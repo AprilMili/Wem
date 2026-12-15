@@ -102,7 +102,7 @@ pub(crate) struct CompactState {
 }
 
 /// 客户端传递的用户当前状态，注入到 system prompt（环境层的来源）。
-/// 随子 agent 的 fork 快照序列化（SubAgentCheckpoint），所以带 serde
+/// 随 fork 的快照一起序列化（AgentCheckpoint），所以带 serde
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct UserContext {
     /// IDE 集成上下文（客户端采集的原始终端/编辑器状态文本，进环境层）

@@ -18,7 +18,7 @@ use wem_agent_core::provider::ProviderConfig;
 
 /// 内核的问路口：拿端点注册表回答「这一轮用哪个模型」。
 /// 注册表热重载是原地换内容（同一把锁），所以这里持一份 Arc 就够，
-/// 换档后下一次问就是新表
+/// 热重载后下一次问就是新表
 pub struct RegisteredRouter {
     /// 全局配置快照：模型路由表随整份配置一起换，不另持一份可独立更新的副本
     config: crate::agent::sessions::runtime_config::ConfigSnapshot,

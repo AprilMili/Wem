@@ -27,9 +27,10 @@ impl super::agent_tools::AgentControl for SessionControl {
         task: &str,
         tools: Option<Vec<String>>,
         name: Option<String>,
+        harness: Option<String>,
     ) -> Result<String, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
-        s.spawn_sub_agent(task, tools, name).await
+        s.spawn_sub_agent(task, tools, name, harness).await
     }
 
     async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
@@ -43,9 +44,10 @@ impl super::agent_tools::AgentControl for SessionControl {
         task: &str,
         tools: Option<Vec<String>>,
         name: Option<String>,
+        harness: Option<String>,
     ) -> Result<String, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
-        s.spawn_copy_agent(task, tools, name).await
+        s.spawn_copy_agent(task, tools, name, harness).await
     }
 
     async fn fork_current(&self, session_id: &str) -> Result<String, String> {

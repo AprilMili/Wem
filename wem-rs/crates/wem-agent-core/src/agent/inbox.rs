@@ -8,7 +8,7 @@ use serde::Serialize;
 
 /// 入站消息的来源。
 ///
-/// 队列里混着用户输入、子 agent 汇报、任务完成通知、定时唤醒与系统提示。
+/// 队列里混着用户输入、另一个 agent 的汇报、任务完成通知、定时唤醒与系统提示。
 /// 来源是结构化属性，不靠文本前缀猜：模型侧据此打来源标记，客户端据此选渲染
 /// 样式，队列据此排优先级。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,8 @@ pub enum InboundSource {
     TaskProgress {
         id: String,
     },
-    SubAgent {
+    /// 会话里另一个 agent 发来的消息（汇报、追问、派活）
+    Agent {
         id: String,
         name: String,
     },
@@ -44,7 +45,7 @@ impl InboundSource {
             Self::User => 1,
             // 进度是过程信息：排在用户输入之后——它不该把人的话挤到后面
             Self::TaskProgress { .. } => 2,
-            Self::SubAgent { .. } => 3,
+            Self::Agent { .. } => 3,
             Self::System => 4,
         }
     }

@@ -368,24 +368,15 @@ impl Session {
             let (model, model_window) = current.models.resolve_window(&agent_config.model);
             (model.to_string(), model_window)
         };
-        let context_budget = {
-            let limits = current.context_limits.clone();
-            effective_context_budget(
-                if agent_id == MAIN_AGENT_ID {
-                    AgentKind::Main
-                } else {
-                    AgentKind::Sub
-                },
-                model_window,
-                &limits,
-            )
-        };
+        let context_budget =
+            effective_context_budget(model_window, current.context_limits.max_tokens_for(kind));
         let mut cm = context_manager.lock().await;
         let user_context = cm.user_context().clone();
         let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
             self.enabled_sources.clone(),
+            kind,
         )
-        .names(kind, &agent_config.allowed_tools, &self.deps.tools);
+        .names(&agent_config.allowed_tools, &self.deps.tools);
         let crate::agent::context::ContextPreview { context, usage } = cm
             .preview(crate::agent::context::PreviewRequest {
                 user_context,

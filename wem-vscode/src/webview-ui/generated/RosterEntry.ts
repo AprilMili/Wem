@@ -15,7 +15,8 @@ agent_id: string | null,
  */
 name: string,
 /**
- * 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
+ * 用户可见摘要（Sub = 任务摘要；bash = 命令串）。主 agent 留空——它的状态在
+ * `status` 里
  */
 summary: string,
 /**

@@ -1,4 +1,4 @@
-# 可装配 harness：引擎、业务与档
+# 可装配 harness：引擎、业务与 harness 配置
 
 先把三样东西分清楚，再说它们之间的缝画在哪。
 
@@ -8,7 +8,9 @@
 
 - **引擎**：会跑一轮的那部分。读一句话、决定怎么做、调工具、把结果记下来。它像汽车发动机，只管转，不管装在哪辆车上。
 - **业务**：知道「这是谁的对话、能做哪些事、记在哪里」的那部分。它像车身，决定这台机器装在什么车上、给谁开。
-- **档**：一组参数。发动机转速上限、座椅位置、导航偏好。换一组参数，同一台机器开起来不一样。
+- **harness 配置**：一套具名的装配预设——模型、工具白名单、提示词、压缩策略、预算。换一套，同一台机器开起来不一样。
+
+两个词容易混，先分清：**`RuntimeDeps` 是装配结果**（缝的实现加上逐 agent 的参数，构造 `AgentRuntime` 时一次性交进来）；**harness 配置是它的命名预设**（一小段数据，写着这次的模型、工具、提示词、压缩策略、预算各是什么，装配时被翻成 `RuntimeDeps` 里那几个参数）。
 
 「可装配 harness」说的是这件事：发动机不动，用接口和参数把它装成不同的机器。目标不是让用户改内核，而是换一种用法时不改内核。
 
@@ -20,7 +22,7 @@
 
 按这条，下面这些都不在 core：
 
-- 谁是主 agent。一个会话一个主 agent、子 agent 归谁派，是业务的规矩
+- 谁是主 agent、谁是谁派的。一个会话一个主 agent、子 agent 归谁派，是业务的规矩——core 的运行时类型里没有「主/子」这个词（没有 `AgentKind`、没有 `parent`），业务按自己的 `role_of(agent_id)` 定角色
 - 会话与作用域。core 只收一个不透明的关联键，不解释、不查询、不判断归属
 - 服务商目录与模型路由表。哪几家服务商、哪把 key、默认模型是谁、`/model` 改的是哪一份——都是产品配置，住在业务；core 只按身份问「这个 agent 这一轮用哪个模型」
 - agent 怎么配。模型、采样、工作目录、预算、工具白名单、身份覆盖打包成业务侧的配置，core 只拿到拆开后的那几个参数
@@ -37,7 +39,7 @@
 3. 不认识会话。core 只收一个不透明的关联键，不解释、不查询、不判断归属
 4. 没有文案。模型可见的字符串全在业务侧，core 只有接口
 
-### 这一轮清出来的四处边界
+### 这一轮清出去的五处
 
 **模型这一路只剩一个两方法接口。** 从前 core 带着端点目录和模型路由表，于是它知道有几家服务商、哪把 key、加了多少采样参数——这些都是产品配置。现在 core 只剩 `ModelRouter`：`resolve(agent_id)` 回一个 `TurnModel`（模型名、provider、窗口），`fallback(agent_id)` 回容灾备选。路由表、端点目录、`AgentConfig` 都在 wem-agent，core 里一个都不剩。`fallback` 特意不给默认实现：给了默认值，新写的 router 会静默失去容灾，明确写一次 None 才说明「这一家确实没有备选」。
 
@@ -45,7 +47,9 @@
 
 **产品事实一律注入。** core 里曾经硬写着 `.wem/AGENTS.md`、`AGENTS.md`、`CLAUDE.md` 这些名字，写着 `.wem`、`wem.json` 是危险路径，写着每一句给模型看的话。现在：说明书文件名由 `EnvironmentProbe::doc_names` 给（沿目录链逐级找、按顺序取第一个命中、合并且封顶是 core 的机制，叫什么名字是产品的约定）；危险路径由 `sensitive_files` 交进来（判定的机制在 core，名单在业务）；文案全在 `PromptText`（核心只决定「什么时候说什么」）。危险命令识别器里那张敏感词表还留着一个 `wem.json`，是已知的尾巴。
 
-**全局配置只有两个读口。** `RuntimeGlobals` 只回答两件事：`hooks()` 与 `context_limits()`。它说的事不多，理由不少——配置热重载时，业务把整个 `RuntimeConfig` 快照一次换掉，内核每次读到的都是同一版本内的自洽组合，不会出现「新钩子 + 旧额度」。内核认识的东西越少，这份自洽越容易保证。
+**全局配置只剩一个读口。** `RuntimeGlobals` 只回答一件事：`hooks()`。它说的事不多，理由不少——配置热重载时，业务把整个 `RuntimeConfig` 快照一次换掉，内核每次读到的都是同一版本内的自洽组合。上下文额度不再走这个读口：它现在就是一个数（`RuntimeDeps.context_max_tokens`），装配时算好交进来，内核不认识「主一份、子一份」这种配置形状。内核认识的东西越少，这份自洽越容易保证。
+
+**主与子不在内核里。** `AgentKind`、`parent`、两套上下文额度（`ContextLimits`）都搬回业务了：分别住在 `agent/kind.rs`、会话的成员表、`agent/settings.rs`。内核拿到的是三个具体的东西——`RuntimeDeps.agent_id`（None = 业务说的那个主 agent；带 id 的那些收尾前要把报告交回去）、`RuntimeDeps.context_max_tokens`（业务按角色挑出该用的那个上限，内核只拿它与模型窗口取小）、业务 `ToolSurface` 交上来的一份名单（`names(allowed, registry)`，不再收角色）。`MessageKind::SubAgent` 与 `InboundSource::SubAgent` 留着：那是与协议同名的分类值（消息属于哪一类、谁发的），不是角色判断。
 
 ## 缝画在哪
 
@@ -67,10 +71,10 @@
 
 ### 上下文与配置
 
-- `PromptText`：框架要说任何一句模型看得见的话之前问一次。不给默认实现——一给默认值，那段话就变成事实上的产品文案，又漏回内核
+- `PromptText`：框架要说任何一句模型看得见的话之前问一次。不给默认实现——一给默认值，那段话就变成事实上的产品文案，又漏回内核。子 agent 的身份段不在这份接口里：那是业务自己拼的（`DefaultPrompt::sub_agent_identity`），作为 `system_prompt_override` 交进来；内核在 override 之后照旧补 `override_rules` 与安全段——换角色不换行为底线
 - `CompactionStrategy`：每次组装判断要不要压、压哪一段（`Keep` / `Mask` / `Summarize`）。只要偏好，可行性由 core 判，见 `04-context-management/03-compaction-strategy.md`
-- `ToolSurface`：每步问一次「这个 agent 这一步拿哪些工具」；未知工具名时，`explain_unknown` 决定怎么跟模型说。名单是业务给的，内核不认识任何工具名
-- `RuntimeGlobals`：全局生效的那份配置，两个读口
+- `ToolSurface`：每步问一次「这个 agent 这一步拿哪些工具」。`names(allowed, registry)` 不收角色——角色是业务的事实，名单是它算出来的结论；未知工具名时，`explain_unknown` 决定怎么跟模型说。内核不认识任何工具名
+- `RuntimeGlobals`：全局生效的那份配置，一个读口（钩子集合）
 - `BackgroundWork` / `BackgroundNotify`：后台作业的两头。循环收尾前问「本 agent 名下还有没有没完的活」；作业落定后框架产出通知事实，投给谁、唤不唤醒由实现定
 
 ### 存哪与环境
@@ -91,6 +95,10 @@
 
 ```rust
 pub struct RuntimeDeps {
+    // 身份与额度：业务算好的结果
+    pub agent_id: Option<String>,          // None = 业务说的那个主 agent；带 id 的收尾前要交回报告
+    pub context_max_tokens: Option<u32>,   // 业务按角色挑好的那个上限；内核只跟模型窗口取小
+
     // 缝：由业务实现后交进来（core 有几样带默认实现）
     pub router: Arc<dyn ModelRouter>,
     pub globals: Arc<dyn RuntimeGlobals>,
@@ -124,7 +132,7 @@ pub struct RuntimeDeps {
 
 为什么打个包而不是十个参数：依赖多且生命周期跟 runtime 一样长，逐个传会把每个签名写成流水账；打包之后「一个 agent 从哪来、带什么」只有一处可读。
 
-装配点只有一处：wem-agent 的 `session_deps::runtime_deps()`。主 agent 与子 agent 共用同一个构造，差别只在 sink（会话的事件流还是子 agent 自己的）、`persist_fn`（写进哪份消息日志）和那份 agent 配置。
+装配点只有一处：wem-agent 的 `session_deps::runtime_deps()`。**主 agent 与子 agent 不是两条构造路径、也不是两个类型**——同一份构造跑两遍，差异由业务在那一刻算好：`role_of(agent_id)` 定角色，角色决定上下文额度取 `main_max_tokens` 还是 `sub_agent_max_tokens`（`max_tokens_for`，落地成了 `context_max_tokens` 那一个数）、拿哪一份工具面（`SessionToolSurface::new(enabled_sources, kind)`）、要不要带上 `agent_id`；再叠上事件出口（会话的还是自己的）、`persist_fn` 与那份 agent 配置。内核收到的是这些结果，不是一个「角色」。
 
 今天哪些用 core 的默认实现，也有讲究：投影用 `ContextProjector`，压缩出口用 `ContextCompactor`，压缩策略用 `ThresholdStrategy`——这三样是机制的自然形态，业务直接用。业务自己实现的是文案（`DefaultPrompt`）、工具面（`SessionToolSurface`）、路由（`RegisteredRouter`）、全局配置（`SessionGlobals`）、探针（`GitProbe`）与存储那几样。
 
@@ -132,7 +140,7 @@ pub struct RuntimeDeps {
 
 分了之后能做三件现在做不了的事：
 
-1. **同一台引擎跑不同角色**。主 agent 全量工具，审阅 agent 只读，子 agent 窄集——换一组参数与实现就行，不改代码。今天主/子已经跑在同一份构造上：同一个 `AgentRuntime`、同一份 `RuntimeDeps`，区别只有身份、工具白名单和输出端
+1. **同一台引擎跑不同角色**。主 agent 全量工具，审阅 agent 只读，子 agent 窄集——换一组参数与实现就行，不改代码。今天主/子就是同一份 `RuntimeDeps` 装两遍：同一个 `AgentRuntime` 类型，差别全在业务交进去的参数里（最直白的一处：`agent_id` 有没有值，决定它收尾前要不要交回报告）
 2. **第二种用法出现时不用重写**。这一件还没到：无界面运行（`wem run -p`）今天走的是同一个 daemon 会话，不是另一套实现；真要有第二种跑法再给它一组更瘦的实现，接口这头已经备好
 3. **能做实验**。两组参数跑同一批任务，比成功率与成本；结果能存、能复现
 
@@ -163,7 +171,7 @@ pub struct RuntimeDeps {
 - 上下文装配顺序。`pipeline` 写死，可以配成哪些段要、什么顺序
 - 压缩判据。已经是 trait（`CompactionStrategy`），见下节——这是目前唯一一个真被抽成策略的
 - 工具执行前后处理。三类固定 hook，可挂任意处理器
-- 工具集与白名单。已可配（`allowed_tools` + `ToolSurface`），缺子 agent 级覆盖
+- 工具集与白名单。已可配：`allowed_tools` + `ToolSurface` 定名单，harness 配置可以按名字整体换一份（`spawn_agent(harness:)`，见下节）
 - 子 agent 派发策略。可配并发数、隔离方式、模型
 - 失败处理。可配重试次数、退避、要不要切备选
 - 模型路由。可配主模型、备选、温度、思考档位
@@ -197,58 +205,67 @@ pub struct RuntimeDeps {
 
 组装 harness 是让别人不改内核就能改行为。四种情况有意义：一个内核跑多种角色、不同用户不同默认、做实验、第三方发配置。
 
-## Profile：把装配方法存成档
+## harness 配置：把装配方法存成一套具名预设
 
-装配方法要能保存、复用、持续维护，载体叫 Profile（配置档），不叫包。
+装配方法要能保存、复用、持续维护，载体是一份**具名的 harness 配置**。
 
-为什么是 Profile：它说的正是「一组命名的参数值，可以切换、可以版本化、可以分享」，而且在构建工具里早是标准词（Cargo 的 profile.dev、Maven 的 profile），开发者一看就懂。「包」暗示里面装着东西、和依赖包撞车、说不出「可切换的默认值」这层意思。
+为什么这么叫：它答的是「这次用哪一整套装配」——模型、工具白名单、提示词、压缩策略、预算写在同一个名字底下，可以切换、可以版本化、可以分享。名字里带 harness 是为了说明预设的是那一整套装配，不是装东西的容器（那是包），也不是可执行插件。
 
 ### 今天做到哪一步
 
-**形状有了。** `wem.json` 的 `agent.profile` 段，档名到档；今天五个字段，全是可缺省的：
+**形状有了。** `wem.json` 的 `agent.harness` 段，配置名到一套配置，字段全可缺省：
 
-- `tools`：这个档能用哪些工具（缺省 = 默认清单）
+- `model`：用哪个模型（必须是已注册的）
+- `tools`：这套配置能用哪些工具（必须是主 agent 可用范围的子集，且子 agent 拿得到）
+- `prompt`：角色说明，接在子 agent 身份段之后进 system
+- `budget_tokens`：单次 Run 的 token 预算（不能超过主 agent 的）
 - `compact_threshold`：压缩线
-- `hot_window_floor_tokens`：热区下限
-- `max_tool_concurrency`：一批工具调用的并发上限
-- `sub_agent_concurrency`：子 agent 并发上限
+- `compaction`：压缩策略的名字（今天只有 `threshold`）
+- `hot_window_floor_tokens`、`max_tool_concurrency`、`sub_agent_concurrency`：形状与校验在，旋钮还没有（内核那边是常量）
 
-缺省即代码里的常量，不写 `profile` 段就是今天的行为。
+缺省即沿用主 agent 那份；一个字段都不写就是今天的行为。
 
-**校验有了。** daemon 的 `validate_profiles` 在启动、写盘、热重载三条路径上都跑：压缩线 0.5–0.95、两个并发 1–32、热区下限 1000–100000（0 会让热区归零、压缩退化成每步都压，所以 0 必拒）、工具名必须在注册表里（别名也算）、档名不能为空、重名在解析时就报错。报错点名「哪个档、哪个字段、允许范围」。坏档不允许带着跑起来。
+**校验有了。** daemon 的 `validate_harness_configs` 在启动、写盘、热重载三条路径上都跑：压缩线 0.5–0.95、两个并发 1–32、热区下限 1000–100000（0 会让热区归零、压缩退化成每步都压，所以 0 必拒）、工具名必须在注册表里（别名也算）、压缩策略名必须是认识的那几个、预算写 0 与空的 prompt 都必拒（「没有」不写成 0 或空，删掉字段才是「不加」）、配置名不能为空、重名在解析时就报错。报错点名「哪个配置、哪个字段、允许范围」。坏配置不允许带着跑起来。
 
-**读档装配还没有。** 今天没有任何一处按档改行为——daemon 把 `profile` 段整个丢掉。所以现在档只保证「写错会当场报错」，还不决定一个会话怎么跑。下一个字段接进装配的那一步，就是这件事从纸面变成行为的那一步。
+**按配置装配接上了（子 agent 这一条路）。** 一次 `spawn_agent(harness: "reviewer")` 走四步：
+
+1. **按名字读配置**：在 `RuntimeConfig.harness` 快照里查（随整份配置热重载一起换）。名字不存在就把可用的那几份列出来——不静默退回默认
+2. **装到子 agent 的配置上**：`harness::apply_to`，纯函数，先把所有检查判完再落：模型、工具名单、预算、压缩线、压缩策略。配置里没写的沿用主 agent 那份
+3. **收窄检查**：越权当场拒，不静默夹掉——工具必须落在主 agent 这台会话此刻的可用范围里；工具还必须落在子 agent 拿得到的那一集里（写了也永不进声明面，等于没生效）；预算不能超过主 agent 的。名字也在这一步核对：模型得在已注册模型表里、压缩策略得是认识的那几个
+4. **落进 agent 自己的配置**，装配时再翻成 `RuntimeDeps`：压缩策略的名字落在 `AgentConfig.compaction_strategy`（跟着行持久化，休眠唤醒不会悄悄换一份），`runtime_deps` 按名取实现，没写就是 core 的默认阈值策略
+
+角色说明（`prompt`）由业务接在子 agent 身份段之后进 system——身份段不丢，子 agent 得知道结果要交回谁。权限不必检查：子 agent 与主 agent 共用同一份权限引擎，这里就没有放宽它的旋钮。
+
+**还没做的**：把配置接给会话的主 agent（今天只有子 agent 按名字读它）。
 
 ### 设计
 
-档里装四类东西：
+一套 harness 配置里装四类东西：
 
-- 压缩参数。阈值、热区比例、用不用机械折叠、摘要预算，将来还有压缩策略本身
+- 压缩参数。阈值、热区比例、用不用机械折叠、摘要预算，以及压缩策略是哪一份
 - 执行参数。工具并发上限、单条与批预算比例、重试与退避
 - 派发参数。子 agent 并发数、工具白名单、模型路由
 - 挂载命令。hook 事件到命令的映射，以及 system prompt 片段
 
-不装骨架。循环顺序、账本写入、权限门、事件序号不进档，装进去就允许用户造出坏 agent。
+不装骨架。循环顺序、账本写入、权限门、事件序号不进配置，装进去就允许用户造出坏 agent。
 
 三级作用域，加载顺序固定为内置默认、用户级、项目级、会话级，后者覆盖前者：
 
-- 项目级 `.wem/profile.toml`，跟代码一起进 git
-- 用户级 `~/.wem/profile/*.toml`，个人的习惯，跨项目复用
-- 会话级，运行时覆盖，子 agent 可以用另一个档
+- 项目级 `.wem/harness.toml`，跟代码一起进 git
+- 用户级 `~/.wem/harness/*.toml`，个人的习惯，跨项目复用
+- 会话级，运行时覆盖，子 agent 可以用另一套配置
 
-启动时校验。写错键名立刻报，不留到运行时。档只在会话开始时生效，中途不换——中途换会把 prompt cache 的前缀打断。
+启动时校验。写错键名立刻报，不留到运行时。配置只在会话开始时生效，中途不换——中途换会把 prompt cache 的前缀打断。
 
-复用靠名字和版本：能 diff、能 A/B（两个档跑同一任务集）、能发布。这是做实验缺的那块基础设施，没有档，实验结果没法沉淀。
+复用靠名字和版本：能 diff、能 A/B（两套配置跑同一任务集）、能发布。这是做实验缺的那块基础设施，没有它，实验结果没法沉淀。
 
 三条要守住：
 
-- 档是数据不是代码。只有参数与命令引用，不含可执行逻辑，否则就变成插件系统，跨语言、沙箱、ABI 全来了
+- 配置是数据不是代码。只有参数与命令引用，不含可执行逻辑，否则就变成插件系统，跨语言、沙箱、ABI 全来了
 - 先做文件不做商店。等有人真想分享再谈分发
-- 默认档必须永远存在。所有字段可缺省，缺省等于现在的行为，否则会出现「没有档就跑不起来」
+- 默认配置必须永远存在。所有字段可缺省，缺省等于现在的行为，否则会出现「没有配置就跑不起来」
 
-叫 Profile 还有一个附带好处：「档」和「包」自然分开。档是数据，包是分发单位。
-
-还有三件想清楚了但没做的：`/status` 显示当前会话用的是哪个档、`wem profile show` 列出所有档、`wem --profile reviewer` 只对这次启动生效。它们都要等「读档装配」那一步先落地。
+还有三件想清楚了但没做：`/status` 显示当前会话用的是哪套配置、`wem harness show` 列出所有配置、`wem --harness reviewer` 只对这次启动生效。
 
 ## 与 pi-agent-core 的对照
 
@@ -281,6 +298,7 @@ graph TB
     end
     subgraph biz["业务 wem-agent"]
         SD["session_deps::runtime_deps<br/>唯一的装配点"]
+        RO["role_of(agent_id)<br/>按角色挑额度与工具面"]
         R["RegisteredRouter<br/>ModelRouter"]
         G["SessionGlobals<br/>RuntimeGlobals"]
         PT["DefaultPrompt<br/>PromptText"]
@@ -289,6 +307,7 @@ graph TB
         EV["AgentEventStream<br/>EventSink"]
         ST["ArtifactStore / EditSnapshotStore / HistoryQuerySource"]
     end
+    RO --> SD
     SD --> D
     D --> L
     D --> DEF
@@ -302,7 +321,7 @@ graph TB
     ST -.实现.-> D
 ```
 
-一眼看清两件事：`RuntimeDeps` 是唯一的口子（循环没有第二个拿东西的地方）；业务不需要实现每一个接口，机制那几样直接用 core 的默认，只在「这是我们产品的说法」的地方自己写。
+一眼看清三件事：`RuntimeDeps` 是唯一的口子（循环没有第二个拿东西的地方）；业务不需要实现每一个接口，机制那几样直接用 core 的默认，只在「这是我们产品的说法」的地方自己写；角色（主还是子）不进内核——它在装配前一步就变成了 `agent_id` 与 `context_max_tokens` 两个值。
 
 权限与账本挂在哪：
 
@@ -316,14 +335,15 @@ graph LR
     ES -->|"消息结束事件"| LOG["消息日志<br/>业务落盘"]
 ```
 
-档怎么进装配——虚线那一段还没接：
+harness 配置怎么进装配：校验 → 进快照 → spawn 按名读 → 装成 `RuntimeDeps`。
 
 ```mermaid
 graph TD
-    F["wem.json 的 agent.profile 段"] --> V["validate_profiles<br/>启动 / 写盘 / 热重载同一份"]
+    F["wem.json 的 agent.harness 段"] --> V["validate_harness_configs<br/>启动 / 写盘 / 热重载同一份"]
     V -->|"越界、未知名当场拒"| X["启动失败 / 重载被拒"]
-    V -.->|"还没做"| A["按档算参数"]
-    A -.-> SD["session_deps::runtime_deps"]
+    V -->|"随整份配置换快照"| H["RuntimeConfig.harness"]
+    H -->|"spawn_agent 的 harness 参数按名读"| A["子 agent 的配置：模型 / 工具 / 预算 / 压缩策略<br/>越权当场拒"]
+    A --> SD["session_deps::runtime_deps"]
     CFG["其余配置 + 业务实现"] --> SD
     SD --> D["RuntimeDeps 整体交给 AgentRuntime"]
 ```

@@ -22,9 +22,9 @@ use dashmap::DashMap;
 use tokio::sync::Mutex;
 
 use crate::agent::config::AgentConfig;
-use crate::agent::context::{ContextLimits, ContextPolicy};
+use crate::agent::context::ContextPolicy;
 use crate::agent::events::event_stream::AgentEventStream;
-use crate::agent::settings::AgentSettings;
+use crate::agent::settings::{AgentSettings, ContextLimits};
 use crate::repo::agent_repo::main_agent_key;
 
 use super::catalog::SessionCatalog;
@@ -52,6 +52,8 @@ pub struct SessionRegistryConfig {
     pub context_limits: ContextLimits,
     pub max_sub_agents: usize,
     pub idle_timeout_secs: u64,
+    /// harness 配置表（wem.json 的 agent.harness 段）
+    pub harness: crate::agent::harness::HarnessConfigTable,
 }
 
 impl Default for SessionRegistryConfig {
@@ -61,6 +63,7 @@ impl Default for SessionRegistryConfig {
             context_limits: ContextLimits::default(),
             max_sub_agents: 10,
             idle_timeout_secs: 300,
+            harness: crate::agent::harness::HarnessConfigTable::default(),
         }
     }
 }
@@ -72,6 +75,7 @@ impl From<&AgentSettings> for SessionRegistryConfig {
             context_limits: settings.context_limits,
             max_sub_agents: settings.max_sub_agents,
             idle_timeout_secs: settings.idle_timeout_secs,
+            harness: settings.harness.clone(),
         }
     }
 }
@@ -197,6 +201,7 @@ impl SessionRegistry {
                     max_sub_agents: config.max_sub_agents,
                     idle_timeout_secs: config.idle_timeout_secs,
                     context_limits: config.context_limits,
+                    harness: config.harness.clone(),
                 },
             ),
             tools: Arc::new(tools),
@@ -317,6 +322,7 @@ impl SessionRegistry {
             &configs,
             &main_agent_id,
             &config,
+            crate::agent::sessions::MAIN_AGENT_ID,
             enabled_sources.clone(),
         );
         let window = {
@@ -324,9 +330,7 @@ impl SessionRegistry {
             current.models.resolve_window(&config.model).1
         };
         let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(AgentRuntimeInit {
-            kind: crate::agent::AgentKind::Main,
             id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
-            parent: None,
             context_policy: config.context_policy.clone(),
             window,
             // 主 agent 出生：权限引擎由内核造并定归属
@@ -852,6 +856,7 @@ impl SessionRegistry {
                 max_sub_agents: cfg.max_sub_agents,
                 idle_timeout_secs: cfg.idle_timeout_secs,
                 context_limits: cfg.context_limits,
+                harness: cfg.harness.clone(),
             });
         Ok(summary)
     }
@@ -972,11 +977,11 @@ mod tests {
     fn agent_communication_tools_are_role_directional() {
         use crate::agent::tools::ToolSurface;
         let mgr = SessionRegistry::new();
-        let main_names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
+        let main_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            Default::default(),
             crate::agent::AgentKind::Main,
-            &[],
-            &mgr.deps.tools,
-        );
+        )
+        .names(&[], &mgr.deps.tools);
         let main = crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &main_names, "", 0);
         assert!(main.contains("send_to_sub_agent"));
         assert!(!main.contains("send_to_main"));
@@ -1005,11 +1010,11 @@ mod tests {
                 .any(|source_id| source_id.as_str().starts_with("runtime:"))
         );
 
-        let sub_names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
+        let sub_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            Default::default(),
             crate::agent::AgentKind::Sub,
-            &[],
-            &mgr.deps.tools,
-        );
+        )
+        .names(&[], &mgr.deps.tools);
         let sub =
             crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &sub_names, "sub-1", 0);
         assert!(sub.contains("send_to_main"));
@@ -1028,11 +1033,11 @@ mod tests {
         use crate::agent::tools::ToolSurface;
         let mgr = SessionRegistry::new();
         let stale = vec!["file_read".to_string(), "file_write".to_string()];
-        let names = crate::agent::sessions::agent_tools::SessionToolSurface::default().names(
+        let names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            Default::default(),
             crate::agent::AgentKind::Sub,
-            &stale,
-            &mgr.deps.tools,
-        );
+        )
+        .names(&stale, &mgr.deps.tools);
         let set = crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &names, "", 0);
         assert!(
             set.contains("read_file"),

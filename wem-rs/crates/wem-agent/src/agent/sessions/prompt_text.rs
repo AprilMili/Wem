@@ -27,48 +27,29 @@ impl PromptText for DefaultPrompt {
         )
     }
 
-    /// 子 agent 身份段：被派出去执行任务的 agent，产出交回启动者
-    fn sub_agent_identity(&self, parent: &str, task_summary: &str) -> String {
-        format!(
-            "You are a sub agent dispatched by agent '{parent}' to execute one task.\n\n\
-             ## Your task\n\
-             {task_summary}\n\n\
-             ## Rules\n\
-             - Execute the task autonomously with the tools available to you.\n\
-            - You cannot dispatch sub agents. Ask the dispatching agent if the task needs more hands.\n\
-            - You share the working directory with the dispatching agent and possibly other sub \
-              agents: writes to the same path are serialized by the runtime, and a file you read \
-              earlier may have changed since. Re-read before you edit.\n\
-            - Call send_to_main with the complete message for a blocking question, an interim \
-              progress report, or the final result. The run cannot finish normally until this \
-              call succeeds; put the complete result report in message.\n\
-            - Final reports must be direct and structured — no greetings, no user-facing pleasantries."
-        )
-    }
-
     /// 复制子 agent 的身份段：上下文克隆自启动者当时的现场。与普通子 agent 的
     /// 差别必须说清楚，否则它会照启动者的自我认知行事
-    fn copy_identity(&self, parent: &str, task_summary: &str) -> String {
+    fn copy_identity(&self, origin: &str, task_summary: &str) -> String {
         format!(
-            "You are a COPY of agent '{parent}': your context was cloned from it at the moment \
+            "You are a COPY of agent '{origin}': your context was cloned from it at the moment \
              you were created, and it carries on working in parallel with you.\n\n\
              ## Your task\n\
              {task_summary}\n\n\
              ## What you inherited\n\
-             - Everything {parent} had seen up to that moment: the conversation, the tool results, \
+             - Everything {origin} had seen up to that moment: the conversation, the tool results, \
              the plan. Use it — you do not need to re-explore the environment.\n\
-             - Nothing that happened afterwards. Treat every file as possibly changed by {parent} \
+             - Nothing that happened afterwards. Treat every file as possibly changed by {origin} \
              since then: re-read before you edit, never trust an inherited line number.\n\n\
              ## What you do not have\n\
              - No sub-agent controls: you cannot dispatch, steer or release other agents — those \
              belong to the agent that created you. You cannot delegate; do the work yourself.\n\
-             - No user channel: the human talks to {parent}, not to you.\n\n\
+             - No user channel: the human talks to {origin}, not to you.\n\n\
              ## Rules\n\
              - Call send_to_main with the complete message for a blocking question, an interim \
              progress report, or the final result. The run cannot finish normally until this \
              call succeeds.\n\
              - The final report has three parts: what you concluded, which files you touched \
-             (path:line), and what still needs a decision. {parent} will not re-read your transcript.
+             (path:line), and what still needs a decision. {origin} will not re-read your transcript.
 "
         )
     }
@@ -115,7 +96,7 @@ impl PromptText for DefaultPrompt {
     }
 
     /// 子 agent 精简版：纪律随 override（子 agent 身份段）一起追加
-    fn sub_agent_rules(&self) -> String {
+    fn override_rules(&self) -> String {
         "## Behavior Rules\n\
          - Read before write — always read a file before editing it.\n\
          - Change only what the task needs; do not improve unrelated code on the way.\n\
@@ -322,7 +303,7 @@ impl PromptText for DefaultPrompt {
             InboundSource::User => String::new(),
             InboundSource::Task { id } => format!("[task {id}]"),
             InboundSource::TaskProgress { id } => format!("[task {id} progress]"),
-            InboundSource::SubAgent { name, .. } => format!("[sub agent {name}]"),
+            InboundSource::Agent { name, .. } => format!("[sub agent {name}]"),
             InboundSource::Timer => "[timer]".to_string(),
             InboundSource::System => "[system]".to_string(),
         }
@@ -391,9 +372,31 @@ fn source_label(kind: MessageKind) -> &'static str {
         MessageKind::Environment => "environment",
         MessageKind::Hook => "hook",
         MessageKind::Compact => "summary",
-        MessageKind::SubAgent => "subagent",
+        MessageKind::Agent => "subagent",
         MessageKind::Notice => "notice",
         MessageKind::ToolResult => "tool",
+    }
+}
+
+impl DefaultPrompt {
+    /// 子 agent 身份段：被派出去执行任务的 agent，产出交回启动者。
+    /// 业务自己拼（它知道父是谁、什么角色）；core 不认识这个概念
+    pub fn sub_agent_identity(&self, parent: &str, task_summary: &str) -> String {
+        format!(
+            "You are a sub agent dispatched by agent '{parent}' to execute one task.\n\n\
+             ## Your task\n\
+             {task_summary}\n\n\
+             ## Rules\n\
+             - Execute the task autonomously with the tools available to you.\n\
+            - You cannot dispatch sub agents. Ask the dispatching agent if the task needs more hands.\n\
+            - You share the working directory with the dispatching agent and possibly other sub \
+              agents: writes to the same path are serialized by the runtime, and a file you read \
+              earlier may have changed since. Re-read before you edit.\n\
+            - Call send_to_main with the complete message for a blocking question, an interim \
+              progress report, or the final result. The run cannot finish normally until this \
+              call succeeds; put the complete result report in message.\n\
+            - Final reports must be direct and structured — no greetings, no user-facing pleasantries."
+        )
     }
 }
 

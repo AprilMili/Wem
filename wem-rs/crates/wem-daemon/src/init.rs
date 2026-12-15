@@ -37,9 +37,11 @@ pub(crate) async fn init() -> DaemonContext {
 
     let model_registry = build_model_registry(&cfg);
     let tools = build_tools(&cfg);
-    // 启动即校验档：坏档不允许带着跑起来（写盘与热重载走 commit::apply 的同一份校验）
-    if let Err(error) = crate::config::validate::validate_profiles(&cfg.agent.profile, &tools) {
-        tracing::error!("配置 profile 段不合法：{error}");
+    // 启动即校验 harness 配置：坏配置不允许带着跑起来（写盘与热重载走 commit::apply 的同一份校验）
+    if let Err(error) =
+        crate::config::validate::validate_harness_configs(&cfg.agent.harness, &tools)
+    {
+        tracing::error!("配置 harness 段不合法：{error}");
         std::process::exit(1);
     }
     recover_interrupted_tasks(&db);
