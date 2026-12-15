@@ -68,15 +68,16 @@ pub enum ContentBlock {
 
 ## 进入模型前的上下文
 
-历史记录中的 `Message` 不会直接成为完整请求。每个 Step 先组成有序的 `ModelContext`：
+历史记录中的 `Message` 不会直接成为完整请求。每个 Step 先组成 `ModelContext`：system 与工具声明是两个字段，环境项与对话消息是一组有序条目。
 
 ```mermaid
 flowchart TB
-    ctx["ModelContext.entries"]
-    ctx --> env["Environment"]
-    ctx --> msg["Message"]
-    env --> system["System"]
-    env --> tools["ToolSet"]
+    ctx["ModelContext"]
+    ctx --> sys["system 字段"]
+    ctx --> tools["tool_set 字段"]
+    ctx --> list["entries（有序）"]
+    list --> env["Environment"]
+    list --> msg["Message"]
     env --> runtime["Runtime"]
     env --> hook["Hook"]
     msg --> user["User"]
@@ -84,11 +85,13 @@ flowchart TB
     msg --> tool["ToolResult"]
 ```
 
-`ContextType::Environment` 包含 System、ToolSet、Runtime 和 Hook；`ContextType::Message` 只包含对话消息。这个分类由 `ContextEntry` 的变体决定，不额外存一份类型字段。
+`ContextType::Environment` 只包含 `Runtime` 和 `Hook`；`ContextType::Message` 只包含对话消息。这个分类由 `ContextEntry` 的变体决定，不额外存一份类型字段。
+
+system 与工具声明不做成条目：它们恒在、结构上必然唯一，位置不是条目顺序的事。把它们做成条目，就得在运行期逐条校验「第一个是 System、第二个是 ToolSet」——那是类型能保证的事，写成了校验。
 
 `MessageKind::Environment` 和 `MessageKind::Hook` 是装配过程中的来源标记。Composer 分别把它们转成 `ContextEntry::Runtime` 与 `ContextEntry::Hook`；环境更新不写历史。普通用户、助手和工具结果留在 `ContextEntry::Message`。
 
-工具定义以 `ToolSet` 整体进入环境，不在事件流中展开成普通消息。每一步都从当前 ToolRegistry 重新解析工具集，所以运行期安装、刷新或卸载工具从下一步生效。
+工具定义以 `tool_set` 字段整体进入上下文，不在事件流中展开成普通消息。每一步都从当前 ToolRegistry 重新解析工具集（名单由业务的 `ToolSurface` 给），所以运行期安装、刷新或卸载工具从下一步生效。
 
 `ProviderMessage` 只存在于 Provider 边界：
 
@@ -106,7 +109,7 @@ pub struct ProviderMessage {
 | `assistant` | `assistant` |
 | 其余上下文消息 | `user` |
 
-System 与 ToolSet 不参与这条消息投影。Provider 的 system 字段由 `System` 和首次 `Runtime` 组成，工具声明从 `ToolSet` 取得，其余 `Message`、`Hook` 和后续 `Runtime` 按 `ModelContext.entries` 的顺序投影。
+system 与工具声明不参与这条消息投影。Provider 的 system 字段由 `ModelContext.system` 与首次 `Runtime` 组成，工具声明从 `tool_set` 取得，其余 `Message`、`Hook` 和后续 `Runtime` 按 `ModelContext.entries` 的顺序投影。
 
 ## 历史操作
 

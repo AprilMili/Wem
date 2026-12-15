@@ -236,6 +236,10 @@ impl SessionDeps {
                 main_config_key.to_string(),
             )),
             compact_provider,
+            // 压缩策略：默认阈值策略；将来按 profile / agent 类型在这里选
+            compaction: Arc::new(
+                wem_agent_core::agent::context::compaction::ThresholdStrategy::default(),
+            ),
             working_dir: agent_config.working_dir.clone(),
             budget_tokens: agent_config.budget_tokens,
             allowed_tools: agent_config.allowed_tools.clone(),

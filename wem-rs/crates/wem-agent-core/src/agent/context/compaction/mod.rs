@@ -8,8 +8,12 @@ pub(super) mod compact;
 pub(super) mod decide;
 pub(super) mod masking;
 mod status;
+pub mod strategy;
 pub(super) mod transform;
 pub(super) mod unit;
 
 pub use compact::SummaryRequest;
 pub use status::CompactStatus;
+pub use strategy::{
+    CompactionDecision, CompactionInput, CompactionStrategy, EntryInfo, ThresholdStrategy,
+};

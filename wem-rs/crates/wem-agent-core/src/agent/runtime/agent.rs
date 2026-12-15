@@ -222,6 +222,8 @@ pub struct RuntimeDeps {
     pub projector: Arc<dyn ContextProject>,
     /// 压缩出口：触发、压不动通知、超窗恢复都在实现里
     pub transform: Arc<dyn ContextTransform>,
+    /// 压缩策略：装配时按 agent 类型选好（默认 ThresholdStrategy）
+    pub compaction: Arc<dyn crate::agent::context::compaction::strategy::CompactionStrategy>,
     /// 每步的工具名单（业务装配：哪些工具给哪个 agent 由实现决定）
     pub surface: Arc<dyn crate::agent::tools::ToolSurface>,
     /// 模型可见文案的出口——内核里唯一的家：换档只改这一处，一个 agent 只有一套
@@ -845,6 +847,7 @@ mod tests {
             sink: Arc::new(AgentEventStream::new("test-session", "main")),
             projector: Arc::new(ContextProjector),
             transform: Arc::new(NoCompaction),
+            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
             surface: Arc::new(crate::tests::AllToolsSurface),
             prompt: Arc::new(crate::tests::TestPrompt::default()),
             persist_fn: Arc::new(|_| Ok(())),

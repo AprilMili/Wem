@@ -798,6 +798,7 @@ impl AgentLoop {
                 tools: self.deps.tools.clone(),
                 tool_names,
                 provider: provider.clone(),
+                compaction: self.deps.compaction.clone(),
                 persist: self.deps.persist_fn.clone(),
             })
             .await
@@ -1415,6 +1416,7 @@ mod tests {
             edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
             stats: Arc::new(AgentStats::new()),
             sink,
+            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
             projector: Arc::new(ContextProjector),
             transform: Arc::new(NoCompaction),
             surface: Arc::new(crate::tests::AllToolsSurface),

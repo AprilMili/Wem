@@ -36,6 +36,12 @@ flowchart LR
 
 端点配置是这里唯一需要手写的部分：它先被合流成 `ProviderConfig` 模板，由 `ModelRegistry` 按模型名保存，最后在 Turn 开始时构造成 `Provider`。
 
+## 它住在哪一层
+
+`Provider` 与三家协议的适配（`provider/api/`）在内核 wem-agent-core：它把三家的 wire 形状（消息怎么摆、思考怎么带、用量怎么报）收敛成一套内部形状，循环与上下文只认这一套。接一家新协议是内核的事，这层不认识任何一家产品。
+
+而「用哪一家、用哪把 key、默认模型是谁、会话现在选的是哪个」全在业务侧（`wem_agent::agent::endpoints`）。两层之间只有一个读口：内核在 Turn 开头问一次 `ModelRouter::resolve(agent_id)`，拿到模型名、provider 与窗口；主模型重试耗尽后问 `fallback(agent_id)` 要备选。内核里没有端点这个概念——产品配置那几样（端点目录、`ModelRegistry`、`AgentConfig`）都在业务，core 一件不剩。
+
 ## 一、先配置一个端点
 
 可用配置放在 `wem.json` 的 `agent` 段。下面配置了两个端点：一个远程 Messages 服务，一个本地 Chat 服务。
@@ -197,7 +203,7 @@ vision_models
 allow_empty_signature
 ```
 
-`ProviderConfig` 是唯一配置类型。Turn 开始时，AgentRuntime 把会话当前选择的模型、温度和 thinking 写入配置快照，然后调用 `build_provider(config)` 构造该 Turn 使用的 Provider。Turn 内所有 Step 共用这份配置，不会再次读取会话设置。
+`ProviderConfig` 是唯一配置类型。Turn 开始时，业务侧的路由实现（`ModelRouter` 的 `RegisteredRouter`）把会话当前选择的模型、温度和 thinking 写入配置快照，然后调用 `build_provider(config)` 构造该 Turn 使用的 Provider。Turn 内所有 Step 共用这份配置，不会再次读取会话设置。
 
 ## 三、按模型名找到对应端点
 
@@ -215,11 +221,11 @@ let (model, provider) = registry.resolve_route("deepseek-v4-flash", &agent_confi
 
 注册时按规范化模型名去重。同一个模型名出现在两个端点会直接返回装配错误，错误信息包含两个端点 id 和模型名。没有一个可路由模型时，`resolve_route` 返回“模型未注册”。
 
-AgentRuntime 在 Turn 开始时调用 `resolve_route` 拿到模型和 Provider，再用 `registry.context_budget(model)` 读取模型声明的窗口上限，按主/子 Agent 的 `context_limits` 收紧。配置界面通过 `list_models` 展示可选模型，热重载摘要通过 `provider_count` 统计端点数。
+Turn 开始时，业务侧的路由实现调用 `resolve_route` 拿到模型和 Provider，再用 `registry.context_budget(model)` 读取模型声明的窗口上限，按主/子 Agent 的 `context_limits` 收紧——额度是内核按这份窗口算的，内核收到的只有那份 `TurnModel`（模型名、provider、窗口）。配置界面通过 `list_models` 展示可选模型，热重载摘要通过 `provider_count` 统计端点数。
 
 ## 四、调用一次流式生成
 
-AgentRuntime 的主要入口是 `Provider::stream_generation`：
+循环（`AgentLoop`）调模型的入口是 `Provider::stream_generation`：
 
 ```rust
 let (model, provider) = registry.resolve_route(&selected_model, &agent_config)?;
@@ -286,14 +292,14 @@ sequenceDiagram
 
 ## 五、每个 Turn 怎样生成 ProviderConfig
 
-Turn 是模型与工具往返的完整一轮。AgentRuntime 在 Turn 开始、执行第一个 Step 之前读取一次会话配置：
+Turn 是模型与工具往返的完整一轮。Turn 开始时（执行第一个 Step 之前）读一次会话配置：
 
 - 模型决定使用哪份端点模板；
 - 端点没有指定温度时，把会话温度写入 `ProviderConfig.temperature`；
 - `thinking` 转成 `thinking_enabled`、`reasoning_effort` 和可选的 `thinking_budget`；
 - 端点地址、密钥、协议、模型能力和输出上限来自该模型对应的配置模板。
 
-合流完成后，AgentRuntime 调用 `build_provider(config)` 构造本 Turn 的 Provider。Turn 内所有 Step 共用这一份 `ProviderConfig` 和 Provider。
+合流完成后，路由实现调用 `build_provider(config)` 构造本 Turn 的 Provider，把成品交给内核。Turn 内所有 Step 共用这一份 `ProviderConfig` 和 Provider。
 
 ```mermaid
 flowchart LR
@@ -336,7 +342,7 @@ flowchart TD
     request -->|"成功"| events["继续消费 GenerationEvent"]
 ```
 
-重试策略和模型回退都属于 AgentRuntime。流已经产生正文后再中断时，Runtime 保存已有正文，把本次运行收束成可恢复错误，不自动重放整段请求。
+重试策略和模型回退都在循环里（core 的 `loop_runner`）。流已经产生正文后再中断时，循环保存已有正文，把本次运行收束成可恢复错误，不自动重放整段请求。
 
 ## 七、接一个新的模型端点
 

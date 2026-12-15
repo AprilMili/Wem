@@ -43,6 +43,8 @@ pub struct AssembleRequest {
     /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：
     /// 跳过压缩，其余照常组装——上下文组装本身不依赖 provider
     pub provider: Option<Arc<dyn Provider>>,
+    /// 压缩策略（装配时按 agent 类型选好）：要不要压、压哪一段由它答
+    pub compaction: Arc<dyn crate::agent::context::compaction::strategy::CompactionStrategy>,
     /// 会话事件写入回调（boundary 写日志走账本唯一写路径）
     pub persist: PersistFn,
 }

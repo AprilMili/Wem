@@ -196,6 +196,7 @@ pub(crate) async fn assemble(
         tools,
         tool_names,
         provider,
+        compaction,
         persist,
     } = req;
 
@@ -257,6 +258,7 @@ pub(crate) async fn assemble(
             summary_gate: cm.summary_gate(),
             provider: provider.is_some(),
             prompt: cm.prompt().as_ref(),
+            strategy: compaction.as_ref(),
         });
         match step {
             CompactStep::Stop(reason) => {
@@ -511,6 +513,20 @@ mod tests {
         cm: &mut ContextManager,
         provider: Option<Arc<dyn Provider>>,
     ) -> (usize, bool) {
+        assemble_step_with(
+            cm,
+            provider,
+            Arc::new(crate::agent::context::compaction::ThresholdStrategy),
+        )
+        .await
+    }
+
+    /// 同上，但换一份压缩策略（可拔插的入口）
+    async fn assemble_step_with(
+        cm: &mut ContextManager,
+        provider: Option<Arc<dyn Provider>>,
+        compaction: Arc<dyn crate::agent::context::compaction::CompactionStrategy>,
+    ) -> (usize, bool) {
         let compacts = Arc::new(Mutex::new(0usize));
         let counter = compacts.clone();
         let persist: PersistFn = Arc::new(move |write: HistoryWrite| {
@@ -535,6 +551,7 @@ mod tests {
                 tools: Arc::new(ToolRegistry::new()),
                 tool_names: Vec::new(),
                 provider,
+                compaction,
                 persist,
             }),
         )
@@ -543,6 +560,58 @@ mod tests {
         assembled.expect("组装应成功");
         let compacts = *compacts.lock().unwrap_or_else(|e| e.into_inner());
         (compacts, cm.take_summary_request().is_some())
+    }
+
+    /// 永远说 Keep 的策略：可拔插的入口真被用到——它说不压，就一次都不压
+    struct KeepStrategy;
+
+    impl crate::agent::context::compaction::CompactionStrategy for KeepStrategy {
+        fn decide(
+            &self,
+            _input: &crate::agent::context::compaction::CompactionInput,
+        ) -> crate::agent::context::compaction::CompactionDecision {
+            crate::agent::context::compaction::CompactionDecision::Keep
+        }
+    }
+
+    /// 自定义策略被调用：一个总说 Keep 的策略 → 越过压缩线也不压
+    #[tokio::test]
+    async fn a_custom_keep_strategy_compresses_nothing() {
+        let mut cm = ContextManager::with_max(
+            policy(),
+            BUDGET,
+            std::sync::Arc::new(crate::tests::TestPrompt::default()),
+            std::sync::Arc::new(crate::tests::TestProbe),
+        );
+        cm.set_messages(prose_total(COMPACT_LINE + 5_000));
+        assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
+
+        let (compacts, summary_requested) =
+            assemble_step_with(&mut cm, None, Arc::new(KeepStrategy)).await;
+
+        assert_eq!(compacts, 0, "策略说 Keep：不机械折也不摘要");
+        assert!(!summary_requested, "策略说 Keep：不挂摘要请求");
+    }
+
+    /// 硬上限兜底是机制不是策略：策略说 Keep，但窗口已经装不下 → 仍然要压
+    #[tokio::test]
+    async fn a_keep_strategy_cannot_stop_the_hard_cap() {
+        let mut cm = ContextManager::with_max(
+            policy(),
+            BUDGET,
+            std::sync::Arc::new(crate::tests::TestPrompt::default()),
+            std::sync::Arc::new(crate::tests::TestProbe),
+        );
+        cm.set_messages(prose_total(BUDGET + 10_000));
+        assert!(cm.snapshot().used > cm.context_budget(), "前提：窗口装不下");
+
+        let (_, summary_requested) =
+            assemble_step_with(&mut cm, None, Arc::new(KeepStrategy)).await;
+
+        assert!(
+            summary_requested,
+            "策略 Keep 也挡不住硬上限：这里必须仍然挂上摘要/压缩"
+        );
     }
 
     /// 不变式：同一步的机械压缩至多是「折一次」，而且折到窗口一半以下就收工。
@@ -705,6 +774,7 @@ mod tests {
             summary_gate: SummaryGate::Allowed,
             provider: false,
             prompt: &prompt,
+            strategy: &crate::agent::context::compaction::strategy::ThresholdStrategy,
         });
         match step {
             CompactStep::Summary {
@@ -884,6 +954,7 @@ mod tests {
                 tools,
                 tool_names,
                 provider: None,
+                compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
                 persist,
             })
             .await

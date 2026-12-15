@@ -8,6 +8,8 @@ Run 开始后，主 Agent 的 `AgentRuntime` 创建 `AgentLoop`。循环先组�
 
 Session 保存一段对话的范围、成员和会话级资源。每个成员由 `AgentEntry` 表示；主 Agent 和处于可执行状态的子 Agent 各自持有 `AgentRuntime`。`AgentRuntime` 执行单个 Agent 的工作，每次 Run 再创建一个 `AgentLoop`。
 
+这三个类型的家不在同一层：`AgentRuntime` 与 `AgentLoop` 是内核（wem-agent-core 的 `agent/runtime/`），`AgentEntry` 与 Session 是业务（wem-agent 的 `agent/sessions/`）。业务把执行需要的一切装成 `RuntimeDeps` 交给内核，内核从此不认识会话。
+
 ```mermaid
 flowchart TB
     manager["SessionRegistry<br/>会话集合与装配"]
@@ -20,7 +22,7 @@ flowchart TB
     context["ContextManager<br/>上下文组装、压缩与计量"]
     permission["PermissionEngine<br/>工具权限判定"]
     execution["ExecutionResources<br/>任务、进程、后台执行、文件追踪"]
-    deps["SessionDeps<br/>模型、工具池、Hooks、数据库、统计"]
+    deps["SessionDeps<br/>模型注册表、工具池、Hooks、统计"]
 
     manager --> session
     session --> main
@@ -44,28 +46,30 @@ pub struct AgentRuntime {
     pub id: String,
     pub kind: AgentKind,
     pub parent: Option<String>,
-    pub config: AgentConfig,
+    pub context_policy: Option<ContextPolicy>,
     pub permission: Arc<Mutex<PermissionEngine>>,
-    pub(crate) context_manager: Arc<Mutex<ContextManager>>,
-    pub state: AgentRunState,
-    pub pending_interaction: Option<PendingInteraction>,
+    pub context_manager: Arc<Mutex<ContextManager>>,
+    state: AgentRunState,
+    pub pending_interaction: InteractionSlot,
     pub pending: VecDeque<PendingMessage>,
     pub cancel: CancellationToken,
-    pub session_cancel: CancellationToken,
+    pub scope_cancel: CancellationToken,
     pub run_generation: u64,
     deps: RuntimeDeps,
 }
 ```
 
-身份字段决定这个 Runtime 是谁。`id` 在会话内唯一，主 Agent 固定使用 `main`；`kind` 区分主 Agent 和子 Agent；子 Agent 的 `parent` 指向派发者。`config` 保存模型、工作目录、工具范围、上下文策略和单次 Run 预算。
+身份字段决定这个 Runtime 是谁。`id` 在会话内唯一，主 Agent 固定使用 `main`；`kind` 区分主 Agent 和子 Agent；子 Agent 的 `parent` 指向派发者。
 
-`permission` 和 `context_manager` 是每个 Agent 独立的执行服务。ContextManager 跨 Run 保留有效消息视图、压缩状态和 token 计量，新 AgentLoop 直接复用。`state` 描述当前 Run；`pending_interaction` 只放一个审批或提问，因为客户端同一时刻只处理一个用户交互；`pending` 保存忙碌期间到达的消息。`cancel` 只取消当前 Run，`session_cancel` 在整段 Session 销毁时取消所有后代工作。`run_generation` 防止上一轮迟到的收尾覆盖新一轮状态。
+这里没有 `AgentConfig`。模型、采样、工作目录、工具范围、身份覆盖这些产品配置全在业务侧，装配时被拆成 `RuntimeDeps` 里的那几个逐 agent 参数；内核留下的只有 `context_policy`——会话级上下文策略覆盖（None = 用全局默认），因为压缩与热区判据是内核对外的唯一一面。
 
-`deps` 是 `RuntimeDeps` 快照，包含模型注册表、工具池、Hooks、统计、事件流、消息持久化回调，以及本 Session 的 `ExecutionResources`。Runtime 通过这些依赖创建 AgentLoop。Loop 只需要 `session_id` 和 `agent_id` 寻址，不需要反向持有 Session。
+`permission` 和 `context_manager` 是每个 Agent 独立的执行服务。ContextManager 跨 Run 保留有效消息视图、压缩状态和 token 计量，新 AgentLoop 直接复用。`state` 描述当前 Run；`pending_interaction` 只放一个审批或提问，因为客户端同一时刻只处理一个用户交互；`pending` 保存忙碌期间到达的消息。`cancel` 是轮级令牌，只取消当前 Run；`scope_cancel` 是作用域级令牌，整段 Session 销毁时取消所有后代工作（后台压缩这类维护任务挂在它上面，轮级 abort 不带走它们）。`run_generation` 防止上一轮迟到的收尾覆盖新一轮状态。
 
-`persist_fn` 把消息事实写入 `AgentMessageLog`，`event_tx` 只发送当前过程的增量事件。客户端从事件流看到正在生成的文本，下一次 Step 从 ContextManager 读取已经持久化的消息。两条路径分开后，逐字输出不会写成一串历史记录，恢复时也有完整事实可读。
+`deps` 是 `RuntimeDeps`：一半是注入的接口，一半是逐 agent 的参数（清单见「可装配 harness」一篇）。几个关键的：`router` 回答这一轮用哪个模型、配哪个 provider，`globals` 给钩子集合与上下文额度，`prompt` 给模型可见的每一句话，`surface` 给这一步的工具名单，`compaction` 给压缩判据，`transform` 给压缩的三个触点，`projector` 把内部条目翻成模型输入，`sink` 收事件，`probe` 采环境事实，`artifact_store` 与 `edit_snapshots` 决定产物和编辑快照存哪，`persist_fn` 与 `input_persist_fn` 把消息事实和输入队列写进账本。Runtime 用这些依赖创建 AgentLoop；Loop 只需要作用域关联键和 agent id 寻址，不需要反向持有 Session。
 
-这些共享服务由 `SessionDeps` 装配：`ModelRegistry` 把模型名解析成 Provider 配置，`ToolRegistry` 保存已注册的工具条目，`HookEngine` 在输入、工具和停止边界执行生命周期钩子，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些服务中取当前快照。
+两条出路的性质不同：`persist_fn` 把消息事实写入 `AgentMessageLog`，`sink` 只发当前过程的增量事件。客户端从事件流看到正在生成的文本，下一次 Step 从 ContextManager 读取已经持久化的消息。两条路径分开后，逐字输出不会写成一串历史记录，恢复时也有完整事实可读。事件出口的实现要把账本落盘办完才返回——返回得早了断电会少一条。
+
+装配只有一处：`SessionDeps::runtime_deps`。业务在这一步把 `ModelRegistry`（模型名 → provider）包成 `ModelRouter`、把 `HookEngine` 与 `ContextLimits` 包成 `RuntimeGlobals`、把文案实现、工具面实现、探针、存储和持久化回调和逐 agent 参数一起装进去。`ToolRegistry` 保存已注册的工具条目，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些依赖里取当前快照。
 
 主 Agent 和子 Agent 使用同一个 `AgentRuntime` 类型。主 Agent 跟随 Session 建立和销毁；子 Agent 的身份保存在 `AgentEntry` 中，Runtime 可以在空闲后释放，下一次派遣时从配置和消息历史重建。权限、工具范围和是否允许继续派发，由 Agent 角色、配置和 `AgentToolSet` 共同约束。
 
@@ -76,13 +80,13 @@ pub struct AgentRuntime {
 | 名称 | 起点和终点 | 对应对象 |
 | --- | --- | --- |
 | Run | Runtime 空闲时由 `deliver` 启动 Loop，到 `RunSettled` 为止 | `AgentRuntime` 的当前执行状态 |
-| Turn | 一组输入从模型开始处理，到该组不再要求工具；一个 Run 可以包含多个 Turn | `TurnModel` |
+| Turn | 一组输入从模型开始处理，到该组不再要求工具；一个 Run 可以包含多个 Turn | `Turn`（由 `ModelRouter::resolve` 回的 `TurnModel` 解出） |
 | Loop | 一次 Run 内的循环执行实例 | `AgentLoop` |
 | Step | 一次模型调用及其要求的全部工具执行 | `StepInput`、`ModelOutput` |
 
 Run 是一次完整执行。忙碌期间排队的消息可以并入当前 Run，所以一个 Run 可能处理多组用户输入。
 
-Turn 是模型配置的冻结边界。Turn 开始时生成 `TurnModel`，把模型、Provider、上下文额度和 AgentConfig 固定下来；这个 Turn 的所有 Step 共用同一份配置。后续输入在同一 Run 中形成新 Turn 时，会重新解析配置，因此切换模型或思考档位可以从下一个 Turn 生效，不会把同一个 Step 的上下文与请求协议中途换轨。
+Turn 是模型路由的冻结边界。Turn 开始时向 `ModelRouter` 问一次路线：`resolve(agent_id)` 回一个 `TurnModel`（模型名、provider、窗口），配上按窗口和角色额度取小算出的上下文额度，冻成本轮的一份 `Turn` 快照；这个 Turn 的所有 Step 共用同一份配置。后续输入在同一 Run 中形成新 Turn 时会重新问一次，因此切换模型或思考档位从下一个 Turn 生效，不会把同一个 Step 的上下文与请求协议中途换轨。路线解析失败时仍拿到一份 `RouteFailure`（请求的模型名、它声明的窗口、失败原因）——组装照走，生成入口再报明确的模型路由错误。
 
 Loop 是实现 Run 的循环对象，每次 Run 创建一个。它持有本 Run 的取消令牌、事件发送端和本 Step 的上下文快照。
 
@@ -145,8 +149,8 @@ Session 先检查 `request_id` 是否正在处理或已经处理过，再把用�
 1. 把更早的排队输入提前到 `NextStep`，保持原有先后顺序。
 2. 将状态改为 `Running`，执行代数加一。
 3. 记录本次请求的幂等键。
-4. 从 `session_cancel` 派生一个新的轮级取消令牌。
-5. 用当前 Runtime、Session 执行资源和持久化回调创建 `AgentLoop`。
+4. 从 `scope_cancel` 派生一个新的轮级取消令牌。
+5. 用当前 Runtime 的 `RuntimeDeps`（其中的执行资源、事件出口与持久化回调）创建本轮的执行门与 `AgentLoop`。
 
 执行任务接管 Session 的工作租约，直到 Loop 和完成回调都退出。冷却或销毁会话必须等待这项租约释放。
 
@@ -187,20 +191,20 @@ flowchart TB
 
 ### 3.1 准备本 Step 的输入
 
-`prepare_step` 从 `TurnModel` 取得本 Turn 固定的模型、Provider、上下文额度和 AgentConfig，再调用 `ContextManager` 组装本次模型输入。
+`prepare_step` 从本轮 `Turn` 快照取模型、Provider 和上下文额度，再调用 `ContextManager` 组装本次模型输入。本 agent 的逐项参数（`working_dir`、工具白名单、身份覆盖）在 `RuntimeDeps` 里，组装请求只是把它们抄给 ContextManager——那一步不认识 agent 配置，也不认识会话。
 
-`ContextManager` 生成 `ModelContext`，其中按实际请求顺序保存环境项和消息项：
+`ContextManager` 生成 `ModelContext`。system 与工具声明是它的两个字段，环境项与消息项是按实际请求顺序排的条目列表：
 
 ```text
-System
-ToolSet
+system 字段（身份、规则、工具指南、文件夹说明书）
+tool_set 字段（本 Step 完整工具声明）
 Runtime / Hook 等环境内容
 当前有效消息列表
 ```
 
-工具声明与执行集合在这一步冻结为 `AgentToolSet`。模型看到的声明和随后执行的工具来自同一份快照，避免同一 Step 中途安装或卸载工具造成声明与实际能力不一致。
+system 与工具声明不做成条目：它们恒在、结构上必然唯一，位置不是条目顺序的事（从前靠一条运行期校验逐条查「第一个是不是 System、第二个是不是 ToolSet」，那是把类型能保证的事写成了校验）。工具声明与执行集合在这一步冻结为 `AgentToolSet`。模型看到的声明和随后执行的工具来自同一份快照，避免同一 Step 中途安装或卸载工具造成声明与实际能力不一致。
 
-解析工具声明时使用当前 Agent 的 `enabled_sources` 和工具 schema 预算。核心来源直接声明；Web 和 MCP 这类可选来源先通过 `source_list / source_get` 发现，调用 `source_set_enabled` 后在下一个 Step 进入声明面。这样工具目录可以很大，实际 schema 仍然可控。
+本步给哪些工具由业务的 `ToolSurface` 决定（它认识角色、白名单和已启用的来源），内核只按这份名单吸附并剔除未注册的名字。核心来源直接进声明面；MCP 这类可选来源先通过 `source_list / source_get` 发现，`source_set_enabled` 之后在下一个 Step 进入声明面，超出 schema 预算的整组推迟。这样工具目录可以很大，实际 schema 仍然可控。
 
 组装同时完成 token 估算和压缩判断。完整输入超过 hard 线时，ContextManager 压缩 Message 条目并重新组装环境项。最终产物写入 `StepInput`：
 
@@ -285,16 +289,15 @@ flowchart TB
 
 每个调用的参数先作为 JSON 解析。解析失败的调用不进入工具执行，直接回一条“参数无效（疑似输出被截断）”的错误结果，让模型重新发起该调用。模型输出达到 token 上限时，工具参数经常只剩半截 JSON，执行这种参数比返回错误更危险。
 
+解析成功后先归一参数形状：单数 `path` 并进 `files` 这种容错由工具自己声明（`Tool::normalize_input`），平台只调用它并在结果末尾附上那句说明——内核不认识任何具体工具的参数别名。再跑工具自己的语义校验（`validate_input`），不过就退回并附用法；最后才把路径与命令事实交给权限引擎。
+
 失败调用仍生成对应的 `ToolResult`，保持调用与结果配对完整。
 
 ### 4.2 权限与调度
 
 每个可执行调用把工具事实交给 `PermissionEngine`。规则返回 `Deny` 时直接生成拒绝结果；返回 `Ask` 时，Runtime 进入 `WaitingForUser`，通过 `pending_interaction` 等待客户端提交审批。审批完成后再继续执行。
 
-工具声明中的并发属性决定调度方式：
-
-- 安全调用可以进入并发批，最多同时执行 8 个（`MAX_TOOL_CONCURRENCY`）。
-- 其余调用串行执行，避免写文件、改共享状态等操作互相竞争。
+调度看的是路径冲突，不看工具怎么声明：整批放行的调用一起进并行池（上限 8，`MAX_TOOL_CONCURRENCY`），同批内声明了同一个路径的那些按声明顺序串行。理由是会互相改坏的是同一个文件或同一个目录，工具叫什么不重要——同一个文件上的 `read_file` 与 `apply_patch` 也必须排队。要用户点头的调用不进并行池，走审批通道（窗口 120 秒，取消、超时、断线一律按拒绝）。
 
 并发执行返回完成顺序，而模型协议要求工具结果与调用顺序对应。Loop 在写入历史前按原始 `tool_use` 顺序重排结果。
 
@@ -307,12 +310,14 @@ flowchart TB
 | 层级 | 限制 | 超限后的结果 |
 | --- | --- | --- |
 | 单个工具 | 按窗口推导：窗口的 5%，下限 20,000 字符（`spill_limit_chars`） | 完整正文写入会话数据目录，正文保留最多 8,000 字符预览和 `ToolArtifactRef` |
-| 单条消息总量 | `BATCH_RESULT_BUDGET`，200,000 字符 | 超出剩余额度的结果落盘；预览大小不超过剩余额度 |
+| 单条消息总量 | 单条上限 × 这条消息里的结果条数 | 超出剩余额度的结果落盘；预览大小不超过剩余额度 |
 | 模型输入 | 上下文管理器按窗口和调用数量公平分配工具结果预算 | 并行批次中的每个结果都保留一部分正文 |
 
-落盘目录是 `sessions/<session_id>/tools/`。同一结果先因单工具上限落盘，随后又触发整批预算时，只缩短预览，已有 `ToolArtifactRef` 继续指向原始全文。
+批级的式子由产出侧（按批宽 8 算）与出口侧（按消息里实际条数算）共用一份，两处的尺子才是同一把：各拿一个数的话，中间那一段结果会既落不了盘、又在出口被切掉，模型既没有全文也没有路径。
 
-`read_file` 显式豁免单工具落盘和批级落盘：它本身读取的就是完整文件，再把读取结果落盘会让模型在 artifact 之间循环。其它工具读取该 artifact 时仍走正常规则。
+落盘目录是 `sessions/<session_id>/tools/`——这是产品的布局，由业务实现的 `ArtifactStore` 定，内核只知道「这条结果太大了」和「存哪由你」。同一结果先因单工具上限落盘，随后又触发整批预算时，只缩短预览，已有 `ToolArtifactRef` 继续指向原始全文。
+
+`read_file` 显式豁免单工具落盘和批级落盘：它本身读取的就是完整文件，再把读取结果落盘会让模型在 artifact 之间循环。其它工具读取该 artifact 时仍走正常规则。是否豁免看结果自己带的标记（读自 artifact 的结果不再落盘），不挂在工具声明上。
 
 历史写入后，每个结果广播 `ToolCallEnd`。工具执行期间的进度通过 `ToolProgress` 发送；这些实时事件供界面展示过程，不进入消息历史。
 
@@ -363,7 +368,7 @@ flowchart LR
 
 ### 5.2 取消
 
-每次 Run 启动时，Runtime 从 `session_cancel` 派生一个新的 `cancel`。`abort` 只取消当前 Run，下一轮重新派生令牌；销毁 Session 则取消父令牌，当前 Run 和后续维护任务都会收到信号。
+每次 Run 启动时，Runtime 从 `scope_cancel` 派生一个新的 `cancel`。`abort` 只取消当前 Run，下一轮重新派生令牌；销毁 Session 则取消父令牌，当前 Run 和后续维护任务都会收到信号。
 
 Loop 在三个位置检查取消：
 
@@ -383,15 +388,15 @@ Loop 在三个位置检查取消：
 
 ## 6. 长任务、子 Agent 与 fork
 
-有些工作会超过当前 Step，例如一次长时间运行的 shell 命令，或交给独立 Agent 的代码调查。Session 用 `ExecutionResources` 保存本会话的任务登记、后台命令执行器和文件追踪；`TaskRegistry` 提供统一的查询、输出、停止和完成通知入口。
+有些工作会超过当前 Step，例如一次长时间运行的 shell 命令，或交给独立 Agent 的代码调查。`ExecutionResources` 里装三样：文件读取追踪、后台作业钩子（`BackgroundWork`：本 agent 名下还有没有没完的活、收尾前要不要等）和产品的能力包。作业本身的登记、终态、通知、输出预算在 core 的 `BackgroundRegistry`，起进程的手艺在业务的 `ProcessExecutor`。
 
 ```mermaid
 flowchart TB
     loop_["主 AgentLoop"]
     shell["shell_exec"]
     spawn["spawn_agent"]
-    tasks["TaskRegistry<br/>统一任务视图"]
-    background["BackgroundExecutor<br/>后台命令"]
+    tasks["BackgroundRegistry<br/>作业登记与终态（core）"]
+    background["ProcessExecutor<br/>起进程（业务）"]
     sub["子 AgentEntry + AgentRuntime"]
     notify["Session 任务通知"]
     main["主 AgentRuntime"]
@@ -407,9 +412,9 @@ flowchart TB
     notify --> main
 ```
 
-后台命令由 `BackgroundExecutor` 托管，输出写入会话数据目录。命令完成时，任务通知回到发起它的 Agent；Runtime 通过统一 `deliver` 入口接收通知，需要唤醒时启动新 Run。
+`shell_exec` 交给 `ProcessExecutor` 起进程：前台等到窗口内退出就返回完整结果，等不到就把同一个任务转后台并登记进 `BackgroundRegistry`。输出写进会话数据目录，登记行记创建它的 agent。作业落定时框架产出通知事实（完成、失败、进度、静默），经业务的 `BackgroundNotify` 折成收件箱条目回到发起它的 Agent；Runtime 通过统一 `deliver` 入口接收，需要唤醒时启动新 Run。`task_list / task_output / task_terminate` 三个工具经 `ToolContext` 的能力包读同一张登记表，不另立一份任务注册表。
 
-子 Agent 是 Session 的正式成员，拥有独立 agent id、消息历史、事件流和 Runtime。主 Agent 通过 `spawn_agent` 创建成员，通过 `send_to_sub_agent` 派遣；子 Agent 的报告作为一条待投递消息回到主 Agent。`TaskRegistry` 查询子 Agent 时读取成员表投影，成员 Runtime 仍是实时状态的来源。
+子 Agent 是 Session 的正式成员，拥有独立 agent id、消息历史、事件流和 Runtime。主 Agent 通过 `spawn_agent` 创建成员，通过 `send_to_sub_agent` 派遣；子 Agent 的报告作为一条待投递消息回到主 Agent。界面上的执行单元条把子 Agent 与后台命令显示在一起，那是成员表与作业表两份投影的并置，不是同一个注册表。
 
 `fork_current` 用于长任务阻塞当前对话的场景。主 Agent 把正在执行的工作转成后台子 Agent，前台主 Agent 回到空闲并继续接收用户输入。队列按投递时机分家：`NextStep` 输入跟随原执行，`NextTurn` 输入留给前台主 Agent。
 
@@ -417,17 +422,20 @@ flowchart TB
 
 | 能力 | 代码符号 | 源文件 |
 | --- | --- | --- |
-| 执行实体 | `AgentRuntime`、`RuntimeDeps`、`Delivery`、`DeliveryTiming` | `wem-rs/crates/wem-agent/src/agent/runtime/agent.rs` |
-| Run 循环 | `AgentLoop`、`TurnModel`、`StepInput`、`ModelOutput` | `wem-rs/crates/wem-agent/src/agent/runtime/loop_runner.rs` |
-| 工具批次 | `PendingToolCall`、`execute_tools`、`reorder_tool_results` | `wem-rs/crates/wem-agent/src/agent/runtime/loop_runner.rs`、`wem-rs/crates/wem-agent/src/agent/runtime/tool_executor.rs` |
-| 上下文 | `ContextManager`、`ModelContext`、`ContextEntry` | `wem-rs/crates/wem-agent/src/agent/context/` |
+| 执行实体 | `AgentRuntime`、`RuntimeDeps`、`Delivery`、`DeliveryTiming` | `wem-rs/crates/wem-agent-core/src/agent/runtime/agent.rs` |
+| Run 循环 | `AgentLoop`、`Turn`、`StepInput`、`ModelOutput` | `wem-rs/crates/wem-agent-core/src/agent/runtime/loop_runner.rs` |
+| 模型路由 | `ModelRouter`、`TurnModel`、`RouteFailure` | `wem-rs/crates/wem-agent-core/src/agent/runtime/model_router.rs` |
+| 工具批次 | `PendingToolCall`、`tool_batch`、执行门 | `wem-rs/crates/wem-agent-core/src/agent/runtime/{tool_batch.rs,tool_gate/}` |
+| 上下文 | `ContextManager`、`ModelContext`、`ContextEntry`、`CompactionStrategy` | `wem-rs/crates/wem-agent-core/src/agent/context/` |
+| 后台作业框架 | `BackgroundRegistry`、`BackgroundWork`、`BackgroundNotify` | `wem-rs/crates/wem-agent-core/src/agent/background/` |
+| 执行资源 | `ExecutionResources` | `wem-rs/crates/wem-agent-core/src/agent/runtime/resources.rs` |
 | 成员与会话 | `Session`、`AgentEntry`、`SessionDeps` | `wem-rs/crates/wem-agent/src/agent/sessions/` |
-| 消息事实 | `AgentMessageLog`、`Message` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/message.rs` |
-| 模型接入 | `ModelRegistry`、`Provider` | `wem-rs/crates/wem-agent-core/src/{vocabulary,model,provider}/` |
-| 执行资源 | `ExecutionResources`、`BackgroundExecutor`、`TaskRegistry` | `wem-rs/crates/wem-agent/src/agent/runtime/resources.rs`、`wem-rs/crates/wem-agent/src/agent/tasks/` |
+| 消息事实 | `AgentMessageLog`、`LedgerMessage` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-agent-core/src/agent/ledger/` |
+| 模型接入 | `Provider`（三家协议适配）在 core；`ModelRegistry`、端点目录在业务 | `wem-rs/crates/wem-agent-core/src/provider/`、`wem-rs/crates/wem-agent/src/agent/endpoints/` |
+| 后台命令 | `ProcessExecutor`、`ToolCapabilities` | `wem-rs/crates/wem-agent/src/agent/process/executor.rs`、`wem-rs/crates/wem-agent/src/agent/tools/capabilities.rs` |
 | 状态与事件 | `AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/wire/agent/event.rs` |
 
-模块职责按执行边界划分：`loop_runner` 编排一次 Run，`tool_executor` 处理工具批次，`context` 负责模型输入，`provider` 负责模型协议，`sessions` 负责成员和会话生命周期，`tasks` 负责跨 Step 的后台对象。AgentLoop 只依赖 `RuntimeDeps` 和当前 Agent 的执行状态，Session 继续管理成员、租约和对外控制面。
+模块职责按执行边界划分：`loop_runner` 编排一次 Run，`tool_batch` 与 `tool_gate` 处理工具批次，`context` 负责模型输入，`provider` 负责模型协议，`background` 是作业框架，`sessions` 负责成员和会话生命周期，业务的 `process` 负责起进程、`tasks` 负责作业的落库。AgentLoop 只依赖 `RuntimeDeps` 和当前 Agent 的执行状态，Session 继续管理成员、租约和对外控制面。
 
 ## 8. 架构不变量（硬约定）
 

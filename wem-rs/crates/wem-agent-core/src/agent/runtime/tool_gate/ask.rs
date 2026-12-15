@@ -253,6 +253,7 @@ mod tests {
             sink: Arc::new(AgentEventStream::new("test-session", "main")),
             projector: Arc::new(ContextProjector),
             transform: Arc::new(NoCompaction),
+            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
             surface: Arc::new(crate::tests::AllToolsSurface),
             prompt: Arc::new(crate::tests::TestPrompt::default()),
             probe: Arc::new(crate::tests::TestProbe),

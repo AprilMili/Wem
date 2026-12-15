@@ -450,6 +450,7 @@ mod tests {
             artifact_store: Arc::new(crate::tests::TestArtifactStore),
             edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
             stats: Arc::new(AgentStats::new()),
+            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
             sink: Arc::new(AgentEventStream::new(session.clone(), "main")),
             projector: Arc::new(ContextProjector),
             transform: Arc::new(NoCompaction),
