@@ -130,8 +130,6 @@ TUI 的 `/rewind`：
 服务端 RPC：
 
 ```text
-session.snapshots
-session.rewind
 session.rewind_points
 session.rewind_conversation
 ```

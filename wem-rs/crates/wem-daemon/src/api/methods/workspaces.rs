@@ -7,9 +7,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use wem_protocol::wire::ack::Ack;
 use wem_protocol::wire::knowledge::{
-    WorkspacesCloseParams, WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
+    WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
 };
 
 use crate::api::error::AppError;
@@ -30,18 +29,6 @@ pub(crate) fn list(knowledge: &Knowledge) -> Result<Value, AppError> {
     to_value(WorkspacesListResult {
         workspaces: knowledge.list(),
     })
-}
-
-/// workspaces.close：不再打开一个工作空间，文件夹一个字节不动
-pub(crate) fn close(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
-    let p: WorkspacesCloseParams = decode(params)?;
-    if !knowledge.close(&p.workspace) {
-        return Err(AppError::NotFound(format!(
-            "没有打开句柄是 {} 的工作空间",
-            p.workspace
-        )));
-    }
-    to_value(Ack::DONE)
 }
 
 #[cfg(test)]
@@ -128,21 +115,6 @@ mod tests {
         // 句柄不对：工作空间没有打开，或者已经被关掉
         let unknown = documents::list(&json!({ "workspace": "s99" }), &knowledge).unwrap_err();
         assert!(matches!(unknown, AppError::NotFound(_)), "{unknown}");
-
-        // 关掉一个：列表里没了，文件夹一点不动
-        assert_eq!(
-            close(&json!({ "workspace": first_id }), &knowledge).unwrap(),
-            json!({ "ok": true })
-        );
-        assert_eq!(knowledge.list().len(), 1);
-        assert!(first.join(".wem").is_dir(), "关掉工作空间不动文件夹");
-        assert!(
-            matches!(
-                close(&json!({ "workspace": first_id }), &knowledge),
-                Err(AppError::NotFound(_))
-            ),
-            "关过的再关，找不到"
-        );
 
         // 不存在的地方、不是一个文件夹的地方，都打不开
         for path in [

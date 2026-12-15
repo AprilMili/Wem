@@ -4,5 +4,5 @@
 mod active_view;
 mod state;
 
-pub(crate) use state::unit_shown;
-pub use state::{EntityStatus, ObserveTarget, SubUsage, UnitsState};
+pub use state::{ObserveTarget, SubUsage, UnitsState};
+pub(crate) use state::{is_running, task_shown, unit_shown};

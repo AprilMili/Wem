@@ -148,9 +148,7 @@ fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
             seq: *seq,
             message: message_view(message),
         },
-        HistoryEntry::CompactBoundary { seq } => {
-            AgentHistoryEntry::CompactBoundary { seq: *seq }
-        }
+        HistoryEntry::CompactBoundary { seq } => AgentHistoryEntry::CompactBoundary { seq: *seq },
         HistoryEntry::Cleared { seq } => AgentHistoryEntry::Cleared { seq: *seq },
         HistoryEntry::Rewound {
             seq,
@@ -232,7 +230,6 @@ pub(crate) fn roster_entry_view(
         name,
         summary,
         status,
-        phase,
         model,
         running_tasks,
         started_at,
@@ -244,29 +241,31 @@ pub(crate) fn roster_entry_view(
         agent_id: agent_id.clone(),
         name: name.clone(),
         summary: summary.clone(),
-        status: status.clone(),
-        phase: phase.map(|phase| match phase {
-            wem_agent::agent::sessions::session::TaskPhase::Running => {
-                wem_protocol::wire::agent::session::TaskPhase::Running
-            }
-            wem_agent::agent::sessions::session::TaskPhase::Done => {
-                wem_protocol::wire::agent::session::TaskPhase::Done
-            }
-            wem_agent::agent::sessions::session::TaskPhase::Failed => {
-                wem_protocol::wire::agent::session::TaskPhase::Failed
-            }
-            wem_agent::agent::sessions::session::TaskPhase::Cancelled => {
-                wem_protocol::wire::agent::session::TaskPhase::Cancelled
-            }
-            wem_agent::agent::sessions::session::TaskPhase::TimedOut => {
-                wem_protocol::wire::agent::session::TaskPhase::TimedOut
-            }
-        }),
+        status: roster_status_view(status),
         model: model.clone(),
         running_tasks: *running_tasks,
         started_at: started_at.clone(),
         finished_at: finished_at.clone(),
         exit_code: *exit_code,
+    }
+}
+
+/// 执行单元状态：域枚举 → 线上枚举（与 daemon 的投影同一份对应关系）
+fn roster_status_view(
+    status: &wem_agent::agent::sessions::session::RosterStatus,
+) -> wem_protocol::wire::agent::session::RosterStatus {
+    use wem_agent::agent::sessions::session::RosterStatus as Domain;
+    use wem_protocol::wire::agent::session::RosterStatus as Wire;
+    match status {
+        Domain::Idle => Wire::Idle,
+        Domain::Running => Wire::Running,
+        Domain::WaitingForUser => Wire::WaitingForUser,
+        Domain::Cancelling => Wire::Cancelling,
+        Domain::Hibernated => Wire::Hibernated,
+        Domain::Done => Wire::Done,
+        Domain::Failed => Wire::Failed,
+        Domain::Cancelled => Wire::Cancelled,
+        Domain::TimedOut => Wire::TimedOut,
     }
 }
 

@@ -37,7 +37,6 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         // ─── 会话生命周期（sessions.*）────────────────────────────
         m::SESSIONS_CREATE => reply::answer(id, sessions::create(&params, state)),
         m::SESSIONS_LIST => reply::answer(id, sessions::list(&params, state)),
-        m::SESSIONS_UNLOAD => reply::answer(id, sessions::unload(&params, state).await),
         m::SESSIONS_DESTROY => reply::answer(id, sessions::destroy(&params, state).await),
         m::SESSIONS_SET_MODEL => reply::answer(id, sessions::set_model(&params, state).await),
         // ─── 会话内操作（session.*）──────────────────────────────
@@ -47,10 +46,8 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         }
         m::SESSION_ABORT => reply::answer(id, session::abort(&params, state).await),
         m::SESSION_CLEAR => reply::answer(id, session::clear(&params, state).await),
-        m::SESSION_COMMANDS => reply::answer(id, session::commands()),
         m::SESSION_COMPACT => reply::answer(id, session::compact(&params, state).await),
         m::SESSION_DEQUEUE => reply::answer(id, session::dequeue(&params, state).await),
-        m::SESSION_LIST_FILES => reply::answer(id, session::list_files(&params, state).await),
         m::SESSION_PERMISSIONS => reply::answer(id, session::permissions(&params, state).await),
         m::SESSION_RESOLVE_PERMISSION => {
             reply::answer(id, session::resolve_permission(&params, state).await)
@@ -58,13 +55,11 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::SESSION_RESOLVE_QUESTION => {
             reply::answer(id, session::resolve_question(&params, state).await)
         }
-        m::SESSION_REWIND => reply::answer(id, session::rewind(&params, state).await),
         m::SESSION_REWIND_POINTS => reply::answer(id, session::rewind_points(&params, state).await),
         m::SESSION_REWIND_CONVERSATION => {
             reply::answer(id, session::rewind_conversation(&params, state).await)
         }
         m::SESSION_SEARCH => reply::answer(id, session::search(&params, state).await),
-        m::SESSION_SNAPSHOTS => reply::answer(id, session::snapshots(&params, state).await),
         m::SESSION_TASK_OUTPUT => reply::answer(id, session::task_output(&params, state).await),
         m::SESSION_TASK_TERMINATE => {
             reply::answer(id, session::task_terminate(&params, state).await)
@@ -90,39 +85,32 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         // ─── 知识库（workspaces.* / documents.* / blocks.* / assets.*）──
         m::WORKSPACES_OPEN => reply::answer(id, workspaces::open(&params, &state.knowledge)),
         m::WORKSPACES_LIST => reply::answer(id, workspaces::list(&state.knowledge)),
-        m::WORKSPACES_CLOSE => reply::answer(id, workspaces::close(&params, &state.knowledge)),
         m::DOCUMENTS_LIST => reply::answer(id, documents::list(&params, &state.knowledge)),
         m::DOCUMENTS_GET => reply::answer(id, documents::get(&params, &state.knowledge)),
         m::DOCUMENTS_CREATE => reply::answer(id, documents::create(&params, &state.knowledge)),
         m::DOCUMENTS_RENAME => reply::answer(id, documents::rename(&params, &state.knowledge)),
-        m::DOCUMENTS_MOVE => reply::answer(id, documents::r#move(&params, &state.knowledge)),
-        m::DOCUMENTS_DELETE => reply::answer(id, documents::delete(&params, &state.knowledge)),
         m::BLOCKS_INSERT => reply::answer(id, blocks::insert(&params, &state.knowledge)),
         m::BLOCKS_UPDATE => reply::answer(id, blocks::update(&params, &state.knowledge)),
         m::BLOCKS_MOVE => reply::answer(id, blocks::r#move(&params, &state.knowledge)),
         m::BLOCKS_DELETE => reply::answer(id, blocks::delete(&params, &state.knowledge)),
         m::BLOCKS_SEARCH => reply::answer(id, blocks::search(&params, &state.knowledge)),
-        m::BLOCKS_REFS => reply::answer(id, blocks::refs(&params, &state.knowledge)),
         m::BLOCKS_LOOKUP => reply::answer(id, blocks::lookup(&params, &state.knowledge)),
         m::ASSETS_PUT => reply::answer(id, assets::put(&params, &state.knowledge)),
         // ─── 设置与语音（settings.* / audio.*）───────────────────
         m::SETTINGS_GET => reply::answer(id, settings::get(&state.settings)),
         m::SETTINGS_SET => reply::answer(id, settings::set(&params, &state.settings)),
         m::AUDIO_STATUS => reply::answer(id, audio::status()),
-        m::AUDIO_TRANSCRIBE => reply::answer(id, audio::transcribe(&params).await),
         m::AUDIO_CONFIG_READ => reply::answer(id, audio::config_read()),
         m::AUDIO_CONFIG_WRITE => {
             reply::answer(id, audio::config_write(&params, &state.daemon).await)
         }
         // ─── 其它（服务与文件夹信息）─────────────────────────────
-        m::FOLDERS_LIST => reply::answer(id, info::folders_list(state)),
         m::SERVER_INFO => reply::answer(id, info::server_info()),
         m::FOLDER_INFO => reply::answer(id, info::folder_info(&params).await),
         m::DAEMON_ACTIVITY => reply::answer(id, info::daemon_activity(state)),
         // ─── 文件系统只读视图（fs.*）────────────────────────────
         m::FS_LIST => reply::answer(id, fs::list(&params, state).await),
         m::FS_READ => reply::answer(id, fs::read(&params, state).await),
-        m::FS_STAT => reply::answer(id, fs::stat(&params, state).await),
         m::FS_WRITE => reply::answer(id, fs::write(&params, state).await),
         _ => error::to_response(
             id,

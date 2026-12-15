@@ -28,7 +28,6 @@ include!(concat!(env!("OUT_DIR"), "/git_version.rs"));
 pub mod settings;
 pub mod wire;
 
-pub use wire::agent::audio::{TranscribeParams, TranscribeResponse};
 pub use wire::agent::config::AgentConfig;
 pub use wire::agent::content::{ContentBlock, ToolArtifactRef};
 pub use wire::agent::context::{

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use wem_db::{DbInitError, KnowledgeIndex, RepoError};
 
 use wem_db::DocRows;
-pub use wem_db::{Backlink, DocEntry, FileFacts, SearchHit};
+pub use wem_db::{DocEntry, FileFacts, SearchHit};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -77,15 +77,6 @@ impl IndexStore {
     /// 工作空间里的全部文档，按路径排。
     pub fn docs(&self) -> Result<Vec<DocEntry>, IndexError> {
         Ok(self.0.docs()?)
-    }
-
-    /// 谁引用了某个目标，连引用方那一块的正文和所在文档的标题一起交回。
-    pub fn refs_to(
-        &self,
-        target: &str,
-        kind: wem_db::RefKind,
-    ) -> Result<Vec<Backlink>, IndexError> {
-        Ok(self.0.refs_to(target, kind)?)
     }
 
     /// 哪些块的正文里出现过某个词。doc 给了就只搜那一篇。

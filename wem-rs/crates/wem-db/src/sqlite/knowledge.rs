@@ -6,18 +6,12 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::RepoError;
-use crate::rows::{Backlink, DocEntry, DocRows, FileFacts, RefKind, SearchHit};
+use crate::rows::{DocEntry, DocRows, FileFacts, SearchHit};
 
 /// 一次搜索最多回这么多条。再多也没有人往下翻，要更少就把词写具体。
 const SEARCH_LIMIT: u32 = 200;
 
 const DOC_COLUMNS: &str = "doc_id, path, title, entry_hash, mtime_ms, size";
-
-/// 反链的列：引用方、它所在的文档和标题，还有它的正文（全文表里没有就是 NULL，读成空串）。
-const BACKLINK_COLUMNS: &str = "SELECT r.from_block, r.doc_id, d.title,
-        (SELECT f.body FROM index_fts AS f WHERE f.block_id = r.from_block)
-    FROM index_refs AS r
-    JOIN index_docs AS d ON d.doc_id = r.doc_id";
 
 /// 按篇替换索引行，同时记下它在哪个文件里。同一路径上原来是别的文档时，那一篇的行一并让位
 pub(super) fn replace_doc(
@@ -171,46 +165,6 @@ pub(super) fn docs(conn: &Connection) -> Result<Vec<DocEntry>, RepoError> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// 谁引用了某个目标，连引用方那一块的正文和所在文档的标题一起交回。
-///
-/// 给的是文档，指向它本身的引用和指向它任意一个块的引用都交回。同一个块里引用了
-/// 多次只算一条。正文只在全文表里有，引用方不是文本块时是空串。
-pub(super) fn refs_to(
-    conn: &Connection,
-    target: &str,
-    kind: RefKind,
-) -> Result<Vec<Backlink>, RepoError> {
-    let mut stmt = conn.prepare(&format!(
-        "{BACKLINK_COLUMNS} WHERE {filter} ORDER BY r.rowid",
-        filter = match kind {
-            RefKind::Doc => "(r.kind = 'doc' AND r.target_id = ?1)
-                     OR (r.kind = 'block' AND r.target_id IN
-                         (SELECT block_id FROM index_blocks WHERE doc_id = ?1))"
-                .to_string(),
-            RefKind::Block | RefKind::Asset => {
-                format!("r.target_id = ?1 AND r.kind = '{}'", kind.as_str())
-            }
-        }
-    ))?;
-    let rows = stmt.query_map([target], |row| {
-        Ok(Backlink {
-            block_id: row.get(0)?,
-            doc_id: row.get(1)?,
-            doc_title: row.get(2)?,
-            body: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-        })
-    })?;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut backlinks = Vec::new();
-    for row in rows {
-        let row = row?;
-        if seen.insert(row.block_id.clone()) {
-            backlinks.push(row);
-        }
-    }
-    Ok(backlinks)
-}
-
 /// 哪些块的正文里出现过某个词。
 ///
 /// 分词器不会切开连续的汉字，所以两条路一起走：按词匹配管西文，子串匹配管汉字。
@@ -261,7 +215,7 @@ fn doc_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rows::{BlockRow, RefRow, SearchRow};
+    use crate::rows::{BlockRow, RefKind, RefRow, SearchRow};
     use crate::{Db, KnowledgeIndex};
 
     const FILE: FileFacts = FileFacts {
@@ -330,15 +284,6 @@ mod tests {
         );
         assert_eq!(store.docs().unwrap().len(), 1);
         assert_eq!(store.doc_of_block("a-p1").unwrap().as_deref(), Some("a"));
-        assert_eq!(
-            store.refs_to("target", RefKind::Doc).unwrap(),
-            vec![Backlink {
-                block_id: "a-p1".to_string(),
-                doc_id: "a".to_string(),
-                doc_title: "甲".to_string(),
-                body: "工具系统的 design 笔记 1".to_string(),
-            }]
-        );
         assert_eq!(store.doc_by_id("a").unwrap().unwrap().path, "notes/a.wemd");
         assert_eq!(store.doc_by_id("没有这篇").unwrap(), None);
         for word in ["工具", "Design", "笔记", "design 笔记"] {
@@ -405,40 +350,6 @@ mod tests {
         );
     }
 
-    /// 按文档查反链：指向文档本身的和指向它的块的都交回，同一个块只算一条
-    #[test]
-    fn backlinks_to_a_document_cover_its_blocks_and_dedupe() {
-        let store = open();
-        let mut a = rows("a", "甲", "1");
-        a.refs = vec![
-            RefRow {
-                target: "a".into(),
-                kind: RefKind::Doc,
-                from: "a-p1".into(),
-            },
-            RefRow {
-                target: "a-h1".into(),
-                kind: RefKind::Block,
-                from: "a-p1".into(),
-            },
-        ];
-        let mut b = rows("b", "乙", "2");
-        b.refs = vec![RefRow {
-            target: "a-h1".into(),
-            kind: RefKind::Block,
-            from: "b-p1".into(),
-        }];
-        store.replace_doc(&a, "a.wemd", FILE).unwrap();
-        store.replace_doc(&b, "b.wemd", FILE).unwrap();
-        let links = store.refs_to("a", RefKind::Doc).unwrap();
-        let ids: Vec<&str> = links.iter().map(|link| link.block_id.as_str()).collect();
-        assert_eq!(ids, ["a-p1", "b-p1"]);
-        let titles: Vec<&str> = links.iter().map(|link| link.doc_title.as_str()).collect();
-        assert_eq!(titles, ["甲", "乙"], "标题是引用方所在文档的标题");
-        assert_eq!(store.refs_to("a-h1", RefKind::Block).unwrap().len(), 2);
-        assert!(store.refs_to("nothing", RefKind::Doc).unwrap().is_empty());
-    }
-
     #[test]
     fn replacing_a_doc_drops_its_old_rows() {
         let store = open();
@@ -451,11 +362,6 @@ mod tests {
         assert_eq!(store.doc_of_block("a-p1").unwrap(), None, "旧的块不在了");
         assert_eq!(store.doc_of_block("a-p2").unwrap().as_deref(), Some("a"));
         assert_eq!(store.docs().unwrap()[0].title, "甲改");
-        assert_eq!(
-            store.refs_to("target", RefKind::Doc).unwrap().len(),
-            1,
-            "引用不重复"
-        );
     }
 
     #[test]

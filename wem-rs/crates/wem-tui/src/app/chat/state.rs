@@ -158,8 +158,9 @@ impl ChatState {
         self.revs.replace(self.entries.len());
     }
 
-    /// 向历史前端追加一页。索引整体后移，展开集合按旧下标已经失效；
-    /// 清掉它们并让下一帧按新表重建块缓存。
+    /// 向历史前端追加一页。索引整体后移，展开集合按旧下标已经失效，所以清掉；
+    /// 块缓存留着——渲染侧按内容身份（首单元版本）把旧块配回新位置，命中的
+    /// 整块复用（往上翻页不再全量重建）
     pub fn prepend_entries(&mut self, entries: Vec<ChatEntry>) {
         if entries.is_empty() {
             return;
@@ -171,7 +172,6 @@ impl ChatState {
         self.tool_collapsed.clear();
         self.tool_groups_open.clear();
         self.tool_groups_collapsed.clear();
-        self.render.blocks.clear();
         self.reset_live_run_state();
     }
 

@@ -87,18 +87,6 @@ pub(crate) fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
     })
 }
 
-/// sessions.unload：把会话从内存里卸载（历史留在库里）
-pub(crate) async fn unload(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    let p: SessionIdParams = decode(params)?;
-    to_value(Ack {
-        ok: state
-            .daemon
-            .session_manager
-            .unload_session(&p.session_id)
-            .await,
-    })
-}
-
 pub(crate) async fn destroy(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
     to_value(Ack {

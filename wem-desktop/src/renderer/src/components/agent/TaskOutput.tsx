@@ -48,9 +48,9 @@ export function TaskOutput({
   const consumedRef = useRef(0)
   const bufferRef = useRef('')
   const outputRef = useRef<HTMLPreElement>(null)
-  /** 阶段在轮询里要读最新值，但它的变化不该重启轮询（会清掉已读输出） */
-  const phaseRef = useRef(task.phase)
-  phaseRef.current = task.phase
+  /** 状态在轮询里要读最新值，但它的变化不该重启轮询（会清掉已读输出） */
+  const phaseRef = useRef(task.status)
+  phaseRef.current = task.status
 
   useEffect(() => {
     if (sessionId === null) return

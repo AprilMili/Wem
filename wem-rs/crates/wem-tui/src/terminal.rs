@@ -64,6 +64,9 @@ pub fn enter() -> io::Result<()> {
 pub fn restore() {
     let _ = crossterm::terminal::disable_raw_mode();
     let mut out = io::stdout();
+    // 先收掉悬空的同步更新块：本实例若在 BSU 与 ESU 之间被打断（Ctrl+C / 关窗 /
+    // panic），终端会一直攒着帧不画——和 enter() 的第一句同一串复位，别漏
+    let _ = out.write_all(b"\x1b[?2026l");
     let _ = queue!(
         out,
         PopKeyboardEnhancementFlags,
@@ -74,4 +77,18 @@ pub fn restore() {
         Show
     );
     let _ = out.flush();
+}
+
+/// 装 panic hook：panic 先恢复终端再打错误（默认 hook 会把回溯打在备用屏里，
+/// 退出后就看不见了；Guard 的 Drop 也兜不住 sync block 那种半截状态）。
+/// 只装一次，同一个 panic 会先走这里再看 Guard 的 drop——两句 restore 幂等
+pub fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore();
+            previous(info);
+        }));
+    });
 }

@@ -21,7 +21,6 @@ pub mod methods {
     pub const SESSIONS_LIST: &str = "sessions.list";
     pub const SESSION_SUBSCRIBE: &str = "session.subscribe";
     pub const SESSION_UNSUBSCRIBE: &str = "session.unsubscribe";
-    pub const SESSIONS_UNLOAD: &str = "sessions.unload";
     pub const SESSIONS_DESTROY: &str = "sessions.destroy";
     pub const SESSIONS_SET_MODEL: &str = "sessions.set_model";
 
@@ -33,16 +32,12 @@ pub mod methods {
     pub const SESSION_ABORT: &str = "session.abort";
     pub const SESSION_COMPACT: &str = "session.compact";
     pub const SESSION_DEQUEUE: &str = "session.dequeue";
-    pub const SESSION_COMMANDS: &str = "session.commands";
-    pub const SESSION_LIST_FILES: &str = "session.list_files";
     pub const SESSION_PERMISSIONS: &str = "session.permissions";
     pub const SESSION_RESOLVE_PERMISSION: &str = "session.resolve_permission";
     pub const SESSION_RESOLVE_QUESTION: &str = "session.resolve_question";
-    pub const SESSION_REWIND: &str = "session.rewind";
     pub const SESSION_REWIND_POINTS: &str = "session.rewind_points";
     pub const SESSION_REWIND_CONVERSATION: &str = "session.rewind_conversation";
     pub const SESSION_SEARCH: &str = "session.search";
-    pub const SESSION_SNAPSHOTS: &str = "session.snapshots";
     pub const SESSION_TASK_OUTPUT: &str = "session.task_output";
     pub const SESSION_TASK_TERMINATE: &str = "session.task_terminate";
     pub const SESSION_UPDATE_CONTEXT: &str = "session.update_context";
@@ -70,21 +65,17 @@ pub mod methods {
 
     pub const WORKSPACES_OPEN: &str = "workspaces.open";
     pub const WORKSPACES_LIST: &str = "workspaces.list";
-    pub const WORKSPACES_CLOSE: &str = "workspaces.close";
 
     pub const DOCUMENTS_LIST: &str = "documents.list";
     pub const DOCUMENTS_GET: &str = "documents.get";
     pub const DOCUMENTS_CREATE: &str = "documents.create";
     pub const DOCUMENTS_RENAME: &str = "documents.rename";
-    pub const DOCUMENTS_MOVE: &str = "documents.move";
-    pub const DOCUMENTS_DELETE: &str = "documents.delete";
 
     pub const BLOCKS_INSERT: &str = "blocks.insert";
     pub const BLOCKS_UPDATE: &str = "blocks.update";
     pub const BLOCKS_MOVE: &str = "blocks.move";
     pub const BLOCKS_DELETE: &str = "blocks.delete";
     pub const BLOCKS_SEARCH: &str = "blocks.search";
-    pub const BLOCKS_REFS: &str = "blocks.refs";
     pub const BLOCKS_LOOKUP: &str = "blocks.lookup";
 
     pub const ASSETS_PUT: &str = "assets.put";
@@ -94,13 +85,11 @@ pub mod methods {
     pub const SETTINGS_GET: &str = "settings.get";
     pub const SETTINGS_SET: &str = "settings.set";
     pub const AUDIO_STATUS: &str = "audio.status";
-    pub const AUDIO_TRANSCRIBE: &str = "audio.transcribe";
     pub const AUDIO_CONFIG_READ: &str = "audio.config.read";
     pub const AUDIO_CONFIG_WRITE: &str = "audio.config.write";
 
     // ─── 其它 ────────────────────────────────────────────────────
 
-    pub const FOLDERS_LIST: &str = "folders.list";
     pub const SERVER_INFO: &str = "server.info";
     /// 文件夹信息（文件夹名 + git 分支/脏数）：客户端展示用。采集在内核做一份，
     /// 客户端不自己跑 git
@@ -112,7 +101,6 @@ pub mod methods {
 
     pub const FS_LIST: &str = "fs.list";
     pub const FS_READ: &str = "fs.read";
-    pub const FS_STAT: &str = "fs.stat";
     /// 唯一的写入口：按版本写（expected_version=null 只许新建）
     pub const FS_WRITE: &str = "fs.write";
 
@@ -129,7 +117,6 @@ pub mod methods {
         SESSIONS_LIST,
         SESSION_SUBSCRIBE,
         SESSION_UNSUBSCRIBE,
-        SESSIONS_UNLOAD,
         SESSIONS_DESTROY,
         SESSIONS_SET_MODEL,
         SESSION_CLEAR,
@@ -138,16 +125,12 @@ pub mod methods {
         SESSION_ABORT,
         SESSION_COMPACT,
         SESSION_DEQUEUE,
-        SESSION_COMMANDS,
-        SESSION_LIST_FILES,
         SESSION_PERMISSIONS,
         SESSION_RESOLVE_PERMISSION,
         SESSION_RESOLVE_QUESTION,
-        SESSION_REWIND,
         SESSION_REWIND_POINTS,
         SESSION_REWIND_CONVERSATION,
         SESSION_SEARCH,
-        SESSION_SNAPSHOTS,
         SESSION_TASK_OUTPUT,
         SESSION_TASK_TERMINATE,
         SESSION_UPDATE_CONTEXT,
@@ -164,33 +147,26 @@ pub mod methods {
         AGENT_MCP_STATUS,
         WORKSPACES_OPEN,
         WORKSPACES_LIST,
-        WORKSPACES_CLOSE,
         DOCUMENTS_LIST,
         DOCUMENTS_GET,
         DOCUMENTS_CREATE,
         DOCUMENTS_RENAME,
-        DOCUMENTS_MOVE,
-        DOCUMENTS_DELETE,
         BLOCKS_INSERT,
         BLOCKS_UPDATE,
         BLOCKS_MOVE,
         BLOCKS_DELETE,
         BLOCKS_SEARCH,
-        BLOCKS_REFS,
         BLOCKS_LOOKUP,
         ASSETS_PUT,
         SETTINGS_GET,
         SETTINGS_SET,
         AUDIO_STATUS,
-        AUDIO_TRANSCRIBE,
         AUDIO_CONFIG_READ,
         AUDIO_CONFIG_WRITE,
-        FOLDERS_LIST,
         SERVER_INFO,
         FOLDER_INFO,
         FS_LIST,
         FS_READ,
-        FS_STAT,
         FS_WRITE,
         DAEMON_ACTIVITY,
     ];
@@ -212,8 +188,6 @@ pub mod notifications {
     /// 对不上。
     pub const DOCUMENT_CHANGED: &str = "document.changed";
     pub const DOCUMENT_DELETED: &str = "document.deleted";
-    /// 打开或关闭了一个工作空间。收到的界面重新列一遍工作空间。
-    pub const WORKSPACES_CHANGED: &str = "workspaces.changed";
 
     /// 全部通知名（一致性测试用）
     pub const ALL: &[&str] = &[
@@ -222,7 +196,6 @@ pub mod notifications {
         SESSION_METADATA,
         DOCUMENT_CHANGED,
         DOCUMENT_DELETED,
-        WORKSPACES_CHANGED,
     ];
 }
 
@@ -267,7 +240,6 @@ mod tests {
             ]
             .iter()
             .any(|p| m.starts_with(p))
-                || *m == FOLDERS_LIST
                 || *m == SERVER_INFO
                 || *m == FOLDER_INFO;
             assert!(known_prefix, "没有归属前缀: {m}");

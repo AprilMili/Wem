@@ -167,14 +167,6 @@ impl KnowledgeIndex for SqliteDb {
         let conn = crate::lock(&self.conn);
         knowledge::docs(&conn)
     }
-    fn refs_to(
-        &self,
-        target: &str,
-        kind: crate::RefKind,
-    ) -> Result<Vec<crate::Backlink>, RepoError> {
-        let conn = crate::lock(&self.conn);
-        knowledge::refs_to(&conn, target, kind)
-    }
     fn search(
         &self,
         query: &str,

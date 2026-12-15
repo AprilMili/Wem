@@ -11,23 +11,22 @@ use wem_protocol::wire::agent::config::AgentSection;
 use wem_protocol::wire::agent::context::ContextSnapshot;
 use wem_protocol::wire::agent::event::AgentStreamEvent;
 use wem_protocol::wire::agent::files::{
-    DirectoryEntry, DirectoryListing, FileContent, FileStat, FileWriteConflict, FileWriteOutcome,
+    DirectoryEntry, DirectoryListing, FileContent, FileWriteConflict, FileWriteOutcome,
 };
 use wem_protocol::wire::agent::mcp::McpStatus;
 use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
 use wem_protocol::wire::agent::session::{
-    AgentErrorNotification, CreatedSession, SessionList, SessionMetadataNotification,
-    SessionSnapshot, TaskPhase,
+    AgentErrorNotification, CreatedSession, RosterStatus, SessionList, SessionMetadataNotification,
+    SessionSnapshot,
 };
 use wem_protocol::wire::agent::snapshot::TaskOutputResult;
 use wem_protocol::wire::server_info::{DaemonActivity, ServerInfo};
 
 use wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
 use wem_protocol::wire::knowledge::{
-    AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlockSearch,
-    BlocksLookupParams, BlocksLookupResult, BlocksRefsParams, BlocksRefsResult,
-    DocumentChangeNotification, DocumentList, DocumentSnapshot, DocumentSummary, Position,
-    SearchHit, WorkspaceInfo,
+    AssetsPutParams, AssetsPutResult, BlockChange, BlockLookup, BlockSearch, BlocksLookupParams,
+    BlocksLookupResult, DocumentChangeNotification, DocumentList, DocumentSnapshot,
+    DocumentSummary, Position, SearchHit, WorkspaceInfo,
 };
 use wem_protocol::wire::rpc::{methods, notifications};
 
@@ -56,13 +55,12 @@ fn main() {
         export::<SessionList>(&dir);
         export::<CreatedSession>(&dir);
         export::<AgentErrorNotification>(&dir);
-        // 任务阶段：客户端按它分支，不再解析 status 文案
-        export::<TaskPhase>(&dir);
-        // 文件系统只读视图（fs.list / fs.read / fs.stat）：桌面端文件树与代码预览
+        // 执行单元状态：客户端按它分支，不再解析 status 文案
+        export::<RosterStatus>(&dir);
+        // 文件系统只读视图（fs.list / fs.read）：桌面端文件树与代码预览
         export::<DirectoryListing>(&dir);
         export::<DirectoryEntry>(&dir);
         export::<FileContent>(&dir);
-        export::<FileStat>(&dir);
         // fs.write 的返回：成功与冲突都走正常返回
         export::<FileWriteOutcome>(&dir);
         export::<FileWriteConflict>(&dir);
@@ -83,9 +81,6 @@ fn main() {
         export::<BlockSearch>(&dir);
         export::<Position>(&dir);
         export::<BlockChange>(&dir);
-        export::<Backlink>(&dir);
-        export::<BlocksRefsParams>(&dir);
-        export::<BlocksRefsResult>(&dir);
         export::<BlockLookup>(&dir);
         export::<BlocksLookupParams>(&dir);
         export::<BlocksLookupResult>(&dir);

@@ -1,7 +1,7 @@
 /**
  * 工作空间场景：node e2e/workspace.ts
  *
- * 打开一个文件夹成为工作空间，建一篇文档。页面比工作空间先打开，侧栏要靠 workspaces.changed 重新列一遍
+ * 打开一个文件夹成为工作空间，建一篇文档。页面比工作空间先打开，侧栏要靠 document.changed 重新列一遍
  * 才看得见它。点开侧栏里那一篇，在编辑器里用输入法上屏打一段中文，按回车另起一块，再打
  * 一行；等后端存下来的树和打进去的一样，截图。
  */
@@ -37,8 +37,8 @@ await withWem(async (w) => {
   console.log(`      文档 ${created.id}「${TITLE}」`)
 
   // ─── 2. 侧栏 ───
-  // 页面打开时一个工作空间都没有，工作空间和文档都是走 RPC 开的、建的：切换器靠 workspaces.changed
-  // 认出它，列表靠 document.changed 列出那一篇
+  // 页面打开时一个工作空间都没有，工作空间和文档都是走 RPC 开的、建的：文档列表靠 document.changed
+  // 认出那一篇
   await w.page.evaluate(() => document.querySelector<HTMLButtonElement>('button[title="文档"]')?.click())
   await w.page.waitForFunction(
     (root) => [...document.querySelectorAll('button')].some((b) => b.title === root),

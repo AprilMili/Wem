@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use serde_json::json;
+
 use tokio::sync::broadcast;
 
 use wem_agent::agent::SessionRegistry;
@@ -233,11 +233,6 @@ pub(crate) fn spawn_knowledge_broadcaster(
                             &DocumentChangeNotification { workspace, doc_id },
                         )
                         .await;
-                    }
-                    KnowledgeEvent::WorkspacesChanged => {
-                        // 空载荷：没有字段可漂移，界面收到就重列一遍工作空间
-                        broadcast(&connections, notifications::WORKSPACES_CHANGED, &json!({}))
-                            .await;
                     }
                 },
                 // 落后是丢帧，不是关闭。丢掉的那几条只是说「这篇变了」，界面重新拉一次就对；

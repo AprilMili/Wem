@@ -4,19 +4,22 @@
  * 任务不是面板：它出现在被发起的位置，顺读就看到。卡片本身只有一行（状态点 + 命令 +
  * 右侧状态 · 耗时 · 退出码），点一下展开输出（限高 300、内部滚动、120ms 过渡），再点收起。
  *
- * 状态、耗时、退出码全部来自协议的任务行（RosterEntry：phase / started_at / finished_at / exit_code）：
- * phase 为 null 是 agent 行，不是任务，不显示任务状态；耗时由两个时间戳相减，渲染端不量时间。
+ * 状态、耗时、退出码全部来自协议的任务行（RosterEntry：status / started_at / finished_at / exit_code）：
+ * status 是枚举，按它分支；耗时由两个时间戳相减，渲染端不量时间。
  */
 
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import type { RosterEntry } from '@/api/generated/RosterEntry'
-import type { TaskPhase } from '@/api/generated/TaskPhase'
+import type { RosterStatus } from '@/api/generated/RosterStatus'
 import { TaskOutput } from './TaskOutput'
 
-/** 阶段 → 状态点与文字：点色压着对比度，不抢正文 */
-function phaseLook(phase: TaskPhase): { dot: string; label: string; pulse: boolean } {
-  switch (phase) {
+/**
+ * 状态 → 状态点与文字：点色压着对比度，不抢正文。
+ * 枚举是执行单元共用的（agent 行也在用）；任务行只会落在下面五档，其余给中性样式
+ */
+function statusLook(status: RosterStatus): { dot: string; label: string; pulse: boolean } {
+  switch (status) {
     case 'running':
       return { dot: 'bg-amber-500', label: '在跑', pulse: true }
     case 'done':
@@ -27,6 +30,8 @@ function phaseLook(phase: TaskPhase): { dot: string; label: string; pulse: boole
       return { dot: 'bg-muted-foreground', label: '已取消', pulse: false }
     case 'timed_out':
       return { dot: 'bg-amber-600', label: '超时', pulse: false }
+    default:
+      return { dot: 'bg-muted-foreground', label: '', pulse: false }
   }
 }
 
@@ -47,7 +52,7 @@ export function TaskCard({ task, sessionId }: { task: RosterEntry; sessionId: st
   /** 展开过一次就一直挂着：再展开不必从头重读输出 */
   const [mounted, setMounted] = useState(false)
   const [hasNew, setHasNew] = useState(false)
-  const look = task.phase === null ? null : phaseLook(task.phase)
+  const look = statusLook(task.status)
   const duration = durationOf(task)
 
   const toggle = (): void => {
@@ -67,7 +72,7 @@ export function TaskCard({ task, sessionId }: { task: RosterEntry; sessionId: st
     >
       <div className="flex items-center gap-2 px-2 py-1 text-xs">
         <button onClick={toggle} className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer">
-          {look !== null && (
+          {look.label !== '' && (
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot} ${look.pulse ? 'animate-pulse' : ''}`} />
           )}
           <span className="min-w-0 truncate font-mono text-foreground/90">{task.summary || task.id}</span>
@@ -79,11 +84,11 @@ export function TaskCard({ task, sessionId }: { task: RosterEntry; sessionId: st
         </button>
         <span
           className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums"
-          title={`状态取自 daemon 的任务行（phase：${task.phase ?? '无'}，status：${task.status || '（无）'}）`}
+          title={`状态取自 daemon 的任务行（${task.status}）`}
         >
           {duration !== null && <span>{duration}</span>}
           {task.exit_code !== null && <span>退出码 {task.exit_code}</span>}
-          {look !== null && <span>{look.label}</span>}
+          {look.label !== '' && <span>{look.label}</span>}
         </span>
       </div>
 

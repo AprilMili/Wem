@@ -159,7 +159,6 @@ pub(crate) fn fill_key(
             _ => false,
         });
     }
-    out.span = (region.start, region.len);
     // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
     out.secs = if region_animating(&chat.entries, region) {
         now

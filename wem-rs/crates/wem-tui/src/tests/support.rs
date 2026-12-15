@@ -15,7 +15,7 @@ use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
 use wem_agent_core::provider::WireApi;
 use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
-use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
+use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
 
 use crate::app::App;
 use crate::app::root::agent_comm::PendingQuestionCtx;
@@ -57,14 +57,13 @@ pub(crate) async fn test_app() -> App {
 }
 
 /// 名册行夹具：agent_id 指向自身，name/summary 留空（要断言的测试自己填）
-pub(crate) fn roster_entry(id: &str, status: &str) -> RosterEntry {
+pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntry {
     RosterEntry {
         id: id.into(),
         agent_id: Some(id.into()),
         name: String::new(),
         summary: String::new(),
-        status: status.into(),
-        phase: None,
+        status,
         model: "test".into(),
         running_tasks: 0,
         started_at: None,
@@ -76,12 +75,15 @@ pub(crate) fn roster_entry(id: &str, status: &str) -> RosterEntry {
 /// 名册夹具：主 agent（idle）+ 运行中的子 agent + 归属主 agent 的任务
 pub(crate) fn roster_with(subs: &[&str], tasks: &[&str]) -> SessionRoster {
     SessionRoster {
-        main_agent: roster_entry("main", "idle"),
-        sub_agents: subs.iter().map(|id| roster_entry(id, "running")).collect(),
+        main_agent: roster_entry("main", RosterStatus::Idle),
+        sub_agents: subs
+            .iter()
+            .map(|id| roster_entry(id, RosterStatus::Running))
+            .collect(),
         tasks: tasks
             .iter()
             .map(|id| {
-                let mut task = roster_entry(id, "running");
+                let mut task = roster_entry(id, RosterStatus::Running);
                 task.agent_id = Some("main".into());
                 task
             })

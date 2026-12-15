@@ -87,6 +87,24 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// 帧内写适配器：ratatui 后端在每帧末尾会自己 flush 一次；那一下若直通 stdout，
+/// 「BSU + 帧」与「ESU」就被拆成两次写——中间被打断（Ctrl+C / 关窗 / panic）
+/// 就留下悬空的同步更新块，同终端再进来就一直攒帧。这里把后端那次 flush 吞掉，
+/// 整帧连同 ESU 由外层 SharedWriter 一次写出去，悬空窗口从「一帧时长」缩到
+/// 「一次写」
+struct FrameWriter(SharedWriter);
+
+impl std::io::Write for FrameWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        // 有意不落到 stdout：整帧的出口是主循环末尾那次 SharedWriter::flush
+        Ok(())
+    }
+}
+
 pub async fn run(
     client: Arc<dyn crate::daemon_api::DaemonApi>,
     model: String,
@@ -98,8 +116,11 @@ pub async fn run(
     // 的帧一直攒着不画——同终端 Ctrl+C 后重启回显发粘的根因；另有双推的
     // kitty 档、残留的鼠标捕获等），再启用本实例需要的。见 terminal.rs
     crate::terminal::enter()?;
+    // panic 路径也要收终端（Guard 的 Drop 兜不住「render 里 panic、BSU 已出 ESU 没出」
+    // 这种半截状态；恢复逻辑同 restore 一份）
+    crate::terminal::install_panic_hook();
     let writer = SharedWriter::default();
-    let backend = ratatui::backend::CrosstermBackend::new(writer.clone());
+    let backend = ratatui::backend::CrosstermBackend::new(FrameWriter(writer.clone()));
     let mut terminal = ratatui::Terminal::new(backend)?;
     terminal.clear()?;
     std::io::Write::flush(&mut writer.clone())?;
@@ -211,6 +232,18 @@ pub async fn run(
     let mut pending_key_at: Option<std::time::Instant> = None;
     let mut key_handled_at: Option<std::time::Instant> = None;
     let mut prev_key_read_at: Option<std::time::Instant> = None;
+    // 帧级追踪（opt-in，WEM_TUI_FRAMES=1）：每帧记「距上一帧 / 算帧+编码 / 写 stdout」
+    // 三段。用来分清「TUI 自己慢」还是「终端写回慢」——同一个 cmd 里 Ctrl+C 重开
+    // 变慢时，两份日志一比就分得开。落系统临时目录，文件名带启动时刻与 pid
+    let frames_path = std::env::var("WEM_TUI_FRAMES")
+        .is_ok_and(|v| v == "1")
+        .then(|| {
+            std::env::temp_dir().join(format!(
+                "wem-tui-frames-{}-{}.log",
+                chrono::Local::now().format("%Y%m%d-%H%M%S"),
+                std::process::id()
+            ))
+        });
     while app.running {
         let mut had_input = false;
         while let Some(result) = command_bus.try_result() {
@@ -373,23 +406,57 @@ pub async fn run(
         let should_draw =
             (had_input && !stream_incoming) || ((app.needs_redraw || animating) && frame_due);
         if should_draw {
-            last_draw = Some(std::time::Instant::now());
+            let frame_at = std::time::Instant::now();
+            let frame_gap = last_draw.map(|t| frame_at.duration_since(t).as_secs_f64() * 1000.0);
+            last_draw = Some(frame_at);
+            // 三种绘制路径各自量「算帧 + 编码进内存」的耗时（写 stdout 在下面统一量）
+            let draw_ms;
+            let frame_path;
+            let content_changed = app.needs_redraw;
             app.needs_redraw = false;
-            if input_frame {
+            // 纯动画帧（没按键、没内容变化，只有 spinner 在轮换）：只重写那几个
+            // 字形格子。整帧重排一屏是 5–6ms，30fps 下就是常驻 10% CPU——而这一帧
+            // 真正变的只有几个盲文点
+            if !had_input && !content_changed && !input_frame && !app.spinner_cells.is_empty() {
+                use ratatui::backend::Backend as _;
+                let t = std::time::Instant::now();
+                let glyph = ui::base::text::spinner_char(app.tick_frame);
+                let cells: Vec<(u16, u16, ratatui::buffer::Cell)> = app
+                    .spinner_cells
+                    .iter()
+                    .map(|(x, y, cell)| {
+                        let mut patched = cell.clone();
+                        patched.set_symbol(glyph);
+                        (*x, *y, patched)
+                    })
+                    .collect();
+                let mut backend = ratatui::backend::CrosstermBackend::new(writer.clone());
+                let _ = backend.draw(cells.iter().map(|(x, y, c)| (*x, *y, c)));
+                let _ = backend.flush();
+                draw_ms = t.elapsed().as_secs_f64() * 1000.0;
+                frame_path = "spinner";
+                // 这几笔把终端光标挪走了：下面的落位去重必须失效，重新落一次
+                last_cursor = None;
+            } else if input_frame {
                 input_frame = false;
                 // 输入帧只改输入区几格：直接画。不包同步输出块——那要把
                 // 一帧拆成「BSU / 帧 / ESU」两次 flush，按键回显因此被推迟到
                 // 第二次提交（体感就是「输入有缓冲」）。撕裂风险也只在大面积
                 // 重绘的动画帧上才值得防
+                let t = std::time::Instant::now();
                 terminal.draw(|f| ui::render(f, &mut app))?;
+                draw_ms = t.elapsed().as_secs_f64() * 1000.0;
+                frame_path = "input";
             } else {
                 // 动画/状态帧：整帧原子提交防撕裂；不识别这两个私有序列的
                 // 老终端会直接忽略（安全）
                 let mut w = writer.clone();
                 let _ = std::io::Write::write_all(&mut w, b"\x1b[?2026h");
+                let t = std::time::Instant::now();
                 terminal.draw(|f| ui::render(f, &mut app))?;
+                draw_ms = t.elapsed().as_secs_f64() * 1000.0;
                 let _ = std::io::Write::write_all(&mut w, b"\x1b[?2026l");
-                let _ = std::io::Write::flush(&mut w);
+                frame_path = "full";
             }
 
             // 光标在同步更新块之外落位：ratatui 把「显示 + 定位」放在块内
@@ -430,7 +497,24 @@ pub async fn run(
             }
             // 光标指令也走同一个写缓冲：这里一次 flush 把整帧 + 光标落点
             // 交给终端（Windows 上就是一次 ConPTY 往返，而不是每次写入一次）
+            let flush_at = std::time::Instant::now();
             let _ = std::io::Write::flush(&mut writer.clone());
+            if let Some(frames_path) = &frames_path {
+                let write_ms = flush_at.elapsed().as_secs_f64() * 1000.0;
+                let line = format!(
+                    "frame: gap {} draw {draw_ms:.2}ms write {write_ms:.2}ms path {frame_path}\n",
+                    frame_gap
+                        .map(|g| format!("{g:.1}ms"))
+                        .unwrap_or_else(|| "  -  ".into()),
+                );
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(frames_path)
+                {
+                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+                }
+            }
             // 输入延迟追踪：read → 处理完 → 帧提交（含光标落位）三段耗时，
             // 外加「距上一键到达的间隔」（gap）——输入法一次上屏多个字时，
             // gap 大 = 字是终端/输入法侧一个个送来的（代码无解）；gap 小

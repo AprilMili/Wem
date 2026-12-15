@@ -96,6 +96,9 @@ pub struct App {
     /// 之外执行——块内的光标指令在部分终端不生效（Windows Terminal /
     /// xterm.js 的同步输出实现），表现就是「输入框有焦点却看不到光标」
     pub cursor_pos: Option<(u16, u16)>,
+    /// 上一整帧里 spinner 字形（盲文点）落在哪些格子，连同那些格子的样式。
+    /// 动画帧只重写这几格（见 run.rs），不再整屏重排
+    pub spinner_cells: Vec<(u16, u16, ratatui::buffer::Cell)>,
     /// 输入框是否持有键盘焦点。与 input_editable 正交——那个管「有没有模态占着
     /// 输入」，这个管「焦点在不在输入框」。默认失焦：启动即可用方向键 / 滚轮
     /// 滚对话流——终端常把滚轮转成方向键，聚焦时滚轮就变成翻输入历史，这个 bug
@@ -329,6 +332,7 @@ impl App {
             quit_armed_at: None,
             needs_redraw: true,
             cursor_pos: None,
+            spinner_cells: Vec::new(),
             input_focused: false,
             input_area: ratatui::layout::Rect::default(),
             input_drag: false,

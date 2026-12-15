@@ -217,6 +217,11 @@ pub(crate) fn spinner_char(frame: u32) -> &'static str {
     SPINNER_FRAMES[frame as usize % SPINNER_FRAMES.len()]
 }
 
+/// 这个格子里是不是 spinner 字形（动画帧只重写这些格子，见 run.rs）
+pub(crate) fn is_spinner(symbol: &str) -> bool {
+    SPINNER_FRAMES.contains(&symbol)
+}
+
 // Tests
 
 #[cfg(test)]

@@ -5,9 +5,8 @@
 //! - run — 输入怎么投递，一轮运行怎么收尾
 //! - pending — 等用户处理的审批和提问
 //! - snapshot — 一个 agent 的快照：状态、历史、用量
-//! - rewind — 对话回退点，以及回到快照点的结果
-//! - edit_snapshots — 编辑快照点（改文件之前存下的那几份）
-//! - files — 会话工作目录的一层内容
+//! - rewind — 对话回退点
+//! - files — 工作目录的只读视图
 //! - model — 模型清单
 //! - mcp — MCP 来源连不上的原因
 //! - event — 事件
@@ -28,7 +27,6 @@ pub mod audio;
 pub mod config;
 pub mod content;
 pub mod context;
-pub mod edit_snapshots;
 pub mod event;
 pub mod files;
 pub mod kind;

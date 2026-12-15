@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use wem_protocol::wire::agent::session::SessionRoster;
+use wem_protocol::wire::agent::session::{RosterStatus, SessionRoster};
 use wem_protocol::wire::agent::snapshot::TaskOutputResult;
 
 use crate::app::render_cache::{Revs, VisualCache};
@@ -22,10 +22,24 @@ pub enum ObserveTarget {
     Task(String),
 }
 
-/// 单元条是否展示该状态的行——环序与渲染共用的唯一可见性判据。
-/// 两处各写一份字符串比较，改规则时必然漂移（切得到看不见的单元）
-pub(crate) fn unit_shown(status: &str) -> bool {
-    status != "hibernated"
+/// 单元条是否展示该状态的行——环序与渲染共用的唯一可见性判据
+pub(crate) fn unit_shown(status: RosterStatus) -> bool {
+    status != RosterStatus::Hibernated
+}
+
+/// 任务段是否上图：底部条只放在跑的任务。名册给的是「活跃 + 最近 20 条终态」，
+/// 终态在这里过滤掉（做完就消失，刚才那条跑成什么样去 /tasks 查）——不滤的话
+/// 干完的活儿会一直挂在条上。渲染与环序共用这一份判据
+pub(crate) fn task_shown(status: RosterStatus) -> bool {
+    matches!(
+        status,
+        RosterStatus::Running | RosterStatus::Cancelling | RosterStatus::WaitingForUser
+    )
+}
+
+/// 是不是在跑（取消/释放在途也算：进度还看着要动，不能当成品）
+pub(crate) fn is_running(status: RosterStatus) -> bool {
+    matches!(status, RosterStatus::Running | RosterStatus::Cancelling)
 }
 
 /// 单个子 agent 的用量（header 芯片数据源）：上下文占用 + 累计 token 与
@@ -125,7 +139,7 @@ impl UnitsState {
                 roster
                     .sub_agents
                     .iter()
-                    .filter(|e| unit_shown(&e.status))
+                    .filter(|e| unit_shown(e.status))
                     .map(|e| ObserveTarget::Sub(e.id.clone())),
             );
             // 第二行只显示当前选中单元的后台任务——环也只收录这些（可见性
@@ -135,7 +149,7 @@ impl UnitsState {
                 roster
                     .tasks
                     .iter()
-                    .filter(|e| e.agent_id.as_deref() == scope.as_deref())
+                    .filter(|e| task_shown(e.status) && e.agent_id.as_deref() == scope.as_deref())
                     .map(|e| ObserveTarget::Task(e.id.clone())),
             );
         }
@@ -201,7 +215,12 @@ impl UnitsState {
         let alive = match &self.observe {
             ObserveTarget::Main => true,
             ObserveTarget::Sub(id) => roster.sub_agents.iter().any(|e| &e.id == id),
-            ObserveTarget::Task(id) => roster.tasks.iter().any(|e| &e.id == id),
+            // 任务视图与条上条目同拍消失：名册留着终态行（供 /tasks 查），
+            // 但它不该还占着观察位
+            ObserveTarget::Task(id) => roster
+                .tasks
+                .iter()
+                .any(|e| &e.id == id && task_shown(e.status)),
         };
         // 已释放单元的残留随推送清掉（防随会话时长累积）：子 agent 的观察视图与
         // 任务的滚动状态同口径——两者都按 id 建表，只清一半会让另一半无界增长
@@ -248,15 +267,14 @@ impl UnitsState {
             r.sub_agents
                 .iter()
                 .chain(r.tasks.iter())
-                .any(|e| EntityStatus::parse(&e.status).is_running())
+                .any(|e| is_running(e.status))
         })
     }
 
     /// 当前观察的单元是否运行中（观察视图的活动指示与任务 tail 续读用）
     pub fn observed_running(&self) -> bool {
         let hit = |list: &[wem_protocol::wire::agent::session::RosterEntry], id: &str| {
-            list.iter()
-                .any(|e| e.id == id && EntityStatus::parse(&e.status).is_running())
+            list.iter().any(|e| e.id == id && is_running(e.status))
         };
         match (&self.observe, &self.roster) {
             (ObserveTarget::Main, _) | (_, None) => false,
@@ -322,54 +340,6 @@ impl UnitsState {
 impl Default for UnitsState {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// 执行单元状态。内核给的是字符串（子 agent 是 AgentRunState 的 Debug 小写、
-/// 任务是 TaskStatus::label()），界面这边解析一次，词 / 字形 / 是否在跑都
-/// 从它派生——同一个状态域若有四五份判断（两条各自 starts_with 的 if 链、
-/// 两处 == "running"、一处 status_word），内核新增或改名一个状态时只改一处
-/// 就会出「条上是 ✓ 而观察视图标题还是英文」
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntityStatus {
-    Running,
-    /// 取消/释放在途（内核发 cancelling / releasing）：仍是活动态，
-    /// 不能落到 Unknown 变成灰点让进度看着卡死
-    Cancelling,
-    WaitingForUser,
-    Idle,
-    Hibernated,
-    Completed,
-    Failed,
-    Cancelled,
-    Unknown,
-}
-
-impl EntityStatus {
-    pub fn parse(status: &str) -> Self {
-        if status == "running" {
-            Self::Running
-        } else if status == "cancelling" || status == "releasing" {
-            Self::Cancelling
-        } else if status == "waiting_for_user" {
-            Self::WaitingForUser
-        } else if status == "idle" {
-            Self::Idle
-        } else if status == "hibernated" {
-            Self::Hibernated
-        } else if status == "settled" || status == "completed" || status.starts_with("done") {
-            Self::Completed
-        } else if status == "error" || status.starts_with("failed") {
-            Self::Failed
-        } else if status == "cancelled" {
-            Self::Cancelled
-        } else {
-            Self::Unknown
-        }
-    }
-
-    pub fn is_running(self) -> bool {
-        matches!(self, Self::Running | Self::Cancelling)
     }
 }
 
@@ -644,6 +614,29 @@ mod tests {
         assert_eq!(u.task_chars, 2);
     }
 
+    /// 任务进终态：观察位回到主区、环里不再有它（名册仍留着这行给 /tasks 查）
+    #[test]
+    fn finished_task_leaves_the_ring_and_the_view() {
+        let mut u = UnitsState::new();
+        let mut roster = roster_with(&[], &["t1"]);
+        u.apply_roster(roster.clone());
+        u.set_observe(ObserveTarget::Task("t1".into()));
+        assert_eq!(
+            u.ring(),
+            vec![ObserveTarget::Main, ObserveTarget::Task("t1".into())],
+            "在跑的任务可切到"
+        );
+        roster.tasks[0].status = RosterStatus::Done;
+        u.apply_roster(roster.clone());
+        assert_eq!(u.observe, ObserveTarget::Main, "任务结束 → 回主视图");
+        assert_eq!(u.ring(), vec![ObserveTarget::Main], "终态任务不进环");
+        assert_eq!(
+            u.roster.as_ref().map(|r| r.tasks.len()),
+            Some(1),
+            "名册仍留终态行（/tasks 的数据源）"
+        );
+    }
+
     /// 环序按「选中单元的归属」过滤：主视图的环含主 agent 的任务；子 agent
     /// 视图的环只含它自己的任务（从它的任务再一路回到 Main）
     #[test]
@@ -651,7 +644,7 @@ mod tests {
         let mut u = UnitsState::new();
         // 名册：两个子 agent；tm 归主 agent、ts 归 s2
         let mut roster = roster_with(&["s1", "s2"], &["tm"]);
-        let mut ts = entry("ts", "running");
+        let mut ts = entry("ts", RosterStatus::Running);
         ts.agent_id = Some("s2".into());
         roster.tasks.push(ts);
         u.apply_roster(roster);

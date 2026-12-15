@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use wem_protocol::wire::agent::context::CompactStatus;
 
 use crate::app::App;
-use crate::app::units::EntityStatus;
 
 /// 静默多久才解释。30 秒是一次模型请求的常见往返长度——比它短，用户还
 /// 不会有「卡住了」的感觉
@@ -51,7 +50,7 @@ impl App {
             units = roster
                 .sub_agents
                 .iter()
-                .filter(|e| EntityStatus::parse(&e.status).is_running())
+                .filter(|e| crate::app::units::is_running(e.status))
                 .count();
             // 后台任务数按「各行 running_tasks 求和」：任务行本身不记数，计数
             // 记在它所属的 agent 行上（主 agent 的也在 main_agent 里）
@@ -80,7 +79,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use wem_protocol::wire::agent::context::CompactStatus;
-    use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
+    use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
 
     use super::STALL_AFTER;
     use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
@@ -91,14 +90,13 @@ mod tests {
         app.last_activity = Instant::now() - STALL_AFTER - Duration::from_secs(1);
     }
 
-    fn row(id: &str, status: &str, running_tasks: u32) -> RosterEntry {
+    fn row(id: &str, status: RosterStatus, running_tasks: u32) -> RosterEntry {
         RosterEntry {
             id: id.to_string(),
             agent_id: Some(id.to_string()),
             name: id.to_string(),
             summary: String::new(),
-            status: status.to_string(),
-            phase: None,
+            status,
             model: String::new(),
             running_tasks,
             started_at: None,
@@ -111,7 +109,7 @@ mod tests {
     fn roster(main_tasks: u32, subs: Vec<RosterEntry>) -> SessionRoster {
         // 并行单元看 sub_agents 行，后台任务看各行 running_tasks 求和
         SessionRoster {
-            main_agent: row("main", "running", main_tasks),
+            main_agent: row("main", RosterStatus::Running, main_tasks),
             sub_agents: subs,
             tasks: Vec::new(),
         }
@@ -175,10 +173,10 @@ mod tests {
         app.units.apply_roster(roster(
             3,
             vec![
-                row("a1", "running", 0),
-                row("a2", "cancelling", 0),
-                row("a3", "idle", 2),
-                row("a4", "hibernated", 0),
+                row("a1", RosterStatus::Running, 0),
+                row("a2", RosterStatus::Cancelling, 0),
+                row("a3", RosterStatus::Idle, 2),
+                row("a4", RosterStatus::Hibernated, 0),
             ],
         ));
         assert_eq!(
@@ -204,7 +202,7 @@ mod tests {
         app.phase = AppPhase::ExecutingTools;
         silent_for_ages(&mut app);
         app.units
-            .apply_roster(roster(1, vec![row("a1", "idle", 2)]));
+            .apply_roster(roster(1, vec![row("a1", RosterStatus::Idle, 2)]));
         assert_eq!(app.stall_reason().as_deref(), Some("后台任务 3 个在跑"));
 
         // 没有名册（尚未收到首次推送）时不 panic，落到兜底

@@ -283,7 +283,7 @@ impl Tool for AgentList {
                     } else {
                         String::new()
                     };
-                    out.push_str(&format!("[{}] {handle}{summary}{busy}\n", a.status));
+                    out.push_str(&format!("[{}] {handle}{summary}{busy}\n", a.status.label()));
                 }
                 // 池接近上限时提醒释放：名单是模型主动看的，提醒跟着它出现
                 if let Ok((used, max)) = self.control.agent_pool_usage(&ctx.ident.scope_id).await

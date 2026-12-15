@@ -156,10 +156,6 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 历史来自 `AgentMessageLog` 的原始记录；模型上下文不会通过这个响应泄露。
 
-### `sessions.unload` — 冷却一个会话
-
-把没有活跃 Run、没有排队输入、没有等待确认的会话从内存里卸载，保留事件流、成员登记和任务登记。返回 `{ "ok": true }` 表示已卸载；返回 `false` 表示会话还有活跃工作或不存在。
-
 ### `sessions.destroy` — 销毁会话
 
 把会话从内存里卸载、从数据库里删掉，连同它名下所有子 agent 的执行记录一起。用户点「删除会话」的时候调用。
@@ -480,34 +476,6 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 **错误**：会话不存在、回退点已失效、会话仍在运行、还有排队输入 / 待审批 / 待提问 / Running 后台任务 / 未释放子 agent 时返回错误。
 
-### `session.rewind` — 只恢复某个编辑快照
-
-agent 改过的东西可以退回去：先用 `session.snapshots` 拿到快照点，再调它退回去。
-
-这是文件快照的底层入口，不截断对话投影；日常客户端使用 `session.rewind_points` 加 `session.rewind_conversation`。
-
-**请求参数**
-
-```json
-{ "session_id": "s1", "point": "snap-1" }     // point = 快照点 id
-```
-
-**返回体**：`{ "restored": true }`
-
-### `session.snapshots` — 列出快照点
-
-给出可以回退的时间点（按时间倒序），每个点记录了当时涉及哪些文件。
-
-**请求参数**：`{ "session_id": "s1" }`
-
-**返回体**
-
-```json
-{ "snapshots": [
-  { "id": "snap-1", "created_at": "1727…", "files": [ { "path": "src/a.rs", "size": 123 } ] }
-] }
-```
-
 ### `session.search` — 在会话历史里检索
 
 按关键词搜这个会话的历史消息（`/search`）。
@@ -543,24 +511,6 @@ agent 改过的东西可以退回去：先用 `session.snapshots` 拿到快照�
 把「用户当前在 IDE 里打开的文件、选中的代码」这类信息告诉内核，agent 下一轮就能把它算进去。
 
 **请求参数**：`{ "session_id": "s1", "context": { /* UserContext */ } }` · **返回体**：`{ "ok": true }`
-
-### `session.commands` — 内置命令表
-
-返回内核知道的所有斜杠命令（名字 + 说明），给补全和帮助面板用。桌面端 / VSCode 拉它做补全。
-
-**请求参数**：`{}` · **返回体**：`{ "commands": [ { "name": "/model", "desc": "Switch model; /model default = global" } ] }`
-
-### `session.list_files` — 列工作目录
-
-列出工作目录里的文件（`@` 触发文件补全的时候用）。
-
-**请求参数**
-
-```json
-{ "session_id": "s1", "dir": "src" }     // dir 可选：子目录；省略 = 工作目录一层
-```
-
-**返回体**：`{ "entries": [ … ] }`
 
 ---
 
@@ -661,8 +611,6 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 **`workspaces.list`**：无参数。返回 `{ "workspaces": [ … ] }`，按路径排。
 
-**`workspaces.close`**：`{ "workspace": "s1" }`。返回 `{ "ok": true }`。只是不再打开它，文件夹一个字节不动。句柄不对回 `-32001`。
-
 ### `documents.list` — 列全部文档
 
 **请求参数**：`{ "workspace": "s1" }`
@@ -692,16 +640,6 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 **请求参数**：`{ "doc_id": "…", "title": "新标题" }` · **返回体**：`DocumentSnapshot`
 
 文件名跟着标题走。文档的 ID 不变，指向它的引用不断。
-
-### `documents.move` — 换文件夹
-
-**请求参数**：`{ "doc_id": "…", "folder": "资料/读书" }` · **返回体**：`DocumentSnapshot`
-
-### `documents.delete` — 删除文档
-
-**请求参数**：`{ "doc_id": "…" }` · **返回体**：`{ "ok": true }`
-
-删掉的文件不进回收站。历史和撤销做好之前，删了就是删了。
 
 ### `blocks.insert` — 插入一个块
 
@@ -799,25 +737,6 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 // active 为 null = 没有可用后端
 ```
 
-### `audio.transcribe` — 语音转写
-
-把一段录音转成文字。音频**恒为 WAV**（客户端先解码、重采样成 16k 单声道 PCM 再传），用 base64 直传；太长的录音由客户端分段。
-
-**请求参数**
-
-```json
-{ "audio_b64": "UklGR…" }     // WAV 音频的 base64
-```
-
-**返回体**
-
-```json
-{ "segments": [ { "speaker": 0, "text": "识别出的文字" } ] }
-// speaker 是说话人分离的接口位，暂恒 0
-```
-
-**错误**：以下情况返回 `-32602`：未配置后端、音频为空、缺 key、音频过大。
-
 ### `audio.config.read` — 读语音配置
 
 和 `agent.config.*` 是同一套打码语义（api_key 打码）。
@@ -835,11 +754,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 ## 其它
 
-剩下三个不归类的方法：列文件夹、问版本、采集工作区信息。
-
-### `folders.list` — 列文件夹
-
-**请求参数**：`{}` · **返回体**：`{ "projects": [ … ] }`
+剩下两个不归类的方法：问版本、采集工作区信息。
 
 ### `server.info` — 版本信息
 
@@ -864,7 +779,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 | `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [] }` | Session 元数据；收到就整体替换本地快照                                              |
 | `document.changed` | `{ "workspace":"s1", "doc_id":"doc-1" }` | 一个工作空间里的一篇文档变了：新建、改标题、换文件夹、改内容。列表刷新，开着它的界面重新拉这一篇 |
 | `document.deleted` | `{ "workspace":"s1", "doc_id":"doc-1" }` | 一个工作空间里的一篇文档被删了 |
-| `workspaces.changed` | `{}` | 打开或关闭了一个工作空间。重新列一遍工作空间 |
+
 
 ### `agent.event` 里的 `event`
 

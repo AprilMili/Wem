@@ -10,7 +10,7 @@ use crate::api::error::{self, AppError};
 
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, AppError> {
     // 零拷贝：&Value 本身实现 Deserializer，不复制整棵参数树
-    //（audio.transcribe 的 audio_b64 上限 10 MB，clone 会多一份完整副本）
+    //（fs.write 的整份文件内容可以很大，clone 会多一份完整副本）
     T::deserialize(params).map_err(|e| AppError::BadRequest(format!("参数错误: {e}")))
 }
 

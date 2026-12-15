@@ -162,7 +162,7 @@ session.rewind_conversation(session_id, point_id, reason)
 
 客户端只传 `point_id`。是否恢复文件、恢复哪个快照，由内核根据点上的绑定关系决定，避免客户端挑选一个与对话边界不一致的快照。
 
-`session.snapshots` 和 `session.rewind` 仍保留文件快照的独立读面，适合工具层调试和兼容旧入口。日常用户入口是统一回退点。
+客户端只有统一回退点这一个入口（`session.rewind_points` 列点，`session.rewind_conversation` 回退）；文件和对话一起回，不单独暴露文件快照的读面。
 
 ## 七、扩展点
 

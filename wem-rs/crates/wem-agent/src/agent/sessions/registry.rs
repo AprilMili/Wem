@@ -825,15 +825,6 @@ impl SessionRegistry {
             .map_err(|error| format!("读取会话列表失败：{error}"))
     }
 
-    /// 文件夹聚合列表（folders.list）
-    pub fn list_folders(&self) -> Result<Vec<crate::repo::session_repo::FolderSummary>, String> {
-        let Some(db) = self.deps.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        crate::repo::session_repo::list_folders(db)
-            .map_err(|error| format!("读取文件夹列表失败：{error}"))
-    }
-
     // ─── 全局操作 ────────────────────────────────────────────
 
     /// 热重载 agent 配置：读配置 → 重建 providers/registry/hooks → 全部成功才提交。
@@ -1406,7 +1397,7 @@ mod tests {
         Ok(())
     }
 
-    // ─── 文件系统只读视图（fs.list / fs.read / fs.stat）─────────
+    // ─── 文件系统只读视图（fs.list / fs.read）───────────────────
 
     /// 一个工作目录在临时目录里的会话
     fn session_in(dir: &std::path::Path) -> (SessionRegistry, String) {
@@ -1440,10 +1431,6 @@ mod tests {
                 "{path} 应被边界拒: {error}"
             );
         }
-        assert!(
-            mgr.fs_stat(&id, "sub/../../escape.txt").await.is_err(),
-            "带 .. 的路径不展开就拒"
-        );
         // 工作目录内的相对路径照常
         assert_eq!(mgr.fs_read(&id, "inside.txt").await.unwrap().content, "hi");
         let _ = std::fs::remove_file(&outside);
@@ -1551,34 +1538,6 @@ mod tests {
         assert!(file.is_binary);
         assert!(file.content.is_empty(), "二进制不返回正文");
         assert_eq!(file.size_bytes, 7);
-    }
-
-    /// fs.stat：大小、种类、修改时间；不存在的路径报「找不到」，不是「不许看」
-    #[tokio::test]
-    async fn fs_stat_reports_kind_and_missing_paths_are_not_found() {
-        use crate::agent::sessions::FileViewError;
-
-        let dir = tempfile::tempdir().unwrap();
-        let (mgr, id) = session_in(dir.path());
-        std::fs::write(dir.path().join("a.txt"), "abc").unwrap();
-        std::fs::create_dir(dir.path().join("sub")).unwrap();
-
-        let file = mgr.fs_stat(&id, "a.txt").await.expect("stat 文件");
-        assert!(file.is_file && !file.is_directory);
-        assert_eq!(file.size_bytes, 3);
-        assert!(file.modified_at.is_some(), "修改时间读得到就给");
-
-        let folder = mgr.fs_stat(&id, "sub").await.expect("stat 目录");
-        assert!(folder.is_directory && !folder.is_file);
-
-        let missing = mgr
-            .fs_stat(&id, "nope.txt")
-            .await
-            .expect_err("不存在的路径");
-        assert!(
-            matches!(missing, FileViewError::NotFound(_)),
-            "缺文件是找不到，不是被拒: {missing}"
-        );
     }
 
     /// daemon.activity：在跑的会话与后台任务各算各的，落定之后归零

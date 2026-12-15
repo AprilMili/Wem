@@ -42,6 +42,16 @@ impl ScrollState {
     /// 向下翻看（更新内容）
     pub fn scroll_down(&mut self, lines: usize) {
         self.offset = self.offset.saturating_add(lines);
+        // 滚回实时底部即恢复跟随（对标 Claude Code）。判据放在滚动动作这里、
+        // 用与渲染侧同一个算式（内容行数 − 视口高度）：渲染期比 max_scroll 不行
+        // ——懒建时它只覆盖已建区，往上补一屏后 offset 恰好等于它，会被误判成
+        // 「用户滚回底部」而把视图弹回去
+        let max_scroll = self
+            .last_total
+            .saturating_sub(self.chat_area.height as usize);
+        if max_scroll > 0 && self.offset >= max_scroll {
+            self.auto_follow = true;
+        }
     }
 
     /// 跳到最早（offset 0 = 内容顶端；渲染侧钳位，越界无害）

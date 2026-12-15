@@ -152,6 +152,8 @@ contributes.tools: Array<{ name: string; description: string; inputSchema: unkno
 
 **对话状态按会话分片**：`agentStore`（文件夹对话）与 `assistantStore`（全局助手）都是 `chats: Record<分片键, ChatShard>`，分片键是开这条对话的标签 id，每块分片自带 ctx / 模型 / 思考档位 / 成员 / 任务 / 未读（`stores/chatShard.ts` 的纯函数：`applyShardEvent` 按事件自带的 `session_id` 写进装着那条会话的分片，同一条会话开在两个标签里就两块都写，别的分片原样不动；`patchShard` 换一块不碰其余）。订阅按标签来：标签挂上 `attach`（同一条会话被几个标签挂着有计数，0→1 才 `session.subscribe`，1→0 才退订），卸下 `detach`；断线重连按每块分片重订（续传上就等补发，没续传上按快照重建）；`chatControls` 的动作第一个参数都是分片键。
 
+**列表的 stale-while-revalidate（`api/listCache.ts`）**：会话列表、文件树目录（根与展开过的子目录）、知识库文档树上一次的结果存 localStorage（带写入时刻，TTL 5 分钟；`DirectoryListing` 的 `size_bytes` 是 bigint，编解码时转成带标记的字符串对象再还原）。启动或换文件夹时先用缓存立刻画出来；超过 TTL 的淡着显示（`opacity-60` + 提示「缓存，正在刷新」），后台请求回来静默替换并写回缓存。连上 WS 之前发出的请求会被「WS 未连接」拒掉，所以 `wsClient.onOpen`（每次连接打开都通知，含第一次）补拉列表 / 重订会话 / 重开知识库工作空间；`onReconnect` 管断线后的重连。骨架屏只在 150ms 还没数据时才淡入（`hooks/useDelayed.ts`），快的时候什么都不画、不闪。文件树展开过的目录与每个文件夹的滚动位置记在模块级的表里（刷新、切视图回来还在）。
+
 **更新**：`electron-updater` 下载完成后，若 `owned` 则先 `supervisor.stop()` 再替换，替换完重启；若非 `owned`，提示「请先关闭终端里的 Wem」。
 
 **退出**：从托盘退出时，`owned` 的 daemon 先发会话收尾通知，等后台任务落定（上限 30 秒），再停进程；非 `owned` 只断开。

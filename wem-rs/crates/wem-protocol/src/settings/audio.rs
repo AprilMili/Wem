@@ -2,7 +2,7 @@
 //!
 //! 本地小模型为出厂默认兜底（离线免费，wire: local，专项实施），
 //! 云端 API 为可选增强（wire: openai，OpenAI 兼容 transcriptions 接口）。
-//! 出线的那一半（audio.transcribe / audio.status 的参数与应答）在 wire/agent/audio。
+//! 出线的那一半（audio.status 的应答、audio.config.* 的形状）在 wire/agent/audio。
 
 use serde::{Deserialize, Serialize};
 

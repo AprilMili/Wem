@@ -1,4 +1,4 @@
-//! 接口上传的形状：工作空间、列文档、打开文档、搜索命中、反链、取块、放资源。
+//! 接口上传的形状：工作空间、列文档、打开文档、搜索命中、取块、放资源。
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -33,12 +33,6 @@ pub struct WorkspacesOpenResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspacesListResult {
     pub workspaces: Vec<WorkspaceInfo>,
-}
-
-/// workspaces.close 的参数。关掉只是不再打开它，文件夹一个字节不动。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct WorkspacesCloseParams {
-    pub workspace: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -80,35 +74,6 @@ pub struct DocumentList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BlockSearch {
     pub hits: Vec<SearchHit>,
-}
-
-/// 一条反链：引用方的块，和它所在的文档。body 是引用方那一块的正文，界面直接拿它显示
-/// 并把引用处标出来；引用方不是文本块时（比如一个 embed 块）是空串。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct Backlink {
-    pub block_id: String,
-    pub doc_id: String,
-    pub doc_title: String,
-    pub body: String,
-}
-
-/// blocks.refs 的参数：按块查，或者按文档查，二选一。给了文档，指向它本身的引用
-/// （document_ref 块和 wem://doc/ 链接）和指向它任意一个块的引用都交回。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct BlocksRefsParams {
-    pub workspace: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub block_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub doc_id: Option<String>,
-}
-
-/// blocks.refs 的返回。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct BlocksRefsResult {
-    pub refs: Vec<Backlink>,
 }
 
 /// blocks.lookup 的一项：一个块，和它在哪篇文档里。找不到的块，doc_id、doc_title 和 block

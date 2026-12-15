@@ -1,14 +1,13 @@
-//! blocks.*：一篇文档的块树——插入、修改、移动、删除，以及反链、搜索、取块。
+//! blocks.*：一篇文档的块树——插入、修改、移动、删除，以及搜索、取块。
 //!
-//! 查反链、搜正文、取块只读不占锁：一个正在改文档的人不该挡住别人看反链和预览。
+//! 搜正文、取块只读不占锁：一个正在改文档的人不该挡住别人预览。
 //! 改的请求都可以带 version（调用方读到的版本），带了这个版本已经旧了就拒绝。
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use wem_protocol::wire::knowledge::{
-    BlockChange, BlockNode, BlockSearch, BlocksLookupParams, BlocksLookupResult, BlocksRefsParams,
-    BlocksRefsResult, Position,
+    BlockChange, BlockNode, BlockSearch, BlocksLookupParams, BlocksLookupResult, Position,
 };
 
 use crate::api::error::AppError;
@@ -120,23 +119,6 @@ pub(crate) fn search(params: &Value, knowledge: &Knowledge) -> Result<Value, App
     let hits = knowledge.search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)?;
     to_value(BlockSearch {
         hits: hits.into_iter().map(outbound::search_hit_view).collect(),
-    })
-}
-
-/// blocks.refs：谁引用了这个块或这篇文档（按块查和按文档查二选一）
-pub(crate) fn refs(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
-    let p: BlocksRefsParams = decode(params)?;
-    let refs = match (p.block_id, p.doc_id) {
-        (Some(block_id), None) => knowledge.refs_to_block(&p.workspace, &block_id)?,
-        (None, Some(doc_id)) => knowledge.refs_to_doc(&p.workspace, &doc_id)?,
-        _ => {
-            return Err(AppError::BadRequest(
-                "block_id 和 doc_id 要给且只给一个".to_string(),
-            ));
-        }
-    };
-    to_value(BlocksRefsResult {
-        refs: refs.into_iter().map(outbound::backlink_view).collect(),
     })
 }
 
@@ -320,77 +302,6 @@ mod tests {
             second,
             "被拒绝的改动没有落下"
         );
-    }
-
-    #[tokio::test]
-    async fn backlinks_come_back_with_the_text_and_title_of_the_referrer() {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(root.path());
-        let one = new_document(&fixture, "甲");
-        let two = new_document(&fixture, "乙");
-        let one_id = one["document"]["id"].as_str().unwrap();
-        let two_id = two["document"]["id"].as_str().unwrap();
-        insert_block(
-            &fixture,
-            &one,
-            json!({ "id": "h1", "type": "heading", "content": "标题", "props": { "level": 1 } }),
-            json!({}),
-        );
-        let own = format!("自己也提到 [这一段](wem://block/h1) 和 [本篇](wem://doc/{one_id})");
-        insert_block(&fixture, &one, paragraph("p0", &own), json!({}));
-        let seen = "见 [这一段](wem://block/h1)，还有 [外链](https://example.com)";
-        insert_block(&fixture, &two, paragraph("p1", seen), json!({}));
-        insert_block(
-            &fixture,
-            &two,
-            json!({ "id": "e1", "type": "embed", "ref": "h1" }),
-            json!({}),
-        );
-        insert_block(
-            &fixture,
-            &two,
-            json!({ "id": "r1", "type": "document_ref", "ref": one_id }),
-            json!({}),
-        );
-
-        // 按块查：文本块的正文跟着交回，embed 块没有正文
-        let by_block = refs(
-            &fixture.with_workspace(json!({ "block_id": "h1" })),
-            &fixture.knowledge,
-        )
-        .unwrap();
-        assert_eq!(
-            by_block["refs"],
-            json!([
-                { "block_id": "p0", "doc_id": one_id, "doc_title": "甲", "body": own },
-                { "block_id": "p1", "doc_id": two_id, "doc_title": "乙", "body": seen },
-                { "block_id": "e1", "doc_id": two_id, "doc_title": "乙", "body": "" },
-            ])
-        );
-        // 按文档查：指向文档本身的（r1、p0）和指向它的块的（p0、p1、e1），p0 只算一条
-        let by_doc = refs(
-            &fixture.with_workspace(json!({ "doc_id": one_id })),
-            &fixture.knowledge,
-        )
-        .unwrap();
-        let ids: Vec<&str> = by_doc["refs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["block_id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["p0", "p1", "e1", "r1"]);
-        let none = refs(
-            &fixture.with_workspace(json!({ "block_id": "nope" })),
-            &fixture.knowledge,
-        )
-        .unwrap();
-        assert_eq!(none["refs"], json!([]));
-
-        for wrong in [json!({}), json!({ "block_id": "h1", "doc_id": one_id })] {
-            let error = refs(&fixture.with_workspace(wrong), &fixture.knowledge).unwrap_err();
-            assert!(matches!(error, AppError::BadRequest(_)), "{error}");
-        }
     }
 
     #[tokio::test]

@@ -1,36 +1,19 @@
-//! 会话工作目录的只读视图：列目录、读文件、取元信息。
+//! 工作目录的只读视图：列目录、读文件、写回。
 //!
-//! 两套调用面共用这里：`session.list_files` 是 @ 文件候选（对齐桌面端的
-//! fs:readdir），`fs.list` / `fs.read` / `fs.stat` 是桌面端文件树与代码预览。
-//! 后者要多带大小与修改时间（列表右侧那两列），以及「被上限截断了」这个事实——
-//! 大目录、大文件都不能一次全给。
+//! `fs.list` / `fs.read` / `fs.write` 是桌面端文件树与代码预览的数据源。条目要带
+//! 大小与修改时间（列表右侧那两列），以及「被上限截断了」这个事实——大目录、
+//! 大文件都不能一次全给。
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// 目录里的一项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileEntry {
-    pub name: String,
-    /// 绝对路径（客户端把它当 @ 候选的取值带回）
-    pub path: String,
-    pub is_directory: bool,
-    pub is_file: bool,
-}
-
-/// session.list_files 的返回。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionFiles {
-    pub entries: Vec<FileEntry>,
-}
-
-// ─── 文件系统只读视图（fs.list / fs.read / fs.stat）────────────────
+// ─── 文件系统只读视图（fs.list / fs.read / fs.write）────────────────
 
 /// fs.list 的一项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DirectoryEntry {
     pub name: String,
-    /// 绝对路径：客户端后续的 fs.read / fs.stat 直接把它回传
+    /// 绝对路径：客户端后续的 fs.read 直接把它回传
     pub path: String,
     pub is_directory: bool,
     /// 文件大小（字节）。目录为 None——各文件系统的「目录大小」没有可比含义
@@ -67,18 +50,6 @@ pub struct FileContent {
     pub truncated: bool,
     /// 这次实际给出的字节数
     pub returned_bytes: u64,
-}
-
-/// fs.stat 的返回。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct FileStat {
-    pub path: String,
-    pub is_file: bool,
-    pub is_directory: bool,
-    /// 文件大小（字节）；目录为 0
-    pub size_bytes: u64,
-    /// 修改时间（RFC3339）
-    pub modified_at: Option<String>,
 }
 
 /// fs.write 的返回：成功与冲突都走正常返回（写成 / 版本冲突是业务分支，不是

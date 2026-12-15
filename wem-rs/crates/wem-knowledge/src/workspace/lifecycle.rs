@@ -37,32 +37,6 @@ impl Workspace {
         self.write(&package, &folder, Some(&known.path))
     }
 
-    pub fn move_to(
-        &self,
-        doc_id: &str,
-        expected_hash: Option<&str>,
-        folder: &str,
-    ) -> Result<DocumentSnapshot, WorkspaceError> {
-        let (known, package) = self.open_checked(doc_id, expected_hash)?;
-        let folder = folder_path(folder)?;
-        if folder_of(&known.path) == folder {
-            return self.opened(&package, &known.path);
-        }
-        self.write(&package, &folder, Some(&known.path))
-    }
-
-    /// 删掉一篇文档：文件和它的索引行。
-    pub fn delete(&self, doc_id: &str, expected_hash: Option<&str>) -> Result<(), WorkspaceError> {
-        let (known, _) = self.open_checked(doc_id, expected_hash)?;
-        let absolute = self.root.join(&known.path);
-        std::fs::remove_file(&absolute).map_err(|source| WorkspaceError::Walk {
-            path: absolute,
-            source,
-        })?;
-        self.index.remove(doc_id)?;
-        Ok(())
-    }
-
     /// 把一个包写进一个文件夹，文件名按标题定，再记进索引。previous 是它原来所在的
     /// 路径：写了新文件之后把旧文件删掉。文件名没变的时候就是原地覆盖。
     fn write(

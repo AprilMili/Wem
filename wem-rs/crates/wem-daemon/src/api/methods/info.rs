@@ -1,4 +1,4 @@
-//! folders.list / server.info / folder.info / daemon.activity：服务与文件夹的只读信息。
+//! server.info / folder.info / daemon.activity：服务与文件夹的只读信息。
 //!
 //! 这几个方法没有共同前缀，归一个文件是因为它们同一类东西：客户端展示与生命周期
 //! 判断用的只读查询，谁都不属于会话、知识库或配置。
@@ -6,27 +6,12 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use wem_protocol::wire::folder_info::{FolderInfo, FolderList};
+use wem_protocol::wire::folder_info::FolderInfo;
 use wem_protocol::wire::server_info::{DaemonActivity, ServerInfo};
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
-use crate::api::wire::projection::outbound::folder_summary_view;
 use crate::api::wire::reply::{decode, to_value};
-
-/// folders.list：有会话活动的文件夹聚合（文件夹名、会话数、最近活跃）
-pub(crate) fn folders_list(state: &WsState) -> Result<Value, AppError> {
-    to_value(FolderList {
-        folders: state
-            .daemon
-            .session_manager
-            .list_folders()
-            .map_err(AppError::Internal)?
-            .iter()
-            .map(folder_summary_view)
-            .collect(),
-    })
-}
 
 /// server.info：daemon 版本（git 短哈希 + dirty 标记）与协议版本。
 /// 客户端连接时对比自己的，不一致说明 daemon 是没重启的旧版

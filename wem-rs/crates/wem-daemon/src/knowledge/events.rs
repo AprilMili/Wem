@@ -1,4 +1,4 @@
-//! 知识库里发生的事：改完一篇、删掉一篇、工作空间列表变了。
+//! 知识库里发生的事：改完一篇、删掉一篇。
 
 use tokio::sync::broadcast;
 
@@ -12,8 +12,6 @@ pub(crate) enum KnowledgeEvent {
     Changed { workspace: String, doc_id: String },
     /// 一个工作空间里的一篇文档被删了。
     Deleted { workspace: String, doc_id: String },
-    /// 打开或关闭了一个工作空间。收到的界面重新列一遍。
-    WorkspacesChanged,
 }
 
 impl Knowledge {
@@ -22,7 +20,7 @@ impl Knowledge {
         self.events.subscribe()
     }
 
-    /// 告诉所有连接：一篇文档变了，被删了，或者工作空间的列表变了。
+    /// 告诉所有连接：一篇文档变了，或者被删了。
     pub(super) fn announce(&self, event: KnowledgeEvent) {
         // 没有人订阅时发送会报错，那不是需要处理的事
         let _ = self.events.send(event);

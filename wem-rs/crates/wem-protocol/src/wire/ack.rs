@@ -1,9 +1,8 @@
 //! 一次性回执：做完了，没有别的东西要交回。
 //!
 //! 说出来只是一句「好了」，但它是出线的事实：客户端拿到的 result 就是这一个
-//! 键。二十来个方法（session.send、session.abort、sessions.set_model、
-//! documents.delete、workspaces.close …）回的都是它，写在各自的处理函数里
-//! 等于同一件事说二十遍。
+//! 键。十来个方法（session.send、session.abort、sessions.set_model、session.clear …）
+//! 回的都是它，写在各自的处理函数里等于同一件事说十来遍。
 
 use serde::{Deserialize, Serialize};
 

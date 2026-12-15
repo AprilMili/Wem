@@ -5,7 +5,7 @@
  */
 export type DirectoryEntry = { name: string,
 /**
- * 绝对路径：客户端后续的 fs.read / fs.stat 直接把它回传
+ * 绝对路径：客户端后续的 fs.read 直接把它回传
  */
 path: string, is_directory: boolean,
 /**

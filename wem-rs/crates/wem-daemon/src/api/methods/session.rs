@@ -5,20 +5,16 @@ use serde_json::Value;
 
 use wem_protocol::wire::ack::Ack;
 use wem_protocol::wire::agent::context::UserContext;
-use wem_protocol::wire::agent::edit_snapshots::{EditSnapshot, EditSnapshotFile, SessionSnapshots};
-use wem_protocol::wire::agent::files::SessionFiles;
 use wem_protocol::wire::agent::permission::ApprovalDecision;
-use wem_protocol::wire::agent::rewind::RewindOutcome;
 use wem_protocol::wire::agent::run::DequeuedInput;
 use wem_protocol::wire::agent::session::SessionSearch;
 use wem_protocol::wire::agent::snapshot::TaskStopped;
-use wem_protocol::wire::commands::CommandList;
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
 use crate::api::wire::projection::inbound;
 use crate::api::wire::projection::outbound::{
-    file_entry_view, permission_snapshot_view, rewind_point_view, task_output_view,
+    permission_snapshot_view, rewind_point_view, task_output_view,
 };
 use crate::api::wire::reply::{decode, to_value};
 use crate::api::wire::stream::{WsSink, push_chat};
@@ -67,13 +63,6 @@ struct ResolveQuestionParams {
 }
 
 #[derive(Deserialize)]
-struct RewindParams {
-    session_id: String,
-    /// 快照点 id（session.snapshots 列表里的 id）
-    point: String,
-}
-
-#[derive(Deserialize)]
 struct RewindConversationParams {
     session_id: String,
     /// session.rewind_points 返回的 opaque id
@@ -98,14 +87,6 @@ struct TaskIdParams {
     /// 输出读取起点（字符偏移；None = 从头，首拉用）
     #[serde(default)]
     offset: Option<usize>,
-}
-
-#[derive(Deserialize)]
-struct ListFilesParams {
-    session_id: String,
-    /// 子目录（相对工作目录；缺省 = 工作目录本身一层）
-    #[serde(default)]
-    dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,14 +159,6 @@ pub(crate) async fn clear(params: &Value, state: &WsState) -> Result<Value, AppE
     to_value(Ack::DONE)
 }
 
-/// session.commands：内置命令表（补全/帮助的单一来源；Web / VSCode 消费，
-/// TUI 用同源常量）
-pub(crate) fn commands() -> Result<Value, AppError> {
-    to_value(CommandList {
-        commands: wem_protocol::wire::commands::BUILTIN_COMMANDS,
-    })
-}
-
 /// session.compact：手动压缩（与自动压缩同一条管线）
 pub(crate) async fn compact(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
@@ -207,21 +180,6 @@ pub(crate) async fn dequeue(params: &Value, state: &WsState) -> Result<Value, Ap
         .await
         .map_err(AppError::BadRequest)?;
     to_value(DequeuedInput { text })
-}
-
-/// session.list_files：列工作目录内容（webview 的 @ 文件候选数据源；
-/// 形状对齐桌面端 fs:readdir）
-pub(crate) async fn list_files(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    let p: ListFilesParams = decode(params)?;
-    let entries = state
-        .daemon
-        .session_manager
-        .list_files(&p.session_id, p.dir.as_deref())
-        .await
-        .map_err(AppError::BadRequest)?;
-    to_value(SessionFiles {
-        entries: entries.iter().map(file_entry_view).collect(),
-    })
 }
 
 /// session.permissions：权限快照（规则 deny 组在前、组内按来源优先级 + bypass 开关）
@@ -295,18 +253,6 @@ fn question_reply(
     }
 }
 
-/// session.rewind：撤销到快照点
-pub(crate) async fn rewind(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    let p: RewindParams = decode(params)?;
-    let restored = state
-        .daemon
-        .session_manager
-        .rewind_to_snapshot(&p.session_id, &p.point)
-        .await
-        .map_err(AppError::BadRequest)?;
-    to_value(RewindOutcome { restored })
-}
-
 /// session.rewind_points：统一回退点列表（有效消息边界 + 可绑定的编辑快照）
 pub(crate) async fn rewind_points(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
@@ -349,33 +295,6 @@ pub(crate) async fn search(params: &Value, state: &WsState) -> Result<Value, App
         .await
         .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
     to_value(SessionSearch { hits })
-}
-
-/// session.snapshots：编辑快照点列表（/rewind 的列表数据源；时间倒序）
-pub(crate) async fn snapshots(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    let p: SessionIdParams = decode(params)?;
-    let list = state
-        .daemon
-        .session_manager
-        .list_snapshots(&p.session_id)
-        .await
-        .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
-    let snapshots = list
-        .into_iter()
-        .map(|(id, m)| EditSnapshot {
-            id,
-            created_at: m.created_at,
-            files: m
-                .files
-                .iter()
-                .map(|f| EditSnapshotFile {
-                    path: f.path.clone(),
-                    size: f.size,
-                })
-                .collect(),
-        })
-        .collect();
-    to_value(SessionSnapshots { snapshots })
 }
 
 /// session.task_output：读长任务输出（/agents 面板；与模型侧 task_output 同一入口）

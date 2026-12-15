@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -47,6 +47,19 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
     chat.refresh_running_tools();
     let has_running = chat.tools_running;
     ensure_blocks(chat, tick, width);
+    // 只建看得见的那一屏（从末尾往前）；手动滚到已建区顶端再往上补一屏，
+    // 补出来的行数加回 offset，画面停在原来的内容上
+    let added_above = ensure_visible_blocks(
+        chat,
+        tick,
+        width,
+        visible,
+        scroll.offset,
+        scroll.auto_follow,
+    );
+    if added_above > 0 {
+        scroll.offset = scroll.offset.saturating_add(added_above);
+    }
 
     // ── ② streaming 部分 ──
     // 思考段每帧现算（小）；正文分「稳定前缀」（缓存，见 StreamingRender）+ 可变尾部。
@@ -100,8 +113,12 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
         scroll.offset = scroll.offset.saturating_add(total.saturating_sub(before));
     }
     scroll.last_total = total;
-    // 到底恢复跟随（对标 Claude Code：滚回底部即重新粘最新）
-    if !scroll.auto_follow && max_scroll > 0 && scroll.offset >= max_scroll {
+    // 到底恢复跟随（对标 Claude Code：滚回底部即重新粘最新）。判据要避开懒建：
+    // 上面刚补了一屏时 offset 恰好被加到了 max_scroll（视图没动），这里一比就
+    // 会误判成「用户滚回底部」把 auto_follow 重新打开——往上滚立刻被弹回底部。
+    // 上面还有没建的块时不做这个判定；「滚回底部」改由滚动动作自己认定
+    let unbuilt_above = blocks.first().is_some_and(|b| b.key.revs.is_empty());
+    if !scroll.auto_follow && !unbuilt_above && max_scroll > 0 && scroll.offset >= max_scroll {
         scroll.auto_follow = true;
     }
     let offset = if scroll.auto_follow {
@@ -147,16 +164,16 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
         }
     }
 
-    // ── ⑤ 虚拟窗口：各段取可见部分（只 clone 可见的几十行）──
-    let mut segs: Vec<&[Line]> = Vec::with_capacity(blocks.len() + 3);
+    // ── ⑤ 虚拟窗口：各段取可见部分并直接写进帧缓冲 ──
+    // 行按引用取（见 write_window）：每帧把可见的几十行 clone 一遍曾是本帧的
+    // 大头——缓存都在，浪费的只是「拷出来再喂给 Paragraph」这一步
+    let mut segs: Vec<&[Line]> = Vec::with_capacity(blocks.len() + 4);
     segs.extend(blocks.iter().map(|b| b.visual.as_slice()));
     segs.push(&stream_pad);
     segs.push(&stream_thinking);
     segs.push(body_committed);
     segs.push(&body_tail);
-    let shown = collect_window(&segs, offset, visible);
-    let para = Paragraph::new(shown).block(Block::default());
-    f.render_widget(para, chat_area);
+    write_window(f.buffer_mut(), chat_area, &segs, offset, visible);
 
     // spinner 字形按帧补丁：缓存里存的是构建那一帧的字形，这里用当前帧覆盖这些
     // 格子的字符（样式不动）。等于把「每帧都变的那一个字符」从块键里摘出来——
@@ -275,28 +292,32 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
 /// (logical_idx, entry_idx)：逻辑行号 → chat entry 的映射（点击定位用）
 pub(super) type LineTarget = (usize, usize);
 
-/// 从多段视觉行里取 [offset, offset+visible) 窗口。分段是为了让 streaming 的
-/// 稳定前缀留在缓存里——整段 clone 一遍只为取其中几十行是纯浪费
-fn collect_window(
+/// 把多段视觉行的 [offset, offset+visible) 窗口直接写进缓冲（行按引用取，
+/// 不 clone 文本）：滚动一格只动窗口，不重建、不拷行
+fn write_window(
+    buf: &mut ratatui::buffer::Buffer,
+    area: Rect,
     segments: &[&[Line<'static>]],
     offset: usize,
     visible: usize,
-) -> Vec<Line<'static>> {
-    let mut out: Vec<Line<'static>> = Vec::with_capacity(visible);
+) {
+    let mut row = 0usize;
     let mut seg_start = 0usize;
     for seg in segments {
-        if out.len() >= visible {
+        if row >= visible {
             break;
         }
         let seg_end = seg_start + seg.len();
         if seg_end > offset {
             let from = offset.saturating_sub(seg_start);
-            let take = (visible - out.len()).min(seg.len().saturating_sub(from));
-            out.extend(seg[from..from + take].iter().cloned());
+            let end = seg.len().min(from + (visible - row));
+            for line in &seg[from..end] {
+                buf.set_line(area.x, area.y + row as u16, line, area.width);
+                row += 1;
+            }
         }
         seg_start = seg_end;
     }
-    out
 }
 
 /// 测试用：一次性切出渲染单元
@@ -351,15 +372,28 @@ fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
     if chat.render.layout != layout || changes.structural || chat.render.regions.is_empty() {
         let mut regions = std::mem::take(&mut chat.render.regions);
         fill_regions(&chat.entries, &mut regions);
-        if chat.render.blocks.len() != regions.len() {
-            chat.render
-                .blocks
-                .resize_with(regions.len(), VisualBlock::default);
-        }
+        // 结构变化（典型是前插历史：所有下标整体后移）：旧块按内容身份——首单元
+        // 的版本号——配回新区域，命中的整块复用。只按位置比键的话，往上翻一页
+        // 就把已加载的每一块都重建一遍（504 条 25ms、2004 条 74ms）
+        let mut pool: std::collections::HashMap<u64, VisualBlock> = chat
+            .render
+            .blocks
+            .drain(..)
+            .filter_map(|b| b.key.revs.first().copied().map(|rev| (rev, b)))
+            .collect();
+        chat.render.blocks = regions
+            .iter()
+            .map(|r| pool.remove(&chat.revs.rev(r.start)).unwrap_or_default())
+            .collect();
         chat.render.regions = regions;
         chat.render.animating.clear();
+        // 只校验复用回来的块（键可能因空行/开合态变过）；没复用的留空，交给
+        // ensure_visible_blocks 按可见窗口懒建——冷启动时把整个窗口一次建完
+        // 是 O(全部条目) 的同步开销（2004 条 241ms，一进会话就是那一下卡）
         for i in 0..chat.render.regions.len() {
-            refresh_block(chat, i, tick, layout, now);
+            if !chat.render.blocks[i].key.revs.is_empty() {
+                refresh_block(chat, i, tick, layout, now);
+            }
         }
     } else if !changes.units.is_empty() {
         let mut idxs = changes.units;
@@ -367,7 +401,11 @@ fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
         idxs.dedup();
         for idx in idxs {
             if let Some(i) = block_of(&chat.render.regions, idx) {
-                refresh_block(chat, i, tick, layout, now);
+                // 还没建的块不必为一次就地改动提前建出来：它进可见窗口时按最新
+                // 内容建就行（懒建，见 ensure_visible_blocks）
+                if !chat.render.blocks[i].key.revs.is_empty() {
+                    refresh_block(chat, i, tick, layout, now);
+                }
             }
         }
     }
@@ -378,6 +416,66 @@ fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
         refresh_block(chat, i, tick, layout, now);
     }
     chat.render.layout = layout;
+}
+
+/// 懒建：只把「看得见的那一段」建出来（从末尾往前盖住一屏；手动滚到已建区顶端
+/// 时再往上补一屏）。返回在已建区之上新增的行数——手动滚动的一方把它加到
+/// scroll.offset 上，画面才不跳
+fn ensure_visible_blocks(
+    chat: &mut ChatState,
+    tick: u32,
+    width: usize,
+    visible: usize,
+    offset: usize,
+    auto_follow: bool,
+) -> usize {
+    let layout = Layout {
+        width,
+        theme: theme::current_name_static(),
+    };
+    let now = secs_now();
+    let n = chat.render.regions.len();
+    // 已建区的最前一块（懒建始终是从尾往前的连续一段；还没建过就是 n）。
+    // 必须按「真实建到哪儿了」定位，不能从「尾部够不够一屏」反推——反推出的
+    // 永远是固定那 10 块，补完一屏下一帧又只到这 10 块，永远补不动（滚轮划不上去）
+    let mut first_built = (0..n)
+        .find(|&i| !chat.render.blocks[i].key.revs.is_empty())
+        .unwrap_or(n);
+    // 尾部：把已建区盖满一屏（首帧就在这儿建出第一屏；之后是键比较，便宜）
+    let mut rows = 0usize;
+    let mut i = n;
+    while i > 0 && rows < visible {
+        i -= 1;
+        if i < first_built {
+            first_built = i;
+        }
+        refresh_block(chat, i, tick, layout, now);
+        rows += chat.render.blocks[i].visual.len();
+    }
+    // 手动滚动贴到已建区顶端：往上再补一屏（继续往上翻时逐屏建）
+    if auto_follow || offset >= visible || first_built == 0 {
+        return 0;
+    }
+    let mut added = 0usize;
+    let mut i = first_built;
+    while i > 0 && added < visible {
+        i -= 1;
+        refresh_block(chat, i, tick, layout, now);
+        added += chat.render.blocks[i].visual.len();
+    }
+    added
+}
+
+/// 把所有块建齐（复制整段对话这类整量操作走它：懒建只覆盖可见窗口）
+fn build_all_blocks(chat: &mut ChatState, tick: u32, width: usize) {
+    let layout = Layout {
+        width,
+        theme: theme::current_name_static(),
+    };
+    let now = secs_now();
+    for i in 0..chat.render.regions.len() {
+        refresh_block(chat, i, tick, layout, now);
+    }
 }
 
 /// 重建第 i 块（仅当它的键变了），并把它的「逐秒重建」身份同步进 animating 名单。
@@ -584,6 +682,7 @@ pub(super) fn build_entries_lines(chat: &ChatState, tick: u32, width: usize) -> 
 pub fn full_visual_of(chat: &mut ChatState, tick: u32, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     ensure_blocks(chat, tick, width);
+    build_all_blocks(chat, tick, width);
     let mut visual: Vec<Line<'static>> = Vec::new();
     for b in &chat.render.blocks {
         visual.extend(b.visual.iter().cloned());
@@ -871,11 +970,11 @@ let a = 1;
         terminal
             .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 16)))
             .unwrap();
-        // 渲染后应有块缓存：一个条目 → 一个块，键的宽度/区间与当前状态一致
+        // 渲染后应有块缓存：一个条目 → 一个块，键的宽度与版本维与当前状态一致
         assert_eq!(app.main.chat.render.blocks.len(), 1, "一个条目 → 一个块");
         let cached = app.main.chat.render.blocks[0].key.clone();
         assert_eq!(cached.layout.width, 80);
-        assert_eq!(cached.span, (0, 1));
+        assert_eq!(cached.revs.len(), 1, "键的内容身份只有这一个条目");
         // 无变化重绘：键不变（整块复用）
         terminal
             .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 16)))
@@ -1044,6 +1143,58 @@ let a = 1;
         chat.toggle_tool(1, "read_file");
         let after = block_key_at(&chat, &region, 80, 0);
         assert_ne!(before, after, "子卡开合要改变块键，否则画面不重建");
+    }
+
+    /// 懒建之后往上滚：补建更上面的块、offset 跟着前进，且不会被「到底恢复跟随」
+    /// 判据弹回底部（回归：只建了一屏时往上滚会「划不上去」）
+    #[tokio::test]
+    async fn scrolling_up_builds_more_blocks_instead_of_locking_to_bottom() {
+        let mut app = test_app().await;
+        for i in 0..200 {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("行 {i}"),
+            });
+        }
+        let area = Rect::new(0, 0, 80, 20);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        let built = |app: &App| {
+            app.main
+                .chat
+                .render
+                .blocks
+                .iter()
+                .filter(|b| !b.key.revs.is_empty())
+                .count()
+        };
+        let first = built(&app);
+        let all = app.main.chat.render.regions.len();
+        assert!(all >= 200, "样本够多: {all} 块");
+        assert!(first < all, "首帧只建盖住一屏的块: {first}/{all}");
+        // 连着往上滚：每轮都该补建，且 auto_follow 不被误判回底部
+        for _ in 0..10 {
+            app.main.scroll.scroll_up(3);
+            term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+            assert!(!app.main.scroll.auto_follow, "往上滚不该被判成回到底部");
+        }
+        assert!(
+            built(&app) > first,
+            "往上滚要补建更上面的块: {first} -> {}",
+            built(&app)
+        );
+        // 一路滚到会话最开头：全部块都建出来、offset 停在 0
+        for _ in 0..400 {
+            app.main.scroll.scroll_up(5);
+            term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        }
+        assert_eq!(built(&app), all, "滚到最开头时所有块都建出来");
+        assert_eq!(app.main.scroll.offset, 0, "offset 停在顶端");
+        // 再一路滚回底部：恢复跟随
+        for _ in 0..400 {
+            app.main.scroll.scroll_down(5);
+            term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        }
+        assert!(app.main.scroll.auto_follow, "滚回底部要恢复跟随");
     }
 
     /// 纯打字不该让块缓存失效。

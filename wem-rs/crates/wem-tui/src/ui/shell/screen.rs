@@ -74,6 +74,27 @@ impl Tray {
 }
 
 pub fn render(f: &mut Frame, app: &mut App) {
+    render_frame(f, app);
+    record_spinner_cells(f, app);
+}
+
+/// 记下这一帧 spinner 字形落在哪些格子（含格子样式）：动画帧只按这份名单重写
+/// 那几格，不再整屏重排（见 run.rs 的动画帧分支）
+fn record_spinner_cells(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    let buf = f.buffer_mut();
+    app.spinner_cells.clear();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let cell = &buf[(x, y)];
+            if crate::ui::base::text::is_spinner(cell.symbol()) {
+                app.spinner_cells.push((x, y, cell.clone()));
+            }
+        }
+    }
+}
+
+fn render_frame(f: &mut Frame, app: &mut App) {
     let area = f.area();
     // 本帧光标落点由各视图写入（输入框 / 文档编辑器），这里先清空——
     // 没人写就是「本帧不给光标」。放在 landing 判断之前：启动页不写光标，
@@ -327,6 +348,40 @@ mod tests {
             terminal.backend().visible(),
             "观察子 agent 时输入框仍有焦点"
         );
+    }
+
+    /// 动画帧只重写 spinner 那几格：整帧渲染要记下名单，且名单里的格子都是盲文点
+    /// （run.rs 的动画分支据此跳整帧重排）
+    #[tokio::test]
+    async fn spinner_cells_are_recorded_for_animation_frames() {
+        use crate::app::{ChatEntry, ToolCallStatus};
+
+        let mut app = test_app().await;
+        app.main.chat.push_entry(ChatEntry::ToolCard {
+            id: "t-run".into(),
+            name: "shell_exec".into(),
+            args_summary: "cargo build".into(),
+            status: ToolCallStatus::Running,
+            result: None,
+            summary: None,
+            progress: None,
+            started: std::time::Instant::now(),
+            duration: None,
+        });
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        assert!(
+            !app.spinner_cells.is_empty(),
+            "运行中的工具卡要留下 spinner 格子供动画帧重写"
+        );
+        for (x, y, cell) in &app.spinner_cells {
+            assert!(
+                crate::ui::base::text::is_spinner(cell.symbol()),
+                "({x},{y}) 记进来的必须是 spinner 字形: {:?}",
+                cell.symbol()
+            );
+        }
     }
 
     /// 观察任务时输入框只读（任务不是可对话实体）：不给光标，键也不进输入区

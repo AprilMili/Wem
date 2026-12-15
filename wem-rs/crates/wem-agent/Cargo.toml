@@ -72,8 +72,6 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 regex = "1.12.3"
 
-sherpa-onnx = "1.13.7"
-
 # 原子写：临时文件 + rename，落盘要么整份新的要么整份旧的（fs.write 与 write_file 共用）
 tempfile = "3"
 

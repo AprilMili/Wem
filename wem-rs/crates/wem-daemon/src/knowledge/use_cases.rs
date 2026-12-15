@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use wem_knowledge::editing::{self, BlockChange, OpError, Position};
-use wem_knowledge::index::{Backlink, DocEntry, RefKind, SearchHit};
+use wem_knowledge::index::{DocEntry, SearchHit};
 use wem_knowledge::tree::{BlockNode, DocTree};
 use wem_knowledge::workspace::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
@@ -72,38 +72,6 @@ impl Knowledge {
             doc_id: doc_id.to_string(),
         });
         Ok(opened)
-    }
-
-    pub(crate) fn move_document(
-        &self,
-        handle: &str,
-        doc_id: &str,
-        version: Option<&str>,
-        folder: &str,
-    ) -> Result<DocumentSnapshot, UseCaseError> {
-        let opened = self
-            .require(handle)?
-            .edit(|workspace| workspace.move_to(doc_id, version, folder))?;
-        self.announce(KnowledgeEvent::Changed {
-            workspace: handle.to_string(),
-            doc_id: doc_id.to_string(),
-        });
-        Ok(opened)
-    }
-
-    pub(crate) fn delete_document(
-        &self,
-        handle: &str,
-        doc_id: &str,
-        version: Option<&str>,
-    ) -> Result<(), UseCaseError> {
-        self.require(handle)?
-            .edit(|workspace| workspace.delete(doc_id, version))?;
-        self.announce(KnowledgeEvent::Deleted {
-            workspace: handle.to_string(),
-            doc_id: doc_id.to_string(),
-        });
-        Ok(())
     }
 
     // ─── 块操作 ───
@@ -192,32 +160,6 @@ impl Knowledge {
             .read()
             .index()
             .search(query, doc_id, limit)?)
-    }
-
-    /// 谁引用了这个块。只碰索引。
-    pub(crate) fn refs_to_block(
-        &self,
-        handle: &str,
-        block_id: &str,
-    ) -> Result<Vec<Backlink>, UseCaseError> {
-        Ok(self
-            .require(handle)?
-            .read()
-            .index()
-            .refs_to(block_id, RefKind::Block)?)
-    }
-
-    /// 谁引用了这篇文档：指向它本身的，和指向它任意一个块的。
-    pub(crate) fn refs_to_doc(
-        &self,
-        handle: &str,
-        doc_id: &str,
-    ) -> Result<Vec<Backlink>, UseCaseError> {
-        Ok(self
-            .require(handle)?
-            .read()
-            .index()
-            .refs_to(doc_id, RefKind::Doc)?)
     }
 
     /// 按块 ID 取块本身，连子块一起。只碰索引和读文件。

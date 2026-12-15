@@ -5,12 +5,101 @@
 use crate::app::root::agent_comm::Outgoing;
 use crate::app::{App, ChatEntry};
 
-/// Slash 命令描述条目——类型与常量来自 wem-protocol::commands（单一来源：
-/// TUI / Web / VSCode 共用一份清单，增删只改协议层）
-pub type SlashCommand = wem_protocol::wire::commands::BuiltinCommand;
+/// 一条内置命令：名称 + 一行描述。命令的「执行」归各客户端（/sessions 是界面行为、
+/// /compact 是一次 RPC），这份表只供补全与帮助用。它不再出线：终端是唯一读它的地方，
+/// 所以住在界面这一层，不占协议层
+pub struct SlashCommand {
+    pub name: &'static str,
+    pub desc: &'static str,
+}
 
-/// 内置命令表（协议层单一来源）
-pub const COMMANDS: &[SlashCommand] = wem_protocol::wire::commands::BUILTIN_COMMANDS;
+/// 内置命令全集（增删只改这里）
+pub const COMMANDS: &[SlashCommand] = &[
+    SlashCommand {
+        name: "/help",
+        desc: "Show commands & keys",
+    },
+    SlashCommand {
+        name: "/quit",
+        desc: "Exit",
+    },
+    SlashCommand {
+        name: "/exit",
+        desc: "Exit",
+    },
+    SlashCommand {
+        name: "/clear",
+        desc: "Clear conversation",
+    },
+    SlashCommand {
+        name: "/new",
+        desc: "Start a new session",
+    },
+    SlashCommand {
+        name: "/sessions",
+        desc: "Back to session list",
+    },
+    SlashCommand {
+        name: "/model",
+        desc: "Switch model; /model default = global",
+    },
+    SlashCommand {
+        name: "/config",
+        desc: "Model settings",
+    },
+    SlashCommand {
+        name: "/theme",
+        desc: "Show / switch color theme",
+    },
+    SlashCommand {
+        name: "/cost",
+        desc: "Show token usage",
+    },
+    SlashCommand {
+        name: "/stats",
+        desc: "Show agent run stats",
+    },
+    SlashCommand {
+        name: "/status",
+        desc: "Session status summary",
+    },
+    SlashCommand {
+        name: "/context",
+        desc: "Inspect next-step context",
+    },
+    SlashCommand {
+        name: "/compact",
+        desc: "Compact context now",
+    },
+    SlashCommand {
+        name: "/permissions",
+        desc: "Show permission rules",
+    },
+    SlashCommand {
+        name: "/rewind",
+        desc: "Rewind conversation and bound edits",
+    },
+    SlashCommand {
+        name: "/search",
+        desc: "Search this session's history",
+    },
+    SlashCommand {
+        name: "/diff",
+        desc: "Show working-dir changes",
+    },
+    SlashCommand {
+        name: "/init",
+        desc: "Generate AGENTS.md for this folder",
+    },
+    SlashCommand {
+        name: "/history",
+        desc: "Show entry count",
+    },
+    SlashCommand {
+        name: "/tasks",
+        desc: "Show running & recently finished tasks",
+    },
+];
 
 /// 补全候选（内置 + 自定义统一后的展示单元）
 pub struct CmdCandidate {
@@ -251,6 +340,7 @@ impl App {
                     text: format!("{} entries", self.main.chat.entries.len()),
                 });
             }
+            "/tasks" => self.show_recent_tasks(),
             "/stats" => self.request_stats(),
             "/context" => self.request_context(),
             "/status" => {
@@ -394,6 +484,56 @@ entries  {}{}{}",
         let custom = self.custom_commands.iter().find(|c| c.name == name)?;
         Some(custom.template.replace("$ARGUMENTS", args))
     }
+
+    /// /tasks：名册里的任务清单（在跑的 + 最近完成的）。底部条只留在跑的那几条，
+    /// 终态从这里查：状态词、退出码、耗时、命令
+    fn show_recent_tasks(&mut self) {
+        let Some(roster) = self.units.roster.as_ref() else {
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "还没有名册（会话尚未订阅）".into(),
+            });
+            return;
+        };
+        if roster.tasks.is_empty() {
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "没有任务".into(),
+            });
+            return;
+        }
+        let rows: Vec<String> = roster
+            .tasks
+            .iter()
+            .map(|e| {
+                let word = crate::ui::shell::units::status_word(e.status);
+                let exit = crate::ui::shell::units::status_detail(e.exit_code);
+                format!("{word}{exit} · {}{}", task_duration(e), e.summary)
+            })
+            .collect();
+        self.main.chat.push_entry(ChatEntry::SystemInfo {
+            text: format!(
+                "任务 {} 条（在跑 + 最近完成）:\n{}",
+                rows.len(),
+                rows.join("\n")
+            ),
+        });
+    }
+}
+
+/// 任务耗时（「12s · 」；两个时间戳都解析得出才给——渲染不拿本机时钟量，
+/// 时间戳缺一个就只报状态不报耗时）
+fn task_duration(e: &wem_protocol::wire::agent::session::RosterEntry) -> String {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    let (Some(start), Some(end)) = (
+        e.started_at.as_deref().and_then(parse),
+        e.finished_at.as_deref().and_then(parse),
+    ) else {
+        return String::new();
+    };
+    let secs = end.signed_duration_since(start).num_seconds().max(0) as u64;
+    format!(
+        "{} · ",
+        crate::ui::base::text::fmt_elapsed(std::time::Duration::from_secs(secs))
+    )
 }
 
 /// 带参数命令的参数部分。调用点的 match 守卫已判过同一个前缀字面量，所以这里
@@ -651,5 +791,46 @@ mod tests {
             "占用率应来自 context_percent: {}",
             text_of(&app)
         );
+    }
+
+    /// /tasks：底部条只留在跑的任务，终态从这里查——命令、状态词、退出码一个不少
+    #[tokio::test]
+    async fn tasks_command_lists_finished_tasks_with_exit_code() {
+        use wem_protocol::wire::agent::session::{RosterStatus, SessionRoster};
+
+        let mut app = crate::tests::test_app().await;
+        let mut done = crate::tests::roster_entry("t-done", RosterStatus::Done);
+        done.agent_id = Some("main".into());
+        done.summary = "cargo build --release".into();
+        done.exit_code = Some(0);
+        done.started_at = Some("2026-12-15T15:00:00Z".into());
+        done.finished_at = Some("2026-12-15T15:00:12Z".into());
+        let mut failed = crate::tests::roster_entry("t-fail", RosterStatus::Failed);
+        failed.agent_id = Some("main".into());
+        failed.summary = "cargo test".into();
+        failed.exit_code = Some(3);
+        app.units.apply_roster(SessionRoster {
+            main_agent: crate::tests::roster_entry("main", RosterStatus::Idle),
+            sub_agents: Vec::new(),
+            tasks: vec![done, failed],
+        });
+        app.handle_slash_command("/tasks");
+        let text = app
+            .main
+            .chat
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                ChatEntry::SystemInfo { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("应推入一条系统信息");
+        assert!(text.contains("任务 2 条"), "{text}");
+        assert!(
+            text.contains("已完成 (exit 0) · 12s · cargo build --release"),
+            "{text}"
+        );
+        assert!(text.contains("失败 (exit 3) · cargo test"), "{text}");
     }
 }

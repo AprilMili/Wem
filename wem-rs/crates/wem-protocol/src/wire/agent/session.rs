@@ -122,13 +122,26 @@ impl From<CreateSessionRequest> for AgentConfig {
     }
 }
 
-/// 任务的阶段。**客户端按它分支**，不再拿 `status` 那个给人看的字串做宽判
-/// （`"done (exit 0)"` / `"timed out"` / `"failed (…)"` 各写各的 `includes`）
+/// 一条执行单元此刻的状态。**客户端按它分支**，穷尽 match——不再靠读一个给人看的
+/// 字串来猜（以前 agent 行写 AgentRunState 的小写名加 `hibernated` / `cancelling`，
+/// 任务行写 `done (exit 0)` / `timed out` 这类带尾巴的标签，各端各写一份 includes）。
+///
+/// agent 行与任务行共用这一栏：同一个问题「这一行现在怎么样」。两套来源里的同义词
+/// 并成一档——agent 的 settled 与任务的 done 都是「结束了」，error 与 failed 都是
+/// 「失败了」，cancelling 与 releasing 都是「正在收尾」，界面本来也画同一个字。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum TaskPhase {
+pub enum RosterStatus {
+    Idle,
     Running,
+    WaitingForUser,
+    /// 在途的取消或释放：一轮正要结束
+    Cancelling,
+    /// 运行时已释放，这一行还在（界面不展示）
+    Hibernated,
+    /// 结束了：agent 的一轮落定，或任务正常跑完
     Done,
+    /// 失败了：agent 报错，或任务非正常退出
     Failed,
     Cancelled,
     TimedOut,
@@ -145,14 +158,11 @@ pub struct RosterEntry {
     /// 展示优先用它，空则回退 summary。旧客户端缺省为空
     #[serde(default)]
     pub name: String,
-    /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
+    /// 用户可见摘要（Sub = 任务摘要；bash = 命令串）。主 agent 留空——它的状态在
+    /// `status` 里
     pub summary: String,
-    /// 状态字串（主 agent 用 AgentRunState 序列化名；bash 用登记状态列）
-    pub status: String,
-    /// 任务阶段（任务行有；主/子 agent 行的 `status` 装的是 AgentRunState，不属于
-    /// 任务枚举，所以这里是 None）。与 `status` 并存一版，客户端切过去之后再删老字段
-    #[serde(default)]
-    pub phase: Option<TaskPhase>,
+    /// 这一行此刻的状态
+    pub status: RosterStatus,
     /// agent 行实际生效的模型名（空串落全局默认已在内核收敛，客户端拿到的
     /// 就是真实模型名）。任务行留空——后台命令不跑模型
     #[serde(default)]

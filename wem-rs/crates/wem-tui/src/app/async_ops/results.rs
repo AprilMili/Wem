@@ -626,29 +626,33 @@ mod tests {
     use super::*;
     use crate::app::ObserveTarget;
     use wem_protocol::wire::agent::event::AgentRunState;
+    use wem_protocol::wire::agent::session::RosterStatus;
 
     /// 会话快照夹具：主 agent 取给定运行状态，名册里有一个子 agent sub1，
     /// 其余字段留空默认（重建只读它用到的那些）
     fn snapshot_fixture(session_id: &str, run_state: AgentRunState) -> SessionSnapshot {
-        let entry = |id: &str, status: &str| wem_protocol::wire::agent::session::RosterEntry {
-            id: id.to_string(),
-            agent_id: Some(id.to_string()),
-            name: String::new(),
-            summary: String::new(),
-            status: status.to_string(),
-            phase: None,
-            model: "test".to_string(),
-            running_tasks: 0,
-            started_at: None,
-            finished_at: None,
-            exit_code: None,
-        };
+        let entry =
+            |id: &str, status: RosterStatus| wem_protocol::wire::agent::session::RosterEntry {
+                id: id.to_string(),
+                agent_id: Some(id.to_string()),
+                name: String::new(),
+                summary: String::new(),
+                status,
+                model: "test".to_string(),
+                running_tasks: 0,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            };
         SessionSnapshot {
             session_id: session_id.to_string(),
             folder: None,
             roster: wem_protocol::wire::agent::session::SessionRoster {
-                main_agent: entry(wem_protocol::wire::agent::kind::MAIN_AGENT_ID, "idle"),
-                sub_agents: vec![entry("sub1", "idle")],
+                main_agent: entry(
+                    wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
+                    RosterStatus::Idle,
+                ),
+                sub_agents: vec![entry("sub1", RosterStatus::Idle)],
                 tasks: Vec::new(),
             },
             queued_inputs: Vec::new(),

@@ -70,27 +70,13 @@ pub struct ReloadSummary {
     pub max_tokens: u32,
 }
 
-// ─── 工作目录内容（session.list_files）────────────────────────
+// ─── 文件系统只读视图（fs.list / fs.read / fs.write）───────────────
 
-/// 目录里的一项。形状对齐桌面端的 fs:readdir：@ 文件候选直接复用同一个调用面，
-/// 所以一项里带名字和绝对路径，还带「是文件还是目录」——客户端要能分开排序、
-/// 分开列。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileEntry {
-    pub name: String,
-    /// 绝对路径（客户端把它当 @ 候选的取值带回）
-    pub path: String,
-    pub is_directory: bool,
-    pub is_file: bool,
-}
-
-// ─── 文件系统只读视图（fs.list / fs.read / fs.stat）────────────────
-
-/// 目录里的一项（fs.list）：比 @ 候选多带大小与修改时间，文件树右侧要显示它们。
+/// 目录里的一项（fs.list）：带大小与修改时间，文件树右侧要显示它们。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryEntry {
     pub name: String,
-    /// 绝对路径：客户端后续的 fs.read / fs.stat 直接把它回传
+    /// 绝对路径：客户端后续的 fs.read 直接把它回传
     pub path: String,
     pub is_directory: bool,
     /// 文件大小（字节）；目录为 None
@@ -120,17 +106,6 @@ pub struct FileView {
     pub content: String,
     pub truncated: bool,
     pub returned_bytes: u64,
-}
-
-/// 一个路径的元信息。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileStat {
-    pub path: String,
-    pub is_file: bool,
-    pub is_directory: bool,
-    /// 文件大小；目录为 0
-    pub size_bytes: u64,
-    pub modified_at: Option<String>,
 }
 
 /// 只读视图的失败。分开「不存在」与「不许看」：前者客户端刷新列表，

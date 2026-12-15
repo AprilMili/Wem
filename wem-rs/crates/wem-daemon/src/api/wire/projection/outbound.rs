@@ -8,7 +8,7 @@ use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionVie
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
-use wem_protocol::wire::agent::audio::{ActiveBackend, AudioStatus, TranscribeSegment};
+use wem_protocol::wire::agent::audio::{ActiveBackend, AudioStatus};
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::{
     CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
@@ -16,8 +16,7 @@ use wem_protocol::wire::agent::context::{
 };
 use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
 use wem_protocol::wire::agent::files::{
-    DirectoryEntry, DirectoryListing, FileContent, FileEntry, FileStat, FileWriteConflict,
-    FileWriteOutcome,
+    DirectoryEntry, DirectoryListing, FileContent, FileWriteConflict, FileWriteOutcome,
 };
 use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
@@ -29,18 +28,16 @@ use wem_protocol::wire::agent::run::{
     DeliveryMode, InboundSource, QueuedInput, RunEnded, RunOutcome,
 };
 use wem_protocol::wire::agent::session::{
-    RosterEntry, SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary,
-    TaskPhase,
+    RosterEntry, RosterStatus, SessionMetadataNotification, SessionRoster, SessionSnapshot,
+    SessionSummary,
 };
 use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
 use wem_protocol::wire::agent::snapshot::{
     AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, TaskOutputResult,
 };
 use wem_protocol::wire::agent::stats::StatsSnapshot;
-use wem_protocol::wire::folder_info::FolderSummary;
 use wem_protocol::wire::knowledge::{
-    AssetsPutResult, Backlink, BlockLookup, BlockNode, DocTree, DocumentSnapshot, DocumentSummary,
-    SearchHit,
+    AssetsPutResult, BlockLookup, BlockNode, DocTree, DocumentSnapshot, DocumentSummary, SearchHit,
 };
 use wem_protocol::{ContentBlock, Message, MessageKind, MessageSender, ToolArtifactRef};
 
@@ -179,9 +176,7 @@ fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
             seq: *seq,
             message: message_view(message),
         },
-        HistoryEntry::CompactBoundary { seq } => {
-            AgentHistoryEntry::CompactBoundary { seq: *seq }
-        }
+        HistoryEntry::CompactBoundary { seq } => AgentHistoryEntry::CompactBoundary { seq: *seq },
         HistoryEntry::Cleared { seq } => AgentHistoryEntry::Cleared { seq: *seq },
         HistoryEntry::Rewound {
             seq,
@@ -269,7 +264,6 @@ pub(crate) fn roster_entry_view(
         name,
         summary,
         status,
-        phase,
         model,
         running_tasks,
         started_at,
@@ -281,8 +275,7 @@ pub(crate) fn roster_entry_view(
         agent_id: agent_id.clone(),
         name: name.clone(),
         summary: summary.clone(),
-        status: status.clone(),
-        phase: phase.map(task_phase_view),
+        status: roster_status_view(*status),
         model: model.clone(),
         running_tasks: *running_tasks,
         started_at: started_at.clone(),
@@ -291,15 +284,19 @@ pub(crate) fn roster_entry_view(
     }
 }
 
-/// 任务阶段：域枚举 → 线上枚举（五对五，一一对应）
-fn task_phase_view(phase: wem_agent::agent::sessions::session::TaskPhase) -> TaskPhase {
-    use wem_agent::agent::sessions::session::TaskPhase as Domain;
-    match phase {
-        Domain::Running => TaskPhase::Running,
-        Domain::Done => TaskPhase::Done,
-        Domain::Failed => TaskPhase::Failed,
-        Domain::Cancelled => TaskPhase::Cancelled,
-        Domain::TimedOut => TaskPhase::TimedOut,
+/// 执行单元状态：域枚举 → 线上枚举（一一对应）
+fn roster_status_view(status: wem_agent::agent::sessions::session::RosterStatus) -> RosterStatus {
+    use wem_agent::agent::sessions::session::RosterStatus as Domain;
+    match status {
+        Domain::Idle => RosterStatus::Idle,
+        Domain::Running => RosterStatus::Running,
+        Domain::WaitingForUser => RosterStatus::WaitingForUser,
+        Domain::Cancelling => RosterStatus::Cancelling,
+        Domain::Hibernated => RosterStatus::Hibernated,
+        Domain::Done => RosterStatus::Done,
+        Domain::Failed => RosterStatus::Failed,
+        Domain::Cancelled => RosterStatus::Cancelled,
+        Domain::TimedOut => RosterStatus::TimedOut,
     }
 }
 
@@ -863,33 +860,6 @@ pub(crate) fn audio_status_view(status: &wem_agent::audio::AudioStatus) -> Audio
     }
 }
 
-/// 转写分段 → 线上段：两个字段一一对应
-pub(crate) fn transcribe_segment_view(
-    segment: &wem_agent::audio::TranscribeSegment,
-) -> TranscribeSegment {
-    let wem_agent::audio::TranscribeSegment { speaker, text } = segment;
-    TranscribeSegment {
-        speaker: *speaker,
-        text: text.clone(),
-    }
-}
-
-/// 目录里的一项：四个字段一一对应
-pub(crate) fn file_entry_view(entry: &wem_agent::agent::sessions::FileEntry) -> FileEntry {
-    let wem_agent::agent::sessions::FileEntry {
-        name,
-        path,
-        is_directory,
-        is_file,
-    } = entry;
-    FileEntry {
-        name: name.clone(),
-        path: path.clone(),
-        is_directory: *is_directory,
-        is_file: *is_file,
-    }
-}
-
 /// fs.list 的一项：名字、路径、种类、大小、修改时间一一对应
 pub(crate) fn directory_entry_view(
     entry: &wem_agent::agent::sessions::DirectoryEntry,
@@ -943,24 +913,6 @@ pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileView) -> 
     }
 }
 
-/// fs.stat 的返回：五个字段一一对应
-pub(crate) fn file_stat_view(stat: &wem_agent::agent::sessions::FileStat) -> FileStat {
-    let wem_agent::agent::sessions::FileStat {
-        path,
-        is_file,
-        is_directory,
-        size_bytes,
-        modified_at,
-    } = stat;
-    FileStat {
-        path: path.clone(),
-        is_file: *is_file,
-        is_directory: *is_directory,
-        size_bytes: *size_bytes,
-        modified_at: modified_at.clone(),
-    }
-}
-
 /// fs.write 的返回：成功与冲突都投影成线上形状（业务分支不走错误码）
 pub(crate) fn file_write_outcome_view(
     outcome: &wem_agent::agent::sessions::FileWriteOutcome,
@@ -1005,22 +957,6 @@ pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoi
         label: label.clone(),
         snapshot_point: snapshot_point.clone(),
         files: files.clone(),
-    }
-}
-
-/// 文件夹汇总行：三个字段一一对应
-pub(crate) fn folder_summary_view(
-    summary: &wem_agent::repo::session_repo::FolderSummary,
-) -> FolderSummary {
-    let wem_agent::repo::session_repo::FolderSummary {
-        folder,
-        session_count,
-        last_active,
-    } = summary;
-    FolderSummary {
-        folder: folder.clone(),
-        session_count: *session_count,
-        last_active: last_active.clone(),
     }
 }
 
@@ -1109,22 +1045,6 @@ pub(crate) fn search_hit_view(hit: wem_knowledge::index::SearchHit) -> SearchHit
     SearchHit {
         block_id,
         doc_id,
-        body,
-    }
-}
-
-/// 一条反链 → 线上的反链：四个字段一一对应
-pub(crate) fn backlink_view(link: wem_knowledge::index::Backlink) -> Backlink {
-    let wem_knowledge::index::Backlink {
-        block_id,
-        doc_id,
-        doc_title,
-        body,
-    } = link;
-    Backlink {
-        block_id,
-        doc_id,
-        doc_title,
         body,
     }
 }

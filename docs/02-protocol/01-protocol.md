@@ -44,14 +44,13 @@
 | agent/permission | 权限规则、以及「要不要先问用户」的那几种决定 |
 | agent/run | 排队输入、一轮的收尾信号与结局 |
 | agent/pending | 挂起的审批与提问快照 |
-| agent/rewind | 回退点，以及回到快照点的结果 |
-| agent/edit_snapshots | 编辑快照点：改文件之前存下的那几份（session.snapshots） |
-| agent/files | 会话工作目录的一层内容（session.list_files） |
+| agent/rewind | 回退点（session.rewind_points） |
+| agent/files | 工作目录的只读视图（fs.list / fs.read / fs.write） |
 | agent/model | 模型清单（agent.model.list 与 agent.provider.models） |
 | agent/mcp | MCP 来源连不上的原因（agent.mcp.status） |
 | agent/snapshot | Agent 快照、历史分页、任务输出 |
 | agent/stats | 统计快照 |
-| agent/audio | 语音后端、转写请求的形状、语音配置的读写 |
+| agent/audio | 语音后端状态与语音配置的读写 |
 | agent/config | 一个 Agent 的配置（能力面）、模型配置的读写 |
 | agent/kind | Agent 的种类与主 Agent 的 id |
 | knowledge | 块、块树、改动、接口的形状，以及知识库变更通知的参数 |
@@ -59,8 +58,7 @@
 | server_info | server.info 的返回：构建版本与协议版本 |
 | jsonrpc | RPC 编解码、错误码、协议版本号 |
 | rpc | 方法名与通知名的常量表（两侧唯一来源） |
-| commands | 内置斜杠命令表（名字 + 说明） |
-| folder_info | 工作区的形状：folder.info 的返回（FolderInfo）与 folders.list 的行（FolderSummary） |
+| folder_info | 工作区的形状：folder.info 的返回（FolderInfo） |
 
 ### settings：配置文件形状（`src/settings/`）
 

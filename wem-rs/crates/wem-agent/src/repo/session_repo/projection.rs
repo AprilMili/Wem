@@ -734,17 +734,6 @@ pub struct SessionSummary {
     pub folder: Option<String>,
 }
 
-/// 文件夹汇总行：该文件夹会话集合的聚合摘要。出线那份在 wem-protocol，
-/// 由 daemon 投影。
-#[derive(Debug, Clone)]
-pub struct FolderSummary {
-    /// 工作目录绝对路径（文件夹的唯一标识；与 Session.folder 同源）
-    pub folder: String,
-    pub session_count: u64,
-    /// 最近活跃时间（ISO 8601，取该组 MAX(updated_at)）
-    pub last_active: String,
-}
-
 /// 列出会话摘要（按 updated_at DESC；folder 过滤：None=全部）
 pub fn list_session_summaries(
     store: &dyn SessionStore,
@@ -759,20 +748,6 @@ pub fn list_session_summaries(
             title: row.title,
             message_count: row.message_count as u64,
             updated_at: row.updated_at,
-        })
-        .collect())
-}
-
-/// 文件夹聚合（folders.list）：distinct folder + 会话数 + 最近活跃，按活跃倒序。
-/// 全局会话（folder 为空串）不参与——文件夹 = 有归属目录的会话活动。
-pub fn list_folders(store: &dyn SessionStore) -> Result<Vec<FolderSummary>, RepoError> {
-    Ok(store
-        .folders()?
-        .into_iter()
-        .map(|row| FolderSummary {
-            folder: row.folder,
-            session_count: row.session_count as u64,
-            last_active: row.last_active,
         })
         .collect())
 }

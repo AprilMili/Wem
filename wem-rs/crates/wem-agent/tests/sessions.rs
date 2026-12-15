@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
 use wem_agent::agent::endpoints::ModelRegistry;
+use wem_agent::agent::sessions::session::RosterStatus;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent_core::provider::{
     GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
@@ -1191,19 +1192,20 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
             .find(|e| e.id == sub_id)
             .expect("子 agent 应留在成员表");
         let ran = provider.call_count() >= 2;
-        if (ran && entry.status == "idle") || tokio::time::Instant::now() >= deadline {
-            break (entry.status.clone(), ran);
+        if (ran && entry.status == RosterStatus::Idle) || tokio::time::Instant::now() >= deadline {
+            break (entry.status, ran);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(
         ran,
-        "子 agent 应跑完脚本里的两步（实际 provider 调用 {} 次，状态 {status}）",
+        "子 agent 应跑完脚本里的两步（实际 provider 调用 {} 次，状态 {status:?}）",
         provider.call_count()
     );
     assert_eq!(
-        status, "idle",
-        "在等后台任务时应允许结束本轮回 Idle（实际 {status}）"
+        status,
+        RosterStatus::Idle,
+        "在等后台任务时应允许结束本轮回 Idle（实际 {status:?}）"
     );
     assert_eq!(
         provider.call_count(),

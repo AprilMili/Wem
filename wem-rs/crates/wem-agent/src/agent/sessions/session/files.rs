@@ -1,12 +1,11 @@
-//! 工作目录的只读视图：列目录、读文件、取元信息（fs.list / fs.read / fs.stat）。
+//! 工作目录的只读视图：列目录、读文件（fs.list / fs.read）。
 //!
 //! 三件事共用一条边界：路径必须落在本会话主 agent 的工作目录之内——词法先判
 //! `..` 与越界，canonicalize 之后再判一次（挡符号链接指到外面），然后过权限门。
 //! 权限门就是 read_file 工具用的那个引擎、那套规则，这里不另造一份。
 //!
-//! 两套调用面住在这里，因为边界与权限只有一份：`list_files` 是 @ 文件候选
-//!（跳过隐藏文件、一层 200 条）；`fs_list` / `fs_read` / `fs_stat` 是桌面端
-//! 文件树与代码预览（带大小与修改时间，带截断标记）。三条都只读，没有写入接口。
+//! 两套调用面住在这里，因为边界与权限只有一份：会话入口的 `fs_list` / `fs_read`
+//! 与按文件夹入口的那一份。都只读，没有写入接口。
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -16,17 +15,12 @@ use tokio::io::AsyncReadExt as _;
 use wem_agent_core::agent::permission::{Decision, PermissionEngine, ToolFacts};
 
 use crate::agent::sessions::{
-    DirectoryEntry, DirectoryListing, FileEntry, FileStat, FileView, FileViewError,
-    FileWriteConflict, FileWriteOutcome,
+    DirectoryEntry, DirectoryListing, FileView, FileViewError, FileWriteConflict, FileWriteOutcome,
 };
 use crate::repo::agent_repo::main_agent_key;
 
 use super::state::Session;
 
-/// @ 文件候选一层最多回这么多条（与桌面端 fs:readdir 对齐）
-const READDIR_RETURN_LIMIT: usize = 200;
-/// @ 文件候选的扫描上限：先排序再截断，所以要扫够一个目录组
-const READDIR_SCAN_LIMIT: usize = 400;
 /// fs.list 一页最多回这么多条
 const LIST_LIMIT: usize = 500;
 /// fs.read 单次最多给的字节数（代码预览够看几屏）
@@ -57,66 +51,7 @@ impl Session {
             .map_err(|e| FileViewError::BadRequest(format!("读取工作目录失败：{e}")))
     }
 
-    /// 把请求路径收进工作目录并展开成真实路径。空串 = 工作目录本身
-    async fn resolve_within(&self, path: &str) -> Result<PathBuf, FileViewError> {
-        resolve_within(&self.working_root().await?, path).await
-    }
-
-    /// 读一层目录的条目（名字 + 绝对路径），不排序也不截断
-    async fn read_dir_names(base: &Path) -> Result<Vec<(String, PathBuf)>, FileViewError> {
-        read_dir_names(base).await
-    }
-
-    /// 一条目录项的元信息。类型用 metadata（跟随符号链接）：链接指向目录就该
-    /// 显示成目录。单条读不到（刚被删、没权限）就跳过——一个坏项不该拖垮整层
-    async fn dir_item(name: String, path: PathBuf) -> Option<DirItem> {
-        dir_item(name, path).await
-    }
-
-    // ─── session.list_files：@ 文件候选 ────────────────
-
-    /// 列工作目录（或其中某子目录）的一层内容（session.list_files RPC；
-    /// webview 的 @ 文件候选数据源）。只允许工作目录内；隐藏文件跳过
-    ///（对齐桌面端 fs:readdir 的行为）；一层最多 READDIR_RETURN_LIMIT 条
-    pub async fn list_files(&self, subdir: Option<&str>) -> Result<Vec<FileEntry>, String> {
-        let base = self
-            .resolve_within(subdir.unwrap_or_default())
-            .await
-            .map_err(|error| error.to_string())?;
-        let names = Session::read_dir_names(&base)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut items = Vec::new();
-        // 只扫够一个目录组：@ 候选是启发式列表，不值得为它 stat 一整层
-        for (name, path) in names.into_iter().take(READDIR_SCAN_LIMIT) {
-            // 隐藏文件跳过（与桌面端 main 的 fs:readdir 一致）
-            if name.starts_with('.') {
-                continue;
-            }
-            if let Some(item) = Session::dir_item(name, path).await {
-                items.push(item);
-            }
-        }
-        // 目录在前、同组按名排序（与桌面端一致）；先排序再截断
-        items.sort_by(|a, b| {
-            b.meta
-                .is_dir()
-                .cmp(&a.meta.is_dir())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        items.truncate(READDIR_RETURN_LIMIT);
-        Ok(items
-            .into_iter()
-            .map(|item| FileEntry {
-                name: item.name,
-                path: item.path.to_string_lossy().into_owned(),
-                is_directory: item.meta.is_dir(),
-                is_file: item.meta.is_file(),
-            })
-            .collect())
-    }
-
-    // ─── fs.list / fs.read / fs.stat：文件树与代码预览 ──────────
+    // ─── fs.list / fs.read：文件树与代码预览 ────────────────────
     //
     // 实现是下面按文件夹的那一份：会话只是「根与引擎从哪儿取」的一个来源，
     // 校验与列目录只有一份代码
@@ -136,12 +71,6 @@ impl Session {
         let root = self.working_root().await?;
         let permission = self.runtime().lock().await.permission.clone();
         fs_read_in(&root, permission.as_ref(), path).await
-    }
-
-    pub async fn fs_stat(&self, path: &str) -> Result<FileStat, FileViewError> {
-        let root = self.working_root().await?;
-        let permission = self.runtime().lock().await.permission.clone();
-        fs_stat_in(&root, permission.as_ref(), path).await
     }
 }
 
@@ -332,26 +261,6 @@ pub async fn fs_read_in(
         truncated: returned_bytes < size_bytes,
         content,
         returned_bytes,
-    })
-}
-
-/// fs.stat：存在性、大小、修改时间、是文件还是目录
-pub async fn fs_stat_in(
-    root: &Path,
-    engine: &tokio::sync::Mutex<PermissionEngine>,
-    path: &str,
-) -> Result<FileStat, FileViewError> {
-    let target = resolve_within(root, path).await?;
-    authorize(engine, &target, "read_file").await?;
-    let meta = tokio::fs::metadata(&target)
-        .await
-        .map_err(|e| FileViewError::BadRequest(format!("读取失败：{e}")))?;
-    Ok(FileStat {
-        path: display_path(&target),
-        is_file: meta.is_file(),
-        is_directory: meta.is_dir(),
-        size_bytes: if meta.is_file() { meta.len() } else { 0 },
-        modified_at: rfc3339(meta.modified().ok()),
     })
 }
 

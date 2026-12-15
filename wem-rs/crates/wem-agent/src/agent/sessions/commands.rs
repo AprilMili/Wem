@@ -10,12 +10,11 @@ use tokio::sync::broadcast;
 
 use crate::agent::context::UserContext;
 use crate::agent::permission::ApprovalDecision;
-use crate::agent::sessions::FileEntry;
 
 use super::registry::SessionRegistry;
 use super::session::Session;
 use super::types::{
-    DirectoryListing, FileStat, FileView, FileViewError, ResolvePermissionError, SnapshotError,
+    DirectoryListing, FileView, FileViewError, ResolvePermissionError, SnapshotError,
     StartChatError, UpdateContextError,
 };
 
@@ -89,14 +88,6 @@ impl SessionRegistry {
         Err(format!("session {id} 不存在"))
     }
 
-    /// 列出编辑快照点（session.snapshots RPC；惰性装载后读文件系统）
-    pub async fn list_snapshots(
-        &self,
-        id: &str,
-    ) -> Option<Vec<(String, crate::agent::sessions::SnapshotManifest)>> {
-        self.commands().load(id).await.map(|s| s.list_snapshots())
-    }
-
     /// 列出统一回退点（session.rewind_points RPC）
     pub async fn list_rewind_points(
         &self,
@@ -112,16 +103,6 @@ impl SessionRegistry {
         tokio::task::spawn_blocking(move || session.list_rewind_points())
             .await
             .map_err(|error| format!("读取回退点失败：{error}"))?
-    }
-
-    /// 撤销到快照点（session.rewind RPC）
-    pub async fn rewind_to_snapshot(&self, id: &str, point: &str) -> Result<usize, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.rewind_to_snapshot(point).await
     }
 
     /// 回退对话，并可选地恢复同轮编辑快照（session.rewind_conversation RPC）
@@ -175,20 +156,6 @@ impl SessionRegistry {
             .map(|s| s.search_history(query, limit))
     }
 
-    /// 列工作目录一层内容（session.list_files RPC）
-    pub async fn list_files(
-        &self,
-        id: &str,
-        subdir: Option<&str>,
-    ) -> Result<Vec<FileEntry>, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.list_files(subdir).await
-    }
-
     // ─── 文件系统只读视图：会话入口 ────────────────
     //
     // 文件树的校验与读取只有一份实现（`session::files` 的按文件夹那一份）；
@@ -206,10 +173,6 @@ impl SessionRegistry {
 
     pub async fn fs_read(&self, id: &str, path: &str) -> Result<FileView, FileViewError> {
         self.loaded(id).await?.fs_read(path).await
-    }
-
-    pub async fn fs_stat(&self, id: &str, path: &str) -> Result<FileStat, FileViewError> {
-        self.loaded(id).await?.fs_stat(path).await
     }
 
     /// 会话不在（内存与库都没有）就是找不到

@@ -252,8 +252,6 @@ pub trait KnowledgeIndex: Send + Sync {
     fn doc_by_id(&self, doc_id: &str) -> Result<Option<DocEntry>, RepoError>;
     /// 全部文档，按路径排
     fn docs(&self) -> Result<Vec<DocEntry>, RepoError>;
-    /// 谁引用了某个目标，连同引用方的正文与所在文档的标题；同一块只算一条
-    fn refs_to(&self, target: &str, kind: RefKind) -> Result<Vec<Backlink>, RepoError>;
     /// 全文检索；doc 给了只搜那一篇，limit 超过上限的按上限算
     fn search(
         &self,

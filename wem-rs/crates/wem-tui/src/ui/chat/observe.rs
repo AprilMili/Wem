@@ -146,18 +146,11 @@ fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool
         match entry {
             // 状态词说中文（与条上的 ✓/✗/⊘、观察标题同一套）；
             // 退出码这类括号信息原样保留
-            Some(e) => {
-                let word = crate::ui::shell::units::status_word(&e.status);
-                let word = if word.is_empty() {
-                    e.status.as_str()
-                } else {
-                    word
-                };
-                format!(
-                    "💻 {summary} · {word}{}",
-                    crate::ui::shell::units::status_detail(&e.status)
-                )
-            }
+            Some(e) => format!(
+                "💻 {summary} · {}{}",
+                crate::ui::shell::units::status_word(e.status),
+                crate::ui::shell::units::status_detail(e.exit_code)
+            ),
             None => format!("💻 {summary}"),
         }
     };

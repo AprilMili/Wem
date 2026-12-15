@@ -1,4 +1,4 @@
-//! audio.*：语音识别（转写 + 状态 + 配置读写）。
+//! audio.*：语音识别的状态与配置读写。
 //!
 //! 薄分发：解参数 → 读配置快照 → 调 wem_agent::audio 统一接口 → 错误映射。
 //! 选后端 / key 解析 / 大小校验 / wire 路由的策略全部在 core。
@@ -7,52 +7,18 @@
 
 use serde_json::{Value, json};
 
-use wem_agent::audio::AudioError;
-use wem_protocol::wire::agent::audio::{
-    AudioConfigSummary, AudioSection, TranscribeParams, TranscribeResponse,
-};
+use wem_protocol::wire::agent::audio::{AudioConfigSummary, AudioSection};
 
 use super::secrets::{mask_secrets, restore_api_keys};
 use crate::DaemonState;
 use crate::api::error::AppError;
-use crate::api::wire::projection::outbound::{audio_status_view, transcribe_segment_view};
-use crate::api::wire::reply::{decode, decode_base64, to_value};
+use crate::api::wire::projection::outbound::audio_status_view;
+use crate::api::wire::reply::{decode, to_value};
 
 pub(crate) fn status() -> Result<Value, AppError> {
     let cfg = crate::config::file::load();
     let audio = crate::config::kernel::audio_config(&cfg.audio);
     to_value(audio_status_view(&wem_agent::audio::status(&audio)))
-}
-
-pub(crate) async fn transcribe(params: &Value) -> Result<Value, AppError> {
-    let p: TranscribeParams = decode(params)?;
-    let audio = decode_base64(&p.audio_b64)
-        .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
-    let cfg = crate::config::file::load();
-    let audio_config = crate::config::kernel::audio_config(&cfg.audio);
-    let segments = wem_agent::audio::transcribe(&audio_config, &audio)
-        .await
-        .map_err(audio_error)?;
-    to_value(TranscribeResponse {
-        segments: segments.iter().map(transcribe_segment_view).collect(),
-    })
-}
-
-/// 领域错误 → 接口错误映射（类别决定错误码，附操作指引）
-fn audio_error(e: AudioError) -> AppError {
-    match e {
-        AudioError::NotConfigured => AppError::BadRequest(
-            "未配置语音识别（设置 → 语音，或放置本地模型到数据根 models/asr/）".to_string(),
-        ),
-        AudioError::EmptyAudio => AppError::BadRequest("音频内容为空".to_string()),
-        AudioError::MissingKey { provider } => AppError::BadRequest(format!(
-            "语音识别 provider「{provider}」缺少 API key（配置 api_key 或 env_key）"
-        )),
-        AudioError::AudioTooLarge { size_mb, limit_mb } => AppError::BadRequest(format!(
-            "音频过大（{size_mb}MB，上限 {limit_mb}MB）；长录音请分段转写"
-        )),
-        AudioError::Provider(msg) => AppError::Internal(msg),
-    }
 }
 
 /// audio.config.read：语音配置表单数据源（api_key 打码成 ***尾4，原文不外泄）

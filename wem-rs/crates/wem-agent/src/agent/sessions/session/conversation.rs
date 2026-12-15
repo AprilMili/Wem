@@ -127,50 +127,6 @@ impl Session {
             .find(|candidate| candidate.point.id == point_id))
     }
 
-    /// 恢复编辑快照：先把当前状态另存为可再撤销点，再写回旧文件。
-    /// 只做文件侧动作，不写对话事实；调用方决定这是纯文件回退还是统一回退。
-    fn restore_snapshot(&self, point: &str) -> Result<usize, String> {
-        let store = self.snapshots.clone();
-        let manifest = store
-            .list_points()
-            .into_iter()
-            .find(|(id, _)| id == point)
-            .map(|(_, manifest)| manifest)
-            .ok_or_else(|| format!("快照点不存在：{point}"))?;
-        if let Some(undo) = store.open_point() {
-            for entry in &manifest.files {
-                store.save_file(&undo, std::path::Path::new(&entry.path));
-            }
-        }
-        store.restore(point)
-    }
-
-    /// 纯文件快照回退。模型会收到一条系统消息，但对话投影不截断。
-    pub async fn rewind_to_snapshot(&self, point: &str) -> Result<usize, String> {
-        let _lease = self
-            .work_lease()
-            .await
-            .ok_or_else(|| "会话正在关闭，不能回退快照".to_string())?;
-        let restored = self.restore_snapshot(point)?;
-        // 撤销是重要状态变化：告知模型（它对自己改动被撤销应有感知，
-        // 否则会基于错误认知继续干活）与 UI
-        let notice = format!("已撤销到快照点 {point}（恢复 {restored} 个文件；本次撤销可再撤销）");
-        // 持久事实：模型在后续轮次也要知道自己改动的文件被回退了
-        let msg = LedgerMessage::notice(MessageSender::new(MessageSender::SYSTEM), notice.clone());
-        self.agent_message_log().append(&msg)?;
-        // 内存窗口同步：主 agent 立即看到这条系统消息
-        {
-            let runtime = self.runtime();
-            let rt = runtime.lock().await;
-            rt.context_manager.lock().await.append_message(msg);
-        }
-        let _ = self
-            .main_agent
-            .event_tx
-            .send(AgentUpdate::SystemNotice { text: notice });
-        Ok(restored)
-    }
-
     /// 对话回退（rewind）：把有效历史截回 target_seq（含），之后可以继续聊。
     /// 只追加一条 Rewound 事件，不物理删除任何行——旧消息仍在盘上，派生时被
     /// 折叠掉。回退前校验：会话空闲、目标落在已有事件之前、截断点不拆散工具配对。

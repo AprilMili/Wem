@@ -34,12 +34,6 @@ pub struct RewindPointsResponse {
     pub points: Vec<RewindPoint>,
 }
 
-/// session.rewind 的返回：这一次往磁盘写回了多少个文件。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RewindOutcome {
-    pub restored: usize,
-}
-
 #[cfg(test)]
 mod tests {
     use super::{RewindPoint, RewindPointKind};

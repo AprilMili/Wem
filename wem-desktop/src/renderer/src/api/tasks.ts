@@ -7,8 +7,8 @@
  * （daemon 侧按 `.chars()` 跳），每次返回 offset 之后的一段，所以界面按 offset
  * 轮询增量，不做全量重拉。
  *
- * 协议上没有任务输出的推送；任务行的阶段（`RosterEntry.phase`）、起止时间与退出码都在名册里，
- * 不用自己量、不用猜状态字串。
+ * 协议上没有任务输出的推送；任务行的状态（`RosterEntry.status`，枚举）、起止时间与退出码
+ * 都在名册里，不用自己量、不用猜状态字串。
  */
 
 import type { TaskOutputResult } from './generated/TaskOutputResult'

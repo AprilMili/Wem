@@ -1309,22 +1309,29 @@ mod tests {
 
     /// 名册里带一个子 agent a1
     fn roster_with_sub(agent_id: &str) -> SessionRoster {
-        let entry = |id: &str, status: &str| wem_protocol::wire::agent::session::RosterEntry {
-            id: id.into(),
-            agent_id: Some(id.into()),
-            name: String::new(),
-            summary: String::new(),
-            status: status.into(),
-            phase: None,
-            model: "test".into(),
-            running_tasks: 0,
-            started_at: None,
-            finished_at: None,
-            exit_code: None,
+        let entry = |id: &str, status: wem_protocol::wire::agent::session::RosterStatus| {
+            wem_protocol::wire::agent::session::RosterEntry {
+                id: id.into(),
+                agent_id: Some(id.into()),
+                name: String::new(),
+                summary: String::new(),
+                status,
+                model: "test".into(),
+                running_tasks: 0,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            }
         };
         SessionRoster {
-            main_agent: entry("main", "idle"),
-            sub_agents: vec![entry(agent_id, "running")],
+            main_agent: entry(
+                "main",
+                wem_protocol::wire::agent::session::RosterStatus::Idle,
+            ),
+            sub_agents: vec![entry(
+                agent_id,
+                wem_protocol::wire::agent::session::RosterStatus::Running,
+            )],
             tasks: Vec::new(),
         }
     }

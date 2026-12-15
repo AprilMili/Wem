@@ -583,50 +583,6 @@ fn a_new_document_with_a_taken_title_gets_a_number() {
 }
 
 #[test]
-fn moving_a_document_moves_its_file() {
-    let root = tempfile::tempdir().unwrap();
-    save(root.path(), "甲.wemd", &package("d-a", "甲", "正文"));
-    let workspace = workspace(root.path());
-    workspace.scan().unwrap();
-    let before = workspace.open_document("d-a").unwrap();
-
-    let moved = workspace
-        .move_to("d-a", Some(&before.version), "资料")
-        .unwrap();
-    assert!(root.path().join("资料").join("甲.wemd").exists());
-    assert!(!root.path().join("甲.wemd").exists());
-    assert_eq!(workspace.index().docs().unwrap()[0].path, "资料/甲.wemd");
-    assert_eq!(workspace.open_document("d-a").unwrap(), moved);
-
-    assert_eq!(
-        workspace.move_to("d-a", None, "资料").unwrap(),
-        moved,
-        "已经在这个文件夹里，什么都没动"
-    );
-    assert!(matches!(
-        workspace.move_to("d-a", None, "..").unwrap_err(),
-        WorkspaceError::BadFolder { .. }
-    ));
-}
-
-#[test]
-fn deleting_a_document_removes_its_file_and_its_rows() {
-    let root = tempfile::tempdir().unwrap();
-    save(root.path(), "甲.wemd", &package("d-a", "甲", "正文"));
-    let workspace = workspace(root.path());
-    workspace.scan().unwrap();
-    let opened = workspace.open_document("d-a").unwrap();
-
-    workspace.delete("d-a", Some(&opened.version)).unwrap();
-    assert!(!root.path().join("甲.wemd").exists());
-    assert!(workspace.index().docs().unwrap().is_empty());
-    assert!(matches!(
-        workspace.open_document("d-a").unwrap_err(),
-        WorkspaceError::UnknownDoc(_)
-    ));
-}
-
-#[test]
 fn dropping_the_index_and_rescanning_gives_the_same_rows() {
     let root = tempfile::tempdir().unwrap();
     save(

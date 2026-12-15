@@ -242,22 +242,31 @@ mod tests {
 
     fn roster_with_sub(model: &str) -> wem_protocol::wire::agent::session::SessionRoster {
         let entry =
-            |id: &str, status: &str, model: &str| wem_protocol::wire::agent::session::RosterEntry {
-                id: id.into(),
-                agent_id: Some(id.into()),
-                name: "修复登录".into(),
-                summary: String::new(),
-                status: status.into(),
-                phase: None,
-                model: model.into(),
-                running_tasks: 0,
-                started_at: None,
-                finished_at: None,
-                exit_code: None,
+            |id: &str, status: wem_protocol::wire::agent::session::RosterStatus, model: &str| {
+                wem_protocol::wire::agent::session::RosterEntry {
+                    id: id.into(),
+                    agent_id: Some(id.into()),
+                    name: "修复登录".into(),
+                    summary: String::new(),
+                    status,
+                    model: model.into(),
+                    running_tasks: 0,
+                    started_at: None,
+                    finished_at: None,
+                    exit_code: None,
+                }
             };
         wem_protocol::wire::agent::session::SessionRoster {
-            main_agent: entry("main", "idle", "main-model"),
-            sub_agents: vec![entry("s1", "running", model)],
+            main_agent: entry(
+                "main",
+                wem_protocol::wire::agent::session::RosterStatus::Idle,
+                "main-model",
+            ),
+            sub_agents: vec![entry(
+                "s1",
+                wem_protocol::wire::agent::session::RosterStatus::Running,
+                model,
+            )],
             tasks: Vec::new(),
         }
     }

@@ -30,6 +30,8 @@ mod roster;
 mod state;
 mod subagents;
 
-pub use roster::{AgentView, RosterEntry, SessionMetadata, SessionRoster, SessionView, TaskPhase};
+pub use roster::{
+    AgentView, RosterEntry, RosterStatus, SessionMetadata, SessionRoster, SessionView,
+};
 pub use state::Session;
 pub(crate) use state::SessionInit;

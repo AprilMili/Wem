@@ -214,6 +214,7 @@ impl TaskOutput {
                 .map(human_duration)
         };
         let clock = status_clock(terminal, elapsed.as_deref(), silent.as_deref());
+        let hint = poll_hint(terminal, elapsed.as_deref());
         let body = if text.trim().is_empty() {
             match (&elapsed, &silent) {
                 // 空输出 + 有时间就等于给了判断依据：刚启动 vs 静默太久
@@ -227,7 +228,7 @@ impl TaskOutput {
             text
         };
         Ok(format!(
-            "[{}] {} · {}{clock} · started {}\n\n{body}{suffix}",
+            "[{}] {} · {}{clock} · started {}\n\n{body}{suffix}{hint}",
             task.kind.display_name(),
             task.id,
             task.status.label(),
@@ -306,6 +307,20 @@ fn human_duration(d: std::time::Duration) -> String {
     }
 }
 
+/// 还在跑时附在结果末尾的一句「不必轮询」；已结束的不加。
+/// 算不出已运行多久就只留「不必轮询」那半句——不编一个时长
+fn poll_hint(terminal: bool, elapsed: Option<&str>) -> String {
+    if terminal {
+        return String::new();
+    }
+    match elapsed {
+        Some(run) => format!(
+            "\n\n任务仍在运行（已运行 {run}）。不必轮询——完成时会自动通知你，可以结束这一轮去做别的。"
+        ),
+        None => "\n\n不必轮询——完成时会自动通知你，可以结束这一轮去做别的。".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +367,22 @@ mod tests {
             " · 已运行 2m · 最后输出 30s 前"
         );
         assert_eq!(status_clock(false, Some("2m"), None), " · 已运行 2m");
+    }
+
+    /// 还在跑的任务：末尾带「已运行多久 + 不必轮询」；已结束的不带——那时没有轮询的理由
+    #[test]
+    fn only_a_running_task_gets_the_do_not_poll_hint() {
+        let running = poll_hint(false, Some("42s"));
+        assert!(running.contains("已运行 42s"), "{running}");
+        assert!(running.contains("不必轮询"), "{running}");
+
+        assert_eq!(poll_hint(true, Some("42s")), "", "已结束不加提示");
+
+        let unknown = poll_hint(false, None);
+        assert!(unknown.contains("不必轮询"), "{unknown}");
+        assert!(
+            !unknown.contains("已运行"),
+            "算不出时长就不写那半句: {unknown}"
+        );
     }
 }

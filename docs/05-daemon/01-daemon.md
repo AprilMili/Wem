@@ -155,7 +155,7 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 | `state` | `DaemonState`：一个持有 `SessionRegistry` 的薄容器，`api` 和 `init` 共用 |
 | `api` | 对外接口层：`mod.rs` 是唯一的路由表（方法名 → 处理函数），`error.rs` 把领域错误翻成 JSON-RPC 错误码 |
 | `api/wire` | 连接的生命周期（握手、回环绑定、Origin 校验）、回包形状、订阅与 `epoch+seq` 续传、每连接的发送队列 |
-| `api/methods` | 一个协议命名空间一个文件：`session`、`sessions`、`agent`、`info`（`folders.list` / `server.info`）、`workspaces`、`documents`、`blocks`、`assets`、`audio`、`settings`。每个函数只解参数、调应用层、翻错误 |
+| `api/methods` | 一个协议命名空间一个文件：`session`、`sessions`、`agent`、`info`（`server.info` / `folder.info`）、`workspaces`、`documents`、`blocks`、`assets`、`audio`、`settings`。每个函数只解参数、调应用层、翻错误 |
 | `api/wire/stream` | 每连接的发送队列（sink）、订阅与续传（subscription）、事件投影与知识库变更广播（projection） |
 | `config/settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
 | `config/file` | `wem.json` 的查找、解析、快照、原子写，缺省值的补齐 |

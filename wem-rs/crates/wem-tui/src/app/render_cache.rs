@@ -25,10 +25,10 @@ pub struct Layout {
 pub struct CacheKey {
     /// 版面环境（宽 + 主题）
     pub layout: Layout,
-    /// 本产物覆盖的各单元的内容版本（由 Revs 推进）
+    /// 本产物覆盖的各单元的内容版本（由 Revs 推进）。版本号全局唯一，所以这一串
+    /// 本身就是「这块是什么」的身份——前插历史让所有下标后移时它不变，按它配回
+    /// 旧块就能整块复用（下标不进键：进键则每次前插都全表重建）
     pub revs: Vec<u64>,
-    /// 覆盖的单元区间 (start, len)：条目插入 / 合并成组会让它变，保证对齐不串
-    pub span: (usize, usize),
     /// 影响本产物渲染的开合态。单条目 = [它自己]；工具批 = [整批是否展开,
     /// 批内每张卡是否展开]——只记整批的话，点开批里某张卡时键不变、块被复用，
     /// 画面一动不动；无开合概念的产物（任务输出）留空
@@ -48,7 +48,6 @@ impl CacheKey {
         Self {
             layout,
             revs: vec![rev],
-            span: (0, 1),
             open: Vec::new(),
             lead_blank: false,
             secs: 0,

@@ -14,7 +14,8 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::units::EntityStatus;
+use wem_protocol::wire::agent::session::RosterStatus;
+
 use crate::app::{App, AppPhase, ObserveTarget};
 use crate::ui::base::text::{spinner_char, truncate_width};
 use crate::ui::base::theme;
@@ -40,10 +41,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             // 沉睡（hibernated）的成员不占视觉位——它们不在内存里，
             // 显示出来只会堆积噪音；唤醒（send_to_sub_agent）后自动回来。
             // 可见性判据与环序（UnitsState::ring）共用 unit_shown 一份
-            if !crate::app::units::unit_shown(&e.status) {
+            if !crate::app::units::unit_shown(e.status) {
                 continue;
             }
-            let (mark, color) = status_glyph(&e.status, frame);
+            let (mark, color) = status_glyph(e.status, frame);
             // 有名用名字，无名回退任务摘要——名字是稳定身份，摘要随产出变
             let label = if e.name.is_empty() {
                 &e.summary
@@ -62,9 +63,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         for e in roster
             .tasks
             .iter()
+            // 只放在跑的任务：名册带最近 20 条终态（给 /tasks 用），底部条
+            // 不常驻它们——干完的活儿挂在下面不动，用户以为它还占着位置
+            .filter(|e| crate::app::units::task_shown(e.status))
             .filter(|e| e.agent_id.as_deref() == scope.as_deref())
         {
-            let (mark, color) = status_glyph(&e.status, frame);
+            let (mark, color) = status_glyph(e.status, frame);
             tasks.push((
                 ObserveTarget::Task(e.id.clone()),
                 // 行本身就是归属（第一行 agent、第二行任务），段内不重复
@@ -207,73 +211,73 @@ pub(crate) fn phase_label(phase: AppPhase) -> (&'static str, Color) {
     }
 }
 
-/// 状态字面 → 中文状态词（观察视图标题用）。解析与字形同源（EntityStatus）
-pub(crate) fn status_word(status: &str) -> &'static str {
-    match crate::app::units::EntityStatus::parse(status) {
-        EntityStatus::Running => "运行中",
-        EntityStatus::Cancelling => "取消中",
-        EntityStatus::WaitingForUser => "待处理",
-        EntityStatus::Idle => "待机",
-        EntityStatus::Hibernated => "休眠",
-        EntityStatus::Completed => "已完成",
-        EntityStatus::Failed => "失败",
-        EntityStatus::Cancelled => "已取消",
-        EntityStatus::Unknown => "",
+/// 状态 → 中文状态词（观察视图标题用）。词与字形同一个枚举，穷尽 match
+pub(crate) fn status_word(status: RosterStatus) -> &'static str {
+    match status {
+        RosterStatus::Running => "运行中",
+        RosterStatus::Cancelling => "取消中",
+        RosterStatus::WaitingForUser => "待处理",
+        RosterStatus::Idle => "待机",
+        RosterStatus::Hibernated => "休眠",
+        RosterStatus::Done => "已完成",
+        RosterStatus::Failed => "失败",
+        RosterStatus::Cancelled => "已取消",
+        RosterStatus::TimedOut => "超时",
     }
 }
 
-/// 状态里的括号补充（"done (exit 0)" 的 exit 0）：状态词换成中文后，
-/// 退出码这类信息不该跟着丢
-pub(crate) fn status_detail(status: &str) -> &str {
-    status.find('(').map(|i| &status[i..]).unwrap_or("")
+/// 退出码那一段（`(exit 3)`）：状态词换成中文后，退出码不该跟着丢
+pub(crate) fn status_detail(exit_code: Option<i32>) -> String {
+    exit_code
+        .map(|code| format!(" (exit {code})"))
+        .unwrap_or_default()
 }
 
-/// 实体状态 → 状态字符与色。运行中的单元用 spinner 帧（动画）；其余静态点。
-/// 判断全走 EntityStatus（与状态词同一次解析）
-fn status_glyph(status: &str, frame: u32) -> (&'static str, Color) {
-    match crate::app::units::EntityStatus::parse(status) {
-        EntityStatus::Running => (spinner_char(frame), theme::accent()),
-        EntityStatus::Cancelling => ("⊘", theme::warning()),
-        EntityStatus::WaitingForUser => ("◐", theme::warning()),
-        EntityStatus::Idle | EntityStatus::Hibernated => ("○", theme::inactive()),
+/// 状态 → 状态字符与色。运行中的单元用 spinner 帧（动画）；其余静态点
+fn status_glyph(status: RosterStatus, frame: u32) -> (&'static str, Color) {
+    match status {
+        RosterStatus::Running => (spinner_char(frame), theme::accent()),
+        RosterStatus::Cancelling => ("⊘", theme::warning()),
+        RosterStatus::WaitingForUser => ("◐", theme::warning()),
+        RosterStatus::Idle | RosterStatus::Hibernated => ("○", theme::inactive()),
         // 终态不立即消失（条上留到名册刷新）：成功 / 失败必须一眼可辨
-        EntityStatus::Completed => ("✓", theme::success()),
-        EntityStatus::Failed => ("✗", theme::error()),
-        EntityStatus::Cancelled => ("⊘", theme::subtle()),
-        EntityStatus::Unknown => ("·", theme::inactive()),
+        RosterStatus::Done => ("✓", theme::success()),
+        RosterStatus::Failed => ("✗", theme::error()),
+        RosterStatus::Cancelled => ("⊘", theme::subtle()),
+        RosterStatus::TimedOut => ("◷", theme::warning()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{loop_window, status_detail, status_glyph, status_word};
+    use wem_protocol::wire::agent::session::RosterStatus;
 
     /// 两行形态：第一行 agent、第二行任务，任务段落在第二行且可点击命中。
     /// 高度固定两行——没有任务时第二行留空，不在任务出现/消失时抖高矮
     #[tokio::test]
     async fn task_row_renders_on_second_line_with_owner() {
         use crate::app::ObserveTarget;
-        use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
+        use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
 
         let mut app = crate::tests::test_app().await;
-        let entry = |id: &str, name: &str, status: &str| RosterEntry {
+        let entry = |id: &str, name: &str, status: RosterStatus| RosterEntry {
             id: id.into(),
             agent_id: Some(id.into()),
             name: name.into(),
             summary: format!("任务 {id}"),
-            status: status.into(),
-            phase: None,
+            status,
             model: "test".into(),
             running_tasks: 0,
             started_at: None,
             finished_at: None,
             exit_code: None,
         };
-        let mut task = entry("task-9", "", "running");
+        let mut task = entry("task-9", "", RosterStatus::Running);
         task.agent_id = Some("sub-1".into());
         app.units.apply_roster(SessionRoster {
-            main_agent: entry("main", "", "idle"),
-            sub_agents: vec![entry("sub-1", "worker", "running")],
+            main_agent: entry("main", "", RosterStatus::Idle),
+            sub_agents: vec![entry("sub-1", "worker", RosterStatus::Running)],
             tasks: vec![task],
         });
         // 第二行只显示选中单元的任务：先观察 sub-1，它的任务才上条
@@ -316,8 +320,8 @@ mod tests {
 
         // 清空任务重渲染：高度仍是两行（固定），不在任务消失时抖矮
         app.units.apply_roster(SessionRoster {
-            main_agent: entry("main", "", "idle"),
-            sub_agents: vec![entry("sub-1", "worker", "running")],
+            main_agent: entry("main", "", RosterStatus::Idle),
+            sub_agents: vec![entry("sub-1", "worker", RosterStatus::Running)],
             tasks: vec![],
         });
         term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
@@ -328,35 +332,66 @@ mod tests {
         );
     }
 
-    /// 状态域的三套说法（中文词 / 字形 / 是否在跑）必须同源：都来自
-    /// EntityStatus 的一次解析。三条独立的 if 链的话，内核改一个状态名
-    /// 就会出现「条上是 ✓ 而观察视图标题还是英文」
+    /// 状态域的三套说法（中文词 / 字形 / 是否在跑）同源：同一个枚举，穷尽 match
     #[test]
     fn status_vocabulary_is_single_sourced() {
-        use crate::app::units::EntityStatus;
-        for (raw, running) in [
-            ("running", true),
-            ("cancelling", true),
-            ("releasing", true),
-            ("waiting_for_user", false),
-            ("completed", false),
-            ("settled", false),
-            ("done (exit 0)", false),
-            ("failed (exit 1)", false),
-            ("idle", false),
+        for (status, running) in [
+            (RosterStatus::Running, true),
+            (RosterStatus::Cancelling, true),
+            (RosterStatus::WaitingForUser, false),
+            (RosterStatus::Done, false),
+            (RosterStatus::Failed, false),
+            (RosterStatus::Idle, false),
+            (RosterStatus::Hibernated, false),
+            (RosterStatus::Cancelled, false),
+            (RosterStatus::TimedOut, false),
         ] {
-            assert_eq!(EntityStatus::parse(raw).is_running(), running, "{raw}");
+            assert_eq!(crate::app::units::is_running(status), running, "{status:?}");
         }
-        assert_eq!(status_word("running"), "运行中");
-        assert_eq!(status_word("cancelling"), "取消中");
-        assert_eq!(status_word("done (exit 0)"), "已完成");
-        assert_eq!(status_word("failed (exit 1)"), "失败");
-        assert_eq!(status_glyph("done (exit 0)", 0).0, "✓");
-        assert_eq!(status_glyph("failed (exit 1)", 0).0, "✗");
-        // 未知状态既不 panic 也不冒充已知状态
-        assert_eq!(status_word("wat"), "");
-        assert_eq!(status_glyph("wat", 0).0, "·");
-        assert_eq!(status_detail("done (exit 0)"), "(exit 0)");
+        assert_eq!(status_word(RosterStatus::Running), "运行中");
+        assert_eq!(status_word(RosterStatus::Cancelling), "取消中");
+        assert_eq!(status_word(RosterStatus::Done), "已完成");
+        assert_eq!(status_word(RosterStatus::Failed), "失败");
+        assert_eq!(status_word(RosterStatus::TimedOut), "超时");
+        assert_eq!(status_glyph(RosterStatus::Done, 0).0, "✓");
+        assert_eq!(status_glyph(RosterStatus::Failed, 0).0, "✗");
+        // 退出码那一段从字段来，不再从状态字串里切
+        assert_eq!(status_detail(Some(0)), " (exit 0)");
+        assert_eq!(status_detail(None), "");
+    }
+
+    /// 终态任务不上底部条：名册留最近 20 条终态（给 /tasks 查），条上只放在跑的；
+    /// 干完的挂在下面不动，用户会以为它还占着位置
+    #[tokio::test]
+    async fn finished_tasks_leave_the_bar() {
+        use crate::app::ObserveTarget;
+        use wem_protocol::wire::agent::session::{RosterStatus, SessionRoster};
+
+        let mut app = crate::tests::test_app().await;
+        let mut done = crate::tests::roster_entry("t-done", RosterStatus::Done);
+        done.agent_id = Some("main".into());
+        done.summary = "cargo build".into();
+        done.exit_code = Some(0);
+        let mut running = crate::tests::roster_entry("t-run", RosterStatus::Running);
+        running.agent_id = Some("main".into());
+        running.summary = "cargo test".into();
+        app.units.apply_roster(SessionRoster {
+            main_agent: crate::tests::roster_entry("main", RosterStatus::Idle),
+            sub_agents: Vec::new(),
+            tasks: vec![done, running],
+        });
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let on_bar: Vec<&str> = app
+            .units
+            .bar_segments
+            .iter()
+            .filter_map(|(t, ..)| match t {
+                ObserveTarget::Task(id) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(on_bar, vec!["t-run"], "只有还在跑的任务上条");
     }
 
     /// 全部装得下：窗口从头到尾

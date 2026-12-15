@@ -9,7 +9,6 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use wem_protocol::wire::ack::Ack;
 use wem_protocol::wire::knowledge::DocumentList;
 
 use crate::api::error::AppError;
@@ -47,23 +46,6 @@ struct RenameDocumentParams {
     version: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct MoveDocumentParams {
-    workspace: String,
-    doc_id: String,
-    folder: String,
-    #[serde(default)]
-    version: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DeleteDocumentParams {
-    workspace: String,
-    doc_id: String,
-    #[serde(default)]
-    version: Option<String>,
-}
-
 pub(crate) fn list(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: WorkspaceParams = decode(params)?;
     let documents = knowledge
@@ -96,23 +78,6 @@ pub(crate) fn rename(params: &Value, knowledge: &Knowledge) -> Result<Value, App
     to_value(outbound::document_snapshot_view(
         knowledge.rename_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.title)?,
     ))
-}
-
-/// documents.move：换文件夹
-pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
-    let p: MoveDocumentParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(knowledge.move_document(
-        &p.workspace,
-        &p.doc_id,
-        p.version.as_deref(),
-        &p.folder,
-    )?))
-}
-
-pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
-    let p: DeleteDocumentParams = decode(params)?;
-    knowledge.delete_document(&p.workspace, &p.doc_id, p.version.as_deref())?;
-    to_value(Ack::DONE)
 }
 
 #[cfg(test)]
@@ -234,17 +199,7 @@ mod tests {
             &fixture.knowledge,
         )
         .unwrap();
-        r#move(
-            &fixture.with_workspace(json!({ "doc_id": doc_id, "folder": "资料" })),
-            &fixture.knowledge,
-        )
-        .unwrap();
         insert_block(&fixture, &doc, paragraph("p1", "一"), json!({}));
-        delete(
-            &fixture.with_workspace(json!({ "doc_id": doc_id })),
-            &fixture.knowledge,
-        )
-        .unwrap();
 
         let mut announced = Vec::new();
         while let Ok(event) = events.try_recv() {
@@ -254,14 +209,7 @@ mod tests {
             .iter()
             .filter(|event| matches!(event, KnowledgeEvent::Changed { .. }))
             .count();
-        assert_eq!(changed, 4, "新建、改名、换文件夹、插入各一条");
-        assert_eq!(
-            announced.last(),
-            Some(&KnowledgeEvent::Deleted {
-                workspace: fixture.workspace.clone(),
-                doc_id: doc_id.to_string(),
-            })
-        );
+        assert_eq!(changed, 3, "新建、改名、插入各一条");
     }
 
     #[tokio::test]

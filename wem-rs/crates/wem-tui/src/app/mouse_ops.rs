@@ -491,16 +491,15 @@ mod tests {
     #[tokio::test]
     async fn click_unit_bar_after_real_render_switches_observe() {
         use crate::app::ObserveTarget;
-        use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
+        use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
 
         let mut app = test_app().await;
-        let e = |id: &str, status: &str| RosterEntry {
+        let e = |id: &str, status: RosterStatus| RosterEntry {
             id: id.into(),
             agent_id: Some(id.into()),
             name: String::new(),
             summary: format!("任务 {id}"),
-            status: status.into(),
-            phase: None,
+            status,
             model: "test".into(),
             running_tasks: 0,
             started_at: None,
@@ -508,8 +507,8 @@ mod tests {
             exit_code: None,
         };
         app.units.apply_roster(SessionRoster {
-            main_agent: e("main", "idle"),
-            sub_agents: vec![e("s1", "running")],
+            main_agent: e("main", RosterStatus::Idle),
+            sub_agents: vec![e("s1", RosterStatus::Running)],
             tasks: vec![],
         });
         // 真实整屏渲染：回写 bar_area / bar_segments

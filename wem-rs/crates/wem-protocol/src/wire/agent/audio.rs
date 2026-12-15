@@ -1,8 +1,7 @@
-//! Audio 的 RPC 形状 — audio.transcribe / audio.status / audio.config.*
+//! Audio 的 RPC 形状 — audio.status / audio.config.*
 //!
-//! 上层只见 audio.transcribe 一个 RPC，客户端无感后端是谁。wem.json 的 audio 段
-//! （provider 列表、选谁干活）是配置形状，在 crate::settings；这里只有出线的部分：
-//! 参数、应答，以及 daemon 翻译成错误码的域错误。
+//! wem.json 的 audio 段（provider 列表、选谁干活）是配置形状，在 crate::settings；
+//! 这里只有出线的部分：应答，以及 daemon 翻译成错误码的域错误。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,28 +10,6 @@ use ts_rs::TS;
 use crate::settings::AudioBackend;
 
 // ─── RPC（audio.* 命名空间）────────────────────────────────────
-
-/// audio.transcribe 参数。音频恒为 WAV（客户端 WebAudio 解码重采样后的
-/// 16k mono PCM；daemon 零解码器依赖），语言两端自动检测。base64 直传
-/// 限短音频（语音输入），长音频（会议）由客户端分段
-#[derive(Debug, Deserialize)]
-pub struct TranscribeParams {
-    /// WAV 音频的 base64
-    pub audio_b64: String,
-}
-
-/// audio.transcribe 响应：分段结果（speaker 为说话人分离的接口位，
-/// 启用前恒 0）
-#[derive(Debug, Serialize)]
-pub struct TranscribeResponse {
-    pub segments: Vec<TranscribeSegment>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TranscribeSegment {
-    pub speaker: u8,
-    pub text: String,
-}
 
 /// audio.status RPC 的应答体
 #[derive(Debug, Serialize)]

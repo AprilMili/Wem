@@ -182,8 +182,7 @@ wem-rs/crates/wem-protocol/src/
 │   ├── knowledge/   知识库这个域：块、块树、改动、接口的形状
 │   ├── rpc.rs       方法名和通知名
 │   ├── jsonrpc.rs   消息的外壳和错误码
-│   ├── commands.rs  斜杠命令的清单
-│   └── folder_info.rs 工作区的形状（folder.info 的返回、folders.list 的行）
+│   └── folder_info.rs 工作区的形状（folder.info 的返回）
 ├── settings/        配置文件形状。判据：前端表单在 agent.config.read / write
 │                    交回和收下的那份 wem.json 原文里有它（agent、provider、
 │                    mcp、hooks、context、audio、secrets）

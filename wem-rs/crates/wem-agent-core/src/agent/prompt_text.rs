@@ -53,6 +53,7 @@ pub trait PromptText: Send + Sync {
     fn file_not_read(&self) -> String;
     /// 编辑类工具的前置拒绝：读之后文件变了（大小与上次记录不同）
     fn file_modified_since_read(&self, recorded: u64, current: u64) -> String;
+
     /// 机械折叠的摘要：丢了什么、留了什么（正文按来源标注）
     fn fold_digest(&self, digest: &FoldDigest) -> String;
     /// 重复工具结果的占位（指向上文那条原文）

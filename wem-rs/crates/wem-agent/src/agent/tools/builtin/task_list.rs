@@ -73,7 +73,9 @@ impl Tool for TaskList {
             return ToolResult::ok("No long-running tasks.");
         }
         let mut out = String::new();
+        let mut any_running = false;
         for t in tasks {
+            any_running |= !t.status.is_terminal();
             out.push_str(&format!(
                 "[{}] {} — {} (started {}){}\n",
                 t.kind.display_name(),
@@ -82,6 +84,11 @@ impl Tool for TaskList {
                 t.started_at,
                 summary_head(&t.summary),
             ));
+        }
+        // 还有任务在跑：末尾提醒一句不必轮询
+        if any_running {
+            out.push('\n');
+            out.push_str("不必轮询——完成时会自动通知你，可以结束这一轮去做别的。");
         }
         ToolResult::ok(out.trim_end().to_string())
     }

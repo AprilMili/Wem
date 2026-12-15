@@ -1,8 +1,8 @@
-//! fs.list / fs.read / fs.stat：工作目录的只读视图。
+//! fs.list / fs.read / fs.write：工作目录的读视图与唯一写入口。
 //!
-//! 桌面端的文件树与代码预览走这里（原来走 preload 的本地 fs）。三条都只读，
-//! 没有写入接口；边界与权限在会话层判（路径必须落在工作目录内，并过 read_file
-//! 工具那同一个权限引擎），这一层只解参数、翻错误。
+//! 桌面端的文件树与代码预览走这里（原来走 preload 的本地 fs）。三条里两条只读、
+//! 一条按版本写；边界与权限在会话层判（路径必须落在工作目录内，并过 read_file /
+//! write_file 工具那同一个权限引擎），这一层只解参数、翻错误。
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -10,14 +10,12 @@ use serde_json::Value;
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
 use crate::api::wire::projection::outbound::{
-    directory_listing_view, file_content_view, file_stat_view, file_write_outcome_view,
+    directory_listing_view, file_content_view, file_write_outcome_view,
 };
 use crate::api::wire::reply::{decode, to_value};
 
 use wem_agent::agent::sessions::FileViewError;
-use wem_agent::agent::sessions::session::files::{
-    engine_for, fs_list_in, fs_read_in, fs_stat_in, fs_write_in,
-};
+use wem_agent::agent::sessions::session::files::{engine_for, fs_list_in, fs_read_in, fs_write_in};
 
 #[derive(Deserialize)]
 struct PathParams {
@@ -61,18 +59,6 @@ pub(crate) async fn read(params: &Value, state: &WsState) -> Result<Value, AppEr
         .await
         .map_err(view_error)?;
     to_value(file_content_view(&file))
-}
-
-/// fs.stat：存在性、大小、修改时间、是文件还是目录
-pub(crate) async fn stat(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    let p: PathParams = decode(params)?;
-    let _ = state;
-    let folder = std::path::PathBuf::from(&p.folder);
-    let engine = tokio::sync::Mutex::new(engine_for(&folder));
-    let stat = fs_stat_in(&folder, &engine, &p.path)
-        .await
-        .map_err(view_error)?;
-    to_value(file_stat_view(&stat))
 }
 
 #[derive(Deserialize)]

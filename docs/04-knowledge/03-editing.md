@@ -50,26 +50,22 @@ Wem 自己的界面每一步都带。直接调接口时可以不带。给 AI 用
 
 ## 四、接口
 
-三组方法加一组资源，共十八个。除了初始化、打开、列出、关闭工作空间，每个都带 `workspace`，值是打开工作空间时 Wem 给的句柄。
+三组方法加一组资源，共十四个。除了初始化、打开、列出工作空间，每个都带 `workspace`，值是打开工作空间时 Wem 给的句柄。
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
 | `workspaces.init` | `path`，一个文件夹 | 初始化它，返回 `{ "workspace": { "id", "root", "name" } }` |
 | `workspaces.open` | `path`，一个已经初始化过的文件夹 | `{ "workspace": { "id", "root", "name" } }`，没初始化回 `-32004` |
 | `workspaces.list` | 无 | `{ "workspaces": [...] }`，按路径排 |
-| `workspaces.close` | `workspace` | `{ "ok": true }` |
 | `documents.list` | `workspace` | `{ "documents": [{ "doc_id", "title", "folder" }] }`，按路径排 |
 | `documents.get` | `workspace`，`doc_id` | 新的树 |
 | `documents.create` | `workspace`，`title`，`folder` 可省 | 新的树 |
 | `documents.rename` | `workspace`，`doc_id`，`title`，`version` 可省 | 新的树 |
-| `documents.move` | `workspace`，`doc_id`，`folder`，`version` 可省 | 新的树 |
-| `documents.delete` | `workspace`，`doc_id`，`version` 可省 | `{ "ok": true }` |
 | `blocks.insert` | `workspace`，`doc_id`，`block`，`at` 可省，`version` 可省 | 新的树 |
 | `blocks.update` | `workspace`，`doc_id`，`block_id`，`change`，`version` 可省 | 新的树 |
 | `blocks.move` | `workspace`，`doc_id`，`block_id`，`to`，`version` 可省 | 新的树 |
 | `blocks.delete` | `workspace`，`doc_id`，`block_id`，`version` 可省 | 新的树 |
 | `assets.put` | `workspace`，`doc_id`，`data`，`mime` 可省，`version` 可省 | 新的树，加 `asset_id` |
-| `blocks.refs` | `workspace`，`block_id` 或 `doc_id` 二选一 | `{ "refs": [...] }`，引用方的列表 |
 | `blocks.lookup` | `workspace`，`block_ids` | `{ "blocks": [...] }`，每项是块、文档和标题，找不到的是空 |
 | `blocks.search` | `workspace`，`query`，`doc_id` 可省，`limit` 可省 | `{ "hits": [...] }`，每条是文档、块和正文 |
 

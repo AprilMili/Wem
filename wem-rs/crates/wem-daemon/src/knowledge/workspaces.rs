@@ -89,23 +89,7 @@ impl Knowledge {
     pub(crate) fn init(&self, root: &Path) -> Result<WorkspaceInfo, OpenError> {
         let info = self.init_inner(root)?;
         self.persist();
-        self.announce(KnowledgeEvent::WorkspacesChanged);
         Ok(info)
-    }
-
-    /// 不再打开一个工作空间。文件夹一个字节不动。交回它原来在不在。
-    pub(crate) fn close(&self, handle: &str) -> bool {
-        let removed = self
-            .workspaces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(handle)
-            .is_some();
-        if removed {
-            self.persist();
-            self.announce(KnowledgeEvent::WorkspacesChanged);
-        }
-        removed
     }
 
     /// 打开着的工作空间，按文件夹的路径排。

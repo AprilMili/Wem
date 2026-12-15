@@ -72,27 +72,65 @@ pub struct SessionMetadata {
     pub queued_inputs: Vec<QueuedInput>,
 }
 
-/// 任务阶段：线上与界面的分支判据。从登记状态唯一的这一处映射（别在三处各写一遍）
+/// 一条执行单元此刻的状态（内核自己这一份；线上那份在 wem-protocol，由 daemon 投影）。
+/// 两套来源并成一档词汇：agent 的 settled 与任务的 done、error 与 failed、
+/// cancelling 与 releasing 在界面本来就画同一个字。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskPhase {
+pub enum RosterStatus {
+    Idle,
     Running,
+    WaitingForUser,
+    /// 在途的取消或释放：一轮正要结束
+    Cancelling,
+    /// 运行时已释放，这一行还在（界面不展示）
+    Hibernated,
+    /// 结束了：agent 的一轮落定，或任务正常跑完
     Done,
+    /// 失败了：agent 报错，或任务非正常退出
     Failed,
     Cancelled,
     TimedOut,
 }
 
-impl TaskPhase {
-    /// `BackgroundStatus` → `TaskPhase`：整个仓库只有这一份 match
-    pub fn from_status(status: &wem_agent_core::agent::background::BackgroundStatus) -> Self {
-        use wem_agent_core::agent::background::BackgroundStatus;
-        match status {
-            BackgroundStatus::Running => Self::Running,
-            BackgroundStatus::Done { .. } => Self::Done,
-            BackgroundStatus::Failed(_) => Self::Failed,
-            BackgroundStatus::Cancelled => Self::Cancelled,
-            BackgroundStatus::TimedOut => Self::TimedOut,
+impl RosterStatus {
+    /// 给模型看那一行（agent 池清单）用的状态词。线上名字走 serde，不在这里
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::WaitingForUser => "waiting for user",
+            Self::Cancelling => "cancelling",
+            Self::Hibernated => "hibernated",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timed out",
         }
+    }
+}
+
+/// agent 运行时的状态 → 名册那一栏。settled 与任务的 done 同为「结束了」，
+/// error 与 failed 同为「失败了」：两套来源在线上只有一份词汇
+fn roster_status_of(state: crate::agent::runtime::AgentRunState) -> RosterStatus {
+    use crate::agent::runtime::AgentRunState;
+    match state {
+        AgentRunState::Idle => RosterStatus::Idle,
+        AgentRunState::Running => RosterStatus::Running,
+        AgentRunState::WaitingForUser => RosterStatus::WaitingForUser,
+        AgentRunState::Settled => RosterStatus::Done,
+        AgentRunState::Error => RosterStatus::Failed,
+    }
+}
+
+/// `BackgroundStatus` → 名册那一栏：整个仓库只有这一份 match
+fn task_status(status: &wem_agent_core::agent::background::BackgroundStatus) -> RosterStatus {
+    use wem_agent_core::agent::background::BackgroundStatus;
+    match status {
+        BackgroundStatus::Running => RosterStatus::Running,
+        BackgroundStatus::Done { .. } => RosterStatus::Done,
+        BackgroundStatus::Failed(_) => RosterStatus::Failed,
+        BackgroundStatus::Cancelled => RosterStatus::Cancelled,
+        BackgroundStatus::TimedOut => RosterStatus::TimedOut,
     }
 }
 
@@ -103,12 +141,11 @@ pub struct RosterEntry {
     pub agent_id: Option<String>,
     /// 用户可见的名字（子 agent 由主 agent 派发时命名；主 agent / 后台任务为空）
     pub name: String,
-    /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
+    /// 用户可见摘要（Sub = 任务摘要；bash = 命令串）。主 agent 留空——它的状态在
+    /// `status` 里，不再把同一件事写成一段文字
     pub summary: String,
-    /// 状态字串（主 agent 用 AgentRunState 序列化名；bash 用登记状态列）
-    pub status: String,
-    /// 任务阶段（任务行有；主/子 agent 行是 None——它们的 status 是 AgentRunState）
-    pub phase: Option<TaskPhase>,
+    /// 这一行此刻的状态
+    pub status: RosterStatus,
     /// agent 行实际生效的模型名；任务行留空——后台命令不跑模型
     pub model: String,
     /// 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
@@ -507,7 +544,7 @@ impl Session {
         let (main_status, main_config_model) = {
             let rt = main_runtime.lock().await;
             (
-                rt.state().as_str().to_string(),
+                roster_status_of(rt.state()),
                 self.config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
                     .map(|c| c.model)
                     .unwrap_or_default(),
@@ -523,16 +560,17 @@ impl Session {
                 Some(rt) => {
                     let rt = rt.lock().await;
                     (
-                        rt.state().as_str().to_string(),
+                        roster_status_of(rt.state()),
                         self.config_of(&m.id).map(|c| c.model).unwrap_or_default(),
                     )
                 }
-                None => ("hibernated".to_string(), self.stored_agent_model(&m.id)),
+                None => (RosterStatus::Hibernated, self.stored_agent_model(&m.id)),
             };
             // 在途的取消/释放压过运行时状态：它描述的正是「即将结束」
             let status = match m.transition {
-                Some(AgentTransition::Cancel) => "cancelling".to_string(),
-                Some(AgentTransition::Release) => "releasing".to_string(),
+                Some(AgentTransition::Cancel) | Some(AgentTransition::Release) => {
+                    RosterStatus::Cancelling
+                }
                 None => runtime_status,
             };
             let owned = running_tasks.get(&m.id).copied().unwrap_or(0);
@@ -542,7 +580,6 @@ impl Session {
                 name: m.name,
                 summary: m.summary,
                 status,
-                phase: None,
                 model: self.effective_model(&config_model),
                 running_tasks: owned,
                 started_at: None,
@@ -555,9 +592,8 @@ impl Session {
                 id: MAIN_AGENT_ID.to_string(),
                 agent_id: Some(MAIN_AGENT_ID.to_string()),
                 name: String::new(),
-                summary: main_status.clone(),
+                summary: String::new(),
                 status: main_status,
-                phase: None,
                 model: main_model,
                 running_tasks: running_tasks.get(MAIN_AGENT_ID).copied().unwrap_or(0),
                 started_at: None,
@@ -793,7 +829,6 @@ mod tests {
     /// 顺序：活跃在前，终态按完成时间倒序跟在后面
     #[test]
     fn task_rows_carry_started_and_settled_facts() {
-        use super::TaskPhase;
         use wem_agent_core::agent::background::BackgroundStatus;
         let running = task(
             "r",
@@ -833,36 +868,36 @@ mod tests {
             Some("2026-12-15T08:30:00Z")
         );
         assert_eq!(done_row.exit_code, Some(3));
-        assert_eq!(done_row.phase, Some(TaskPhase::Done));
-        assert_eq!(run_row.phase, Some(TaskPhase::Running));
+        assert_eq!(done_row.status, super::RosterStatus::Done);
+        assert_eq!(run_row.status, super::RosterStatus::Running);
     }
 
-    /// 阶段映射覆盖五种登记状态（整个仓库唯一的那份 match）
+    /// 状态映射覆盖五种登记状态（整个仓库唯一的那份 match）
     #[test]
-    fn task_phase_maps_every_background_status() {
-        use super::TaskPhase;
+    fn task_status_maps_every_background_status() {
+        use super::{RosterStatus, task_status};
         use wem_agent_core::agent::background::{BackgroundFailureReason, BackgroundStatus};
         assert_eq!(
-            TaskPhase::from_status(&BackgroundStatus::Running),
-            TaskPhase::Running
+            task_status(&BackgroundStatus::Running),
+            RosterStatus::Running
         );
         assert_eq!(
-            TaskPhase::from_status(&BackgroundStatus::Done { exit: Some(0) }),
-            TaskPhase::Done
+            task_status(&BackgroundStatus::Done { exit: Some(0) }),
+            RosterStatus::Done
         );
         assert_eq!(
-            TaskPhase::from_status(&BackgroundStatus::Failed(BackgroundFailureReason::command(
+            task_status(&BackgroundStatus::Failed(BackgroundFailureReason::command(
                 "boom"
             ))),
-            TaskPhase::Failed
+            RosterStatus::Failed
         );
         assert_eq!(
-            TaskPhase::from_status(&BackgroundStatus::Cancelled),
-            TaskPhase::Cancelled
+            task_status(&BackgroundStatus::Cancelled),
+            RosterStatus::Cancelled
         );
         assert_eq!(
-            TaskPhase::from_status(&BackgroundStatus::TimedOut),
-            TaskPhase::TimedOut
+            task_status(&BackgroundStatus::TimedOut),
+            RosterStatus::TimedOut
         );
     }
 }
@@ -889,8 +924,7 @@ fn order_task_rows(
 /// 一条任务行：时间戳与退出码都从登记行来（主/子 agent 行没有这些）
 fn task_row(r: &wem_agent_core::agent::background::BackgroundTask) -> RosterEntry {
     RosterEntry {
-        status: r.status.label(),
-        phase: Some(TaskPhase::from_status(&r.status)),
+        status: task_status(&r.status),
         id: r.id.clone(),
         agent_id: Some(r.agent_id.clone()),
         // 名字是域（shell / 来源 id），摘要是这条命令本身；
