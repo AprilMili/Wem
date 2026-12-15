@@ -6,7 +6,8 @@
  * 界面先按同一份规则算一遍，乐观更新出来的树才和落盘的一致。
  */
 import type { BlockNode, Position } from '@/types/knowledge'
-import { canHold, indexTree } from './node'
+// 带 .ts 后缀：这个文件要在 node --test 里跑，Node 的 ESM 不给相对导入补扩展名
+import { canHold, indexTree } from './node.ts'
 
 // ─── 查找 ────────────────────────────────────────────────────────
 
@@ -32,13 +33,16 @@ export function findBlockById(tree: BlockNode[], blockId: string): BlockNode | n
   return null
 }
 
-/** 深度优先顺序里的前一个块。 */
+/**
+ * 深度优先顺序里的前一个能放光标的块。list 是纯容器、没有正文，光标落不上去，跳过：
+ * 列表第一项的前一块是列表上面那一段，不是装它的列表。
+ */
 export function findPrevBlock(tree: BlockNode[], blockId: string): BlockNode | null {
   let previous: BlockNode | null = null
   const walk = (blocks: BlockNode[]): boolean => {
     for (const block of blocks) {
       if (block.id === blockId) return true
-      previous = block
+      if (block.type !== 'list') previous = block
       if (walk(block.children)) return true
     }
     return false
@@ -47,7 +51,7 @@ export function findPrevBlock(tree: BlockNode[], blockId: string): BlockNode | n
   return previous
 }
 
-/** 深度优先顺序里的后一个块。 */
+/** 深度优先顺序里的后一个能放光标的块（list 容器跳过，见 findPrevBlock）。 */
 export function findNextBlock(tree: BlockNode[], blockId: string): BlockNode | null {
   let found = false
   let result: BlockNode | null = null
@@ -55,7 +59,8 @@ export function findNextBlock(tree: BlockNode[], blockId: string): BlockNode | n
     for (const block of blocks) {
       if (result) return true
       if (found) {
-        result = block
+        if (block.type !== 'list') result = block
+        else return walk(block.children)
         return true
       }
       if (block.id === blockId) found = true

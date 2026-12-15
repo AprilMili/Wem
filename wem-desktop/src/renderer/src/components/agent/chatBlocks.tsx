@@ -4,20 +4,29 @@
  * 一个块一个组件并 memo：流式追加只替换最后一个块对象，其余块身份不变，
  * 历史消息的长正文不会因为末尾多了一个 token 就重解析 markdown。
  */
-import { memo } from 'react'
-import { FileImage } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { Copy, FileImage } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import 'highlight.js/styles/github-dark.css'
+import { BlockActionLayer, type BlockAction as BlockLayerAction } from '@/components/block/BlockActionLayer'
+import { BlockThemeProvider, type BlockTheme } from '@/components/block/BlockTheme'
+import { BlockTreeView, type BlockDecorator } from '@/components/block/BlockTreeView'
+import { blockSource, markdownToBlocks, rootBlockOf } from '@/components/block/markdownToBlocks'
+import { useFolderStore } from '@/stores/folderStore'
+import { useSettingsStore } from '@/stores/settingsStore'
+import type { BlockNode } from '@/types/knowledge'
 import type { Block } from '@/stores/chat-kit'
+import { markdownOfSelection, selectedBlocks, type BlockSelection } from './blockSelection'
 
 /**
- * 文本按在哪说话分三种：
- * markdown = 助手正文（富文本），plain = 用户原话（保留换行，不解析），
- * mono = 工具输出（等宽、按行）。
+ * 文本按在哪说话分四种：
+ * markdown = 还在流式的助手正文（ReactMarkdown，二期换掉），blocks = 已结束的助手正文
+ * （解析成 wemd 块树，用 BlockView 画，每块包一层 BlockActionLayer，选中的单位是块不是字符），
+ * plain = 用户原话（保留换行，不解析），mono = 工具输出（等宽、按行）。
  */
-export type BlockMode = 'markdown' | 'plain' | 'mono'
+export type BlockMode = 'markdown' | 'blocks' | 'plain' | 'mono'
 
 const Prose = memo(function Prose({ text }: { text: string }) {
   return (
@@ -28,6 +37,166 @@ const Prose = memo(function Prose({ text }: { text: string }) {
     </div>
   )
 })
+
+const STATIC_FEATURES = { editing: false, streaming: false }
+/** 一句提示停留的时间 */
+const NOTICE_MS = 2500
+
+/**
+ * 已结束的助手正文：先解析成块树，再用块渲染器画。解析只在文字变了时做一次；
+ * 折不折行跟着笔记的设置走，图片按工作台文件夹解析，渲染器自己不读 store。
+ * 每块（嵌套的也算）包一层 BlockActionLayer：悬浮时亮底色、右上角两个动作、右键菜单。
+ *
+ * 两种选区并存，靠手势分：在文字上拖是浏览器自己的字符级选区（能选半个词、双击选词、Ctrl+C 复制文字）；
+ * 按块左侧的拖柄、或 Shift+单击，是块级选中（单击整块、按住拖动按块扩，嵌套的块归它所属的顶层块），
+ * Ctrl+C 复制选中块的 Markdown 源码，一块都没选复制整条回复。在文字上按下会把块级选中清掉。
+ */
+const Blocks = memo(function Blocks({ text }: { text: string }) {
+  const blocks = useMemo(() => markdownToBlocks(text), [text])
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [selection, setSelection] = useState<BlockSelection | null>(null)
+  // 按住拖动中：移到别的块上就扩选区，松开鼠标结束
+  const dragging = useRef(false)
+  const codeWrap = useSettingsStore((state) => state.settings.editor.codeBlockWrap)
+  const dir = useFolderStore((state) => state.dir)
+  const theme = useMemo<BlockTheme>(() => ({ codeWrap, imageBase: { kind: 'folder', dir } }), [codeWrap, dir])
+
+  const [notice, setNotice] = useState<string | null>(null)
+  const notify = useCallback((message: string) => setNotice(message), [])
+  useEffect(() => {
+    const release = () => {
+      dragging.current = false
+    }
+    window.addEventListener('mouseup', release)
+    return () => window.removeEventListener('mouseup', release)
+  }, [])
+  useEffect(() => {
+    if (notice === null) return
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [notice])
+
+  const actions = useMemo<BlockLayerAction[]>(
+    () => [
+      { id: 'copy-markdown', label: '复制 Markdown', icon: <Copy />, run: (block) => void copyMarkdown(block, notify) },
+    ],
+    [notify],
+  )
+  const selectedIds = useMemo(() => new Set(selectedBlocks(blocks, selection).map((block) => block.id)), [blocks, selection])
+
+  // 顶层块的下标：嵌套的块归它所属的顶层块，选中的永远是一串顶层块
+  const indexOfRoot = useCallback((block: BlockNode) => blocks.indexOf(rootBlockOf(block)), [blocks])
+  const startSelection = useCallback(
+    (block: BlockNode, { shiftKey }: { shiftKey: boolean }) => {
+      const index = indexOfRoot(block)
+      if (index < 0) return
+      dragging.current = true
+      // 焦点挪进容器，之后的 Ctrl+C、Escape 才会落到这里
+      containerRef.current?.focus({ preventScroll: true })
+      setSelection((previous) =>
+        shiftKey && previous ? { anchor: previous.anchor, extent: index } : { anchor: index, extent: index },
+      )
+    },
+    [indexOfRoot],
+  )
+  const extendSelection = useCallback(
+    (block: BlockNode) => {
+      if (!dragging.current) return
+      const index = indexOfRoot(block)
+      if (index >= 0) setSelection((previous) => (previous ? { ...previous, extent: index } : previous))
+    },
+    [indexOfRoot],
+  )
+  const cancelSelection = useCallback(() => setSelection(null), [])
+  // 文字上一旦拖出字符级选区，块级选中就让位
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const native = window.getSelection()
+      if (native && !native.isCollapsed && native.anchorNode && containerRef.current?.contains(native.anchorNode)) {
+        setSelection(null)
+      }
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [])
+  const copySelection = useCallback(() => {
+    const chosen = selectedBlocks(blocks, selection).length
+    void navigator.clipboard
+      .writeText(markdownOfSelection(blocks, selection, text))
+      .then(() => notify(chosen > 0 ? `已复制 ${chosen} 块` : '已复制整条回复'), () => notify('复制失败'))
+  }, [blocks, selection, text, notify])
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const command = event.ctrlKey || event.metaKey
+    if (command && event.key.toLowerCase() === 'c') {
+      // 有字符级选区就让浏览器自己复制选中的文字
+      const native = window.getSelection()
+      if (native && !native.isCollapsed && native.anchorNode && containerRef.current?.contains(native.anchorNode)) return
+      event.preventDefault()
+      copySelection()
+    } else if (command && event.key.toLowerCase() === 'a') {
+      // 全选也是按块：整条回复的顶层块都选中
+      event.preventDefault()
+      setSelection({ anchor: 0, extent: Math.max(blocks.length - 1, 0) })
+    } else if (event.key === 'Escape') {
+      setSelection(null)
+    }
+  }
+
+  const decorate = useMemo<BlockDecorator>(
+    () => (block, view) => (
+      <BlockActionLayer
+        block={block}
+        actions={actions}
+        // 列表项的块就是 li 本身（标记在盒子外面），列表块的左边距给标记让位
+        as={block.type === 'list_item' ? 'li' : 'div'}
+        className={block.type === 'list_item' ? 'wem-list-item' : block.type === 'list' ? 'wem-blocks-list-block' : undefined}
+        selected={selectedIds.has(rootBlockOf(block).id)}
+        onSelectStart={(options) => startSelection(block, options)}
+        onSelectExtend={() => extendSelection(block)}
+        onSelectCancel={cancelSelection}
+      >
+        {view}
+      </BlockActionLayer>
+    ),
+    // 选区变了要重画哪些块选中，所以 selectedIds 在依赖里
+    [actions, selectedIds, startSelection, extendSelection, cancelSelection],
+  )
+
+  return (
+    <div
+      className="wem-blocks"
+      ref={containerRef}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+      onMouseDown={(event: MouseEvent<HTMLDivElement>) => {
+        // 点在块与块的空隙上：清掉选区
+        if (event.target === event.currentTarget) setSelection(null)
+      }}
+    >
+      <BlockThemeProvider theme={theme}>
+        <BlockTreeView blocks={blocks} features={STATIC_FEATURES} decorate={decorate} />
+      </BlockThemeProvider>
+      {notice && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 z-[9999] -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-1.5 text-xs text-popover-foreground shadow-md"
+        >
+          {notice}
+        </div>
+      )}
+    </div>
+  )
+})
+
+/** 复制这块在原文里的 Markdown；不是解析来的块退回它的正文 */
+async function copyMarkdown(block: BlockNode, notify: (message: string) => void): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(blockSource(block) ?? block.content ?? '')
+    notify('已复制')
+  } catch {
+    notify('复制失败')
+  }
+}
 
 const Plain = memo(function Plain({ text }: { text: string }) {
   return <p className="text-sm text-foreground/90 whitespace-pre-wrap leading-relaxed">{text}</p>
@@ -74,6 +243,7 @@ export const BlockView = memo(function BlockView({
   switch (block.kind) {
     case 'text':
       if (mode === 'mono') return <Mono text={block.text} />
+      if (mode === 'blocks') return <Blocks text={block.text} />
       return mode === 'plain' ? <Plain text={block.text} /> : <Prose text={block.text} />
     case 'thinking':
       // assistant 行会把思考块抽到折叠区，走到这里只剩「别的消息里混了思考」这种边角

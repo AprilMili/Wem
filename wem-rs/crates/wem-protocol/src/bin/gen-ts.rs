@@ -17,18 +17,18 @@ use wem_protocol::wire::agent::mcp::McpStatus;
 use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
 use wem_protocol::wire::agent::session::{
     AgentErrorNotification, CreatedSession, SessionList, SessionMetadataNotification,
-    SessionSnapshot,
+    SessionSnapshot, TaskPhase,
 };
 use wem_protocol::wire::agent::snapshot::TaskOutputResult;
 use wem_protocol::wire::server_info::{DaemonActivity, ServerInfo};
 
+use wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
 use wem_protocol::wire::knowledge::{
     AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlockSearch,
     BlocksLookupParams, BlocksLookupResult, BlocksRefsParams, BlocksRefsResult,
     DocumentChangeNotification, DocumentList, DocumentSnapshot, DocumentSummary, Position,
     SearchHit, WorkspaceInfo,
 };
-use wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
 use wem_protocol::wire::rpc::{methods, notifications};
 
 fn main() {
@@ -56,6 +56,8 @@ fn main() {
         export::<SessionList>(&dir);
         export::<CreatedSession>(&dir);
         export::<AgentErrorNotification>(&dir);
+        // 任务阶段：客户端按它分支，不再解析 status 文案
+        export::<TaskPhase>(&dir);
         // 文件系统只读视图（fs.list / fs.read / fs.stat）：桌面端文件树与代码预览
         export::<DirectoryListing>(&dir);
         export::<DirectoryEntry>(&dir);
@@ -173,7 +175,11 @@ fn trim_trailing_whitespace(dir: &std::path::Path) -> std::io::Result<()> {
     visit(dir)
 }
 
-/// 删掉生成目录里所有的 .ts（含子目录），并把清空的子目录一并删掉。
+/// 同一个生成目录里别的生成器产出的文件：清空时跳过，别把人家的删了。
+/// 机器约定（端口）归 wem-layout 的 gen-layout-ts，协议形状归这里，两趟写同一个目录
+const FOREIGN_GENERATED_FILES: &[&str] = &["layoutConstants.ts"];
+
+/// 删掉本程序产出的 .ts（含子目录），并把清空的子目录一并删掉；别的生成器的那几份不动。
 /// 这些文件全部由本程序产出，手改本就违反文件头「不要手动编辑」的约定。
 fn clear_generated(dir: &Path) -> std::io::Result<()> {
     fn visit(dir: &Path) -> std::io::Result<()> {
@@ -185,7 +191,8 @@ fn clear_generated(dir: &Path) -> std::io::Result<()> {
                 let _ = std::fs::remove_dir(&path);
                 continue;
             }
-            if path.extension().and_then(|value| value.to_str()) == Some("ts") {
+            if path.extension().and_then(|value| value.to_str()) == Some("ts") && !is_foreign(&path)
+            {
                 std::fs::remove_file(&path)?;
             }
         }
@@ -195,6 +202,13 @@ fn clear_generated(dir: &Path) -> std::io::Result<()> {
         visit(dir)?;
     }
     Ok(())
+}
+
+/// 这个文件是别的生成器产出的（见 FOREIGN_GENERATED_FILES），不归我们清
+fn is_foreign(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| FOREIGN_GENERATED_FILES.contains(&name))
 }
 
 fn ts_ident(value: &str) -> String {

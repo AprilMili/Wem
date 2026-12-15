@@ -10,7 +10,8 @@
  * 3. 通过 block ID + offset 定位，不依赖 DOM 结构
  */
 
-import { domToMarkdown, inlineMarkdownToHtml, renderMathInElement } from './InlineParser'
+import { domToMarkdown, renderMathInElement } from './InlineParser'
+import { inlineMarkdownToHtml } from './inlineMarkdown'
 
 /** 查找 block 对应的 contentEditable 元素（排除 contenteditable="false" 的折叠按钮等） */
 export function findEditable(blockId: string): HTMLElement | null {

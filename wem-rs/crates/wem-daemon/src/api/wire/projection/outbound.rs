@@ -30,6 +30,7 @@ use wem_protocol::wire::agent::run::{
 };
 use wem_protocol::wire::agent::session::{
     RosterEntry, SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary,
+    TaskPhase,
 };
 use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
 use wem_protocol::wire::agent::snapshot::{
@@ -120,11 +121,13 @@ fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock 
             artifact,
             // 附加事实是不透明字符串：这一版不搬它（线上还没有承载它的字段）
             metadata: _,
+            task_id,
         } => ContentBlock::ToolResult {
             tool_use_id: tool_use_id.clone(),
             content: content.iter().map(block_view).collect(),
             is_error: *is_error,
             artifact: artifact.as_ref().map(artifact_view),
+            task_id: task_id.clone(),
         },
         wem_agent_core::vocabulary::ContentBlock::Image { path } => {
             ContentBlock::Image { path: path.clone() }
@@ -176,15 +179,9 @@ fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
             seq: *seq,
             message: message_view(message),
         },
-        HistoryEntry::CompactBoundary {
-            seq,
-            summary_preview,
-            replaced_through_seq,
-        } => AgentHistoryEntry::CompactBoundary {
-            seq: *seq,
-            summary_preview: summary_preview.clone(),
-            replaced_through_seq: *replaced_through_seq,
-        },
+        HistoryEntry::CompactBoundary { seq } => {
+            AgentHistoryEntry::CompactBoundary { seq: *seq }
+        }
         HistoryEntry::Cleared { seq } => AgentHistoryEntry::Cleared { seq: *seq },
         HistoryEntry::Rewound {
             seq,
@@ -249,7 +246,6 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
         folder,
         roster,
         queued_inputs,
-        tools_generation,
         main_agent,
     } = view;
     SessionSnapshot {
@@ -257,7 +253,6 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
         folder: folder.clone(),
         roster: roster_view(roster),
         queued_inputs: queued_inputs.iter().map(queued_input_view).collect(),
-        tools_generation: *tools_generation,
         main_agent: agent_view(main_agent),
     }
 }
@@ -274,8 +269,12 @@ pub(crate) fn roster_entry_view(
         name,
         summary,
         status,
+        phase,
         model,
         running_tasks,
+        started_at,
+        finished_at,
+        exit_code,
     } = entry;
     RosterEntry {
         id: id.clone(),
@@ -283,8 +282,24 @@ pub(crate) fn roster_entry_view(
         name: name.clone(),
         summary: summary.clone(),
         status: status.clone(),
+        phase: phase.map(task_phase_view),
         model: model.clone(),
         running_tasks: *running_tasks,
+        started_at: started_at.clone(),
+        finished_at: finished_at.clone(),
+        exit_code: *exit_code,
+    }
+}
+
+/// 任务阶段：域枚举 → 线上枚举（五对五，一一对应）
+fn task_phase_view(phase: wem_agent::agent::sessions::session::TaskPhase) -> TaskPhase {
+    use wem_agent::agent::sessions::session::TaskPhase as Domain;
+    match phase {
+        Domain::Running => TaskPhase::Running,
+        Domain::Done => TaskPhase::Done,
+        Domain::Failed => TaskPhase::Failed,
+        Domain::Cancelled => TaskPhase::Cancelled,
+        Domain::TimedOut => TaskPhase::TimedOut,
     }
 }
 
@@ -304,19 +319,17 @@ pub(crate) fn roster_view(
     }
 }
 
-/// 会话元数据 → 线上通知：名册翻过去，队列与工具面代际原样带走。
+/// 会话元数据 → 线上通知：名册翻过去，队列原样带走。
 pub(crate) fn session_metadata_view(metadata: &SessionMetadata) -> SessionMetadataNotification {
     let SessionMetadata {
         session_id,
         roster,
         queued_inputs,
-        tools_generation,
     } = metadata;
     SessionMetadataNotification {
         session_id: session_id.clone(),
         roster: roster_view(roster),
         queued_inputs: queued_inputs.iter().map(queued_input_view).collect(),
-        tools_generation: *tools_generation,
     }
 }
 
@@ -1220,6 +1233,7 @@ mod tests {
                             original_bytes: 9,
                         }),
                         metadata: None,
+                        task_id: Some("task-9".into()),
                     }],
                 ),
                 json!({
@@ -1231,6 +1245,7 @@ mod tests {
                         "content": [{ "type": "text", "text": "ok" }],
                         "is_error": false,
                         "artifact": { "path": "out.log", "original_bytes": 9 },
+                        "task_id": "task-9",
                     }],
                 }),
             ),

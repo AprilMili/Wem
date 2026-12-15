@@ -1,4 +1,5 @@
 import type { BlockNode, BlockType } from '@/types/knowledge'
+import type { BlockAction as BlockLayerAction } from '@/components/block/BlockActionLayer'
 
 // ─── Editor Selection ───
 
@@ -71,12 +72,19 @@ export type BlockAction =
   | { type: 'set-image'; blockId: string; file: File }
   /** 切换 List 的有序/无序类型 */
   | { type: 'toggle-list-type'; blockId: string }
-  /** 列表项缩进（Tab）：在当前 ListItem 下创建子 List + ListItem */
-  | { type: 'indent-list-item'; blockId: string }
-  /** 列表项反缩进（Shift+Tab）：提升到上级 List 或退出列表 */
-  | { type: 'outdent-list-item'; blockId: string }
+  /** 列表项缩进（Tab）：选中项降到前一项下面（并进或新建子列表）；多选时一起缩 */
+  | { type: 'indent-list-item'; blockIds: string[] }
+  /** 列表项反缩进（Shift+Tab）：升到外层列表项后面，顶层列表退出列表；多选时一起 */
+  | { type: 'outdent-list-item'; blockIds: string[] }
+  /** 块上下移动（Ctrl+Shift+↑/↓）：同层换位，嵌套列表的首/尾项挪进兄弟项的子列表 */
+  | { type: 'move-block-vertical'; blockId: string; direction: 'up' | 'down' }
   /** 退出列表（空 ListItem 按 Enter）：删除 ListItem，在 List 后创建 Paragraph */
   | { type: 'exit-list'; blockId: string }
+  /**
+   * 删掉一个空的列表项，光标落到前一块末尾（backward）或后一块开头（forward）。
+   * 顶层列表里唯一的一项换成空段落；带着子列表的项往前删是退一级
+   */
+  | { type: 'delete-list-item'; blockId: string; direction: 'backward' | 'forward' }
   /** 退出代码块（Ctrl/Cmd+Enter）：在代码块后创建 Paragraph */
   | { type: 'exit-code-block'; blockId: string; content: string }
   /** 在指定块后面插入新段落（+ 按钮触发） */
@@ -111,8 +119,10 @@ export interface BlockRendererProps {
   onContentChange: (blockId: string, content: string) => void
   onAction: (action: BlockAction) => void
   onToggleCollapse: (blockId: string) => void
-  /** 右键菜单回调 */
-  onBlockContextMenu?: BlockContextMenuHandler
+  /** 块的悬浮动作与右键菜单里的项（BlockActionLayer 画） */
+  actions: BlockLayerAction[]
+  /** 在文字上按下鼠标，清掉块级选中（Esc 建出来的那套）。不给就没有块级选中可清 */
+  onCancelBlock?: () => void
 }
 
 /** 拖拽事件处理函数（由 useBlockDrag 返回，传入 BlockContainer） */
@@ -124,5 +134,4 @@ export interface DragHandlers {
   onDragEnd: (e: React.DragEvent) => void
 }
 
-/** 右键菜单处理函数 */
-export type BlockContextMenuHandler = (e: React.MouseEvent, block: BlockNode) => void
+

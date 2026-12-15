@@ -78,6 +78,7 @@ export class WsClient {
   /** 断线期间发出的请求，连上后按先后发出。只攒连上过之后又断掉的那一段 */
   private queue: { req: RpcRequest; entry: Pending; timer: ReturnType<typeof setTimeout> }[] = []
   private reconnectHandlers = new Set<() => void>()
+  private openHandlers = new Set<() => void>()
   private everConnected = false
   private agentHandlers = new Set<NotificationHandler>()
   private readonly resolveUrl: () => Promise<string>
@@ -132,6 +133,14 @@ export class WsClient {
         this.reconnectDelay = 1000
         this.connectPromise = null
         resolve()
+        // 每次连上（含第一次）都通知：列表类请求在连上之前发出的会被「WS 未连接」拒掉，靠这里补拉
+        this.openHandlers.forEach((h) => {
+          try {
+            h()
+          } catch {
+            /* 单个 handler 异常不影响其他 */
+          }
+        })
         // 第一次连上不算重连。之后每一次连上，旧连接上的订阅都已经销毁
         const reconnected = this.everConnected
         this.everConnected = true
@@ -230,6 +239,12 @@ export class WsClient {
   onReconnect(handler: () => void): () => void {
     this.reconnectHandlers.add(handler)
     return () => this.reconnectHandlers.delete(handler)
+  }
+
+  /** 每次连接打开（含第一次）时调用：连上之前发失败的列表请求在这里补拉 */
+  onOpen(handler: () => void): () => void {
+    this.openHandlers.add(handler)
+    return () => this.openHandlers.delete(handler)
   }
 
   /**

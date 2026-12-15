@@ -227,6 +227,7 @@ mod tests {
                     is_error: false,
                     artifact: None,
                     metadata: None,
+                    task_id: None,
                 }],
             ),
             LedgerMessage::user("TAIL-MARK 尾部不进摘要"),

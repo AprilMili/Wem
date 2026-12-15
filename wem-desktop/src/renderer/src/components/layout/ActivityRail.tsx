@@ -1,7 +1,7 @@
 /**
- * ActivityRail — 活动栏那条轨：一列图标按钮，过阈值显示文字，靠窗内侧一条分隔条可拖宽
+ * ActivityRail — 活动栏那条轨：顶部「我在哪」（可选）、一列视图按钮、底部（可选），靠窗内侧一条分隔条可拖宽
  *
- * 左右各一个实例（ActivityBar 放上下文入口，RightActivityBar 放跟着内容走的参考视图），方向只差
+ * 左右各一个实例（ActivityBar 放上下文与侧边栏视图，RightActivityBar 放跟着内容走的参考视图），方向只差
  * 边框与分隔条在哪一侧、拖分隔条时 delta 的符号。宽度由调用方记进布局配置。
  * hover 是背景 120ms 渐变 + 图标跟着变色，没有位移。
  */
@@ -20,15 +20,27 @@ export interface RailItem {
   onClick(): void
 }
 
+/** 轨上每一个按钮的样子：高亮是背景，过阈值显示文字。轨顶的切换器与视图按钮共用这一份 */
+export function railButtonClasses(lit: boolean, showLabels: boolean): string {
+  return `flex h-8 w-full items-center gap-2 rounded-sm px-2 transition-colors cursor-pointer ${
+    showLabels ? 'justify-start' : 'justify-center'
+  } ${
+    lit ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
+  }`
+}
+
 export function ActivityRail({
   side,
   items,
+  header,
   footer,
   width,
   onWidthChange,
 }: {
   side: 'left' | 'right'
   items: RailItem[]
+  /** 轨顶那一截（左轨放「我在哪」的上下文切换器）；没有就不画，也不画它底下那道分隔线 */
+  header?: ReactNode
   /** 轨底的那一截（左轨放设置） */
   footer?: ReactNode
   width: number
@@ -65,6 +77,13 @@ export function ActivityRail({
         title="拖动调整宽度"
         className={`absolute inset-y-0 w-1 cursor-col-resize transition-colors hover:bg-primary/40 ${side === 'left' ? 'right-0' : 'left-0'}`}
       />
+      {header !== undefined && (
+        <>
+          <div className="px-2">{header}</div>
+          {/* 「我在哪」与「这个上下文的视图」之间一道线：三段各管各的 */}
+          <div className="mx-2 border-t border-border-subtle" />
+        </>
+      )}
       {items.map((item) => (
         <div key={item.id} className="px-2">
           <RailButton item={item} showLabels={showLabels} />
@@ -81,13 +100,7 @@ export function RailButton({ item, showLabels }: { item: RailItem; showLabels: b
     <button
       title={item.hint === undefined ? item.label : `${item.label}（${item.hint}）`}
       onClick={item.onClick}
-      className={`flex h-8 items-center gap-2 rounded-sm px-2 transition-colors cursor-pointer ${
-        showLabels ? 'justify-start' : 'justify-center'
-      } ${
-        item.lit
-          ? 'bg-accent text-foreground'
-          : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
-      }`}
+      className={railButtonClasses(item.lit, showLabels)}
     >
       <Icon className="h-4 w-4 shrink-0 transition-colors" />
       {showLabels && <span className="truncate text-xs">{item.label}</span>}

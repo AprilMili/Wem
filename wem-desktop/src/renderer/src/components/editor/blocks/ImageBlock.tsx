@@ -10,6 +10,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { assetUrl } from '@/api/assets'
 import type { BlockNode } from '@/types/knowledge'
+import { resolveImageSource, type ImageBase } from '@/components/block/imageSource'
 import type { BlockAction } from '../core/types'
 import { useEditorSession } from '../core/session'
 import { ImageIcon, UploadIcon } from 'lucide-react'
@@ -35,11 +36,13 @@ export function ImageBlock({ block, readonly, onAction }: ImageBlockProps) {
   const docId = useEditorSession((state) => state.docId)
   const workspace = useEditorSession((state) => state.workspace)
   const caption = typeof block.props.caption === 'string' ? block.props.caption : ''
-  const assetId = block.ref ?? ''
-  const url = workspace && docId && assetId ? assetUrl(workspace, docId, assetId) : ''
+  // 笔记里的图片按文档包取资源；地址怎么解析和对话里的图片共用一份（imageSource）
+  const base: ImageBase = { kind: 'note', assetUrl: (assetId) => (workspace && docId ? assetUrl(workspace, docId, assetId) : '') }
+  const source = resolveImageSource(block.ref, base)
+  const url = source.kind === 'url' ? source.src : ''
   const widthPct = widthPercent(block)
   // 旧格式的图片把地址写在正文里
-  const legacy = !assetId && (block.content ?? '').startsWith('!')
+  const legacy = !block.ref && (block.content ?? '').startsWith('!')
 
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)

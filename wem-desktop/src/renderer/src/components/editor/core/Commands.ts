@@ -33,9 +33,10 @@ import {
   type BlockPatch,
 } from './BlockOperations'
 import { canHold, cloneSubtree, makeNode } from './node'
+import { planListItemDelete } from './listItemDelete'
+import { planBlockMove, type BlockMoveDirection } from './blockMove'
+import { planListItemIndent, planListItemOutdent } from './listIndent'
 import {
-  focusBlock,
-  focusBlockEnd,
   getCursorPosition,
   syncBlockContent,
   splitContentAtCursor,
@@ -62,6 +63,11 @@ export interface CommandContext {
    * 界面不靠它更新，失败由编辑器统一处理。
    */
   commit: (label: string, send: (version: string | null) => Promise<DocumentSnapshot>) => void
+  /**
+   * 把光标放到某一块的某个偏移。类型刚换、块刚新建时要等一帧（soon），DOM 才在；
+   * 并块这类正文已经同步进 DOM 的马上放。命令不直接碰光标，测试才能记下落点
+   */
+  focus: (blockId: string, offset: number, options?: { soon?: boolean }) => void
 }
 
 // ─── 参数 ────────────────────────────────────────────────────────
@@ -149,12 +155,6 @@ function dropEmptyLists(ctx: CommandContext, before: BlockNode[]): void {
   }
 }
 
-// ─── 光标 ────────────────────────────────────────────────────────
-
-// 类型换了之后 React 会卸载旧组件、挂上新组件，要等一帧才能聚焦
-function focusSoon(blockId: string, offset: number): void {
-  requestAnimationFrame(() => focusBlock(blockId, offset))
-}
 
 // ─── 回车 ────────────────────────────────────────────────────────
 
@@ -190,7 +190,7 @@ export function executeSplit(ctx: CommandContext): void {
     const paragraph = makeNode('paragraph', { content: '' })
     ctx.setTreeSync((prev) => insertBefore(prev, blockId, paragraph))
     sendInsert(ctx, { parent, before: blockId }, paragraph)
-    focusSoon(paragraph.id, 0)
+    ctx.focus(paragraph.id, 0, { soon: true })
     return
   }
 
@@ -208,7 +208,7 @@ export function executeSplit(ctx: CommandContext): void {
   syncBlockContent(blockId, before)
   if (unsent || before !== (block.content ?? '')) sendUpdate(ctx, blockId, { content: before })
   sendInsert(ctx, { parent, after: blockId }, fresh)
-  focusSoon(fresh.id, 0)
+  ctx.focus(fresh.id, 0, { soon: true })
 }
 
 /**
@@ -232,24 +232,39 @@ export function executeExitList(ctx: CommandContext, blockId: string): void {
   // 段落要排在列表后面，所以先插段落、后删列表，锚点才在
   sendInsert(ctx, at, paragraph)
   sendDelete(ctx, gone)
-  focusSoon(paragraph.id, text.length)
+  ctx.focus(paragraph.id, text.length, { soon: true })
 }
 
 // ─── 删除 ────────────────────────────────────────────────────────
 
-/** 删掉一个块，光标落到前一块的末尾。文档里只剩它一个时不删。 */
+/** 删掉一个块，光标落到前一块的末尾（前面没有块就落到后一块的开头）。文档里只剩它一个时不删。 */
 export function executeDelete(ctx: CommandContext, blockId: string): void {
   const tree = ctx.getTree()
   if (flattenTree(tree).length <= 1 || !findBlockById(tree, blockId)) return
 
   const previous = findPrevBlock(tree, blockId)
+  const next = findNextBlock(tree, blockId)
   const gone = goneWithList(tree, blockId)
   ctx.cancelPendingSave(blockId)
   ctx.setTreeSync((prev) => removeBlock(prev, gone))
   sendDelete(ctx, gone)
   if (previous && previous.id !== gone) {
-    requestAnimationFrame(() => focusBlockEnd(previous.id))
+    ctx.focus(previous.id, (previous.content ?? '').length, { soon: true })
+  } else if (next && next.id !== gone) {
+    ctx.focus(next.id, 0, { soon: true })
   }
+}
+
+/** 删掉一个空的列表项。删哪块、光标落哪由 planListItemDelete 定，那里有四种情形的说明 */
+export function executeDeleteListItem(ctx: CommandContext, blockId: string, direction: 'backward' | 'forward'): void {
+  const plan = planListItemDelete(ctx.getTree(), blockId, direction)
+  if (plan.kind === 'outdent') return executeOutdentListItem(ctx, [blockId])
+  if (plan.kind === 'exit-list') return executeExitList(ctx, blockId)
+  const gone = plan.gone
+  ctx.cancelPendingSave(blockId)
+  ctx.setTreeSync((prev) => removeBlock(prev, gone))
+  sendDelete(ctx, gone)
+  if (plan.cursor) ctx.focus(plan.cursor.blockId, plan.cursor.offset, { soon: true })
 }
 
 /** 删掉跨块选区里的块。选区里既有父块又有它的子块时，只删父块。 */
@@ -276,10 +291,8 @@ export function executeDeleteRange(ctx: CommandContext, blockIds: string[]): voi
   for (const id of outermost) sendDelete(ctx, id)
   dropEmptyLists(ctx, tree)
 
-  requestAnimationFrame(() => {
-    const still = before && findBlockById(ctx.getTree(), before.id)
-    if (still) focusBlock(still.id, (still.content ?? '').length)
-  })
+  const still = before && findBlockById(ctx.getTree(), before.id)
+  if (still) ctx.focus(still.id, (still.content ?? '').length, { soon: true })
 }
 
 // ─── 退格和 Delete：把两个块并成一个 ──────────────────────────────
@@ -287,7 +300,11 @@ export function executeDeleteRange(ctx: CommandContext, blockIds: string[]): voi
 // 正文能直接拼在一起的块。blockquote 自己没有正文，不在此列
 const MERGEABLE: ReadonlySet<string> = new Set(['paragraph', 'heading', 'list_item', 'callout'])
 
-/** 把当前块并进前一个块，光标停在拼接处。前一个块不是文本块时只把光标移过去。 */
+/**
+ * 把当前块并进前一个块，光标停在拼接处。前一个块不是文本块时只把光标移过去。
+ * 当前块带着子块（列表项下面的子列表）时，子块挪到前一块那里：装得下就当它的子块，
+ * 装不下就排它后面，不能跟着当前块一起删掉。
+ */
 export function executeMerge(ctx: CommandContext, blockId: string): void {
   const tree = ctx.getTree()
   const block = findBlockById(tree, blockId)
@@ -296,7 +313,7 @@ export function executeMerge(ctx: CommandContext, blockId: string): void {
   if (!previous) return
 
   if (!MERGEABLE.has(previous.type)) {
-    focusBlockEnd(previous.id)
+    ctx.focus(previous.id, (previous.content ?? '').length)
     return
   }
 
@@ -306,13 +323,24 @@ export function executeMerge(ctx: CommandContext, blockId: string): void {
 
   ctx.cancelPendingSave(previous.id)
   ctx.cancelPendingSave(blockId)
+  let anchor = previous.id
+  for (const child of block.children) {
+    if (canHold(previous, child.type)) {
+      ctx.setTreeSync((prev) => insertAsLastChild(prev, previous.id, child))
+      sendInsert(ctx, { parent: previous.id }, child)
+    } else {
+      ctx.setTreeSync((prev) => insertAfter(prev, anchor, child))
+      sendInsert(ctx, { parent: parentOf(tree, previous.id)?.id, after: anchor }, child)
+      anchor = child.id
+    }
+  }
   ctx.setTreeSync((prev) =>
     removeBlock(updateBlockInTree(prev, previous.id, { content: merged }), gone),
   )
   syncBlockContent(previous.id, merged)
   sendUpdate(ctx, previous.id, { content: merged })
   sendDelete(ctx, gone)
-  focusBlock(previous.id, point)
+  ctx.focus(previous.id, point)
 }
 
 /** 把下一个块并进当前块。下一个块带子块时不并，免得子块被丢。 */
@@ -335,19 +363,19 @@ export function executeMergeNext(ctx: CommandContext, blockId: string): void {
   syncBlockContent(blockId, merged)
   sendUpdate(ctx, blockId, { content: merged })
   sendDelete(ctx, gone)
-  focusBlock(blockId, point)
+  ctx.focus(blockId, point)
 }
 
 // ─── 光标上下移动 ────────────────────────────────────────────────
 
 export function executeFocusPrevious(ctx: CommandContext, blockId: string): void {
   const previous = findPrevBlock(ctx.getTree(), blockId)
-  if (previous) focusBlockEnd(previous.id)
+  if (previous) ctx.focus(previous.id, (previous.content ?? '').length)
 }
 
 export function executeFocusNext(ctx: CommandContext, blockId: string): void {
   const next = findNextBlock(ctx.getTree(), blockId)
-  if (next) focusBlock(next.id, 0)
+  if (next) ctx.focus(next.id, 0)
 }
 
 // ─── 改类型和属性 ────────────────────────────────────────────────
@@ -373,7 +401,8 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
 
   if (params.blockType === 'list') {
     const props = { ordered: params.props?.ordered === true }
-    const item = makeNode('list_item', { content: params.content })
+    const itemProps = typeof params.props?.checked === 'boolean' ? { checked: params.props.checked } : {}
+    const item = makeNode('list_item', { content: params.content, props: itemProps })
     const list: BlockNode = { id: block.id, type: 'list', props, children: [item] }
     ctx.setTreeSync((prev) => replaceBlockInTree(prev, block.id, list))
     sendUpdate(ctx, block.id, {
@@ -383,7 +412,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
       remove_props: Object.keys(block.props).filter((key) => !(key in props)),
     })
     sendInsert(ctx, { parent: block.id }, item)
-    focusSoon(item.id, params.content.length)
+    ctx.focus(item.id, params.content.length, { soon: true })
     return
   }
 
@@ -398,7 +427,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
       remove_props: Object.keys(block.props),
     })
     sendInsert(ctx, { parent: at.parent, after: block.id }, paragraph)
-    focusSoon(paragraph.id, 0)
+    ctx.focus(paragraph.id, 0, { soon: true })
     return
   }
 
@@ -416,7 +445,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
     set_props: props,
     remove_props: Object.keys(block.props).filter((key) => !(key in props)),
   })
-  focusSoon(block.id, params.content.length)
+  ctx.focus(block.id, params.content.length, { soon: true })
 }
 
 /**
@@ -483,63 +512,124 @@ export function executeMove(ctx: CommandContext, params: MoveParams): void {
   ctx.flushPendingSave(blockId)
   ctx.setTreeSync(() => next)
   sendMove(ctx, blockId, to)
-  focusSoon(blockId, 0)
+  ctx.focus(blockId, 0, { soon: true })
 }
 
-/** Tab：把一个列表项缩进到前一个列表项下面。前一项下面没有子列表就建一个。 */
-export function executeIndentListItem(ctx: CommandContext, blockId: string): void {
+/**
+ * Tab：把选中的列表项降到前一项下面（降进前一项末尾已有的子列表，没有就建一个）。
+ * 第一项不缩、选中项不在同一个列表或不相邻也不缩——规则在 planListItemIndent 里。
+ * 光标留在这批项的最后一个的文字位置不动。
+ */
+export function executeIndentListItem(ctx: CommandContext, blockIds: string[]): void {
   const tree = ctx.getTree()
-  const item = findBlockById(tree, blockId)
-  if (!item || item.type !== 'list_item') return
-  const list = parentOf(tree, blockId)
-  if (!list || list.type !== 'list') return
+  const plan = planListItemIndent(tree, blockIds)
+  if (plan.kind === 'none') return
+  const offset = caretOffsetIn(tree, blockIds)
+  for (const id of blockIds) ctx.flushPendingSave(id)
 
-  const index = list.children.findIndex((child) => child.id === blockId)
-  if (index <= 0) return
-  const previous = list.children[index]
-
-  ctx.flushPendingSave(blockId)
-  const existing = previous.children.find((child) => child.type === 'list')
-  if (existing) {
-    const next = moveSubtree(tree, blockId, { parent: existing.id })
-    if (!next) return
-    ctx.setTreeSync(() => next)
-    sendMove(ctx, blockId, { parent: existing.id })
-  } else {
-    const childList = makeNode('list', { props: { ...list.props } })
-    const next = moveSubtree(insertAsLastChild(tree, previous.id, childList), blockId, {
-      parent: childList.id,
-    })
-    if (!next) return
-    ctx.setTreeSync(() => next)
-    sendInsert(ctx, { parent: previous.id }, childList)
-    sendMove(ctx, blockId, { parent: childList.id })
+  let listId = plan.kind === 'join' ? plan.listId : ''
+  if (plan.kind === 'create') {
+    const childList = makeNode('list', { props: plan.props })
+    listId = childList.id
+    ctx.setTreeSync((prev) => insertAsLastChild(prev, plan.previousId, childList))
+    sendInsert(ctx, { parent: plan.previousId }, childList)
   }
-  focusSoon(blockId, (item.content ?? '').length)
+
+  for (const id of plan.itemIds) {
+    const to: Position = { parent: listId }
+    const next = moveSubtree(ctx.getTree(), id, to)
+    if (!next) continue
+    ctx.setTreeSync(() => next)
+    sendMove(ctx, id, to)
+  }
+  ctx.focus(blockIds[0], offset, { soon: true })
 }
 
-/** Shift+Tab：把一个列表项提到上一层，排在它所在列表的后面。已经在最外层就退出列表。 */
-export function executeOutdentListItem(ctx: CommandContext, blockId: string): void {
+/** Shift+Tab：把选中的列表项提到上一层。嵌套的挪到外层列表项后面；顶层列表的退出列表变段落 */
+export function executeOutdentListItem(ctx: CommandContext, blockIds: string[]): void {
   const tree = ctx.getTree()
-  const item = findBlockById(tree, blockId)
-  if (!item || item.type !== 'list_item') return
-  const list = parentOf(tree, blockId)
-  if (!list) return
+  const plan = planListItemOutdent(tree, blockIds)
+  if (plan.kind === 'none') return
+  if (plan.kind === 'exit') {
+    // 反着来：前面那些先退出列表时，位置还没被后面的项挪动
+    for (const id of [...plan.itemIds].reverse()) executeExitList(ctx, id)
+    return
+  }
+  const offset = caretOffsetIn(tree, blockIds)
+  let anchor = plan.afterId
+  for (const id of plan.itemIds) {
+    ctx.flushPendingSave(id)
+    const to: Position = { parent: plan.parent, after: anchor }
+    const next = moveSubtree(ctx.getTree(), id, to)
+    if (!next) continue
+    ctx.setTreeSync(() => next)
+    sendMove(ctx, id, to)
+    anchor = id
+  }
+  ctx.focus(blockIds[0], offset, { soon: true })
+}
 
-  const outerItem = parentOf(tree, list.id)
-  if (!outerItem || outerItem.type !== 'list_item') {
-    executeExitList(ctx, blockId)
+/** 光标在这批块里就留在原偏移，不在就落到第一块末尾 */
+function caretOffsetIn(tree: BlockNode[], blockIds: string[]): number {
+  const cursor = getCursorPosition()
+  if (cursor && blockIds.includes(cursor.blockId)) return cursor.offset
+  return (findBlockById(tree, blockIds[0])?.content ?? '').length
+}
+
+/**
+ * Ctrl+Shift+↑/↓：把块往上/下挪一位。和同层兄弟换位；嵌套列表的首项往上、尾项往下挪进
+ * 外层前/后一个兄弟项的子列表。规则在 planBlockMove 里。光标留在原块的文字位置。
+ */
+export function executeMoveVertical(ctx: CommandContext, blockId: string, direction: BlockMoveDirection): void {
+  const tree = ctx.getTree()
+  const offset = caretOffsetIn(tree, [blockId])
+  const plan = planBlockMove(tree, blockId, direction)
+  if (plan.kind === 'none') return
+
+  if (plan.kind === 'swap') {
+    const to: Position = plan.after
+      ? { parent: plan.parent, after: plan.anchorId }
+      : { parent: plan.parent, before: plan.anchorId }
+    const next = moveSubtree(tree, blockId, to)
+    if (!next) return
+    ctx.flushPendingSave(blockId)
+    ctx.setTreeSync(() => next)
+    sendMove(ctx, blockId, to)
+    ctx.focus(blockId, offset, { soon: true })
     return
   }
 
-  const to: Position = { parent: parentOf(tree, outerItem.id)?.id, after: outerItem.id }
-  const next = moveSubtree(tree, blockId, to)
-  if (!next) return
-
-  ctx.flushPendingSave(blockId)
-  ctx.setTreeSync(() => next)
-  sendMove(ctx, blockId, to)
-  focusSoon(blockId, (item.content ?? '').length)
+  let listId = plan.existingListId
+  if (!listId) {
+    const childList = makeNode('list', { props: plan.props })
+    listId = childList.id
+    ctx.setTreeSync((prev) => insertAsLastChild(prev, plan.siblingId, childList))
+    sendInsert(ctx, { parent: plan.siblingId }, childList)
+  }
+  const target = findBlockById(ctx.getTree(), listId)
+  let tail = target?.children[target.children.length - 1]?.id
+  const head = target?.children[0]?.id
+  for (const id of plan.blockIds) {
+    ctx.flushPendingSave(id)
+    const to: Position =
+      plan.position === 'end'
+        ? tail
+          ? { parent: listId, after: tail }
+          : { parent: listId }
+        : { parent: listId, before: head }
+    const next = moveSubtree(ctx.getTree(), id, to)
+    if (!next) continue
+    ctx.setTreeSync(() => next)
+    sendMove(ctx, id, to)
+    tail = id
+  }
+  // 整个子列表往上/下挪：它的项全搬走了，空壳一起删掉
+  const source = plan.sourceListId ? findBlockById(ctx.getTree(), plan.sourceListId) : null
+  if (plan.sourceListId && source && source.children.length === 0) {
+    ctx.setTreeSync((prev) => removeBlock(prev, plan.sourceListId as string))
+    sendDelete(ctx, plan.sourceListId)
+  }
+  ctx.focus(blockId, offset, { soon: true })
 }
 
 // ─── 新建 ────────────────────────────────────────────────────────
@@ -552,7 +642,7 @@ export function executeAddBlockAfter(ctx: CommandContext, afterBlockId: string):
   const paragraph = makeNode('paragraph', { content: '' })
   ctx.setTreeSync((prev) => insertAfter(prev, afterBlockId, paragraph))
   sendInsert(ctx, { parent, after: afterBlockId }, paragraph)
-  focusSoon(paragraph.id, 0)
+  ctx.focus(paragraph.id, 0, { soon: true })
 }
 
 /** 代码块里按 Ctrl+Enter：存下现在的内容，在代码块后面起一个段落。 */

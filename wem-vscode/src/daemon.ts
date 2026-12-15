@@ -6,30 +6,28 @@
  *    拉起 `wem daemon`（daemon 自带退休机制：客户端断开后自行退出）
  * 3. 轮询 health 等就绪（最多 10s）
  *
- * 端口不是本扩展的自由选择——它是协议常量，取值见 resolveDaemonPort。
+ * 端口不是本扩展的自由选择——它是机器约定（wem-layout 的 port.rs），取值见 resolveDaemonPort。
  */
 import * as vscode from 'vscode'
 import { spawn } from 'node:child_process'
 import { execFileSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { DEFAULT_PORT, DEV_PORT_OFFSET } from './webview-ui/generated/layoutConstants'
 
 export const DAEMON_HOST = '127.0.0.1'
 
 // ─── 端口 ─────────────────────────────────────────────────────
 
-/** 协议默认端口。必须与 wem-rs wem-protocol/src/config.rs 的 DEFAULT_PORT 保持一致 */
-export const PROTOCOL_DEFAULT_PORT = 6809
-
-/** 开发构建的端口偏移。必须与 config.rs 的 default_port() 保持一致 */
-const DEV_PORT_OFFSET = 1
-
 /**
  * daemon 端口：WEM_PORT 覆盖一切 > WEM_ENV 显式指定 dev/prod > 本扩展的运行方式。
  *
- * 为什么要分开发和生产：Rust 侧 wem-protocol 的 default_port() 按构建模式取
- * 默认值（paths::is_dev：WEM_ENV 优先，否则 debug 编译算开发模式），开发构建
- * 偏移一档。开发机上 dev daemon 和正式安装的 prod daemon 常常同时在跑，错开
+ * 两个数（DEFAULT_PORT、DEV_PORT_OFFSET）是 wem-layout 的 gen-layout-ts 生成的，本文件不手抄；
+ * 「开发还是生产」的判据各端自己有一份，规则与 wem-layout 的 default_port() 相同。
+ *
+ * 为什么要分开发和生产：Rust 侧的 default_port() 按构建模式取默认值
+ * （paths::is_dev：WEM_ENV 优先，否则 debug 编译算开发模式），开发构建偏移一档。
+ * 开发机上 dev daemon 和正式安装的 prod daemon 常常同时在跑，错开
  * 端口是为了让它们互不误连。
  *
  * 前端如果一律连 6809：TUI 连的是 6810 上的 dev daemon，扩展拉起的是 6809 上的
@@ -46,7 +44,7 @@ export function resolveDaemonPort(isDevExtension: boolean): number {
   if (Number.isInteger(override) && override > 0 && override < 65536) return override
   const env = process.env['WEM_ENV']
   const isDev = env === 'dev' ? true : env === 'prod' ? false : isDevExtension
-  return PROTOCOL_DEFAULT_PORT + (isDev ? DEV_PORT_OFFSET : 0)
+  return DEFAULT_PORT + (isDev ? DEV_PORT_OFFSET : 0)
 }
 
 /** 到 daemon 的 WebSocket 地址（宿主连的那条） */

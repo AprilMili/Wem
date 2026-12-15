@@ -15,6 +15,7 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
 import type { BlockNode } from '@/types/knowledge'
 import type { BlockAction } from '../core/types'
+import { DEFAULT_TABLE, parseAlignment, parseCells, serializeCells, type ColumnAlign } from '../core/tableMarkdown'
 import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, GripVertical, GripHorizontal } from 'lucide-react'
 
 // ─── Props ───
@@ -26,79 +27,6 @@ interface TableBlockProps {
   onAction: (action: BlockAction) => void
 }
 
-// ─── 列对齐类型 ───
-
-type ColumnAlign = 'left' | 'center' | 'right' | ''
-
-// ─── Markdown 解析 / 序列化 ───
-
-function parseCells(md: string): string[][] {
-  const lines = md.split('\n').filter((l) => l.trim())
-  if (lines.length === 0) return [['']]
-  const dataLines = lines.filter((l, i) => i !== 1 || !isDelimiter(l))
-  if (dataLines.length === 0) return [['']]
-  return dataLines.map((line) => {
-    const trimmed = line.trim()
-    const inner = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed
-    const content = inner.endsWith('|') ? inner.slice(0, -1) : inner
-    return content.split('|').map((c) => c.trim().replace(/<br\s*\/?>/gi, '\n'))
-  })
-}
-
-function parseAlignment(md: string): ColumnAlign[] {
-  const lines = md.split('\n').filter((l) => l.trim())
-  if (lines.length < 2) return []
-  const delimiter = lines[1]?.trim()
-  if (!isDelimiter(delimiter)) return []
-  const inner = delimiter.startsWith('|') ? delimiter.slice(1, delimiter.endsWith('|') ? -1 : undefined) : delimiter
-  return inner.split('|').map((cell) => {
-    const c = cell.trim()
-    const left = c.startsWith(':')
-    const right = c.endsWith(':')
-    if (left && right) return 'center'
-    if (right) return 'right'
-    if (left) return 'left'
-    return ''
-  })
-}
-
-function isDelimiter(line: string): boolean {
-  const t = line.trim()
-  if (!t.startsWith('|') || !t.endsWith('|') || t.length < 3) return false
-  const inner = t.slice(1, -1).trim()
-  if (!inner) return false
-  return inner.split('|').every((cell) => {
-    const c = cell.trim()
-    return c.length >= 3 && [...c].every((ch) => ch === '-' || ch === ':' || ch === ' ') && [...c].filter((ch) => ch === '-').length >= 3
-  })
-}
-
-function normalizeCells(cells: string[][]): string[][] {
-  const cols = Math.max(...cells.map((r) => r.length), 1)
-  return cells.map((r) => { const row = [...r]; while (row.length < cols) row.push(''); return row })
-}
-
-function serializeCells(cells: string[][], aligns: ColumnAlign[]): string {
-  if (cells.length === 0) return ''
-  const n = normalizeCells(cells)
-  const cols = n[0].length
-  const w = Array.from({ length: cols }, (_, c) =>
-    Math.max(5, ...n.map((r) => r[c].replace(/\n/g, '<br>').length + 2))
-  )
-  const fmt = (r: string[]) =>
-    '| ' + r.map((c, i) => c.replace(/\n/g, '<br>').padEnd(w[i] - 2)).join(' | ') + ' |'
-  const delim = '| ' + w.map((v, i) => {
-    const a = aligns[i] || ''
-    const dash = '-'.repeat(v - 2)
-    if (a === 'center') return ':' + dash + ':'
-    if (a === 'right') return dash + ':'
-    if (a === 'left') return ':' + dash
-    return dash
-  }).join(' | ') + ' |'
-  return [fmt(n[0]), delim, ...n.slice(1).map(fmt)].join('\n')
-}
-
-const DEFAULT_TABLE = '| 列 1 | 列 2 |\n|------|-------|\n|      |      |'
 const RESIZE_THRESHOLD = 6
 const MIN_COL_WIDTH = 50
 const MAX_COL_WIDTH = 600

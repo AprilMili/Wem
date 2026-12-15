@@ -3,13 +3,12 @@
  *
  * 取自 session.task_output：offset 是**字符**偏移，每次返回 offset 之后那一段，
  * 所以是追加而非全量重拉。客户端只留尾部（400 行 / 60k 字符）并明示。
- * 终态（按登记状态列宽判）后停轮询；读失败立刻停并说明原因。
+ * 终态（按任务行的 phase）后停轮询；读失败立刻停并说明原因。
  */
 
 import { useEffect, useRef, useState } from 'react'
 import { readTaskOutput } from '@/api/tasks'
-import { taskActivity } from '@/api/taskActivity'
-import { useAgentStore } from '@/stores/agentStore'
+
 import type { RosterEntry } from '@/api/generated/RosterEntry'
 
 /** 轮询间隔：输出是追加写，一秒一次跟得上手 */
@@ -33,17 +32,25 @@ function trimTail(text: string): { text: string; trimmed: boolean } {
   return { text: joined, trimmed }
 }
 
-export function TaskOutput({ task, onGrew }: { task: RosterEntry; onGrew?: () => void }) {
-  const sessionId = useAgentStore((s) => s.ctx.sessionId)
+export function TaskOutput({
+  task,
+  sessionId,
+  onGrew,
+}: {
+  task: RosterEntry
+  /** 这个任务属于哪条会话（输出按会话 + 任务 id 取） */
+  sessionId: string | null
+  onGrew?: () => void
+}) {
   const [output, setOutput] = useState('')
   const [trimmed, setTrimmed] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const consumedRef = useRef(0)
   const bufferRef = useRef('')
   const outputRef = useRef<HTMLPreElement>(null)
-  /** 状态在轮询里要读最新值，但它的变化不该重启轮询（会清掉已读输出） */
-  const statusRef = useRef(task.status)
-  statusRef.current = task.status
+  /** 阶段在轮询里要读最新值，但它的变化不该重启轮询（会清掉已读输出） */
+  const phaseRef = useRef(task.phase)
+  phaseRef.current = task.phase
 
   useEffect(() => {
     if (sessionId === null) return
@@ -80,7 +87,9 @@ export function TaskOutput({ task, onGrew }: { task: RosterEntry; onGrew?: () =>
         stopped = true
         return
       }
-      if (taskActivity(statusRef.current) === 'finished') stopped = true
+      const phase = phaseRef.current
+      // phase 为 null 是 agent 行（不是任务，没有阶段可言）：不停，等它变了再说
+      if (phase !== null && phase !== 'running') stopped = true
     }
 
     void pull()

@@ -145,7 +145,6 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "workspace": "L:/proj",
   "roster": { "main_agent": {}, "sub_agents": [], "tasks": [] },
   "queued_inputs": [],
-  "tools_generation": 3,
   "main_agent": {
     "agent_id": "main",
     "history": { "entries": [], "next_cursor": null },
@@ -862,7 +861,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 | ------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `agent.event`                             | `{ "session_id":"s1", "agent_id":"helper", "epoch":"…", "seq":43, "event": {…} }` | 已订阅 Agent 的过程流：正文流、工具进度、状态、审批/提问请求。序号不连续时重取快照 |
 | `agent.error`                             | `{ "session_id":"s1", "error":"…" }`                       | 会话级错误（比如 chat 启动失败）。**必须消费**，否则客户端会一直等下去              |
-| `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [], "tools_generation": 1 }` | Session 元数据；收到就整体替换本地快照                                              |
+| `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [] }` | Session 元数据；收到就整体替换本地快照                                              |
 | `document.changed` | `{ "workspace":"s1", "doc_id":"doc-1" }` | 一个工作空间里的一篇文档变了：新建、改标题、换文件夹、改内容。列表刷新，开着它的界面重新拉这一篇 |
 | `document.deleted` | `{ "workspace":"s1", "doc_id":"doc-1" }` | 一个工作空间里的一篇文档被删了 |
 | `workspaces.changed` | `{}` | 打开或关闭了一个工作空间。重新列一遍工作空间 |

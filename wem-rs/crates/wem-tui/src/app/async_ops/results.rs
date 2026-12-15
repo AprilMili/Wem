@@ -636,8 +636,12 @@ mod tests {
             name: String::new(),
             summary: String::new(),
             status: status.to_string(),
+            phase: None,
             model: "test".to_string(),
             running_tasks: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
         };
         SessionSnapshot {
             session_id: session_id.to_string(),
@@ -648,7 +652,6 @@ mod tests {
                 tasks: Vec::new(),
             },
             queued_inputs: Vec::new(),
-            tools_generation: 0,
             main_agent: wem_protocol::wire::agent::snapshot::AgentSnapshot {
                 session_id: session_id.to_string(),
                 agent_id: wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string(),

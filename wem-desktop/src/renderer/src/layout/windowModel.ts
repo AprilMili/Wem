@@ -10,14 +10,12 @@
  *   - 一个标签只在一个窗格里；activeTabId 要么是 null 要么在自己窗格的 tabs 里；
  *   - 根窗格可以空着（默认状态）；非根窗格至少一个标签。
  *
- * 按上下文各自记忆：每个上下文（个人空间、每个工作台）各有一份 ContextLayout——窗格树 + 右侧边栏的
- * 开合与选中。Layout 是整份持久化文档：所有上下文的那份 + 左右两条活动栏的宽度 + 左侧边栏 +
- * 右侧边栏的宽度。读回来的文档先校验，认不出的整份回默认（见 deserializeLayout）。
+ * Layout 是整份持久化文档：窗格树 + 右侧边栏的开合与选中 + 左右两条活动栏的宽度 + 左侧边栏 +
+ * 右侧边栏的宽度。标签只有一套：侧边栏里点开什么都开到窗口区的标签里，窗口区不随任何东西整体换。
+ * 读回来的文档先校验，认不出的整份回默认（见 deserializeLayout）。
  */
 
 // 用相对路径并带 .ts 后缀：这份模型的单测跑在 node --test 里，不解析 @/ 别名，也不补后缀
-import type { ContextKind } from './contextModel.ts'
-import { isWithin } from '../lib/paths.ts'
 
 export type TabId = string
 export type NodeId = string
@@ -36,6 +34,8 @@ export interface LayoutTab {
   title: string
   documentId?: string
   filePath?: string
+  /** 对话标签开的是哪条会话（还没建会话的空白对话没有这个字段，id 是 chat:new:…） */
+  sessionId?: string
 }
 
 export type SplitDirection = 'row' | 'column'
@@ -65,23 +65,22 @@ export interface PaneLayout {
   tabs: Record<TabId, LayoutTab>
 }
 
-/** 左侧侧边栏显示哪个视图，一次一个。「对话」两边都有，列的都是当前上下文这个文件夹下的对话 */
-export type SidebarView = 'sessions' | 'files'
+/**
+ * 左侧侧边栏显示哪个视图，一次一个。个人空间只有「对话」（列的是个人空间路径下的对话）；
+ * 工作台是「文件 / 对话」（列的是工作台选中的那个文件夹的）——对话两边都有，但归属的文件夹不同，所以是两个视图
+ */
+export type SidebarView = 'personal' | 'files' | 'sessions'
 
-export const SIDEBAR_VIEWS: readonly SidebarView[] = ['sessions', 'files']
-
-/** 每个上下文下左侧侧边栏能切到的视图；第一个是切到这个上下文时的默认视图，顺序就是切换按钮的顺序 */
-export const SIDEBAR_CONTEXT_VIEWS: Record<ContextKind, readonly SidebarView[]> = {
-  personal: ['sessions'],
-  workbench: ['files', 'sessions'],
-}
+export const SIDEBAR_VIEWS: readonly SidebarView[] = ['personal', 'files', 'sessions']
+/** 工作台那两条视图，顺序就是侧边栏里切换按钮的顺序 */
+export const WORKBENCH_VIEWS: readonly SidebarView[] = ['files', 'sessions']
 
 /** 右侧侧边栏（跟着当前内容走的参考）显示哪个视图。现在只有知识库一项 */
 export type RightSidebarView = 'knowledge'
 
 export const RIGHT_SIDEBAR_VIEWS: readonly RightSidebarView[] = ['knowledge']
 
-/** 右侧边栏的开合与选中，按上下文各记各的；宽度是全局的尺寸，在 Layout 上 */
+/** 右侧边栏的开合与选中；宽度是全局的尺寸，在 Layout 上 */
 export interface RightSidebarState {
   view: RightSidebarView
   collapsed: boolean
@@ -93,19 +92,13 @@ export interface SidebarState {
   width: number
 }
 
-/** 一个上下文记的那份：窗口区 + 右侧边栏的开合与选中 */
-export interface ContextLayout {
+export interface Layout {
   pane: PaneLayout
   right: RightSidebarState
-}
-
-export interface Layout {
-  /** 每个上下文各自的那份，键见 contextKeyOf；还没打开过的上下文没有条目，用默认的 */
-  contexts: Record<string, ContextLayout>
   activityWidth: number
   sidebar: SidebarState
   rightActivityWidth: number
-  /** 右侧边栏的宽度（开合与选中按上下文存，见 ContextLayout.right） */
+  /** 右侧边栏的宽度（开合与选中见 right） */
   rightSidebarWidth: number
 }
 
@@ -142,11 +135,30 @@ export function clampRightSidebarWidth(width: number): number {
   return Math.min(RIGHT_SIDEBAR_MAX_WIDTH, Math.max(RIGHT_SIDEBAR_MIN_WIDTH, Math.round(width)))
 }
 
-export const CHAT_TAB: LayoutTab = { id: 'chat', kind: 'chat', title: '会话' }
+/** 助手标签的 id（只有一条全局助手会话，开在一个固定标签里） */
+export const ASSISTANT_TAB_ID = 'assistant'
 
-/** 默认侧边栏：开着、在对话列表 */
+/** 一条会话的对话标签 id：一条会话一个标签（同一会话点两次就是切到它那个标签） */
+export function chatTabId(sessionId: string): string {
+  return `chat:${sessionId}`
+}
+
+/** 一条会话的对话标签 */
+export function chatTabFor(session: { id: string; title: string }): LayoutTab {
+  return { id: chatTabId(session.id), kind: 'chat', title: session.title || '新对话', sessionId: session.id }
+}
+
+let blankChatSeq = 0
+
+/** 一块还没建会话的空白对话标签：每次新建都是自己的标签（id 里带时间戳与序号，重启后不撞已经存下的） */
+export function newBlankChatTab(): LayoutTab {
+  blankChatSeq += 1
+  return { id: `chat:new:${Date.now().toString(36)}-${blankChatSeq}`, kind: 'chat', title: '新对话' }
+}
+
+/** 默认侧边栏：开着、在个人空间 */
 export function defaultSidebar(): SidebarState {
-  return { view: 'sessions', collapsed: false, width: SIDEBAR_DEFAULT_WIDTH }
+  return { view: 'personal', collapsed: false, width: SIDEBAR_DEFAULT_WIDTH }
 }
 
 /** 默认窗口区：一块空窗格，焦点在它 */
@@ -163,15 +175,11 @@ export function defaultRightSidebar(): RightSidebarState {
   return { view: 'knowledge', collapsed: true }
 }
 
-/** 一个上下文的默认那份：一块空窗格，右侧边栏收着 */
-export function defaultContextLayout(): ContextLayout {
-  return { pane: defaultPaneLayout(), right: defaultRightSidebar() }
-}
-
-/** 默认文档：还没有任何上下文打开过东西 */
+/** 默认文档：一块空窗格、右侧边栏收着、侧边栏在个人空间 */
 export function defaultLayout(): Layout {
   return {
-    contexts: {},
+    pane: defaultPaneLayout(),
+    right: defaultRightSidebar(),
     activityWidth: ACTIVITY_DEFAULT_WIDTH,
     sidebar: defaultSidebar(),
     rightActivityWidth: ACTIVITY_DEFAULT_WIDTH,
@@ -179,23 +187,14 @@ export function defaultLayout(): Layout {
   }
 }
 
-/** 某个上下文的那份；还没打开过就是默认的（不写进文档，改了才写） */
-export function contextLayoutOf(layout: Layout, key: string): ContextLayout {
-  return layout.contexts[key] ?? defaultContextLayout()
+/** 只换窗口区，别的字段不动 */
+export function withPaneLayout(layout: Layout, pane: PaneLayout): Layout {
+  return { ...layout, pane }
 }
 
-export function withContextLayout(layout: Layout, key: string, next: ContextLayout): Layout {
-  return { ...layout, contexts: { ...layout.contexts, [key]: next } }
-}
-
-/** 只换某个上下文的窗口区，它的右侧边栏与别的字段不动 */
-export function withPaneLayout(layout: Layout, key: string, pane: PaneLayout): Layout {
-  return withContextLayout(layout, key, { ...contextLayoutOf(layout, key), pane })
-}
-
-/** 只换某个上下文右侧边栏的开合与选中，窗口区不动 */
-export function withRightSidebar(layout: Layout, key: string, right: RightSidebarState): Layout {
-  return withContextLayout(layout, key, { ...contextLayoutOf(layout, key), right })
+/** 只换右侧边栏的开合与选中，窗口区不动 */
+export function withRightSidebar(layout: Layout, right: RightSidebarState): Layout {
+  return { ...layout, right }
 }
 
 // ─── 查询 ─────────────────────────────────────────────────────
@@ -238,11 +237,6 @@ export function paneOfTab(layout: PaneLayout, tabId: TabId): PaneId | null {
   return null
 }
 
-export function activeTabOf(layout: PaneLayout, paneId: NodeId = layout.activePaneId): LayoutTab | null {
-  const pane = paneNode(layout, paneId)
-  if (pane === null || pane.activeTabId === null) return null
-  return layout.tabs[pane.activeTabId] ?? null
-}
 
 // ─── 变更（都给新对象，不改传入的那份）───────────────────────────
 
@@ -355,27 +349,21 @@ export function resizeSplit(layout: PaneLayout, splitId: NodeId, sizes: number[]
   return { ...layout, nodes: { ...layout.nodes, [splitId]: { ...node, sizes: normalizeSizes(sizes) } } }
 }
 
-/**
- * 换文件夹后把不属于它的代码标签关掉（看 filePath 落不落在 folder 里）。会话、助手、笔记
- * 跟文件夹无关，原样留着。
- */
-export function closeTabsOutside(layout: PaneLayout, folder: string | null): PaneLayout {
-  const belongs = (tab: LayoutTab): boolean => {
-    if (tab.kind === 'code') return folder !== null && tab.filePath !== undefined && isWithin(folder, tab.filePath)
-    return true
-  }
-  let next = layout
-  for (const tab of Object.values(layout.tabs)) {
-    if (!belongs(tab)) next = closeTab(next, tab.id)
-  }
-  return next
-}
-
 /** 改标签标题（文档标题编辑或改名后同步到标签上） */
 export function retitleTab(layout: PaneLayout, tabId: TabId, title: string): PaneLayout {
   const tab = layout.tabs[tabId]
   if (tab === undefined) return layout
   return { ...layout, tabs: { ...layout.tabs, [tabId]: { ...tab, title } } }
+}
+
+/**
+ * 空白对话的标签绑上它建出来的会话（第一句话发出后）：id 不动（分片按标签 id 存着，
+ * 换 id 会让面板重挂、正在发的这条丢上下文），只把 sessionId 与标题填上
+ */
+export function bindTab(layout: PaneLayout, tabId: TabId, sessionId: string, title: string): PaneLayout {
+  const tab = layout.tabs[tabId]
+  if (tab === undefined) return layout
+  return { ...layout, tabs: { ...layout.tabs, [tabId]: { ...tab, sessionId, title } } }
 }
 
 // ─── 文档级变更（侧边栏、活动栏）─────────────────────────────────
@@ -402,13 +390,12 @@ export function setSidebarWidth(layout: Layout, width: number): Layout {
 }
 
 /** 切右侧边栏视图：点右侧活动栏的图标就是把它拉开看那个视图 */
-export function setRightSidebarView(layout: Layout, key: string, view: RightSidebarView): Layout {
-  return withRightSidebar(layout, key, { view, collapsed: false })
+export function setRightSidebarView(layout: Layout, view: RightSidebarView): Layout {
+  return withRightSidebar(layout, { view, collapsed: false })
 }
 
-export function toggleRightSidebar(layout: Layout, key: string): Layout {
-  const right = contextLayoutOf(layout, key).right
-  return withRightSidebar(layout, key, { ...right, collapsed: !right.collapsed })
+export function toggleRightSidebar(layout: Layout): Layout {
+  return withRightSidebar(layout, { ...layout.right, collapsed: !layout.right.collapsed })
 }
 
 export function setRightSidebarWidth(layout: Layout, width: number): Layout {
@@ -432,18 +419,12 @@ export function deserializeLayout(raw: string | null): Layout {
   } catch {
     return defaultLayout()
   }
-  if (typeof parsed !== 'object' || parsed === null) return defaultLayout()
-  if (!('contexts' in parsed) || typeof parsed.contexts !== 'object' || parsed.contexts === null) {
-    return defaultLayout()
-  }
-  // 每个上下文各认各的：坏一个丢那一个，不连累别的上下文
-  const contexts: Record<string, ContextLayout> = {}
-  for (const [key, value] of Object.entries(parsed.contexts)) {
-    const pane = isRecord(value) ? readPaneLayout(value.pane) : null
-    if (pane !== null) {
-      contexts[key] = { pane, right: isRecord(value) ? readRightSidebar(value.right) : defaultRightSidebar() }
-    }
-  }
+  if (!isRecord(parsed)) return defaultLayout()
+  // 按上下文分套存标签的那一版（有 contexts 字段）：没有人在用旧形态，整份回默认，不做迁移
+  if ('contexts' in parsed) return defaultLayout()
+  const pane = readPaneLayout(parsed.pane)
+  if (pane === null) return defaultLayout()
+  const right = readRightSidebar(parsed.right)
   const activityWidth =
     'activityWidth' in parsed && typeof parsed.activityWidth === 'number'
       ? clampActivityWidth(parsed.activityWidth)
@@ -457,7 +438,7 @@ export function deserializeLayout(raw: string | null): Layout {
     'rightSidebarWidth' in parsed && typeof parsed.rightSidebarWidth === 'number'
       ? clampRightSidebarWidth(parsed.rightSidebarWidth)
       : RIGHT_SIDEBAR_DEFAULT_WIDTH
-  return { contexts, activityWidth, sidebar, rightActivityWidth, rightSidebarWidth }
+  return { pane, right, activityWidth, sidebar, rightActivityWidth, rightSidebarWidth }
 }
 
 /** 两个字段各认各的：坏一个回那一个的默认 */
@@ -486,7 +467,7 @@ function readSidebar(value: unknown): SidebarState {
 }
 
 /**
- * 读一个上下文的窗口区。树要走一遍：每个节点恰好到一次、没有环、孩子都在表里、叶子 ≤ 4；
+ * 读窗口区。树要走一遍：每个节点恰好到一次、没有环、孩子都在表里、叶子 ≤ 4；
  * 标签表里的标签要被某个窗格引用，窗格里引到的标签要在表里，同一个标签只算第一次出现。
  * 任何一条不满足整个回默认——布局坏了宁可空着，也不画一棵半截的树。
  */

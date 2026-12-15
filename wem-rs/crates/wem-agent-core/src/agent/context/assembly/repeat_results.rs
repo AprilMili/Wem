@@ -181,6 +181,7 @@ mod tests {
                     artifact: None,
                     // 折叠出来的重复结果：附加事实属于被保留的那一条
                     metadata: None,
+                    task_id: None,
                 })
                 .collect(),
         )

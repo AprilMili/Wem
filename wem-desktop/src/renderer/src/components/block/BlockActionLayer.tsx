@@ -1,0 +1,259 @@
+/**
+ * BlockActionLayer：块的悬浮动作与右键菜单。编辑器和对话共用这一份：淡背景、圆角、按钮位置、
+ * 按钮样式、菜单的壳都在这里，动作由调用方给。
+ *
+ * 包在一块的外面：指针在这块上时给淡背景（嵌套时只亮最里层），右上角浮出带图标的动作，
+ * 左侧浮出拖柄，右键列出全部动作。只管悬浮、菜单和块级选中的鼠标事件；拖拽、折叠是 EditableLayer 的事。
+ *
+ * 块级选中只给对话里的只读块用（给了 onSelectStart 才有拖柄和这套手势），编辑器不给。
+ * 对话里两种选区并存，靠手势分：在文字上拖是浏览器自己的字符级选区，这层不管；按拖柄或 Shift+单击
+ * 才是块级选中。在文字上按下（不带 Shift）时把块级选中清掉，让位给字符级。
+ */
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { ChevronRight, GripVertical } from 'lucide-react'
+import type { BlockNode } from '@/types/knowledge'
+import { headingLevel } from '../editor/core/node'
+
+export interface BlockActionItem {
+  id: string
+  label: string
+  /** 画在右上角按钮上的图标；没有图标的动作只在右键菜单里 */
+  icon?: ReactNode
+  /** 菜单右边显示的快捷键提示 */
+  shortcut?: string
+  /** 危险动作（删除）在菜单里标红 */
+  destructive?: boolean
+}
+
+/** 一个动作：要么自己能跑，要么是按块算出来的子菜单（「转换为…」要看这块现在是什么） */
+export type BlockAction =
+  | (BlockActionItem & { run: (block: BlockNode) => void; items?: undefined })
+  | (BlockActionItem & { items: (block: BlockNode) => BlockAction[]; run?: undefined })
+
+interface BlockActionLayerProps {
+  block: BlockNode
+  actions: BlockAction[]
+  /** 这一层用什么元素画：列表项要用 li 本身当块（标记画在它的盒子外面，选中底色才盖不到） */
+  as?: 'div' | 'li'
+  className?: string
+  tabIndex?: number
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void
+  /** 这块是否在块级选区里（对话里的只读块）。选中时整块底色，和笔记里选中块同一个色 */
+  selected?: boolean
+  /** 在这块上按下鼠标（按在按钮、链接上的不算）：对话从这里开始按块选中，Shift 按下时是扩选区 */
+  onSelectStart?: (options: { shiftKey: boolean }) => void
+  /** 指针移进这块：对话在按住拖动时把选区扩到这里 */
+  onSelectExtend?: () => void
+  /** 在这块的文字上按下（不带 Shift）：对话据此清掉块级选中，让位给字符级选区 */
+  onSelectCancel?: () => void
+  children: ReactNode
+}
+
+export function BlockActionLayer({
+  block,
+  actions,
+  as = 'div',
+  className,
+  tabIndex,
+  onKeyDown,
+  selected = false,
+  onSelectStart,
+  onSelectExtend,
+  onSelectCancel,
+  children,
+}: BlockActionLayerProps) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const floating = actions.filter((action) => action.icon !== undefined && action.run !== undefined)
+  const Tag = as
+  return (
+    <Tag
+      className={['wem-block-hover', selected && 'wem-block-selected', className].filter(Boolean).join(' ')}
+      tabIndex={tabIndex}
+      onKeyDown={onKeyDown}
+      onMouseDown={(event) => {
+        if (event.button !== 0) return
+        // 按在按钮和链接上是在用它们，不是在选
+        if ((event.target as HTMLElement).closest('button, a, input, textarea')) return
+        // Shift+单击是块级范围选：拦下浏览器扩展文字选区的默认动作
+        if (event.shiftKey && onSelectStart) {
+          event.preventDefault()
+          event.stopPropagation()
+          onSelectStart({ shiftKey: true })
+          return
+        }
+        // 其余在文字上的按下是字符级选区的开始：清掉块级选中，别拦
+        onSelectCancel?.()
+      }}
+      onMouseEnter={() => onSelectExtend?.()}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        // 嵌套时只开最里层那块的菜单
+        event.stopPropagation()
+        if (actions.length > 0) setMenu({ x: event.clientX, y: event.clientY })
+      }}
+    >
+      {children}
+      {onSelectStart && (
+        <div
+          className="wem-block-handle"
+          // 拖柄上的按下是块级选中：不选字、不挪焦点（焦点由调用方挪进容器）
+          onMouseDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onSelectStart({ shiftKey: event.shiftKey })
+          }}
+          title="选中这一块"
+        >
+          <GripVertical />
+        </div>
+      )}
+      {floating.length > 0 && (
+        <div className="wem-block-actions" contentEditable={false}>
+          {floating.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              className="wem-gutter-btn wem-block-action"
+              title={action.label}
+              tabIndex={-1}
+              // 不抢焦点和选区：编辑器里点按钮不该把光标弄丢
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => action.run?.(block)}
+            >
+              {action.icon}
+            </button>
+          ))}
+        </div>
+      )}
+      {menu && <ActionMenu block={block} actions={actions} at={menu} onClose={() => setMenu(null)} />}
+    </Tag>
+  )
+}
+
+// ─── 菜单 ────────────────────────────────────────────────────────
+
+const BLOCK_TYPE_LABELS: Record<string, string> = {
+  paragraph: '段落',
+  heading: '标题',
+  blockquote: '引用',
+  list: '列表',
+  list_item: '列表项',
+  code_block: '代码块',
+  thematic_break: '分隔线',
+  math_block: '数学公式',
+  table: '表格',
+  image: '图片',
+  audio: '音频',
+  video: '视频',
+  callout: '提示框',
+}
+
+function ActionMenu({
+  block,
+  actions,
+  at,
+  onClose,
+}: {
+  block: BlockNode
+  actions: BlockAction[]
+  at: { x: number; y: number }
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const label = block.type === 'heading' ? `H${headingLevel(block)}` : (BLOCK_TYPE_LABELS[block.type] ?? block.type)
+
+  useEffect(() => {
+    const onDown = (event: MouseEvent) => {
+      if (ref.current && !ref.current.contains(event.target as Node)) onClose()
+    }
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    // 延后一拍再听：右键自己那次 mousedown 已经发生，不该把刚开的菜单关掉
+    const timer = setTimeout(() => document.addEventListener('mousedown', onDown), 0)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [onClose])
+
+  return (
+    <div
+      ref={ref}
+      className="fixed z-[9999] bg-popover border border-border rounded-lg shadow-md py-1 min-w-[180px]"
+      style={{ left: Math.min(at.x, window.innerWidth - 200), top: Math.min(at.y, window.innerHeight - 56 * (actions.length + 1)) }}
+    >
+      <div className="px-3 py-2 border-b border-border text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">{label}</span>
+        <span className="ml-2 text-muted-foreground/60">{block.id.slice(0, 8)}…</span>
+      </div>
+      {actions.map((action) =>
+        action.items ? (
+          <SubMenu key={action.id} block={block} action={action} onClose={onClose} />
+        ) : (
+          <MenuItem key={action.id} action={action} block={block} onClose={onClose} />
+        ),
+      )}
+    </div>
+  )
+}
+
+function SubMenu({
+  block,
+  action,
+  onClose,
+}: {
+  block: BlockNode
+  action: Extract<BlockAction, { items: (block: BlockNode) => BlockAction[] }>
+  onClose: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+      <MenuItem action={action} block={block} onClose={onClose} hasSubmenu />
+      {open && (
+        <div className="absolute left-full top-0 bg-popover border border-border rounded-lg shadow-md py-1 min-w-[140px]">
+          {action.items(block).map((item) => (
+            <MenuItem key={item.id} action={item} block={block} onClose={onClose} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 菜单里的一行：能跑的动作点了就跑，子菜单那一行只负责展开 */
+type MenuItemAction = BlockActionItem & { run?: (block: BlockNode) => void }
+
+function MenuItem({
+  action,
+  block,
+  onClose,
+  hasSubmenu,
+}: {
+  action: MenuItemAction
+  block: BlockNode
+  onClose: () => void
+  hasSubmenu?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      className={`w-full flex items-center gap-2 px-3 py-2 text-sm transition-colors cursor-pointer ${
+        action.destructive ? 'text-destructive hover:bg-destructive/10' : 'text-popover-foreground hover:bg-accent'
+      }`}
+      onClick={() => {
+        if (hasSubmenu) return
+        action.run?.(block)
+        onClose()
+      }}
+    >
+      {action.icon && <span className="wem-block-action-icon">{action.icon}</span>}
+      <span className="flex-1 text-left">{action.label}</span>
+      {action.shortcut && <span className="text-xs text-muted-foreground ml-4">{action.shortcut}</span>}
+      {hasSubmenu && <ChevronRight className="h-3 w-3 text-muted-foreground ml-2" />}
+    </button>
+  )
+}

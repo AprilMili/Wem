@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { Bold, Italic, Underline, Code, Highlighter, Eraser, Sigma } from 'lucide-react'
-import { toggleInlineWrap, domToMarkdown, normalizeInline, removeAllFormats, renderMathInElement, findScrollParent } from '../core/InlineParser'
+import { Bold, Italic, Underline, Code, Highlighter, Eraser, Sigma, Link } from 'lucide-react'
+import { toggleInlineWrap, wrapLink, domToMarkdown, normalizeInline, removeAllFormats, renderMathInElement, findScrollParent } from '../core/InlineParser'
 
 interface InlineToolbarProps {
   onContentChange: (blockId: string, content: string) => void
@@ -18,6 +18,7 @@ const GROUPS = [
   ],
   [
     { key: 'math', label: '行内公式', shortcut: 'Ctrl+M', tag: 'span', className: 'inline-math' },
+    { key: 'link', label: '链接', shortcut: '', icon: Link, action: 'link' as const },
   ],
   [
     { key: 'clear', label: '清除样式', shortcut: 'Ctrl+\\', icon: Eraser, action: 'clear' as const },
@@ -177,6 +178,13 @@ export function InlineToolbar({ onContentChange }: InlineToolbarProps) {
 
       if ('action' in fmt && fmt.action === 'clear') {
         removeAllFormats(editable)
+      } else if ('action' in fmt && fmt.action === 'link') {
+        const href = window.prompt('链接地址', 'https://')
+        if (href === null || !href.trim()) {
+          delete editable.dataset.skipInput
+          return
+        }
+        wrapLink(editable, href.trim())
       } else if ('command' in fmt && fmt.command) {
         document.execCommand(fmt.command)
       } else if ('tag' in fmt) {

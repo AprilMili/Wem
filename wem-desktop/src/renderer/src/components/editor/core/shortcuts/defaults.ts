@@ -14,6 +14,8 @@ export const DEFAULT_SHORTCUTS: ShortcutDef[] = [
   { id: 'block.split', category: 'block', label: '分割块', defaultBinding: { key: 'Enter' } },
   { id: 'block.indent', category: 'block', label: '缩进（列表项）', defaultBinding: { key: 'Tab' } },
   { id: 'block.outdent', category: 'block', label: '减少缩进（列表项）', defaultBinding: { key: 'Tab', shift: true } },
+  { id: 'block.moveUp', category: 'block', label: '块上移', defaultBinding: { key: 'ArrowUp', mod: true, shift: true } },
+  { id: 'block.moveDown', category: 'block', label: '块下移', defaultBinding: { key: 'ArrowDown', mod: true, shift: true } },
 
   // ── 导航 ──
   { id: 'nav.prevBlock', category: 'navigation', label: '跳转上一块', defaultBinding: { key: 'ArrowUp' } },

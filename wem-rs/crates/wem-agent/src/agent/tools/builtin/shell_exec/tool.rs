@@ -477,6 +477,10 @@ mod tests {
             )
             .await;
         assert!(out.content.contains("moved to background task"), "{out:?}");
+        assert!(
+            out.task_id.is_some(),
+            "后台化的结果要带任务 id：客户端凭它挂任务卡，不再去正文里搜"
+        );
 
         let notice = tokio::time::timeout(std::time::Duration::from_secs(15), notices.recv())
             .await

@@ -338,6 +338,7 @@ mod tests {
                     original_bytes: 50_000,
                 }),
                 metadata: None,
+                task_id: None,
             }],
         );
         let context = compose(

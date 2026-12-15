@@ -500,8 +500,12 @@ mod tests {
             name: String::new(),
             summary: format!("任务 {id}"),
             status: status.into(),
+            phase: None,
             model: "test".into(),
             running_tasks: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
         };
         app.units.apply_roster(SessionRoster {
             main_agent: e("main", "idle"),

@@ -6,9 +6,7 @@ import {
 } from '@/components/ui/dialog'
 import { Settings, Paintbrush, Bot, Mic, Info, Server, FolderOpen, UserRound } from 'lucide-react'
 import { showOpenDialog, isElectron } from '@/api/fs'
-import { defaultPersonalDir } from '@/layout/contextStore'
-import { useContextStore } from '@/layout/contextStore'
-import { enterContext } from '@/lib/enterContext'
+import { defaultPersonalDir, useFolderStore } from '@/stores/folderStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useTheme, type ThemeMode } from '@/theme'
@@ -144,18 +142,17 @@ function AboutPanel() {
 
 /**
  * 个人空间的数据路径：对话以它为工作目录，知识库是它下面的 .wem/。
- * 默认 ~/.wem/space；改了之后若此刻就在个人空间，会话与知识库立刻按新路径重接管。
+ * 默认 ~/.wem/space；改了之后知识库立刻按新路径重开。
  */
 function PersonalSpacePanel() {
-  const personalDir = useContextStore((s) => s.personalDir)
+  const personalDir = useFolderStore((s) => s.personalDir)
   const [draft, setDraft] = useState(personalDir)
   const next = draft.trim()
 
   const save = (): void => {
-    useContextStore.getState().setPersonalDir(next)
+    useFolderStore.getState().setPersonalDir(next)
     // 知识库跟着路径走：按新路径重开，开不了记在 workspaceStore.error（右侧知识库视图会显示）
     void useWorkspaceStore.getState().open(next).catch(() => undefined)
-    if (useContextStore.getState().current.kind === 'personal') void enterContext({ kind: 'personal' })
   }
 
   return (

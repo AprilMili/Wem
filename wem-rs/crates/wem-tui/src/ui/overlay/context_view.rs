@@ -376,6 +376,7 @@ fn content_summary(
                 content,
                 is_error,
                 artifact,
+                task_id: _,
             } => {
                 let name = tool_names
                     .get(tool_use_id)

@@ -6,13 +6,19 @@
  * 标签只记文档 id，句柄由编辑页从 workspaceStore 取（句柄只在一回 daemon 进程里有效，不随布局持久化）。
  * 文档变了（新建、改名、换文件夹、删除）daemon 会广播，这里跟着重拉，不自己维护那棵树。
  * 还没设个人空间路径就没有知识库；打不开的原因记在 workspaceStore.error，原样显示并给重试。
+ *
+ * stale-while-revalidate：文档列表上一次的结果按个人空间路径缓存在 localStorage（listCache），
+ * 路径一知道就用缓存立刻画（超过 TTL 的淡着显示），工作空间打开、documents.list 回来再静默替换；
+ * 连上 WS 之前拉失败的，每次连接打开（onOpen）补拉。骨架屏只在 150ms 还没数据时才出现。
  */
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { BookOpen, FileText, Folder, Plus } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
+import { CACHE_KEYS, isStale, listCache } from '@/api/listCache'
 import { wsClient } from '@/api/ws'
-import { useContextStore } from '@/layout/contextStore'
+import { useDelayed } from '@/hooks/useDelayed'
+import { useFolderStore } from '@/stores/folderStore'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { Button } from '@/components/ui/button'
@@ -25,34 +31,51 @@ function describe(cause: unknown): string {
 }
 
 export function DocumentTree() {
-  const personalDir = useContextStore((s) => s.personalDir)
+  const personalDir = useFolderStore((s) => s.personalDir)
   const workspace = useWorkspaceStore((s) => s.current)
   const openError = useWorkspaceStore((s) => s.error)
-  const [listed, setListed] = useState<{ workspace: string | null; docs: DocumentSummary[] }>({
-    workspace: null,
+  const [listed, setListed] = useState<{ key: string | null; docs: DocumentSummary[]; at: number | null }>({
+    key: null,
     docs: [],
+    at: null,
   })
   const [error, setError] = useState<string | null>(null)
 
-  // 换工作空间后旧的那份不显示
-  const docs = listed.workspace === workspace ? listed.docs : []
+  // 换个人空间路径：先拿这个路径的缓存立刻画（渲染期重置，不产生级联渲染）
+  const [seededFor, setSeededFor] = useState<string | null>(null)
+  if (seededFor !== personalDir) {
+    setSeededFor(personalDir)
+    const cached = personalDir === '' ? null : listCache.read<DocumentSummary[]>(CACHE_KEYS.docs(personalDir))
+    setListed({ key: personalDir, docs: cached?.value ?? [], at: cached?.at ?? null })
+  }
+
+  // 不是这个路径的那份不显示
+  const docs = listed.key === personalDir ? listed.docs : []
+  const stale = listed.at !== null && isStale(listed.at)
+  const loading = workspace === null || listed.at === null
+  const showSkeleton = useDelayed(loading && openError === null)
 
   useEffect(() => {
     if (workspace === null) return
     let cancelled = false
+    const cacheKey = CACHE_KEYS.docs(personalDir)
     const load = (): void => {
       knowledgeApi
         .listDocuments(workspace)
         .then((next) => {
           if (cancelled) return
-          setListed({ workspace, docs: next })
+          const at = Date.now()
+          setListed({ key: personalDir, docs: next, at })
           setError(null)
+          listCache.write(cacheKey, next, at)
         })
         .catch((cause: unknown) => {
           if (!cancelled) setError(describe(cause))
         })
     }
     load()
+    // 连上之前发出的会被拒：每次连上都补拉一遍
+    const offOpen = wsClient.onOpen(load)
     // 文档增删改名都走广播，只认这个工作空间的
     const ours = (params: unknown): boolean =>
       knowledgeApi.isDocumentEvent(params) && params.workspace === workspace
@@ -66,9 +89,10 @@ export function DocumentTree() {
     ]
     return () => {
       cancelled = true
+      offOpen()
       offs.forEach((off) => off())
     }
-  }, [workspace])
+  }, [workspace, personalDir])
 
   const openDoc = (doc: { id: string; title: string }): void => {
     if (workspace === null) return
@@ -109,8 +133,9 @@ export function DocumentTree() {
   }
 
   let body: ReactNode
-  if (workspace === null) {
-    body = <SkeletonList rows={5} />
+  if (loading && error === null) {
+    // 快的时候什么都不画（不闪骨架）；慢了才淡入骨架
+    body = showSkeleton ? <SkeletonList rows={5} /> : null
   } else if (error !== null) {
     body = <EmptyState icon={BookOpen} title="列不出文档" hint={error} />
   } else if (docs.length === 0) {
@@ -153,7 +178,11 @@ export function DocumentTree() {
         </button>,
       )
     }
-    body = rows
+    body = (
+      <div className={stale ? 'opacity-60' : undefined} title={stale ? '这是缓存的旧列表，正在刷新' : undefined}>
+        {rows}
+      </div>
+    )
   }
 
   return (

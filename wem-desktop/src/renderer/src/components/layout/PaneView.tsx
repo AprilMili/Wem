@@ -6,20 +6,27 @@
  * 底下一条 1px 分隔线。标签太多不换行，横向滚（滚轮在标签栏上左右滚），激活的标签自动滚到可见；
  * 中键点标签关闭。
  *
- * 拖标签（原生 HTML5 drag，application/x-wem-tab）到窗格上：离边缘 22% 内算往那个方向拆出新窗格，
- * 那半边画一块半透明高亮；中间算并入这个窗格，整个窗格描边。拆不动（已 4 个窗格）、或拖的就是
- * 这个窗格唯一的标签（拆完源窗格就收起，等于没拆）时不给落点，dragover 不拦。
- * 拖着的那个标签半透明，让人知道松手会搬走的是它。
- * dragover 里必须 preventDefault，否则 drop 不触发。
+ * 拖标签（原生 HTML5 drag，application/x-wem-tab）到窗格上，三块地方三种落点，先认标签栏再认边缘：
+ *  - 在标签栏上：插到指针所在的那个标签前/后（按标签中点判），拖到右边的空白处就是追加到末尾——
+ *    自己窗格里重排走的也是这条路；
+ *  - 在内容区、离边缘 22% 内：往那个方向拆出新窗格，那半边画一块半透明高亮。拆不动（已 4 个窗格）、
+ *    或拖的就是这个窗格唯一的标签（拆完源窗格就收起，等于没拆）时不给落点；
+ *  - 在内容区中间：并入这个窗格，整个窗格描边（自己窗格没什么可并入的，不给落点）。
+ * 不给落点的 dragover 不拦。
+ * 拖着的那个标签半透明，让人知道松手会搬走的是它。dragover 里必须 preventDefault，否则 drop 不触发；
+ * drop 里主动清掉 draggingTabId：源标签被搬走会卸载，它的 dragend 收不到。
+ *
+ * 根节点要 h-full：分屏后窗格是 react-resizable-panels 的 Panel（一个有确定高度的 flex 项，但不是 flex
+ * 容器），不写 h-full 的话这里的高度只能靠内容撑，内容多了被 Panel 的 overflow 裁掉、少了留白。
  */
 
 import { forwardRef, useEffect, useRef, useState, type DragEvent, type MouseEvent, type WheelEvent as ReactWheelEvent } from 'react'
 import { FileCode, FileText, MessageSquare, MousePointerClick, Plus, Sparkles, X } from 'lucide-react'
-import { canSplit, CHAT_TAB, paneOfTab, type PaneNode, type SplitDirection, type TabKind } from '@/layout/windowModel'
+import { canSplit, paneOfTab, type PaneNode, type SplitDirection, type TabKind } from '@/layout/windowModel'
 import type { LayoutTab } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { isDirty, useFileEditorStore } from '@/stores/fileEditorStore'
-import { useAgentStore } from '@/stores/agentStore'
+import { newChatInCurrentFolder } from '@/lib/newChat'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { TabContent } from './TabContent'
@@ -31,7 +38,23 @@ const SPLIT_EDGE = 0.22
 
 type DropTarget =
   | { kind: 'center' }
+  | { kind: 'insert'; index: number }
   | { kind: 'split'; direction: SplitDirection; placement: 'before' | 'after' }
+
+/**
+ * 指针落在标签栏上时该插到第几个：逐个看其它标签的中点，第一个中点在指针右边的就是插入位；
+ * 都在左边（含拖到右边的空白处）就是末尾。拖着的那个标签不参与数（moveTab 的 index 也是按去掉它之后的表算）
+ */
+function insertIndexAt(strip: HTMLElement, clientX: number, draggingTabId: string): number {
+  const others = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]')).filter(
+    (element) => element.dataset.tabId !== draggingTabId,
+  )
+  for (let index = 0; index < others.length; index++) {
+    const rect = others[index].getBoundingClientRect()
+    if (clientX < rect.left + rect.width / 2) return index
+  }
+  return others.length
+}
 
 /** 标签种类 → 图标：标签上 14px，一眼分清是会话、笔记还是代码 */
 const TAB_ICONS: Record<TabKind, typeof FileText> = {
@@ -50,7 +73,6 @@ export function PaneView({ pane }: { pane: PaneNode }) {
   const closeTab = useWindowStore((s) => s.closeTab)
   const moveTab = useWindowStore((s) => s.moveTab)
   const splitPane = useWindowStore((s) => s.splitPane)
-  const openTab = useWindowStore((s) => s.openTab)
   /** 正拖到这个窗格上的落点：画高亮，drop 时按它执行 */
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
   /** 标签栏的滚动容器与激活标签：切换标签后把激活的滚到可见 */
@@ -81,16 +103,27 @@ export function PaneView({ pane }: { pane: PaneNode }) {
     if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) container.scrollLeft += event.deltaY
   }
 
-  /** 落点判定：按鼠标在窗格里的位置算；不给落点的情况见文件头 */
+  /** 落点判定：先认标签栏，再认边缘，最后才是中间；不给落点的情况见文件头 */
   const targetFor = (event: DragEvent<HTMLElement>): DropTarget | null => {
     if (draggingTabId === null) return null
+    // 标签栏优先：它贴着窗格顶边，不先认就会被「顶边 22% 拆分」抢走
+    const bar = strip.current
+    if (bar !== null) {
+      const barRect = bar.getBoundingClientRect()
+      if (event.clientY >= barRect.top && event.clientY <= barRect.bottom) {
+        return { kind: 'insert', index: insertIndexAt(bar, event.clientX, draggingTabId) }
+      }
+    }
     const rect = event.currentTarget.getBoundingClientRect()
     const x = (event.clientX - rect.left) / rect.width
     const y = (event.clientY - rect.top) / rect.height
     const own = paneOfTab(panes, draggingTabId) === pane.id
     const side =
       x < SPLIT_EDGE ? 'left' : x > 1 - SPLIT_EDGE ? 'right' : y < SPLIT_EDGE ? 'top' : y > 1 - SPLIT_EDGE ? 'bottom' : null
-    if (side === null) return own ? null : { kind: 'center' }
+    if (side === null) {
+      // 并入不减窗格数，满了 4 格也照常能并
+      return own ? null : { kind: 'center' }
+    }
     if (!canSplit(panes) || (own && pane.tabs.length <= 1)) return null
     if (side === 'left') return { kind: 'split', direction: 'row', placement: 'before' }
     if (side === 'right') return { kind: 'split', direction: 'row', placement: 'after' }
@@ -122,6 +155,7 @@ export function PaneView({ pane }: { pane: PaneNode }) {
     if (target === null || draggingTabId === null) return
     event.preventDefault()
     if (target.kind === 'center') moveTab(draggingTabId, pane.id)
+    else if (target.kind === 'insert') moveTab(draggingTabId, pane.id, target.index)
     else splitPane(pane.id, target.direction, draggingTabId, target.placement)
     setDraggingTab(null)
   }
@@ -147,26 +181,32 @@ export function PaneView({ pane }: { pane: PaneNode }) {
     requestClose(tab)
   }
 
-  /** 空窗格上的「新建对话」：会话归当前文件夹，标签开在这个窗格里 */
+  /** 空窗格上的「新建对话」：归当前的文件夹（规则在 lib/newChat），标签开在这个窗格里 */
   const openNewChat = (): void => {
     focusPane(pane.id)
-    void useAgentStore.getState().ensureFolder()
-    openTab(CHAT_TAB)
+    newChatInCurrentFolder()
   }
 
-  // 落点高亮：拆分是那半边一块半透明区（告诉你松手会在这儿长出新窗格），并入是整个窗格描边
+  // 落点高亮：拆分是那半边一块半透明区（告诉你松手会在这儿长出新窗格），并入是整个窗格描边，
+  // 插入是标签栏染色 + 插入位前一道竖线
+  const overlayTarget = dropTarget !== null && dropTarget.kind !== 'insert' ? dropTarget : null
   const overlay =
-    dropTarget !== null ? (
+    overlayTarget !== null ? (
       <div
         className={`pointer-events-none absolute rounded-md bg-primary/15 ring-1 ring-inset ring-primary/40 ${
-          dropTarget.kind === 'center'
+          overlayTarget.kind === 'center'
             ? 'inset-1 ring-2 ring-primary/50'
-            : dropTarget.direction === 'row'
-              ? `inset-y-1 ${dropTarget.placement === 'before' ? 'left-1' : 'right-1'} w-[calc(50%-6px)]`
-              : `inset-x-1 ${dropTarget.placement === 'before' ? 'top-1' : 'bottom-1'} h-[calc(50%-6px)]`
+            : overlayTarget.direction === 'row'
+              ? `inset-y-1 ${overlayTarget.placement === 'before' ? 'left-1' : 'right-1'} w-[calc(50%-6px)]`
+              : `inset-x-1 ${overlayTarget.placement === 'before' ? 'top-1' : 'bottom-1'} h-[calc(50%-6px)]`
         }`}
       />
     ) : null
+  /** 插入位：第几个「其它标签」前画竖线；等于其它标签的个数就是追加到末尾，线画在最后一个后面 */
+  const othersCount = tabs.filter((tab) => tab.id !== draggingTabId).length
+  const insertAt = dropTarget !== null && dropTarget.kind === 'insert' ? dropTarget.index : null
+  /** 每个标签在「其它标签」里排第几（拖着的那个不算）：插入位的高亮按这个对 */
+  const positionAmongOthers = (tabId: string): number => tabs.filter((tab) => tab.id !== draggingTabId).findIndex((tab) => tab.id === tabId)
 
   if (tabs.length === 0) {
     const dragging = draggingTabId !== null
@@ -176,7 +216,7 @@ export function PaneView({ pane }: { pane: PaneNode }) {
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-surface-1"
+        className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-1"
       >
         {/* 空窗格没有标签栏。平时是「从哪儿打开东西」；拖着标签过来时才整块是拖放目标 */}
         <div
@@ -211,12 +251,14 @@ export function PaneView({ pane }: { pane: PaneNode }) {
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-surface-1 ${isActivePane ? '' : 'text-muted-foreground'}`}
+      className={`relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-1 ${isActivePane ? '' : 'text-muted-foreground'}`}
     >
       <div
         ref={strip}
         onWheel={onStripWheel}
-        className="flex h-[34px] shrink-0 items-end gap-1 overflow-x-auto border-b border-border-subtle bg-surface-2 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className={`flex h-[34px] shrink-0 items-end gap-1 overflow-x-auto border-b border-border-subtle px-1 transition-colors [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+          insertAt !== null ? 'bg-primary/10' : 'bg-surface-2'
+        }`}
       >
         {tabs.map((tab) => (
           <TabButton
@@ -225,6 +267,7 @@ export function PaneView({ pane }: { pane: PaneNode }) {
             tab={tab}
             active={tab.id === pane.activeTabId}
             dragging={tab.id === draggingTabId}
+            insertBefore={insertAt !== null && insertAt === positionAmongOthers(tab.id)}
             onActivate={() => focusTab(tab.id)}
             onClose={() => requestClose(tab)}
             onMouseDown={(event) => onTabMouseDown(event, tab)}
@@ -232,10 +275,15 @@ export function PaneView({ pane }: { pane: PaneNode }) {
             onDragEnd={() => setDraggingTab(null)}
           />
         ))}
+        {/* 插入位在末尾：最后一个标签后面一道竖线。标签栏能横向滚，线跟着内容走，所以不绝对定位 */}
+        {insertAt !== null && insertAt === othersCount && (
+          <span aria-hidden="true" className="h-5 w-0.5 shrink-0 self-center rounded-full bg-primary" />
+        )}
       </div>
 
+      {/* 内容区是纵向 flex：h-full 的面板（对话、代码）与 flex-1 的面板（编辑器的停靠层）都能填满，不靠内容撑高度 */}
       {activeTab !== null ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <TabContent tab={activeTab} active={isActivePane} />
         </div>
       ) : null}
@@ -249,13 +297,15 @@ const TabButton = forwardRef<HTMLDivElement, {
   tab: LayoutTab
   active: boolean
   dragging: boolean
+  /** 拖到这个标签前松手会插在这儿：左边一道竖线 */
+  insertBefore: boolean
   onActivate: () => void
   onClose: () => void
   onMouseDown(event: MouseEvent<HTMLElement>): void
   onDragStart(tabId: string): void
   onDragEnd(): void
 }>(function TabButton(
-  { tab, active, dragging, onActivate, onClose, onMouseDown, onDragStart, onDragEnd },
+  { tab, active, dragging, insertBefore, onActivate, onClose, onMouseDown, onDragStart, onDragEnd },
   ref,
 ) {
   const session = useFileEditorStore((s) => (tab.filePath === undefined ? undefined : s.sessions[tab.filePath]))
@@ -266,6 +316,7 @@ const TabButton = forwardRef<HTMLDivElement, {
       ref={ref}
       draggable
       role="tab"
+      data-tab-id={tab.id}
       aria-selected={active}
       onDragStart={(event) => {
         event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id)
@@ -278,7 +329,8 @@ const TabButton = forwardRef<HTMLDivElement, {
       title={`${tab.title}${dirty ? '（未保存）' : ''}（拖到别的窗格可以搬过去，拖到窗格边缘可以拆分）`}
       className={`group relative flex h-[34px] max-w-[220px] shrink-0 cursor-grab items-center gap-2 rounded-t-sm px-[10px] text-xs transition-colors ease-out active:cursor-grabbing ${
         dragging ? 'opacity-50' : ''
-      } ${
+      } ${insertBefore ? 'border-l-2 border-primary pl-[6px]' : ''}
+      ${
         active
           ? 'bg-surface-1 text-foreground'
           : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
@@ -286,7 +338,7 @@ const TabButton = forwardRef<HTMLDivElement, {
     >
       <Icon className="h-3.5 w-3.5 shrink-0 opacity-70" />
       {dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
-      <span className="truncate">
+      <span className="min-w-0 truncate">
         {tab.title}
         {dirty && ' *'}
       </span>

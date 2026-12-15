@@ -3,7 +3,6 @@ import type { TextBlockProps } from '../core/types'
 import { useSlashMenuDispatch, filterItems, type SlashMenuItem } from '../contexts/SlashMenuContext'
 import { focusBlock } from '../core/SelectionManager'
 import {
-  inlineMarkdownToHtml,
   domToMarkdown,
   toggleInlineWrap,
   removeAllFormats,
@@ -11,8 +10,9 @@ import {
   removeTextRange,
   renderMathInElement,
 } from '../core/InlineParser'
+import { inlineMarkdownToHtml } from '../core/inlineMarkdown'
 import { matchEvent } from '../core/shortcuts/registry'
-import { isMultiBlockMarkdown } from '../core/smartPaste'
+import { isMultiBlockMarkdown } from '@/components/block/markdownToBlocks'
 
 /** 空块按 Enter/Backspace 应转为 paragraph 而非删除的类型 */
 function shouldConvertWhenEmpty(blockType: string): boolean {
@@ -221,10 +221,13 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
     (mode: 'backspace' | 'delete' = 'backspace') => {
       const t = block.type
       if (t === 'list_item') {
-        onActionRef.current({
-          type: mode === 'delete' ? 'exit-list' : 'outdent-list-item',
-          blockId: block.id,
-        })
+        // 空的列表项：删掉它，光标去前一块末尾（往前删）或后一块开头（往后删）。
+        // 它下面还有子列表时不能删：往前删退一级，往后删也退一级，子块才不会丢
+        if (block.children.length > 0) {
+          onActionRef.current({ type: 'outdent-list-item', blockIds: [block.id] })
+        } else {
+          onActionRef.current({ type: 'delete-list-item', blockId: block.id, direction: mode === 'delete' ? 'forward' : 'backward' })
+        }
       } else if (shouldConvertWhenEmpty(t)) {
         onActionRef.current({
           type: 'convert-block',
@@ -236,7 +239,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         onActionRef.current({ type: 'delete', blockId: block.id })
       }
     },
-    [block.id, block.type],
+    [block.id, block.type, block.children.length],
   )
 
   const handleKeyDown = useCallback(
@@ -245,6 +248,9 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       if (!el) return
 
       if (isComposing.current) return
+
+      // Tab 缩进的单位：跨块选中了多项就一起缩，否则只有这一块
+      const listTargetIds = selectedBlockIds.size > 1 && selectedBlockIds.has(block.id) ? [...selectedBlockIds] : [block.id]
 
       // ── 行内格式快捷键 ──
       if (matchEvent(e, 'inline.bold')) {
@@ -353,15 +359,27 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         return
       }
 
-      // ListItem: Tab / Shift+Tab 调整列表层级
+      // ListItem: Tab / Shift+Tab 调整列表层级；跨块选中了多项时一起缩
       if (matchEvent(e, 'block.indent') && block.type === 'list_item') {
         e.preventDefault()
-        onActionRef.current({ type: 'indent-list-item', blockId: block.id })
+        onActionRef.current({ type: 'indent-list-item', blockIds: listTargetIds })
         return
       }
       if (matchEvent(e, 'block.outdent') && block.type === 'list_item') {
         e.preventDefault()
-        onActionRef.current({ type: 'outdent-list-item', blockId: block.id })
+        onActionRef.current({ type: 'outdent-list-item', blockIds: listTargetIds })
+        return
+      }
+
+      // Ctrl+Shift+↑/↓：块上下移动
+      if (matchEvent(e, 'block.moveUp')) {
+        e.preventDefault()
+        onActionRef.current({ type: 'move-block-vertical', blockId: block.id, direction: 'up' })
+        return
+      }
+      if (matchEvent(e, 'block.moveDown')) {
+        e.preventDefault()
+        onActionRef.current({ type: 'move-block-vertical', blockId: block.id, direction: 'down' })
         return
       }
 
@@ -451,6 +469,19 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
             blockId: block.id,
             content: '',
             blockType: 'math_block',
+          })
+          return
+        }
+
+        if (beforeCursor === '[]' || beforeCursor === '[ ]') {
+          e.preventDefault()
+          removeTextRange(el, 0, offset)
+          onActionRef.current({
+            type: 'convert-block',
+            blockId: block.id,
+            content: domToMarkdown(el),
+            blockType: 'list',
+            props: { ordered: false, checked: false },
           })
           return
         }

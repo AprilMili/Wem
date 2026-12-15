@@ -342,7 +342,7 @@ export function ChatView(props: ChatViewProps) {
 
       {/* 消息流：跟随意图由用户决定；不跟随时浮出「回到底部」 */}
       <div className="relative flex-1 min-h-0">
-        <div ref={scrollRef} onScroll={onMessageScroll} className="h-full overflow-y-auto px-4 py-3">
+        <div ref={scrollRef} onScroll={onMessageScroll} className="h-full overflow-y-auto px-6 pt-4 pb-10">
           {entries.length === 0 && !streaming && (
             <div className="flex flex-col items-center justify-center h-full text-center gap-3">
               <div className="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center">
@@ -358,7 +358,8 @@ export function ChatView(props: ChatViewProps) {
               </div>
             </div>
           )}
-          <div className="space-y-3">
+          {/* 消息流是内容，整页默认不可选中（见 index.css），这里标回来 */}
+          <div className="chat-entries select-text mx-auto w-full max-w-[680px]">
             {entries.map((entry, index) => (
               <Fragment key={entry.id}>
                 <EntryView
@@ -429,7 +430,7 @@ export function ChatView(props: ChatViewProps) {
       )}
 
       {/* 输入区 */}
-      <div className="shrink-0 p-3 space-y-1">
+      <div className="shrink-0 space-y-1 px-6 pt-2 pb-4 mx-auto w-full max-w-[680px]">
         {/* @ 引用浮层（贴输入框上方） */}
         {mentionQuery !== null && mentionItems.length > 0 && (
           <div className="rounded-md border border-border bg-background shadow-md overflow-hidden">
@@ -761,7 +762,7 @@ const EntryView = memo(function EntryViewImpl({
       const text = blocksText(entry.blocks)
       // ZCode 桌面式：右对齐圆角气泡，hover 出复制
       return (
-        <div className="group flex items-start justify-end gap-2">
+        <div className="group chat-user flex items-start justify-end gap-2">
           <div className="max-w-[78%] rounded-lg rounded-br-md border border-primary/15 bg-primary/10 px-4 py-2 space-y-1">
             {entry.blocks.map((block, index) => (
               <BlockView key={index} block={block} mode="plain" />
@@ -783,20 +784,23 @@ const EntryView = memo(function EntryViewImpl({
                 className="flex items-center gap-2 text-xs text-muted-foreground/80 hover:text-foreground cursor-pointer mb-1"
               >
                 {entry.thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                <Brain className="h-3 w-3" />
-                <span>思考{entry.thinkingMs ? ` · ${thinkingDuration(entry.thinkingMs)}` : ''}</span>
+                {active ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Brain className="h-3 w-3" />
+                )}
+                <span>{active ? '思考中…' : '思考'}</span>
               </button>
             )}
             {entry.thinkingOpen && thinking && (
-              <div className="text-xs text-muted-foreground italic border-l-2 border-border pl-3 mb-2 whitespace-pre-wrap leading-relaxed">
-                {thinking}
-              </div>
+              <ThinkingBody text={thinking} active={active} />
             )}
             <div className="text-sm text-foreground leading-relaxed space-y-1">
               {/* 思考已抽到上面统一折叠，这里按块顺序排剩下的内容 */}
               {entry.blocks.map((block, index) =>
                 block.kind === 'thinking' ? null : (
-                  <BlockView key={index} block={block} mode="markdown" />
+                  // 流式中的那条还走 ReactMarkdown；落定的换成块树渲染
+                  <BlockView key={index} block={block} mode={active ? 'markdown' : 'blocks'} />
                 ),
               )}
               {active && text && (
@@ -849,9 +853,20 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
-/** 思考时长（ZCode 式「持续了几秒」） */
-function thinkingDuration(ms: number): string {
-  const s = Math.max(1, Math.round(ms / 1000))
-  if (s < 60) return `${s} 秒`
-  return `${Math.floor(s / 60)} 分 ${s % 60} 秒`
-}
+
+/** 展开的思考正文：左侧一道淡竖线，行高比正文松一档；流式思考时跟着滚到底 */
+const ThinkingBody = memo(function ThinkingBody({ text, active }: { text: string; active: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (active && el) el.scrollTop = el.scrollHeight
+  }, [text, active])
+  return (
+    <div
+      ref={ref}
+      className="text-xs leading-6 text-muted-foreground border-l-2 border-border pl-3 mb-2 whitespace-pre-wrap max-h-72 overflow-y-auto"
+    >
+      {text}
+    </div>
+  )
+})

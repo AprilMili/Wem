@@ -28,8 +28,6 @@ pub struct SessionMetadataNotification {
     pub session_id: String,
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
-    #[ts(type = "number")]
-    pub tools_generation: u64,
 }
 
 /// sessions.list 的返回：会话摘要清单。
@@ -69,8 +67,6 @@ pub struct SessionSnapshot {
     pub folder: Option<String>,
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
-    #[ts(type = "number")]
-    pub tools_generation: u64,
     pub main_agent: AgentSnapshot,
 }
 
@@ -126,6 +122,18 @@ impl From<CreateSessionRequest> for AgentConfig {
     }
 }
 
+/// 任务的阶段。**客户端按它分支**，不再拿 `status` 那个给人看的字串做宽判
+/// （`"done (exit 0)"` / `"timed out"` / `"failed (…)"` 各写各的 `includes`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPhase {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    TimedOut,
+}
+
 /// 单个执行单元的登记条目（主 agent / Sub agent / 后台 bash 通用）
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct RosterEntry {
@@ -141,6 +149,10 @@ pub struct RosterEntry {
     pub summary: String,
     /// 状态字串（主 agent 用 AgentRunState 序列化名；bash 用登记状态列）
     pub status: String,
+    /// 任务阶段（任务行有；主/子 agent 行的 `status` 装的是 AgentRunState，不属于
+    /// 任务枚举，所以这里是 None）。与 `status` 并存一版，客户端切过去之后再删老字段
+    #[serde(default)]
+    pub phase: Option<TaskPhase>,
     /// agent 行实际生效的模型名（空串落全局默认已在内核收敛，客户端拿到的
     /// 就是真实模型名）。任务行留空——后台命令不跑模型
     #[serde(default)]
@@ -150,6 +162,16 @@ pub struct RosterEntry {
     /// 只用一个计数表达，不再造第二个状态字段——语义交给读取方
     #[serde(default)]
     pub running_tasks: u32,
+    /// 任务起跑的 RFC3339 时间（任务行有；主/子 agent 行没有）
+    #[serde(default)]
+    pub started_at: Option<String>,
+    /// 终态时间（任务行进了终态才有；没进终态或不是任务行就是 None）
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    /// 命令任务的退出码（终态且取得到才有；被信号杀死、非命令任务都是 None）。
+    /// 客户端算耗时读这两个时间戳，不要在渲染端用本机时钟量
+    #[serde(default)]
+    pub exit_code: Option<i32>,
 }
 
 /// 会话名下执行单元的一览（进程表视图；客户端执行单元条的数据源）。

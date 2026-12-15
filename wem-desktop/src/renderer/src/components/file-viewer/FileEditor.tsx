@@ -3,20 +3,20 @@
  *
  * 正文来自 daemon 的 fs.read（按文件夹）；保存走 fs.write，交回读到时的 version：磁盘上那份
  * 变了就回 conflict，这里给人三个出口，不自动覆盖。草稿住在 fileEditorStore 里，切标签不丢。
- * 只读查看（文件在已打开的文件夹之外，按它自己的文件夹读）、二进制、被截断、超过大小或行数
- * 上限、后端没给版本号——这些情况只给看，不给存。
+ * 只读查看（文件在已打开的文件夹之外，按它自己的文件夹读）、被截断、超过大小或行数上限、后端没给
+ * 版本号——这些情况只给看，不给存。打不开的就明说打不开，不把用户交给别的程序。
  */
 
 import { useEffect, useState } from 'react'
 import Editor, { DiffEditor, type OnMount } from '@monaco-editor/react'
-import { ExternalLink, FolderOpen } from 'lucide-react'
-import { openExternally, readFile, writeFile } from '@/api/fs'
+import { FolderOpen } from 'lucide-react'
+import { readFile, writeFile } from '@/api/fs'
 import type { FileContent } from '@/api/fs'
 import { fetchServerInfo } from '@/api/serverInfo'
 import { fileBaseName, fileExtension } from '@/lib/paths'
 import { Button } from '@/components/ui/button'
 import { isWithin, parentDir } from '@/lib/paths'
-import { enterContext } from '@/lib/enterContext'
+import { useWindowStore } from '@/layout/windowStore'
 import { editLimit } from '@/lib/fileEditPolicy'
 import { applyMonacoTheme, languageForPath } from '@/lib/monaco'
 import { isDirty, useFileEditorStore } from '@/stores/fileEditorStore'
@@ -140,7 +140,10 @@ export function FileEditor({ filePath }: { filePath: string }) {
         workingFolder={workingFolder}
         message={failure}
         version={version}
-        onOpenFolder={() => void enterContext({ kind: 'workbench', folder: parentDir(filePath) })}
+        onOpenFolder={() => {
+          useFolderStore.getState().setDir(parentDir(filePath))
+          useWindowStore.getState().setSidebarView('files')
+        }}
         onReadOnly={() => setReadOnly({ file: filePath, folder: parentDir(filePath) })}
       />
     )
@@ -221,34 +224,17 @@ export function FileEditor({ filePath }: { filePath: string }) {
         {fileExtension(filePath) === 'wemd' && (
           <span className="shrink-0 text-amber-600">未对上知识库文档，显示原始内容</span>
         )}
-        {/* 只拿到了前一段、或者大到了不进编辑器的文件：完整的那份交给系统应用 */}
-        {(file.truncated || !limit.editable) && (
-          <Button
-            variant="outline"
-            size="xs"
-            className="shrink-0"
-            onClick={() => void openExternally(filePath).catch(() => {})}
-          >
-            <ExternalLink /> 打开完整文件
-          </Button>
-        )}
       </div>
 
       {file.is_binary ? (
-        <div className="flex flex-col items-center gap-3 p-6 text-center">
-          <p className="text-sm text-muted-foreground">
-            二进制文件，没有正文预览（{formatBytes(file.size_bytes)}）。要看就用系统应用打开。
-          </p>
-          <Button variant="outline" size="sm" onClick={() => void openExternally(filePath).catch(() => {})}>
-            <ExternalLink /> 用系统应用打开
-          </Button>
+        <div className="flex flex-col items-center gap-2 p-6 text-center">
+          <p className="text-sm text-muted-foreground">二进制文件，暂不支持预览（{formatBytes(file.size_bytes)}）。</p>
         </div>
       ) : (
         <>
           {file.truncated && (
             <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs text-amber-700">
-              已截断：文件共 {formatBytes(file.size_bytes)}，这里给出前 {formatBytes(file.returned_bytes)}（{lines} 行）。
-              完整内容请「打开完整文件」。
+              文件超过预览上限：共 {formatBytes(file.size_bytes)}，这里只给出前 {formatBytes(file.returned_bytes)}（{lines} 行），只读。
             </div>
           )}
           <div className="min-h-0 flex-1">
@@ -328,16 +314,13 @@ function ReadError({
         {(noFolder || outside) && (
           <>
             <Button variant="outline" size="sm" onClick={onOpenFolder}>
-              <FolderOpen /> 打开所在文件夹
+              <FolderOpen /> 在工作台打开这个文件夹
             </Button>
             <Button variant="outline" size="sm" onClick={onReadOnly}>
               只读查看
             </Button>
           </>
         )}
-        <Button variant="outline" size="sm" onClick={() => void openExternally(file).catch(() => {})}>
-          <ExternalLink /> 用系统应用打开
-        </Button>
       </div>
       {version !== null && <p className="text-xs text-muted-foreground">daemon {version}</p>}
     </div>

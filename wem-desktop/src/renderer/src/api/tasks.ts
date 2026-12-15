@@ -7,8 +7,8 @@
  * （daemon 侧按 `.chars()` 跳），每次返回 offset 之后的一段，所以界面按 offset
  * 轮询增量，不做全量重拉。
  *
- * 协议上没有任务输出的推送，任务行也没有时间戳/退出码/stdout-stderr 区分：
- * 这些字段到了再接，现在不编。状态字串怎么判在跑还是结束，见 taskActivity.ts（纯函数，有单测）。
+ * 协议上没有任务输出的推送；任务行的阶段（`RosterEntry.phase`）、起止时间与退出码都在名册里，
+ * 不用自己量、不用猜状态字串。
  */
 
 import type { TaskOutputResult } from './generated/TaskOutputResult'

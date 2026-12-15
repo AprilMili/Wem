@@ -113,6 +113,42 @@
   }
 }
 
+/* ─── 文本选区：外壳不选，内容可选 ───────────────────────────────
+   标题栏、活动栏、侧栏、标签栏、工具栏、按钮、菜单是外壳，拖一下拖出蓝色选区只会碍眼：整页默认不选。
+   给人读、给人抄的内容逐个标回来，列表要列全——对话的消息流和搜索结果在 JSX 里标了 select-text，
+   落定回复的块树、笔记编辑器（连 CodeMirror、KaTeX）在这里标，Monaco 自己在 .view-lines 上标了 text，
+   pre/code 和输入框也在这里标。加内容区时记得补这一份 */
+html,
+body {
+  user-select: none;
+}
+
+.wem-blocks,
+.wem-editor-root,
+.cm-editor,
+pre,
+code,
+input,
+textarea {
+  user-select: text;
+}
+
+/* ─── 对话消息流的间距 ───────────────────────────────────────────
+   同一轮里紧（条目之间 8px），轮与轮之间松：用户消息起新一轮，它上面留 20px。
+   条目没有包裹层，靠相邻选择器；用户消息那一项带 .chat-user（ChatView 的 EntryView 标的） */
+.chat-entries > * + * {
+  margin-top: 8px;
+}
+
+.chat-entries > * + .chat-user {
+  margin-top: 20px;
+}
+
+/* 连着几张工具卡（同一个工具连调几次）：卡与卡之间收到 2px，不然三张卡拉成三截 */
+.chat-entries > .chat-tool + .chat-tool {
+  margin-top: 2px;
+}
+
 /* ─── 窗口拖拽区（Electron）──────────────────────────────────
    标题栏整条可拖，按钮与菜单要在自己身上标回来 no-drag；子元素不继承，得逐个标 */
 .app-drag {

@@ -5,7 +5,7 @@
  */
 
 import { useState, useRef, useEffect, useCallback } from 'react'
-import katex from 'katex'
+import { renderDisplayMath } from '../core/InlineParser'
 
 interface MathBlockProps {
   block: {
@@ -27,14 +27,7 @@ export function MathBlock({ block, readonly, onContentChange }: MathBlockProps) 
   // 渲染 KaTeX
   useEffect(() => {
     if (editing || !renderRef.current) return
-    try {
-      katex.render(source || '\\text{空公式}', renderRef.current, {
-        displayMode: true,
-        throwOnError: false,
-      })
-    } catch {
-      renderRef.current.textContent = source
-    }
+    renderDisplayMath(renderRef.current, source || '\\text{空公式}')
   }, [editing, source])
 
   // 同步外部 content 变更（渲染期调整 state：React 官方模式，无级联渲染）

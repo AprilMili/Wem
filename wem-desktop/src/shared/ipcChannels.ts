@@ -22,8 +22,6 @@ export const IPC_CHANNELS = {
   menuPopup: 'menu.popup',
   menuOnAction: 'menu.onAction',
   dialogOpenPath: 'dialog.openPath',
-  appOpenExternal: 'app.openExternal',
-  appRevealInFolder: 'app.revealInFolder',
   appEnsureDir: 'app.ensureDir',
   layoutRead: 'layout.read',
   layoutWrite: 'layout.write',
@@ -78,8 +76,6 @@ export interface WemBridge {
     platform: 'darwin' | 'win32' | 'linux'
     /** 用户家目录（preload 直接给的常量，不走 IPC）：个人空间的默认路径挂在它下面 */
     homeDir: string
-    openExternal(target: string): Promise<void>
-    revealInFolder(target: string): Promise<void>
     /** 确保一个目录存在（没有就建，连带父目录）。个人空间的路径第一次用之前还没有它 */
     ensureDir(target: string): Promise<void>
   }

@@ -135,7 +135,7 @@ export function SearchPanel() {
           />
         </div>
       </div>
-      <div className="py-1">{body}</div>
+      <div className="py-1 select-text">{body}</div>
     </div>
   )
 }

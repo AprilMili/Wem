@@ -574,6 +574,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                         content,
                         is_error,
                         artifact,
+                        task_id: _,
                     } = block
                     else {
                         continue;

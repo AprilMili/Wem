@@ -64,16 +64,4 @@ export function showOpenDialog(): Promise<string | null> {
   return bridge.dialog.openPath({ kind: 'directory' })
 }
 
-/** 交给系统默认应用打开（通道 app.openExternal，主进程 shell.openPath） */
-export function openExternally(path: string): Promise<void> {
-  const bridge = wemBridge()
-  if (bridge === null) return Promise.reject(new Error('只在桌面端可用'))
-  return bridge.app.openExternal(path)
-}
 
-/** 在资源管理器里定位（通道 app.revealInFolder） */
-export function revealInFolder(path: string): Promise<void> {
-  const bridge = wemBridge()
-  if (bridge === null) return Promise.reject(new Error('只在桌面端可用'))
-  return bridge.app.revealInFolder(path)
-}

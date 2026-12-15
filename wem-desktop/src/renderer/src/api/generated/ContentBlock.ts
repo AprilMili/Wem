@@ -20,4 +20,9 @@ content: Array<ContentBlock>, is_error: boolean,
 /**
  * 完整结果已落盘时的结构化引用；投影给模型时转成一句可读文本
  */
-artifact: ToolArtifactRef | null, } | { "type": "image", path: string, };
+artifact: ToolArtifactRef | null,
+/**
+ * 这次调用转成后台任务时任务的 id（其余 None）：客户端凭它把任务卡挂到
+ * 发起它的那条消息后面，不再去正文里搜 id
+ */
+task_id: string | null, } | { "type": "image", path: string, };

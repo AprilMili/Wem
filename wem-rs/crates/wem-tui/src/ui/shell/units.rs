@@ -262,8 +262,12 @@ mod tests {
             name: name.into(),
             summary: format!("任务 {id}"),
             status: status.into(),
+            phase: None,
             model: "test".into(),
             running_tasks: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
         };
         let mut task = entry("task-9", "", "running");
         task.agent_id = Some("sub-1".into());

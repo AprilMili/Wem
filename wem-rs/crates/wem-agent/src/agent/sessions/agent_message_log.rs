@@ -471,6 +471,7 @@ mod tests {
                     tool_use_id: id.into(),
                     content: blocks,
                     is_error: true,
+                    task_id: None,
                     artifact: Some(wem_agent_core::vocabulary::ToolArtifactRef {
                         path: "out.log".into(),
                         original_bytes: 9,

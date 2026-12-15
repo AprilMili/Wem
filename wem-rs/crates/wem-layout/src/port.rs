@@ -8,12 +8,16 @@ use super::paths::is_dev;
 /// daemon 侧在 wem daemon --port 参数，客户端侧在 WEM_PORT 环境变量
 pub const DEFAULT_PORT: u16 = 6809;
 
+/// 开发构建与生产构建的端口差。前端手抄这条规则时要的是这两个数（一个基数、一个偏移），
+/// 所以它也是生成的：见本 crate 的 bin/gen-layout-ts
+pub const DEV_PORT_OFFSET: u16 = 1;
+
 /// 当前构建的默认端口：生产 = DEFAULT_PORT，开发构建偏移一档——开发机上
 /// dev daemon 和正式安装的 prod daemon 常常同时在跑，错开端口互不误连
 /// （dev 探活连上旧 prod daemon 是最难排查的一类错乱）。WEM_PORT 仍然覆盖一切
 pub fn default_port() -> u16 {
     if is_dev() {
-        DEFAULT_PORT + 1
+        DEFAULT_PORT + DEV_PORT_OFFSET
     } else {
         DEFAULT_PORT
     }

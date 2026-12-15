@@ -59,6 +59,10 @@ pub struct ToolResult {
     /// 原样交还，不解析也不解释里面是什么
     #[serde(default)]
     pub metadata: Option<String>,
+    /// 这次工具调用把活转成了后台任务时，任务的 id（其余情况 None）。
+    /// 客户端凭它把任务卡挂到发起它的那条消息后面，不再去正文里搜 id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     pub outcome: Outcome,
 }
 
@@ -70,6 +74,7 @@ impl ToolResult {
             artifact: None,
             from_artifact: false,
             metadata: None,
+            task_id: None,
             outcome: Outcome::Done { bad: false },
         }
     }
@@ -81,6 +86,7 @@ impl ToolResult {
             artifact: None,
             from_artifact: false,
             metadata: None,
+            task_id: None,
             outcome: Outcome::Fault,
         }
     }
@@ -91,6 +97,7 @@ impl ToolResult {
             artifact: None,
             from_artifact: false,
             metadata: None,
+            task_id: None,
             outcome: Outcome::Denied,
         }
     }
@@ -102,6 +109,7 @@ impl ToolResult {
             artifact: None,
             from_artifact: false,
             metadata: None,
+            task_id: None,
             outcome: Outcome::Done { bad: true },
         }
     }
@@ -113,12 +121,18 @@ impl ToolResult {
             artifact: None,
             from_artifact: false,
             metadata: None,
+            task_id: None,
             outcome: Outcome::Done { bad: false },
         }
     }
     /// 挂上业务给的附加事实（不透明字符串，core 不碰内容）
     pub fn with_metadata(mut self, metadata: Option<String>) -> Self {
         self.metadata = metadata;
+        self
+    }
+    /// 记下这次调用转成的后台任务 id（只有后台化的工具结果才有）
+    pub fn with_task_id(mut self, task_id: Option<String>) -> Self {
+        self.task_id = task_id;
         self
     }
     /// 给模型看的错误标记
@@ -322,5 +336,19 @@ mod tests {
         assert!(preview.starts_with(&head));
         assert!(!preview.contains(&"b".repeat(10)));
         assert!(preview.contains("[... truncated:"));
+    }
+
+    /// 任务 id 只有后台化的工具结果才有；普通结果一律 None（不编一个）
+    #[test]
+    fn only_a_backgrounded_result_carries_a_task_id() {
+        assert_eq!(ToolResult::ok("done").task_id, None);
+        assert_eq!(ToolResult::error("boom").task_id, None);
+        assert_eq!(
+            ToolResult::ok("background task t-1 started")
+                .with_task_id(Some("t-1".to_string()))
+                .task_id
+                .as_deref(),
+            Some("t-1")
+        );
     }
 }

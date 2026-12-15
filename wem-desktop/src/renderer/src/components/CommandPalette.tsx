@@ -6,10 +6,10 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { FilePlus, FileText, MessagesSquare, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
-import { CHAT_TAB } from '@/layout/windowModel'
+import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useAgentStore } from '@/stores/agentStore'
+import { openLatestChat } from '@/lib/newChat'
 import type { DocumentSummary } from '@/types/knowledge'
 
 interface Command {
@@ -79,18 +79,17 @@ export function CommandPalette({
         icon: Sparkles,
         hint: '对话',
         action: () => {
-          openTab({ id: 'assistant', kind: 'assistant', title: '助手' })
+          openTab({ id: ASSISTANT_TAB_ID, kind: 'assistant', title: '助手' })
           onClose()
         },
       },
       {
-        id: 'chat-folder',
-        label: '文件夹对话',
+        id: 'chat-session',
+        label: '对话',
         icon: MessagesSquare,
         hint: '对话',
         action: () => {
-          void useAgentStore.getState().ensureFolder()
-          openTab(CHAT_TAB)
+          void openLatestChat()
           onClose()
         },
       },

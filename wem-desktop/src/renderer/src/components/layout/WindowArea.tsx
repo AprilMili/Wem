@@ -2,14 +2,12 @@
  * WindowArea — 窗口区：递归画那棵分割树（窗格模型在 windowModel）
  *
  * 分割节点交给 react-resizable-panels：横排还是竖排、每份的比例都来自模型，拖分隔条改比例
- * 走 resizeSplit 写回模型。结构一变（拆、合、换上下文）就按新的孩子列表重新挂载，
- * 让每份的初始比例取自模型，而不是沿用旧的。
+ * 走 resizeSplit 写回模型。结构一变（拆、合）就按新的孩子列表重新挂载，让每份的初始比例取自模型，
+ * 而不是沿用旧的。窗口区不随侧边栏、活动栏的任何动作整体换：侧边栏里点开的东西都开到它的标签里。
  */
 
 import { Fragment } from 'react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
-import { contextKeyOf } from '@/layout/contextModel'
-import { useContextStore } from '@/layout/contextStore'
 import {
   PANE_MIN_SIZE,
   isPaneNode,
@@ -22,7 +20,7 @@ import { PaneView } from './PaneView'
 export function WindowArea() {
   const rootId = useWindowStore((s) => s.panes.rootId)
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
       <NodeView id={rootId} />
     </div>
   )
@@ -36,11 +34,10 @@ function NodeView({ id }: { id: PaneId }) {
 
 function SplitView({ node }: { node: SplitNode }) {
   const resizeSplit = useWindowStore((s) => s.resizeSplit)
-  const contextKey = contextKeyOf(useContextStore((s) => s.current))
   return (
     <PanelGroup
-      // 结构或上下文一变就重新挂载，各份的初始比例从模型来
-      key={`${contextKey}:${node.id}:${node.children.join('|')}`}
+      // 结构一变就重新挂载，各份的初始比例从模型来
+      key={`${node.id}:${node.children.join('|')}`}
       direction={node.direction === 'row' ? 'horizontal' : 'vertical'}
       className="min-h-0 min-w-0 flex-1"
       onLayout={(sizes) => resizeSplit(node.id, sizes.map((size) => size / 100))}

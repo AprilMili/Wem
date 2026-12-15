@@ -11,8 +11,8 @@ use super::message::Message;
 use super::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use super::run::RunEnded;
 
-/// 客户端可显示的一条历史事实。压缩摘要仍保留边界语义，清空/回退/终态
-/// 不会被折叠成普通消息。
+/// 客户端可显示的一条历史事实。压缩仍保留边界语义（只标「这里发生过压缩」，
+/// 摘要正文属于 AgentEventLog），清空/回退/终态不会被折叠成普通消息。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentHistoryEntry {
@@ -21,15 +21,10 @@ pub enum AgentHistoryEntry {
         seq: i64,
         message: Message,
     },
+    /// 压缩发生的位置。历史列表只标边界：摘要正文属于事件流，不在这里复制一份
     CompactBoundary {
         #[ts(type = "number")]
         seq: i64,
-        /// 历史列表只展示“这里发生过压缩”；完整摘要属于 AgentEventLog。
-        summary_preview: String,
-        /// 压缩取代到哪一条为止（seq）：之后的原始消息（未参与压缩的尾部 + 新增）
-        /// 自然续上，不复制内容
-        #[ts(type = "number")]
-        replaced_through_seq: i64,
     },
     Cleared {
         #[ts(type = "number")]

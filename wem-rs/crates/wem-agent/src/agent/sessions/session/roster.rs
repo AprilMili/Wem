@@ -61,17 +61,39 @@ pub struct SessionView {
     pub folder: Option<String>,
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
-    pub tools_generation: u64,
     pub main_agent: AgentView,
 }
 
-/// 会话元数据（订阅推送的全部内容）：名册、排队输入、工具面代际。
+/// 会话元数据（订阅推送的全部内容）：名册与排队输入。
 /// 不含主 agent 的快照——推送是高频的，快照要读历史与用量。
 pub struct SessionMetadata {
     pub session_id: String,
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
-    pub tools_generation: u64,
+}
+
+/// 任务阶段：线上与界面的分支判据。从登记状态唯一的这一处映射（别在三处各写一遍）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskPhase {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    TimedOut,
+}
+
+impl TaskPhase {
+    /// `BackgroundStatus` → `TaskPhase`：整个仓库只有这一份 match
+    pub fn from_status(status: &wem_agent_core::agent::background::BackgroundStatus) -> Self {
+        use wem_agent_core::agent::background::BackgroundStatus;
+        match status {
+            BackgroundStatus::Running => Self::Running,
+            BackgroundStatus::Done { .. } => Self::Done,
+            BackgroundStatus::Failed(_) => Self::Failed,
+            BackgroundStatus::Cancelled => Self::Cancelled,
+            BackgroundStatus::TimedOut => Self::TimedOut,
+        }
+    }
 }
 
 /// 单个执行单元的登记条目（主 agent / Sub agent / 后台任务通用）。
@@ -85,11 +107,19 @@ pub struct RosterEntry {
     pub summary: String,
     /// 状态字串（主 agent 用 AgentRunState 序列化名；bash 用登记状态列）
     pub status: String,
+    /// 任务阶段（任务行有；主/子 agent 行是 None——它们的 status 是 AgentRunState）
+    pub phase: Option<TaskPhase>,
     /// agent 行实际生效的模型名；任务行留空——后台命令不跑模型
     pub model: String,
     /// 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
     /// 是两种状态：后者不该被休眠掉
     pub running_tasks: u32,
+    /// 任务起跑时间（RFC3339）。主/子 agent 行没有
+    pub started_at: Option<String>,
+    /// 终态时间。只有任务行进了终态才有
+    pub finished_at: Option<String>,
+    /// 命令任务的退出码。终态且取得到才有
+    pub exit_code: Option<i32>,
 }
 
 /// 会话名下执行单元的一览（进程表视图）。主 agent 与 Sub 由内核内存侧产出，
@@ -512,8 +542,12 @@ impl Session {
                 name: m.name,
                 summary: m.summary,
                 status,
+                phase: None,
                 model: self.effective_model(&config_model),
                 running_tasks: owned,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
             });
         }
         let roster = SessionRoster {
@@ -523,26 +557,19 @@ impl Session {
                 name: String::new(),
                 summary: main_status.clone(),
                 status: main_status,
+                phase: None,
                 model: main_model,
                 running_tasks: running_tasks.get(MAIN_AGENT_ID).copied().unwrap_or(0),
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
             },
             sub_agents,
-            tasks: self
-                .tasks
-                .list_active()
-                .into_iter()
-                .map(|r| RosterEntry {
-                    status: r.status.label(),
-                    id: r.id.clone(),
-                    agent_id: Some(r.agent_id.clone()),
-                    // 名字是域（shell / 来源 id），摘要是这条命令本身；
-                    // 内部 kind（background-command）不进界面文案
-                    name: r.kind.display_name(),
-                    summary: r.summary.clone(),
-                    // 后台命令不跑模型：这里是「这一行没有模型」的如实留空
-                    model: String::new(),
-                    running_tasks: 0,
-                })
+            // 活跃 + 最近终态（终态行的条数上限就是登记表自己的那个：
+            // settle::MAX_TERMINAL_TASKS，prune 时早把更旧的淘汰了，这里不另造 N）
+            tasks: order_task_rows(self.tasks.list())
+                .iter()
+                .map(|r| task_row(r))
                 .collect(),
         };
         // 占用摘要写回上下文管理器：环境采集在组装链路里看不到会话成员，
@@ -609,7 +636,6 @@ impl Session {
             folder: self.folder.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
-            tools_generation: self.deps.tools.generation(),
             main_agent,
         })
     }
@@ -620,7 +646,6 @@ impl Session {
             session_id: self.id.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
-            tools_generation: self.deps.tools.generation(),
         }
     }
 }
@@ -738,5 +763,149 @@ mod tests {
             snapshot.last_run.unwrap().outcome,
             crate::agent::ledger::RunOutcome::Failed
         );
+    }
+
+    // ─── 任务行的顺序与字段 ────────────────────────────────────
+
+    use super::{order_task_rows, task_row};
+    use std::sync::Arc;
+
+    fn task(
+        id: &str,
+        status: wem_agent_core::agent::background::BackgroundStatus,
+        started: &str,
+        updated: &str,
+    ) -> Arc<wem_agent_core::agent::background::BackgroundTask> {
+        Arc::new(wem_agent_core::agent::background::BackgroundTask {
+            id: id.into(),
+            agent_id: "main".into(),
+            kind: wem_agent_core::agent::background::BackgroundKind::background_command(),
+            summary: format!("cmd {id}"),
+            status,
+            output: None,
+            stop: None,
+            started_at: started.into(),
+            updated_at: updated.into(),
+        })
+    }
+
+    /// 任务行：活跃行有时间戳、终态字段为空；终态行三个都有且退出码取 Done 的 exit。
+    /// 顺序：活跃在前，终态按完成时间倒序跟在后面
+    #[test]
+    fn task_rows_carry_started_and_settled_facts() {
+        use super::TaskPhase;
+        use wem_agent_core::agent::background::BackgroundStatus;
+        let running = task(
+            "r",
+            BackgroundStatus::Running,
+            "2026-12-15T10:00:00Z",
+            "2026-12-15T10:00:00Z",
+        );
+        let older = task(
+            "old",
+            BackgroundStatus::Done { exit: Some(3) },
+            "2026-12-15T08:00:00Z",
+            "2026-12-15T08:30:00Z",
+        );
+        let newer = task(
+            "new",
+            BackgroundStatus::Done { exit: Some(0) },
+            "2026-12-15T09:00:00Z",
+            "2026-12-15T09:30:00Z",
+        );
+
+        let ordered = order_task_rows(vec![older.clone(), running.clone(), newer.clone()]);
+        assert_eq!(
+            ordered.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["r", "new", "old"],
+            "活跃在前，终态按完成时间倒序"
+        );
+
+        let run_row = task_row(&running);
+        assert_eq!(run_row.started_at.as_deref(), Some("2026-12-15T10:00:00Z"));
+        assert_eq!(run_row.finished_at, None, "还在跑：没有完成时间");
+        assert_eq!(run_row.exit_code, None, "还在跑：没有退出码");
+
+        let done_row = task_row(&older);
+        assert_eq!(done_row.started_at.as_deref(), Some("2026-12-15T08:00:00Z"));
+        assert_eq!(
+            done_row.finished_at.as_deref(),
+            Some("2026-12-15T08:30:00Z")
+        );
+        assert_eq!(done_row.exit_code, Some(3));
+        assert_eq!(done_row.phase, Some(TaskPhase::Done));
+        assert_eq!(run_row.phase, Some(TaskPhase::Running));
+    }
+
+    /// 阶段映射覆盖五种登记状态（整个仓库唯一的那份 match）
+    #[test]
+    fn task_phase_maps_every_background_status() {
+        use super::TaskPhase;
+        use wem_agent_core::agent::background::{BackgroundFailureReason, BackgroundStatus};
+        assert_eq!(
+            TaskPhase::from_status(&BackgroundStatus::Running),
+            TaskPhase::Running
+        );
+        assert_eq!(
+            TaskPhase::from_status(&BackgroundStatus::Done { exit: Some(0) }),
+            TaskPhase::Done
+        );
+        assert_eq!(
+            TaskPhase::from_status(&BackgroundStatus::Failed(BackgroundFailureReason::command(
+                "boom"
+            ))),
+            TaskPhase::Failed
+        );
+        assert_eq!(
+            TaskPhase::from_status(&BackgroundStatus::Cancelled),
+            TaskPhase::Cancelled
+        );
+        assert_eq!(
+            TaskPhase::from_status(&BackgroundStatus::TimedOut),
+            TaskPhase::TimedOut
+        );
+    }
+}
+
+/// 名册里的任务行顺序：活跃在前（按起跑时间），终态按完成时间倒序跟在后面。
+/// 终态行的条数上限就是登记表自己的（`settle::MAX_TERMINAL_TASKS`，
+/// `prune` 时早把更旧的淘汰了），这里不另造一个 N
+fn order_task_rows(
+    mut rows: Vec<Arc<wem_agent_core::agent::background::BackgroundTask>>,
+) -> Vec<Arc<wem_agent_core::agent::background::BackgroundTask>> {
+    rows.sort_by(|a, b| {
+        let (a_terminal, b_terminal) = (a.status.is_terminal(), b.status.is_terminal());
+        a_terminal.cmp(&b_terminal).then_with(|| {
+            if a_terminal {
+                b.updated_at.cmp(&a.updated_at)
+            } else {
+                a.started_at.cmp(&b.started_at)
+            }
+        })
+    });
+    rows
+}
+
+/// 一条任务行：时间戳与退出码都从登记行来（主/子 agent 行没有这些）
+fn task_row(r: &wem_agent_core::agent::background::BackgroundTask) -> RosterEntry {
+    RosterEntry {
+        status: r.status.label(),
+        phase: Some(TaskPhase::from_status(&r.status)),
+        id: r.id.clone(),
+        agent_id: Some(r.agent_id.clone()),
+        // 名字是域（shell / 来源 id），摘要是这条命令本身；
+        // 内部 kind（background-command）不进界面文案
+        name: r.kind.display_name(),
+        summary: r.summary.clone(),
+        // 后台命令不跑模型：这里是「这一行没有模型」的如实留空
+        model: String::new(),
+        running_tasks: 0,
+        started_at: Some(r.started_at.clone()),
+        // 终态时间取 updated_at：进终态那一刻它就被写成完成时间
+        finished_at: r.status.is_terminal().then(|| r.updated_at.clone()),
+        exit_code: match r.status {
+            wem_agent_core::agent::background::BackgroundStatus::Done { exit } => exit,
+            _ => None,
+        },
     }
 }

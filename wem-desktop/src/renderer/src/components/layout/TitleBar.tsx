@@ -1,20 +1,18 @@
 /**
- * TitleBar — 自绘标题栏：整条是拖拽区，左边应用标记 + 当前标题 + 汉堡菜单，右边三个窗口按钮
+ * TitleBar — 自绘标题栏：整条是拖拽区，左边应用标记 + 「Wem」+ 汉堡菜单，右边三个窗口按钮
  *
  * 拖拽靠 -webkit-app-region（app-drag），按钮与菜单标 app-no-drag。Windows / Linux 上拖拽区
  * 的命中测试就是标题栏：拖动、双击最大化由系统做，右键由主进程的 system-context-menu 弹
  * 窗口菜单——鼠标事件根本到不了页面。这里的双击与右键是给 macOS 用的，Windows 上不会再
  * 触发一遍。全屏时整条藏到顶边，鼠标贴到顶才滑出来；macOS 的窗口按钮是系统的红绿灯，
  * 只让位不画。
+ * 左上角固定写「Wem」，不随激活的标签变：标签的名字标签上自己写着，标题栏再写一遍是重复。
  */
 
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { Menu as MenuIcon, Sparkles } from 'lucide-react'
 import { wemBridge } from '@/api/wemBridge'
 import type { WindowState } from '@/api/wemBridge'
-import { activeTabOf } from '@/layout/windowModel'
-import { useAgentStore } from '@/stores/agentStore'
-import { useWindowStore } from '@/layout/windowStore'
 
 /** 还没从主进程读到状态时按最普通的窗口画，读到了立刻换 */
 const UNKNOWN_STATE: WindowState = { maximized: false, fullScreen: false, systemControlsInset: 0 }
@@ -40,19 +38,8 @@ function useWindowState(): WindowState {
   return state
 }
 
-/** 标题 = 焦点窗格里激活标签的名字；文件夹对话标签显示会话自己的标题，没有标签就是 Wem */
-function useTitle(): string {
-  const tab = useWindowStore((s) => activeTabOf(s.panes))
-  const sessionTitle = useAgentStore((s) =>
-    tab?.kind === 'chat' ? (s.sessions.find((session) => session.id === s.ctx.sessionId)?.title ?? null) : null,
-  )
-  if (tab === null) return 'Wem'
-  return sessionTitle ?? tab.title
-}
-
 export function TitleBar() {
   const state = useWindowState()
-  const title = useTitle()
   const [menuOpen, setMenuOpen] = useState(false)
   const [revealed, setRevealed] = useState(false)
   const bridge = wemBridge()
@@ -105,7 +92,7 @@ export function TitleBar() {
       >
         <div className="flex min-w-0 items-center gap-2 pl-3 pr-1">
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
-          <span className="truncate text-xs">{title}</span>
+          <span className="text-xs">Wem</span>
         </div>
         {!isMac && (
           <button

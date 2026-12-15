@@ -43,9 +43,8 @@ export type Entry =
       kind: 'assistant'
       id: string
       blocks: Block[]
-      /** 思考折叠态（默认收起）与结算后的思考时长 */
+      /** 思考折叠态（默认收起） */
       thinkingOpen?: boolean
-      thinkingMs?: number
     }
   | {
       kind: 'tool'
@@ -53,11 +52,15 @@ export type Entry =
       id: string
       name: string
       argsSummary: string
+      /** 完整参数的 JSON（展开时看）；历史与实时都有 */
+      argsJson: string
       status: 'running' | 'done' | 'error'
       /** 结果的块（文本 / 图片占位 / 未知块）；空 = 还没结果 */
       result: Block[]
       /** 完整结果已落盘时的引用，卡片里单独一行说明去哪看全文 */
       artifact: ToolArtifactRef | null
+      /** 这条结果后台化成任务时带的 task_id（协议 ToolResult.task_id）：任务卡凭它挂到发起它的工具后面 */
+      taskId?: string | null
       open?: boolean
     }
   | { kind: 'notice'; id: string; text: string }
@@ -86,8 +89,6 @@ export interface SessionContext {
   activity: string | null
   /** 上下文用量（每次模型调用后 Usage 事件刷新；null = 尚无数据） */
   usage: { used: number; max: number } | null
-  /** 思考开始时刻（内部计时；结算进 thinkingMs 后清空。null = 不在思考） */
-  thinkingStartedAt: number | null
 }
 
 export function emptyContext(): SessionContext {
@@ -100,7 +101,6 @@ export function emptyContext(): SessionContext {
     lastNotice: null,
     activity: null,
     usage: null,
-    thinkingStartedAt: null,
   }
 }
 
@@ -228,6 +228,7 @@ function pushAssistantMessage(
         id: block.id,
         name: block.name,
         argsSummary: formatArgs(block.input),
+        argsJson: JSON.stringify(block.input, null, 2),
         status: 'running',
         result: [],
         artifact: null,
@@ -292,29 +293,12 @@ function fillResult(
   tool.status = block.is_error ? 'error' : 'done'
   tool.result = block.content.map(asBlock)
   tool.artifact = block.artifact
+  tool.taskId = block.task_id
+  // 错误是用户最要看的：默认就展开
+  if (tool.status === 'error' && tool.open === undefined) tool.open = true
 }
 
 // ─── 事件归约（纯函数：ctx + event → 新 ctx） ───────────────────
-
-/**
- * 思考结算：最后一条 assistant 带思考且未计时 → 写入思考时长。
- * 一次 assistant 消息只会结算一次，所以时长记在条目上而不是块上。
- */
-function settleThinking(
-  entries: Entry[],
-  startedAt: number | null,
-): Entry[] {
-  const last = entries[entries.length - 1]
-  if (
-    startedAt === null ||
-    last?.kind !== 'assistant' ||
-    last.thinkingMs !== undefined ||
-    !hasThinking(last.blocks)
-  ) {
-    return entries
-  }
-  return [...entries.slice(0, -1), { ...last, thinkingMs: Date.now() - startedAt }]
-}
 
 type AssistantEntry = Extract<Entry, { kind: 'assistant' }>
 
@@ -355,39 +339,32 @@ function appendToAssistant(entries: Entry[], write: (entry: AssistantEntry) => A
 export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext {
   switch (ev.type) {
     case 'text_delta': {
-      // 思考结束转正文：顺手把思考时长结算进条目
-      const settled = settleThinking(ctx.entries, ctx.thinkingStartedAt)
       return {
         ...ctx,
         activity: null,
-        thinkingStartedAt: null,
-        entries: appendToAssistant(settled, (entry) => appendText(entry, ev.text)),
+        entries: appendToAssistant(ctx.entries, (entry) => appendText(entry, ev.text)),
       }
     }
     case 'thinking_delta': {
-      const startedAt = ctx.thinkingStartedAt ?? Date.now()
       return {
         ...ctx,
         activity: '思考中…',
-        thinkingStartedAt: startedAt,
         entries: appendToAssistant(ctx.entries, (entry) => appendThinking(entry, ev.text)),
       }
     }
     case 'tool_call_begin': {
-      const settled = settleThinking(ctx.entries, ctx.thinkingStartedAt)
       // 调用发生在哪条消息里：记成块；这条消息只有工具调用时不留空行（那行由卡片自己占）
-      const last = settled[settled.length - 1]
+      const last = ctx.entries[ctx.entries.length - 1]
       const entries =
         last?.kind === 'assistant'
           ? [
-              ...settled.slice(0, -1),
+              ...ctx.entries.slice(0, -1),
               { ...last, blocks: [...last.blocks, { kind: 'tool-ref' as const, toolUseId: ev.id }] },
             ]
-          : settled
+          : ctx.entries
       return {
         ...ctx,
         activity: `正在执行 ${ev.name}…`,
-        thinkingStartedAt: null,
         entries: [
           ...entries,
           {
@@ -395,6 +372,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
             id: ev.id,
             name: ev.name,
             argsSummary: formatArgs(ev.args),
+            argsJson: JSON.stringify(ev.args, null, 2),
             status: 'running' as const,
             result: [],
             artifact: null,
@@ -412,6 +390,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
                 // is_error 是协议给的结构化判决，不再从文案前缀猜
                 status: ev.is_error ? ('error' as const) : ('done' as const),
                 result: [{ kind: 'text' as const, text: ev.result_summary }],
+                ...(ev.is_error ? { open: entry.open ?? true } : {}),
               }
             : entry,
         ),
@@ -439,7 +418,6 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
         ...ctx,
         streaming: false,
         activity: null,
-        thinkingStartedAt: null,
         pendingApproval: null,
         pendingQuestions: [],
       }
@@ -448,7 +426,6 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
         ...ctx,
         streaming: false,
         activity: null,
-        thinkingStartedAt: null,
         entries: [
           ...ctx.entries,
           { kind: 'error', id: localEntryId(ctx.entries), message: ev.message },

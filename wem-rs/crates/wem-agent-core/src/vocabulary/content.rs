@@ -92,6 +92,10 @@ pub enum ContentBlock {
         /// 原样交还，不解析也不解释里面是什么
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metadata: Option<String>,
+        /// 这次调用转成后台任务时任务的 id（其余 None）。客户端凭它把任务卡挂到
+        /// 发起它的那条消息后面，不再去正文里搜 id
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
     },
     /// 图片输入（只存路径；投影时读文件转 base64，媒体类型按扩展名推断）
     Image {

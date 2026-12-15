@@ -2,21 +2,21 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   ACTIVITY_DEFAULT_WIDTH,
-  CHAT_TAB,
   MAX_PANES,
   PANE_MIN_SIZE,
   RIGHT_SIDEBAR_DEFAULT_WIDTH,
   RIGHT_SIDEBAR_MAX_WIDTH,
   RIGHT_SIDEBAR_MIN_WIDTH,
-  SIDEBAR_CONTEXT_VIEWS,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_VIEWS,
+  WORKBENCH_VIEWS,
+  bindTab,
   canSplit,
+  chatTabFor,
+  chatTabId,
   closeTab,
-  closeTabsOutside,
-  contextLayoutOf,
   defaultLayout,
   defaultPaneLayout,
   defaultRightSidebar,
@@ -28,6 +28,7 @@ import {
   isSplitNode,
   moveTab,
   normalizeSizes,
+  newBlankChatTab,
   openTab,
   paneIds,
   paneOfTab,
@@ -43,12 +44,14 @@ import {
   splitPane,
   toggleRightSidebar,
   toggleSidebar,
-  withContextLayout,
   withPaneLayout,
 } from './windowModel.ts'
-import type { PaneLayout, PaneNode, SplitNode } from './windowModel.ts'
+import type { LayoutTab, PaneLayout, PaneNode, SplitNode } from './windowModel.ts'
 
 type Layout = PaneLayout
+
+/** 对话标签（模型只看 kind 与 id，测试里固定用 'chat' 当 id） */
+const CHAT_TAB: LayoutTab = { id: 'chat', kind: 'chat', title: '会话' }
 
 const code = (id: string) => ({ id, kind: 'code' as const, title: id, filePath: id })
 /** 取一个窗格节点；不是窗格就当场失败，后面才能直接读 tabs / activeTabId */
@@ -96,23 +99,21 @@ function assertInvariants(layout: Layout): void {
   for (const tabId of Object.keys(layout.tabs)) assert.ok(paneOfTab(layout, tabId) !== null, `标签 ${tabId} 没进任何窗格`)
 }
 
-test('默认：一块空窗格、焦点在它；文档里没有任何上下文、右侧边栏收着', () => {
+test('默认：一块空窗格、焦点在它；右侧边栏收着、侧边栏在个人空间', () => {
   const layout = defaultLayout()
-  assert.deepEqual(layout.contexts, {})
+  assert.deepEqual(layout.pane, defaultPaneLayout())
+  assert.deepEqual(layout.right, defaultRightSidebar())
   assert.equal(layout.activityWidth, ACTIVITY_DEFAULT_WIDTH)
   assert.equal(layout.rightActivityWidth, ACTIVITY_DEFAULT_WIDTH)
-  assert.deepEqual(layout.sidebar, { view: 'sessions', collapsed: false, width: SIDEBAR_DEFAULT_WIDTH })
+  assert.deepEqual(layout.sidebar, { view: 'personal', collapsed: false, width: SIDEBAR_DEFAULT_WIDTH })
   assert.equal(layout.rightSidebarWidth, RIGHT_SIDEBAR_DEFAULT_WIDTH)
-  assert.deepEqual(contextLayoutOf(layout, 'personal'), { pane: defaultPaneLayout(), right: defaultRightSidebar() })
   assert.deepEqual(paneIds(defaultPaneLayout()), ['pane-1'])
   assert.equal(canSplit(defaultPaneLayout()), true)
 })
 
-test('侧边栏视图：个人空间只有对话，工作台是文件与对话；两边合起来正好是全部视图', () => {
-  assert.deepEqual(SIDEBAR_CONTEXT_VIEWS.personal, ['sessions'])
-  assert.deepEqual(SIDEBAR_CONTEXT_VIEWS.workbench, ['files', 'sessions'])
-  const all = [...new Set([...SIDEBAR_CONTEXT_VIEWS.personal, ...SIDEBAR_CONTEXT_VIEWS.workbench])]
-  assert.deepEqual(all.toSorted(), [...SIDEBAR_VIEWS].toSorted())
+test('侧边栏视图：个人空间一个（对话），工作台两个（文件、对话），没有别的', () => {
+  assert.deepEqual(SIDEBAR_VIEWS, ['personal', 'files', 'sessions'])
+  assert.deepEqual(WORKBENCH_VIEWS, ['files', 'sessions'])
 })
 
 test('开标签：新标签进焦点窗格并激活；已经在别的窗格里就切过去（焦点窗格跟着换）', () => {
@@ -272,39 +273,28 @@ test('normalizeSizes：按比例归一、坏值按平均、低于下限的抬起
   assert.deepEqual(normalizeSizes([]), [])
 })
 
-test('按上下文分别存：个人空间与两个工作台的窗格树、右侧边栏互不影响', () => {
-  let doc = defaultLayout()
-  doc = withPaneLayout(doc, 'personal', openTab(defaultPaneLayout(), CHAT_TAB))
-  const workbench = splitPane(openTab(openTab(defaultPaneLayout(), code('a.ts')), code('b.ts')), 'pane-1', 'row', 'a.ts', 'after')
-  doc = withPaneLayout(doc, 'workbench:L:\\A', workbench)
-  doc = withContextLayout(doc, 'workbench:L:\\B', {
-    pane: defaultPaneLayout(),
-    right: { view: 'knowledge', collapsed: false },
-  })
-  assert.deepEqual(contextLayoutOf(doc, 'personal').pane.tabs.chat.title, '会话')
-  assert.deepEqual(paneIds(contextLayoutOf(doc, 'workbench:L:\\A').pane), ['pane-1', 'pane-2'])
-  assert.equal(contextLayoutOf(doc, 'workbench:L:\\B').right.collapsed, false)
-  // 只换窗口区，右侧边栏不动；只换右侧边栏，窗口区不动
-  const changedPane = withPaneLayout(doc, 'workbench:L:\\B', openTab(defaultPaneLayout(), CHAT_TAB))
-  assert.equal(contextLayoutOf(changedPane, 'workbench:L:\\B').right.collapsed, false)
-  const changedRight = setRightSidebarView(doc, 'workbench:L:\\A', 'knowledge')
-  assert.deepEqual(contextLayoutOf(changedRight, 'workbench:L:\\A').pane, contextLayoutOf(doc, 'workbench:L:\\A').pane)
-  assert.equal(contextLayoutOf(changedRight, 'workbench:L:\\A').right.collapsed, false)
-  assert.equal(contextLayoutOf(doc, 'workbench:L:\\A').right.collapsed, true, '原对象不改')
-  // 右侧边栏按上下文各记各的：把 B 合上，A 不受影响
-  const toggledB = toggleRightSidebar(doc, 'workbench:L:\\B')
-  assert.equal(contextLayoutOf(toggledB, 'workbench:L:\\B').right.collapsed, true)
-  assert.equal(contextLayoutOf(toggledB, 'workbench:L:\\A').right.collapsed, true)
-  assert.equal('workbench:L:\\C' in doc.contexts, false)
-  assert.deepEqual(contextLayoutOf(doc, 'workbench:L:\\C'), { pane: defaultPaneLayout(), right: defaultRightSidebar() })
+test('窗口区与右侧边栏各改各的：只换窗口区右侧边栏不动，只换右侧边栏窗口区不动', () => {
+  const doc = withPaneLayout(defaultLayout(), splitPane(openTab(openTab(defaultPaneLayout(), code('a.ts')), code('b.ts')), 'pane-1', 'row', 'a.ts', 'after'))
+  // 只换窗口区，右侧边栏不动
+  const changedPane = withPaneLayout(doc, openTab(doc.pane, CHAT_TAB))
+  assert.deepEqual(changedPane.right, defaultRightSidebar())
+  assert.deepEqual(paneIds(changedPane.pane), ['pane-1', 'pane-2'])
+  // 只换右侧边栏，窗口区不动；原对象不改
+  const changedRight = setRightSidebarView(doc, 'knowledge')
+  assert.deepEqual(changedRight.pane, doc.pane)
+  assert.equal(changedRight.right.collapsed, false)
+  assert.equal(doc.right.collapsed, true, '原对象不改')
+  assert.equal(toggleRightSidebar(changedRight).right.collapsed, true)
 })
 
-test('持久化往返一致；旧的 left/right、main/secondary、没有 contexts 的与坏数据整份回默认', () => {
-  let doc = withPaneLayout(defaultLayout(), 'personal', openTab(defaultPaneLayout(), CHAT_TAB))
-  doc = setRightSidebarView(doc, 'personal', 'knowledge')
+test('持久化往返一致；旧的 left/right、main/secondary、按上下文分套的（contexts）与坏数据整份回默认', () => {
+  let doc = withPaneLayout(defaultLayout(), openTab(defaultPaneLayout(), CHAT_TAB))
+  doc = setRightSidebarView(doc, 'knowledge')
   doc = setRightActivityWidth(doc, 168)
   doc = setRightSidebarWidth(doc, 400)
   assert.deepEqual(deserializeLayout(serializeLayout(doc)), doc)
+  // 窗口区坏了整份回默认：布局坏了宁可空着，也不画一棵半截的树
+  assert.deepEqual(deserializeLayout(JSON.stringify({ ...doc, pane: { nodes: 'nope' } })), defaultLayout())
 
   for (const raw of [
     null,
@@ -315,29 +305,24 @@ test('持久化往返一致；旧的 left/right、main/secondary、没有 contex
     '{"main":{"tabs":[]},"secondary":{"tabs":[],"collapsed":true},"activityWidth":48}',
     '{"contexts":{"personal":{"nodes":{"pane-1":{"id":"pane-1","tabs":[],"activeTabId":null}},"rootId":"pane-1","activePaneId":"pane-1","tabs":{}}}}',
     '{"contexts":"nope"}',
+    '{"pane":"nope"}',
   ]) {
     assert.deepEqual(deserializeLayout(String(raw)), defaultLayout(), String(raw))
   }
 })
 
-test('某个上下文坏了只丢它：悬空节点、有环、叶子超 4、焦点不在叶子上都算坏；别的上下文照常', () => {
-  const good = {
-    pane: { nodes: { 'pane-1': { id: 'pane-1', tabs: ['chat'], activeTabId: 'chat' } }, rootId: 'pane-1', activePaneId: 'pane-1', tabs: { chat: CHAT_TAB } },
-    right: { view: 'knowledge', collapsed: true },
-  }
-  const bad = {
-    pane: { nodes: { 'pane-1': { id: 'pane-1', tabs: [], activeTabId: null }, orphan: { id: 'orphan', tabs: [], activeTabId: null } }, rootId: 'pane-1', activePaneId: 'pane-1', tabs: {} },
-  }
-  const doc = deserializeLayout(JSON.stringify({ contexts: { personal: good, bad } }))
-  assert.deepEqual(Object.keys(doc.contexts), ['personal'])
-  assert.deepEqual(contextLayoutOf(doc, 'personal'), good)
+test('窗口区坏了（悬空节点、有环、叶子超 4、焦点不在叶子上）整份回默认；右侧边栏坏了自己回默认，窗口区照常', () => {
+  const goodPane = { nodes: { 'pane-1': { id: 'pane-1', tabs: ['chat'], activeTabId: 'chat' } }, rootId: 'pane-1', activePaneId: 'pane-1', tabs: { chat: CHAT_TAB } }
+  const badPane = { nodes: { 'pane-1': { id: 'pane-1', tabs: [], activeTabId: null }, orphan: { id: 'orphan', tabs: [], activeTabId: null } }, rootId: 'pane-1', activePaneId: 'pane-1', tabs: {} }
+  assert.deepEqual(deserializeLayout(JSON.stringify({ pane: badPane })), defaultLayout())
+  const doc = deserializeLayout(JSON.stringify({ pane: goodPane, right: { view: 'nope', collapsed: 'yes' } }))
+  assert.deepEqual(doc.pane, goodPane)
+  assert.deepEqual(doc.right, { view: 'knowledge', collapsed: false })
 })
 
 test('读取时把不合规的地方修正：比例归一、不在表里的标签引用去掉、重复出现的标签只算第一次、表里没人引用的标签丢掉', () => {
   const raw = JSON.stringify({
-    contexts: {
-      personal: {
-        pane: {
+    pane: {
           nodes: {
             'split-1': { id: 'split-1', direction: 'row', children: ['pane-1', 'pane-2'], sizes: [0.02, 6] },
             'pane-1': { id: 'pane-1', tabs: ['ghost', 'a', 'b'], activeTabId: 'ghost' },
@@ -346,19 +331,17 @@ test('读取时把不合规的地方修正：比例归一、不在表里的标�
           rootId: 'split-1',
           activePaneId: 'pane-1',
           tabs: { a: code('a'), b: code('b'), c: code('c'), lonely: code('lonely') },
-        },
-        right: { view: 'nope', collapsed: 'yes' },
-      },
     },
+    right: { view: 'nope', collapsed: 'yes' },
   })
-  const layout = contextLayoutOf(deserializeLayout(raw), 'personal')
-  assert.deepEqual(split(layout.pane, 'split-1').sizes, [PANE_MIN_SIZE, 0.88])
-  assert.deepEqual(pane(layout.pane, 'pane-1').tabs, ['a', 'b'])
-  assert.equal(pane(layout.pane, 'pane-1').activeTabId, 'b', '激活位不在剩下的标签里就回落到最后一个')
-  assert.deepEqual(pane(layout.pane, 'pane-2').tabs, ['c'])
-  assert.equal('lonely' in layout.pane.tabs, false)
-  assert.deepEqual(layout.right, { view: 'knowledge', collapsed: false })
-  assertInvariants(layout.pane)
+  const doc = deserializeLayout(raw)
+  assert.deepEqual(split(doc.pane, 'split-1').sizes, [PANE_MIN_SIZE, 0.88])
+  assert.deepEqual(pane(doc.pane, 'pane-1').tabs, ['a', 'b'])
+  assert.equal(pane(doc.pane, 'pane-1').activeTabId, 'b', '激活位不在剩下的标签里就回落到最后一个')
+  assert.deepEqual(pane(doc.pane, 'pane-2').tabs, ['c'])
+  assert.equal('lonely' in doc.pane.tabs, false)
+  assert.deepEqual(doc.right, { view: 'knowledge', collapsed: false })
+  assertInvariants(doc.pane)
 })
 
 test('改标签标题：只动那一个，不认识的 id 原样返回', () => {
@@ -367,7 +350,7 @@ test('改标签标题：只动那一个，不认识的 id 原样返回', () => {
   assert.equal(retitleTab(layout, 'nope', '新'), layout)
 })
 
-test('左右侧边栏与两条活动栏：宽度夹在各自范围内，右侧的开合按上下文', () => {
+test('左右侧边栏与两条活动栏：宽度夹在各自范围内，切视图顺手拉开', () => {
   const layout = defaultLayout()
   const shown = setSidebarView(toggleSidebar(layout), 'files')
   assert.equal(shown.sidebar.collapsed, false)
@@ -380,27 +363,26 @@ test('左右侧边栏与两条活动栏：宽度夹在各自范围内，右侧�
   assert.equal(setRightSidebarWidth(shown, Number.NaN).rightSidebarWidth, RIGHT_SIDEBAR_DEFAULT_WIDTH)
 })
 
-test('侧边栏坏字段各回各的默认，不连累上下文', () => {
+test('侧边栏坏字段各回各的默认，不连累窗口区', () => {
   const layout = defaultLayout()
   const raw = JSON.stringify({ ...layout, sidebar: { view: 'nope', collapsed: 1, width: 'wide' } })
   const restored = deserializeLayout(raw)
   assert.deepEqual(restored.sidebar, defaultSidebar())
-  assert.deepEqual(restored.contexts, layout.contexts)
+  assert.deepEqual(restored.pane, layout.pane)
 })
 
-test('换文件夹：旧文件夹的 code 标签关掉，新文件夹的与会话、笔记标签留着', () => {
-  let layout = openTab(defaultPaneLayout(), CHAT_TAB)
-  layout = openTab(layout, { id: 'L:/A/x.ts', kind: 'code', title: 'x.ts', filePath: 'L:/A/x.ts' })
-  layout = openTab(layout, { id: 'L:/B/y.ts', kind: 'code', title: 'y.ts', filePath: 'L:/B/y.ts' })
-  layout = openTab(layout, { id: 'doc-a', kind: 'note', title: '文档 A', documentId: 'doc-a' })
-  layout = openTab(layout, { id: 'doc-b', kind: 'note', title: '文档 B', documentId: 'doc-b' })
-
-  const switched = closeTabsOutside(layout, 'l:\\b')
-  assert.deepEqual(Object.keys(switched.tabs).toSorted(), ['L:/B/y.ts', 'chat', 'doc-a', 'doc-b'])
-  assert.equal(pane(switched, 'pane-1').activeTabId, 'doc-b')
-
-  // 没有文件夹：code 全关，笔记跟会话一样留着
-  const noFolder = closeTabsOutside(layout, null)
-  assert.deepEqual(Object.keys(noFolder.tabs).toSorted(), ['chat', 'doc-a', 'doc-b'])
-  assertInvariants(noFolder)
+test('对话标签：一条会话一个标签 id；空白对话每次一个新 id；标签绑上会话只填 sessionId 与标题，id 不动', () => {
+  assert.equal(chatTabId('s1'), 'chat:s1')
+  const tab = chatTabFor({ id: 's1', title: '' })
+  assert.deepEqual([tab.id, tab.kind, tab.title, tab.sessionId], ['chat:s1', 'chat', '新对话', 's1'])
+  const blank = newBlankChatTab()
+  const another = newBlankChatTab()
+  assert.notEqual(blank.id, another.id)
+  assert.equal(blank.sessionId, undefined)
+  let layout = openTab(defaultPaneLayout(), blank)
+  layout = bindTab(layout, blank.id, 's9', '第一条')
+  assert.equal(layout.tabs[blank.id].sessionId, 's9')
+  assert.equal(layout.tabs[blank.id].title, '第一条')
+  assert.deepEqual(pane(layout, 'pane-1').tabs, [blank.id], '标签 id 不动：窗格里的位置与焦点都不变')
+  assert.equal(bindTab(layout, 'nope', 's9', 'x'), layout)
 })

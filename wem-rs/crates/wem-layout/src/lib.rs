@@ -22,4 +22,4 @@ pub use paths::{
     data_root, default_db_path, ensure_layout, is_dev, log_dir, session_dir, sessions_root,
     wem_home,
 };
-pub use port::{DEFAULT_PORT, default_port};
+pub use port::{DEFAULT_PORT, DEV_PORT_OFFSET, default_port};

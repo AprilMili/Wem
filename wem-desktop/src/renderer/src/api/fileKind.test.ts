@@ -1,13 +1,13 @@
 /**
  * 按扩展名分派的规则（node --test 跑，纯函数）
  *
- * 「点开文件该看什么」只有这里一处：笔记进编辑器，其余不管认不认识都进代码预览
- * （语言只决定有没有高亮）。写错一格的后果是用户点了文件跳出应用，所以钉成用例。
+ * 「点开文件该看什么」只有这里一处：笔记进编辑器，其余文本进代码预览（语言只决定有没有高亮）。
+ * 二进制按扩展名在打开之前就拦下：不开标签，也不交给别的程序。
  */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fileKind } from './fileKind.ts'
+import { fileKind, isBinaryPath } from './fileKind.ts'
 
 test('.wemd 是笔记：进编辑器', () => {
   assert.equal(fileKind('/w/笔记/设计.wemd'), 'note')
@@ -25,9 +25,17 @@ test('无扩展名的文件名也算代码', () => {
   assert.equal(fileKind('/repo/Dockerfile'), 'code')
 })
 
-test('其余的也进代码预览：点了文件不跳出应用，二进制/超大由预览判', () => {
-  for (const path of ['a.pdf', 'a.docx', 'a.png', 'a.zip', 'a.exe', 'notes', 'a.unknownext']) {
+test('名单外的也进代码预览：点了文件不跳出应用', () => {
+  for (const path of ['notes', 'a.unknownext', 'a.toml', 'a.svg']) {
     assert.equal(fileKind(path), 'code', path)
   }
 })
 
+test('二进制按扩展名认，不分大小写；名单外的（含没扩展名的）一律当文本', () => {
+  for (const path of ['a.png', 'a.JPG', 'a.pdf', 'a.docx', 'a.zip', 'a.exe', 'a.ttf', 'a.sqlite', 'a.mp4']) {
+    assert.equal(isBinaryPath(path), true, path)
+  }
+  for (const path of ['a.ts', 'a.rs', 'a.md', 'a.svg', 'a.unknownext', 'Makefile', '.gitignore']) {
+    assert.equal(isBinaryPath(path), false, path)
+  }
+})

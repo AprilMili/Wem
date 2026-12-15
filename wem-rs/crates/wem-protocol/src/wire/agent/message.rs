@@ -170,6 +170,7 @@ impl Message {
                 }],
                 is_error,
                 artifact: None,
+                task_id: None,
             }],
         )
     }

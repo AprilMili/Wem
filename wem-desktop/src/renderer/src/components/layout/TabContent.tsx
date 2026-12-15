@@ -18,7 +18,7 @@ function Hint({ children }: { children: React.ReactNode }) {
 export function TabContent({ tab, active }: { tab: LayoutTab; active: boolean }) {
   switch (tab.kind) {
     case 'chat':
-      return <FolderChatPanel />
+      return <FolderChatPanel tabKey={tab.id} sessionId={tab.sessionId ?? null} />
     case 'assistant':
       return <AssistantPanel />
     case 'note':

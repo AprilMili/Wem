@@ -2,33 +2,53 @@
  * TaskCard — 会话流里的内联任务卡
  *
  * 任务不是面板：它出现在被发起的位置，顺读就看到。卡片本身只有一行（状态点 + 命令 +
- * 右侧状态/时长），点一下展开输出（限高 300、内部滚动、120ms 过渡），再点收起。
+ * 右侧状态 · 耗时 · 退出码），点一下展开输出（限高 300、内部滚动、120ms 过渡），再点收起。
  *
- * 协议还没给时长与退出码，所以右侧只放状态词，不编数字。
+ * 状态、耗时、退出码全部来自协议的任务行（RosterEntry：phase / started_at / finished_at / exit_code）：
+ * phase 为 null 是 agent 行，不是任务，不显示任务状态；耗时由两个时间戳相减，渲染端不量时间。
  */
 
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import type { RosterEntry } from '@/api/generated/RosterEntry'
-import { taskActivity } from '@/api/taskActivity'
+import type { TaskPhase } from '@/api/generated/TaskPhase'
 import { TaskOutput } from './TaskOutput'
 
-/** 状态点：运行中琥珀 + 脉动、完成绿、失败红 */
-function statusLook(status: string): { dot: string; label: string; pulse: boolean } {
-  const normalized = status.toLowerCase()
-  if (normalized.includes('fail') || normalized.includes('error') || normalized.includes('cancel')) {
-    return { dot: 'bg-destructive', label: '失败', pulse: false }
+/** 阶段 → 状态点与文字：点色压着对比度，不抢正文 */
+function phaseLook(phase: TaskPhase): { dot: string; label: string; pulse: boolean } {
+  switch (phase) {
+    case 'running':
+      return { dot: 'bg-amber-500', label: '在跑', pulse: true }
+    case 'done':
+      return { dot: 'bg-green-500', label: '完成', pulse: false }
+    case 'failed':
+      return { dot: 'bg-destructive', label: '失败', pulse: false }
+    case 'cancelled':
+      return { dot: 'bg-muted-foreground', label: '已取消', pulse: false }
+    case 'timed_out':
+      return { dot: 'bg-amber-600', label: '超时', pulse: false }
   }
-  if (taskActivity(status) === 'active') return { dot: 'bg-amber-500', label: '在跑', pulse: true }
-  return { dot: 'bg-green-500', label: '完成', pulse: false }
 }
 
-export function TaskCard({ task }: { task: RosterEntry }) {
+/** 耗时：两个 RFC3339 时间戳相减；缺一个或解析不了就不显示（不编数字） */
+function durationOf(task: RosterEntry): string | null {
+  if (task.started_at === null || task.finished_at === null) return null
+  const ms = Date.parse(task.finished_at) - Date.parse(task.started_at)
+  if (!Number.isFinite(ms) || ms < 0) return null
+  if (ms < 1000) return `${ms}ms`
+  const s = ms / 1000
+  if (s < 60) return `${s.toFixed(1)}s`
+  const whole = Math.round(s)
+  return `${Math.floor(whole / 60)} 分 ${whole % 60} 秒`
+}
+
+export function TaskCard({ task, sessionId }: { task: RosterEntry; sessionId: string | null }) {
   const [expanded, setExpanded] = useState(false)
   /** 展开过一次就一直挂着：再展开不必从头重读输出 */
   const [mounted, setMounted] = useState(false)
   const [hasNew, setHasNew] = useState(false)
-  const look = statusLook(task.status)
+  const look = task.phase === null ? null : phaseLook(task.phase)
+  const duration = durationOf(task)
 
   const toggle = (): void => {
     if (!mounted) setMounted(true)
@@ -37,7 +57,6 @@ export function TaskCard({ task }: { task: RosterEntry }) {
       return !current
     })
   }
-
 
   return (
     <div
@@ -48,7 +67,9 @@ export function TaskCard({ task }: { task: RosterEntry }) {
     >
       <div className="flex items-center gap-2 px-2 py-1 text-xs">
         <button onClick={toggle} className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer">
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot} ${look.pulse ? 'animate-pulse' : ''}`} />
+          {look !== null && (
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot} ${look.pulse ? 'animate-pulse' : ''}`} />
+          )}
           <span className="min-w-0 truncate font-mono text-foreground/90">{task.summary || task.id}</span>
           <ChevronDown
             className={`h-3 w-3 shrink-0 text-muted-foreground transition-transform ${
@@ -56,8 +77,13 @@ export function TaskCard({ task }: { task: RosterEntry }) {
             }`}
           />
         </button>
-        <span className="shrink-0 text-muted-foreground" title={`状态取自 daemon 的登记状态列：${task.status || '（无状态）'}`}>
-          {look.label}
+        <span
+          className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums"
+          title={`状态取自 daemon 的任务行（phase：${task.phase ?? '无'}，status：${task.status || '（无）'}）`}
+        >
+          {duration !== null && <span>{duration}</span>}
+          {task.exit_code !== null && <span>退出码 {task.exit_code}</span>}
+          {look !== null && <span>{look.label}</span>}
         </span>
       </div>
 
@@ -69,7 +95,7 @@ export function TaskCard({ task }: { task: RosterEntry }) {
       >
         {mounted && (
           <div className="h-[300px] border-t border-border/60 bg-[#0d1117] text-xs">
-            <TaskOutput task={task} onGrew={() => setHasNew(true)} />
+            <TaskOutput task={task} sessionId={sessionId} onGrew={() => setHasNew(true)} />
           </div>
         )}
       </div>

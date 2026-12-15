@@ -78,10 +78,8 @@ interface Supervisor {
 | `menu.popup` | 请求 | 弹汉堡菜单或标题栏右键的窗口菜单（主进程 `Menu.buildFromTemplate`） |
 | `menu.onAction` | 推送 | 菜单里界面才能做的动作（新建对话、打开文件夹、设置）推给界面 |
 | `dialog.openPath` | 请求 | 选文件/目录（返回路径，不返回内容） |
-| `app.openExternal` | 请求 | 用系统默认应用打开文件 |
-| `app.revealInFolder` | 请求 | 在资源管理器里定位 |
 | `app.ensureDir` | 请求 | 确保目录存在（个人空间路径第一次用之前还没有，daemon 只开已存在的文件夹） |
-| `layout.read` | 请求 | 读界面布局（每个上下文的窗格树与标签、左右活动栏与侧边栏） |
+| `layout.read` | 请求 | 读界面布局（窗格树与标签、右侧边栏、左右活动栏与侧边栏） |
 | `layout.write` | 请求 | 写界面布局（原子落盘，去抖） |
 
 不在这张表里的一律拒绝。**没有任何“任意 fs / 任意 spawn”通道**——文件读写与命令执行都走 daemon 的 RPC。
@@ -150,7 +148,9 @@ contributes.tools: Array<{ name: string; description: string; inputSchema: unkno
 
 **窗口与标题栏**：Windows / Linux `frame: false`，macOS `titleBarStyle: 'hiddenInset'` + `trafficLightPosition`（红绿灯按 36px 的标题栏对齐，让位宽度随 `window.state` 交给界面）。标题栏由界面自绘（`components/layout/TitleBar.tsx`），整条是拖拽区。Windows / Linux 不设应用菜单（`Menu.setApplicationMenu(null)`），File/Edit/View 的入口收进标题栏上的汉堡菜单：重载、开发者工具、全屏的快捷键由主进程在 `before-input-event` 里接，新建对话与设置经 `menu.onAction` 推给界面；标题栏右键由主进程的 `system-context-menu` 弹窗口菜单。macOS 照常设应用菜单（Cmd+Q / Cmd+H / Cmd+W 挂在上面），条目与汉堡同源（`main/menuTemplate.ts`）。
 
-**窗口区与上下文**：界面只有一条布局文档（`layout.read/write` 那份 JSON）：`{ contexts, activityWidth, sidebar, rightActivityWidth, rightSidebarWidth }`。`contexts` 按上下文各存一份——个人主页一份、每个工作台（键是文件夹路径）一份，每份是 `{ pane, right }`：`pane` 是窗格树（节点表 + 根 + 焦点窗格 + 一张全局唯一的标签表，叶子 ≤ 4、`sizes` 和为 1 且每项 ≥ 0.12、一个标签只在一个窗格里）加右侧边栏的开合与选中。规则全在 `layout/windowModel.ts` 的纯函数里（拆、并、关、挪、改比例、读取时校验），`windowStore` 只负责把变更落到当前上下文那份上；上下文本身由 `layout/contextStore.ts` 管（当前上下文、工作台列表、个人主页路径，存 localStorage），切换的副作用集中在 `lib/enterContext.ts`。旧形态（分割树、left/right、main/secondary、没有 `contexts` 的）读到就整份回默认，不迁移。
+**窗口区**：界面只有一条布局文档（`layout.read/write` 那份 JSON）：`{ pane, right, activityWidth, sidebar, rightActivityWidth, rightSidebarWidth }`。`pane` 是窗格树（节点表 + 根 + 焦点窗格 + 一张全局唯一的标签表，叶子 ≤ 4、`sizes` 和为 1 且每项 ≥ 0.12、一个标签只在一个窗格里），`right` 是右侧边栏的开合与选中，`sidebar` 是左侧边栏的视图、折叠与宽度（视图 = 活动栏选中的功能区：个人空间的对话，或工作台的文件 / 对话）。**一条会话一个标签**（id `chat:<会话 id>`，空白对话 `chat:new:…` 建成会话后只填 `sessionId` 与标题、id 不动），所以窗口区能同时开多个会话标签。规则全在 `layout/windowModel.ts` 的纯函数里（拆、并、关、挪、改比例、读取时校验），`windowStore` 只负责把变更落到文档上。没有上下文这回事，标签只有一套；「工作台选的是哪个文件夹、打开过哪些、个人空间路径在哪」由 `stores/folderStore.ts` 管（存 localStorage），换文件夹只影响工作台视图列什么。旧形态（按上下文分套的 `contexts`、分割树、left/right、main/secondary）读到就整份回默认，不迁移。
+
+**对话状态按会话分片**：`agentStore`（文件夹对话）与 `assistantStore`（全局助手）都是 `chats: Record<分片键, ChatShard>`，分片键是开这条对话的标签 id，每块分片自带 ctx / 模型 / 思考档位 / 成员 / 任务 / 未读（`stores/chatShard.ts` 的纯函数：`applyShardEvent` 按事件自带的 `session_id` 写进装着那条会话的分片，同一条会话开在两个标签里就两块都写，别的分片原样不动；`patchShard` 换一块不碰其余）。订阅按标签来：标签挂上 `attach`（同一条会话被几个标签挂着有计数，0→1 才 `session.subscribe`，1→0 才退订），卸下 `detach`；断线重连按每块分片重订（续传上就等补发，没续传上按快照重建）；`chatControls` 的动作第一个参数都是分片键。
 
 **更新**：`electron-updater` 下载完成后，若 `owned` 则先 `supervisor.stop()` 再替换，替换完重启；若非 `owned`，提示「请先关闭终端里的 Wem」。
 

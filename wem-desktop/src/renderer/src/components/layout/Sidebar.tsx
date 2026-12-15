@@ -1,28 +1,28 @@
 /**
- * Sidebar — 左侧侧边栏：列表型的东西住这里，随上下文整体换
+ * Sidebar — 左侧侧边栏：显示活动栏选中的那个功能区的视图
  *
- * 在哪个上下文由 contextStore 决定；显示哪个视图由活动栏与这里的切换按钮决定（doc.sidebar.view），
- * 一次一个。个人空间只有「对话」，不用切换；工作台是「文件 / 对话」。当前视图不属于这个上下文时
- * 回落到它的第一个。宽度与折叠位跟着布局一起存，左右两条侧边栏互不影响。
- * 条目点开是「在焦点窗格开对应标签」——那是各视图自己调 openTab 的事，本组件只管外壳：
- * 标题位（个人空间是名字，工作台是切换器）、视图切换、折叠、宽度与右边缘的拖动条。
+ * 视图（doc.sidebar.view）一次一个：个人空间只有「对话」（列的是个人空间路径下的对话）；工作台是
+ * 「文件 / 对话」（列的是工作台选中的那个文件夹的），标题旁切换。条目点开是「在焦点窗格开对应标签」——
+ * 那是各视图自己调 openTab 的事，本组件只管外壳：标题位（个人空间是名字，工作台是文件夹选择器）、
+ * 视图切换、折叠、宽度与右边缘的拖动条。
  *
  * 折叠是宽度过渡到 0（200ms），不是卸载：里面的内容按展开时的宽度排好不动，收起过程里不重排。
  */
 
 import { useState } from 'react'
 import { ChevronLeft } from 'lucide-react'
-import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_CONTEXT_VIEWS, type SidebarView } from '@/layout/windowModel'
-import { useContextStore } from '@/layout/contextStore'
+import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, WORKBENCH_VIEWS, type SidebarView } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
+import { useFolderStore } from '@/stores/folderStore'
 import { useResize } from '@/hooks/useResize'
 import { SessionList } from '@/components/agent/SessionList'
 import { FileTree } from './FileTree'
-import { WorkbenchSwitcher } from './WorkbenchSwitcher'
+import { FolderPicker } from './FolderPicker'
 
 const VIEW_TITLES: Record<SidebarView, string> = {
-  sessions: '对话',
+  personal: '对话',
   files: '文件',
+  sessions: '对话',
 }
 
 export function Sidebar() {
@@ -30,7 +30,8 @@ export function Sidebar() {
   const setSidebarView = useWindowStore((s) => s.setSidebarView)
   const setSidebarWidth = useWindowStore((s) => s.setSidebarWidth)
   const toggleSidebar = useWindowStore((s) => s.toggleSidebar)
-  const context = useContextStore((s) => s.current)
+  const personalDir = useFolderStore((s) => s.personalDir)
+  const workbenchDir = useFolderStore((s) => s.dir)
   /** 拖动过程中的实时宽度：拖完才落进 store（不每帧写盘） */
   const [draggingWidth, setDraggingWidth] = useState<number | null>(null)
   const width = draggingWidth ?? sidebar.width
@@ -47,8 +48,7 @@ export function Sidebar() {
     },
   })
 
-  const views = SIDEBAR_CONTEXT_VIEWS[context.kind]
-  const view = views.includes(sidebar.view) ? sidebar.view : views[0]
+  const view = sidebar.view
 
   return (
     <div
@@ -58,14 +58,14 @@ export function Sidebar() {
       {/* 内容按展开时的宽度排：外层收到 0 的过程里，这里一个字都不挪 */}
       <div className="relative flex h-full flex-col" style={{ width }}>
         <div className="flex shrink-0 items-center gap-1 border-b border-border-subtle px-2 py-1">
-          {context.kind === 'personal' ? (
-            <span className="min-w-0 shrink-0 text-xs font-medium text-muted-foreground">个人空间</span>
+          {view === 'personal' ? (
+            <span className="min-w-0 shrink-0 truncate text-xs font-medium text-muted-foreground">个人空间</span>
           ) : (
-            <WorkbenchSwitcher />
+            <FolderPicker />
           )}
           <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
-            {views.length > 1 &&
-              views.map((candidate) => (
+            {view !== 'personal' &&
+              WORKBENCH_VIEWS.map((candidate) => (
                 <button
                   key={candidate}
                   onClick={() => setSidebarView(candidate)}
@@ -89,8 +89,9 @@ export function Sidebar() {
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {view === 'sessions' && <SessionList />}
+          {view === 'personal' && <SessionList folder={personalDir === '' ? null : personalDir} />}
           {view === 'files' && <FileTree />}
+          {view === 'sessions' && <SessionList folder={workbenchDir} />}
         </div>
 
         {/* 右边缘：拖动改宽度，宽度记进布局配置 */}

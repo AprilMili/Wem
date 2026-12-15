@@ -1315,8 +1315,12 @@ mod tests {
             name: String::new(),
             summary: String::new(),
             status: status.into(),
+            phase: None,
             model: "test".into(),
             running_tasks: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
         };
         SessionRoster {
             main_agent: entry("main", "idle"),

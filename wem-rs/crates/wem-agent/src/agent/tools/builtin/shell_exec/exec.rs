@@ -167,6 +167,8 @@ fn background_started(task_id: &str, note: Option<&str>) -> ToolResult {
         ),
         note,
     ))
+    // 后台化的那一刻把任务 id 交给客户端：它凭这个把任务卡挂到发起它的消息后面
+    .with_task_id(Some(task_id.to_string()))
 }
 
 /// 前台等到点、命令还在跑：转后台，结果由完成通知送回（两条路径同一句话）
@@ -185,6 +187,7 @@ fn moved_to_background(
         ),
         note,
     ))
+    .with_task_id(Some(task_id.to_string()))
 }
 
 /// 用户中断：命令被停下，输出可能不完整

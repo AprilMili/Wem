@@ -389,8 +389,8 @@ fn apply_action_to_display(out: &mut Vec<&LoadedMessage>, action: &HistoryAction
 
 // ─── 界面历史分页 ────────────────────────────────────────────────
 
-/// 界面历史里的一条事实：一条消息，或一处边界。压缩摘要只留预览——完整摘要
-/// 属于事件流，历史列表要能说明「这里发生过压缩」，不该把摘要复制一遍。
+/// 界面历史里的一条事实：一条消息，或一处边界。压缩处只标一个边界——完整摘要
+/// 属于事件流，历史列表要说明「这里发生过压缩」，不把摘要复制一遍。
 #[derive(Debug, Clone)]
 pub enum HistoryEntry {
     Message {
@@ -399,10 +399,6 @@ pub enum HistoryEntry {
     },
     CompactBoundary {
         seq: i64,
-        summary_preview: String,
-        /// 压缩取代到哪一条为止（seq）：之后的原始消息（未参与压缩的尾部 +
-        /// 新增）自然续上，不复制内容
-        replaced_through_seq: i64,
     },
     Cleared {
         seq: i64,
@@ -436,16 +432,16 @@ pub fn history_page(
 ) -> Result<HistoryPage, RepoError> {
     let rows = load_messages(store, agent_id)?;
     let actions = load_actions(store, agent_id)?;
-    let summaries = rows
+    let summary_seqs = rows
         .iter()
         .filter(|row| row.message.kind() == MessageKind::Compact)
-        .map(|row| (row.seq, row.message.clone()))
-        .collect::<std::collections::HashMap<_, _>>();
+        .map(|row| row.seq)
+        .collect::<std::collections::HashSet<_>>();
     let mut entries = Vec::new();
     let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
     let mut action_idx = 0;
     while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
-        apply_action_to_entries(&mut entries, &actions[action_idx], &summaries);
+        apply_action_to_entries(&mut entries, &actions[action_idx], &summary_seqs);
         action_idx += 1;
     }
     for row in rows {
@@ -458,12 +454,12 @@ pub fn history_page(
             });
         }
         while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {
-            apply_action_to_entries(&mut entries, &actions[action_idx], &summaries);
+            apply_action_to_entries(&mut entries, &actions[action_idx], &summary_seqs);
             action_idx += 1;
         }
     }
     while action_idx < actions.len() {
-        apply_action_to_entries(&mut entries, &actions[action_idx], &summaries);
+        apply_action_to_entries(&mut entries, &actions[action_idx], &summary_seqs);
         action_idx += 1;
     }
 
@@ -511,24 +507,14 @@ fn is_tool_result_entry(entry: &HistoryEntry) -> bool {
 fn apply_action_to_entries(
     entries: &mut Vec<HistoryEntry>,
     row: &HistoryActionEntry,
-    summaries: &std::collections::HashMap<i64, LedgerMessage>,
+    summary_seqs: &std::collections::HashSet<i64>,
 ) {
     match &row.action {
-        HistoryAction::Compact {
-            summary_seq,
-            replaced_through_seq,
-        } => {
-            if let Some(summary) = summaries.get(summary_seq) {
+        HistoryAction::Compact { summary_seq, .. } => {
+            if summary_seqs.contains(summary_seq) {
                 // 压缩只影响模型视图：界面历史保留全部原始消息，只在这里打一个标记
                 // （用户要能回看压缩之前的完整对话）
-                entries.push(HistoryEntry::CompactBoundary {
-                    seq: row.seq,
-                    summary_preview: summary
-                        .text_content()
-                        .map(|text| crate::text::truncate_chars(text.trim(), 240))
-                        .unwrap_or_default(),
-                    replaced_through_seq: *replaced_through_seq,
-                });
+                entries.push(HistoryEntry::CompactBoundary { seq: row.seq });
             }
         }
         HistoryAction::Clear => {
@@ -1013,8 +999,9 @@ mod tests {
         );
     }
 
+    /// 压缩摘要的正文不进界面历史：历史页里只有一个边界标记，摘要属于事件流
     #[test]
-    fn compact_boundary_carries_only_a_preview() {
+    fn compact_boundary_carries_no_summary_text() {
         let db = crate::repo::init_memory_db();
         append(
             &db,
@@ -1040,23 +1027,15 @@ mod tests {
         .unwrap();
 
         let page = history_page(&db, "s1", None, 100).unwrap();
-        let boundary = page
-            .entries
-            .iter()
-            .find_map(|entry| match entry {
-                HistoryEntry::CompactBoundary {
-                    summary_preview, ..
-                } => Some(summary_preview),
-                _ => None,
-            })
-            .expect("压缩边界");
-
-        assert_eq!(boundary.chars().count(), 240);
-        // 历史页里能装摘要的位置只有这 240 字符的预览（见 HistoryEntry 的条目
-        // 形状：完整摘要属于事件流），上面那条断言就是「没把全文复制过来」
+        assert!(
+            page.entries
+                .iter()
+                .any(|entry| matches!(entry, HistoryEntry::CompactBoundary { .. })),
+            "压缩处要留一个边界标记"
+        );
         assert!(
             format!("{page:?}").len() < 4_096,
-            "边界预览不能把完整压缩摘要复制进历史页"
+            "压缩摘要的正文不能进历史页"
         );
     }
 
@@ -1318,6 +1297,7 @@ mod tests {
                 is_error: false,
                 artifact: None,
                 metadata: None,
+                task_id: None,
             }],
         );
         let seq_user = append(&db, "s1", Some("s1"), &LedgerMessage::user("hi"), "t").unwrap();

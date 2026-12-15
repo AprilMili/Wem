@@ -163,11 +163,14 @@ export async function listSessionSummaries(folder?: string): Promise<SessionSumm
   return r.sessions ?? []
 }
 
-/** 建立 Session 订阅并取快照。带上「看到第几条了」：内核补得上就接着补发 */
-export async function subscribeSession(id: string): Promise<SessionSnapshot> {
+/**
+ * 建立 Session 订阅并取快照。默认带上「看到第几条了」：内核补得上就接着补发（同一条视图断线重连用）。
+ * 切到另一条视图时传 resume: false 不带位置：要的是一份全量快照，带了位置补发的那段会在全量上再叠一遍
+ */
+export async function subscribeSession(id: string, options: { resume?: boolean } = {}): Promise<SessionSnapshot> {
   const snapshot = await wsClient.rpc<SessionSnapshot>(rpcMethods.session_subscribe, {
     session_id: id,
-    since: cursorOf(id, MAIN_AGENT),
+    since: options.resume === false ? undefined : cursorOf(id, MAIN_AGENT),
   })
   adoptSnapshot(id, MAIN_AGENT, snapshot.main_agent)
   return snapshot

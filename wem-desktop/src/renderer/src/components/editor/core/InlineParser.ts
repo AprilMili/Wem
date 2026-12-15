@@ -1,124 +1,12 @@
 /**
- * Inline markdown parser and DOM serializer for the Wem editor.
+ * 行内格式的 DOM 一侧：把 contentEditable 里的 DOM 写回 markdown、套/去格式、整段清洗，
+ * 以及 KaTeX 的三处渲染（行内、单个公式、块级公式）。
  *
- * Supported inline formats (stored in block.content as markdown):
- *   **bold**       → <strong>
- *   *italic*       → <em>
- *   `code`         → <code>
- *   $formula$      → <span class="inline-math">  (KaTeX rendered)
- *   ==highlight==  → <mark>
- *   ++underline++  → <u>
- *   ~~strike~~     → <del>
- *   [text](url)    → <span data-type="link" data-href="url">
- *
- * 链接不用 <a>：在可编辑区域里，浏览器会给它自己的链接工具条，回车还会接着往下续链接。
+ * 文本和 HTML 之间的互转（行内 markdown → HTML、地址协议白名单）是纯字符串的事，在 inlineMarkdown。
  */
 
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-
-// ─── AST ───
-
-interface InlineNode {
-  type: 'text' | 'strong' | 'em' | 'code' | 'math' | 'mark' | 'u' | 'del' | 'link'
-  text?: string
-  children?: InlineNode[]
-  href?: string
-}
-
-// ─── Markdown → HTML ───
-
-const MARKERS: readonly { open: string; type: InlineNode['type']; literal: boolean }[] = [
-  { open: '`',  type: 'code',   literal: true  },
-  { open: '$',  type: 'math',   literal: true  },
-  { open: '**', type: 'strong', literal: false },
-  { open: '*',  type: 'em',     literal: false },
-  { open: '==', type: 'mark',   literal: false },
-  { open: '++', type: 'u',      literal: false },
-  { open: '~~', type: 'del',    literal: false },
-]
-
-// 链接只认这几种协议。别的东西写进地址，显示的时候也只会变成一段文字
-const SAFE_HREF = /^(https?:\/\/|mailto:|wem:\/\/)/
-
-function parseInline(src: string): InlineNode[] {
-  const nodes: InlineNode[] = []
-  let i = 0
-
-  while (i < src.length) {
-    let matched = false
-
-    for (const { open, type, literal } of MARKERS) {
-      if (!src.startsWith(open, i)) continue
-
-      const contentStart = i + open.length
-      const closePos = src.indexOf(open, contentStart)
-      if (closePos === -1 || closePos === contentStart) continue
-
-      const content = src.slice(contentStart, closePos)
-      nodes.push(literal ? { type, text: content } : { type, children: parseInline(content) })
-      i = closePos + open.length
-      matched = true
-      break
-    }
-
-    // 链接：[文字](地址)。括号里可以套行内格式
-    if (!matched && src[i] === '[') {
-      const bracket = src.indexOf(']', i + 1)
-      if (bracket > i + 1 && src[bracket + 1] === '(') {
-        const paren = src.indexOf(')', bracket + 2)
-        const href = paren > bracket + 2 ? src.slice(bracket + 2, paren) : ''
-        if (SAFE_HREF.test(href)) {
-          nodes.push({ type: 'link', href, children: parseInline(src.slice(i + 1, bracket)) })
-          i = paren + 1
-          matched = true
-        }
-      }
-    }
-
-    if (!matched) {
-      const last = nodes[nodes.length - 1]
-      if (last?.type === 'text') {
-        last.text! += src[i]
-      } else {
-        nodes.push({ type: 'text', text: src[i] })
-      }
-      i++
-    }
-  }
-
-  return nodes
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function renderHtml(nodes: InlineNode[]): string {
-  let out = ''
-  for (const n of nodes) {
-    switch (n.type) {
-      case 'text':   out += escapeHtml(n.text!); break
-      case 'code':   out += `<code>${escapeHtml(n.text!)}</code>`; break
-      case 'math':   out += `<span class="inline-math" data-type="inline-math">${escapeHtml(n.text!)}</span>`; break
-      case 'strong': out += `<strong>${renderHtml(n.children!)}</strong>`; break
-      case 'em':     out += `<em>${renderHtml(n.children!)}</em>`; break
-      case 'mark':   out += `<mark>${renderHtml(n.children!)}</mark>`; break
-      case 'u':      out += `<u>${renderHtml(n.children!)}</u>`; break
-      case 'del':    out += `<del>${renderHtml(n.children!)}</del>`; break
-      case 'link':
-        out += `<span data-type="link" data-href="${escapeHtml(n.href ?? '')}">${renderHtml(n.children!)}</span>`
-        break
-    }
-  }
-  return out
-}
-
-/** Parse inline markdown to HTML string (for setting innerHTML) */
-export function inlineMarkdownToHtml(src: string): string {
-  if (!src) return ''
-  return renderHtml(parseInline(src))
-}
 
 // ─── KaTeX rendering ───
 
@@ -357,6 +245,37 @@ export function toggleInlineWrap(el: HTMLElement, tagName: string, className?: s
   normalizeInline(el)
 }
 
+/**
+ * 把选中的文字包成链接；选区已经在一个链接里，就改那个链接的地址。
+ * 链接在 DOM 里是 span[data-type=link][data-href]，domToMarkdown 把它写回 `[文字](地址)`。
+ */
+export function wrapLink(el: HTMLElement, href: string): void {
+  const sel = window.getSelection()
+  if (!sel || sel.rangeCount === 0) return
+  const range = sel.getRangeAt(0)
+  if (range.collapsed) return
+
+  let node: Node | null = range.commonAncestorContainer
+  while (node && node !== el) {
+    if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).getAttribute('data-type') === 'link') {
+      ;(node as HTMLElement).setAttribute('data-href', href)
+      return
+    }
+    node = node.parentNode
+  }
+
+  const span = document.createElement('span')
+  span.setAttribute('data-type', 'link')
+  span.setAttribute('data-href', href)
+  span.appendChild(range.extractContents())
+  range.insertNode(span)
+  sel.removeAllRanges()
+  const after = document.createRange()
+  after.selectNodeContents(span)
+  sel.addRange(after)
+  normalizeInline(el)
+}
+
 /** Remove all inline formatting from the selection, leaving plain text */
 export function removeAllFormats(el: HTMLElement): void {
   // Unwrap all known inline format elements
@@ -388,6 +307,15 @@ export function renderMathSpan(el: HTMLElement, latex: string): void {
     }
   } else {
     el.parentElement.replaceChild(document.createTextNode(''), el)
+  }
+}
+
+/** 块级公式画进 el。源码有问题时 KaTeX 自己画红字；它仍然抛出来的（选项不合法这类）才退回源码 */
+export function renderDisplayMath(el: HTMLElement, source: string): void {
+  try {
+    katex.render(source, el, { displayMode: true, throwOnError: false })
+  } catch {
+    el.textContent = source
   }
 }
 

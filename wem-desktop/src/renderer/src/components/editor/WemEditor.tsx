@@ -13,7 +13,8 @@
 import './editor.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import type { BlockNode, DocumentSnapshot } from '@/types/knowledge'
+import type { BlockNode, BlockType, DocumentSnapshot } from '@/types/knowledge'
+import type { BlockAction as BlockLayerAction } from '@/components/block/BlockActionLayer'
 import * as api from '@/api/knowledge'
 import { putAsset } from '@/api/assets'
 import { wsClient } from '@/api/ws'
@@ -23,6 +24,7 @@ import {
   executeAddBlockAfter,
   executeConvertBlock,
   executeDelete,
+  executeDeleteListItem,
   executeDeleteRange,
   executeDuplicate,
   executeExitCodeBlock,
@@ -33,6 +35,7 @@ import {
   executeMerge,
   executeMergeNext,
   executeMove,
+  executeMoveVertical,
   executeOutdentListItem,
   executeSplit,
   executeToggleListType,
@@ -40,15 +43,15 @@ import {
 } from './core/Commands'
 import type { CommandContext } from './core/Commands'
 import { executeSmartPaste } from './core/smartPaste'
-import { makeNode } from './core/node'
+import { blockToMarkdown, blocksToMarkdown } from './core/blockMarkdown'
+import { headingLevel, makeNode } from './core/node'
 import { planReplay } from './core/replay'
 import { clearTarget, useEditorSession } from './core/session'
 import type { BlockAction, EditorSelection } from './core/types'
 import { getSelectedBlockIdsSet } from './core/EditorSelection'
 import { useSelectionManager } from './hooks/useSelectionManager'
 import { useBlockDrag } from './hooks/useBlockDrag'
-import { BlockContextMenu } from './components/BlockContextMenu'
-import type { BlockContextMenuState, BlockContextAction } from './components/BlockContextMenu'
+
 import { SlashMenuProvider, type SlashMenuItem } from './contexts/SlashMenuContext'
 import { SlashCommandMenu } from './components/SlashCommandMenu'
 import { InlineToolbar } from './components/InlineToolbar'
@@ -102,12 +105,6 @@ export function WemEditor({
   const [notice, setNotice] = useState<string | null>(null)
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set())
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set())
-  const [contextMenuState, setContextMenuState] = useState<BlockContextMenuState>({
-    visible: false,
-    x: 0,
-    y: 0,
-    block: null,
-  })
   // 标题编号是编辑器自己的设置，直接从设置店读，不经标签页转手
   const headingNumbering = useSettingsStore((state) => state.settings.editor.headingNumbering)
 
@@ -387,11 +384,14 @@ export function WemEditor({
 
   const crossBlockSelectionRef = useRef(false)
   const selectionRef = useRef<EditorSelection | null>(null)
+  /** 块级选中的顶层块下标范围（Esc 建出来的那套） */
+  const blockRangeRef = useRef<{ anchor: number; extent: number } | null>(null)
   const clearSelectionRef = useRef<() => void>(() => {})
 
   const handleSelectionChange = useCallback((newSelection: EditorSelection | null) => {
     crossBlockSelectionRef.current = newSelection !== null
     selectionRef.current = newSelection
+    if (newSelection) blockRangeRef.current = null
     const ids = getSelectedBlockIdsSet(treeRef.current, newSelection)
     setSelectedBlockIds(ids)
     useEditorSession.setState({ focusBlockId: ids.values().next().value ?? null })
@@ -407,6 +407,23 @@ export function WemEditor({
     onSelectionChange: handleSelectionChange,
   })
   clearSelectionRef.current = clearSelection
+
+  // ─── 块级选中（Esc 建出来的那套，单位是顶层块） ──────────────
+
+  const applyBlockRange = useCallback((anchor: number, extent: number) => {
+    const root = treeRef.current
+    const from = Math.max(0, Math.min(anchor, extent))
+    const to = Math.min(root.length - 1, Math.max(anchor, extent))
+    if (to < from) return
+    blockRangeRef.current = { anchor: from, extent: to }
+    setSelectedBlockIds(new Set(root.slice(from, to + 1).map((block) => block.id)))
+  }, [])
+
+  const clearBlockSelection = useCallback(() => {
+    if (!blockRangeRef.current) return
+    blockRangeRef.current = null
+    setSelectedBlockIds(new Set())
+  }, [])
 
   const handleEditorFocusIn = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
     const blockEl = (e.target as HTMLElement).closest('[data-block-id]')
@@ -439,6 +456,10 @@ export function WemEditor({
       takePendingSave: takePending,
       flushPendingSave,
       commit,
+      focus: (blockId, offset, options) => {
+        if (options?.soon) requestAnimationFrame(() => focusBlock(blockId, offset))
+        else focusBlock(blockId, offset)
+      },
     }),
     [workspace, documentId, setTreeSync, cancelPendingSave, takePending, flushPendingSave, commit],
   )
@@ -485,6 +506,7 @@ export function WemEditor({
   const handleAction = useCallback(
     (action: BlockAction) => {
       if (selectionRef.current) clearSelectionRef.current()
+      clearBlockSelection()
       switch (action.type) {
         case 'split':
           runCommand((context) => executeSplit(context))
@@ -530,18 +552,28 @@ export function WemEditor({
           break
         }
         case 'indent-list-item': {
-          const { blockId } = action
-          runCommand((context) => executeIndentListItem(context, blockId))
+          const { blockIds } = action
+          runCommand((context) => executeIndentListItem(context, blockIds))
           break
         }
         case 'outdent-list-item': {
-          const { blockId } = action
-          runCommand((context) => executeOutdentListItem(context, blockId))
+          const { blockIds } = action
+          runCommand((context) => executeOutdentListItem(context, blockIds))
+          break
+        }
+        case 'move-block-vertical': {
+          const { blockId, direction } = action
+          runCommand((context) => executeMoveVertical(context, blockId, direction))
           break
         }
         case 'exit-list': {
           const { blockId } = action
           runCommand((context) => executeExitList(context, blockId))
+          break
+        }
+        case 'delete-list-item': {
+          const { blockId, direction } = action
+          runCommand((context) => executeDeleteListItem(context, blockId, direction))
           break
         }
         case 'exit-code-block': {
@@ -574,7 +606,7 @@ export function WemEditor({
           break
       }
     },
-    [runCommand, ctx, replaceImage],
+    [runCommand, ctx, replaceImage, clearBlockSelection],
   )
 
   useEffect(() => {
@@ -696,12 +728,40 @@ export function WemEditor({
         })
         return
       }
-      if (e.key === 'Escape' && selectionRef.current) {
+      // Ctrl+C：块级选中时复制选中块的 Markdown 源码（文字选区照旧走浏览器）
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && blockRangeRef.current) {
+        const root = treeRef.current
+        const { anchor, extent } = blockRangeRef.current
         e.preventDefault()
-        clearSelectionRef.current()
+        navigator.clipboard.writeText(blocksToMarkdown(root.slice(anchor, extent + 1))).catch(() => {})
+        return
+      }
+      // Esc 阶梯（照 SiYuan）：跨块文字选区 → 块级选中 → 清选中 → 当前块进入块级选中
+      if (e.key === 'Escape') {
+        if (selectionRef.current) {
+          e.preventDefault()
+          const root = treeRef.current
+          const ids = getSelectedBlockIdsSet(root, selectionRef.current)
+          const indices = root.map((block, index) => (ids.has(block.id) ? index : -1)).filter((index) => index >= 0)
+          clearSelectionRef.current()
+          if (indices.length > 0) applyBlockRange(Math.min(...indices), Math.max(...indices))
+          return
+        }
+        if (blockRangeRef.current) {
+          e.preventDefault()
+          clearBlockSelection()
+          return
+        }
+        const cursor = getCursorPosition()
+        const root = treeRef.current
+        const index = root.findIndex((block) => block.id === cursor?.blockId)
+        if (index >= 0) {
+          e.preventDefault()
+          applyBlockRange(index, index)
+        }
       }
     },
-    [handleUndo, handleRedo, handleSelectionChange],
+    [handleUndo, handleRedo, handleSelectionChange, applyBlockRange, clearBlockSelection],
   )
 
   // ─── 点空白处 ────────────────────────────────────────────────
@@ -752,59 +812,65 @@ export function WemEditor({
     [readonly, createParagraphFromBlank],
   )
 
-  // ─── 右键菜单 ────────────────────────────────────────────────
+  // ─── 块的悬浮动作与右键菜单 ──────────────────────────────────
 
-  const handleBlockContextMenu = useCallback((e: React.MouseEvent, block: BlockNode) => {
-    e.preventDefault()
-    setContextMenuState({ visible: true, x: e.clientX, y: e.clientY, block })
-  }, [])
-
-  const handleContextMenuClose = useCallback(() => {
-    setContextMenuState((prev) => ({ ...prev, visible: false }))
-  }, [])
-
-  const handleContextAction = useCallback(
-    (action: BlockContextAction) => {
-      switch (action.type) {
-        case 'delete':
-          handleAction({ type: 'delete', blockId: action.blockId })
-          break
-        case 'copy': {
-          const block = findBlockById(treeRef.current, action.blockId)
-          if (block) navigator.clipboard.writeText(block.content ?? '').catch(() => {})
-          break
-        }
-        case 'cut': {
-          const block = findBlockById(treeRef.current, action.blockId)
-          if (block) {
-            navigator.clipboard.writeText(block.content ?? '').catch(() => {})
-            handleAction({ type: 'delete', blockId: action.blockId })
-          }
-          break
-        }
-        case 'duplicate': {
-          const { blockId } = action
-          runCommand((context) => executeDuplicate(context, blockId))
-          break
-        }
-        case 'convert': {
-          const block = findBlockById(treeRef.current, action.blockId)
-          if (block) {
-            handleAction({
-              type: 'convert-block',
-              blockId: action.blockId,
-              content: block.content ?? '',
-              blockType: action.blockType,
-              ...(action.props ? { props: action.props } : {}),
-            })
-          }
-          break
-        }
-        case 'copy-id':
-          navigator.clipboard.writeText(action.blockId).catch(() => {})
-          break
-      }
-    },
+  // 给 BlockActionLayer 的动作集：右键菜单里全部列出；编辑器没有要浮在角上的按钮
+  const blockActions = useMemo<BlockLayerAction[]>(
+    () => [
+      {
+        id: 'copy',
+        label: '复制',
+        shortcut: 'Ctrl+C',
+        run: (block) => {
+          navigator.clipboard.writeText(blockToMarkdown(block)).catch(() => {})
+        },
+      },
+      {
+        id: 'cut',
+        label: '剪切',
+        shortcut: 'Ctrl+X',
+        run: (block) => {
+          navigator.clipboard.writeText(blockToMarkdown(block)).catch(() => {})
+          handleAction({ type: 'delete', blockId: block.id })
+        },
+      },
+      {
+        id: 'copy-id',
+        label: '复制块 ID',
+        run: (block) => {
+          navigator.clipboard.writeText(block.id).catch(() => {})
+        },
+      },
+      {
+        id: 'duplicate',
+        label: '复制为副本',
+        run: (block) => runCommand((context) => executeDuplicate(context, block.id)),
+      },
+      {
+        id: 'convert',
+        label: '转换为…',
+        items: (block) =>
+          convertTargets(block).map((target) => ({
+            id: `convert-${target.blockType}-${String(target.props?.level ?? '')}`,
+            label: target.label,
+            run: (current) =>
+              handleAction({
+                type: 'convert-block',
+                blockId: current.id,
+                content: current.content ?? '',
+                blockType: target.blockType,
+                ...(target.props ? { props: target.props } : {}),
+              }),
+          })),
+      },
+      {
+        id: 'delete',
+        label: '删除',
+        shortcut: 'Del',
+        destructive: true,
+        run: (block) => handleAction({ type: 'delete', blockId: block.id }),
+      },
+    ],
     [handleAction, runCommand],
   )
 
@@ -898,12 +964,8 @@ export function WemEditor({
               onToggleCollapse={handleToggleCollapse}
               onContentChange={handleContentChange}
               onAction={handleAction}
-              onBlockContextMenu={handleBlockContextMenu}
-            />
-            <BlockContextMenu
-              state={contextMenuState}
-              onClose={handleContextMenuClose}
-              onAction={handleContextAction}
+              actions={blockActions}
+              onCancelBlock={clearBlockSelection}
             />
         </div>
         <SlashCommandMenu onSelect={handleSlashSelect} />
@@ -912,4 +974,26 @@ export function WemEditor({
       </HeadingNumberingProvider>
     </SlashMenuProvider>
   )
+}
+
+/** 这块能转成哪些类型：代码块只能转回段落；其余的都能转，只是不列自己（标题按级别比） */
+function convertTargets(block: BlockNode): { label: string; blockType: BlockType; props?: Record<string, unknown> }[] {
+  const heading = (level: number) => ({ label: `标题 ${level}`, blockType: 'heading' as const, props: { level } })
+  const all = [
+    { label: '段落', blockType: 'paragraph' as const },
+    ...[1, 2, 3, 4, 5, 6].map(heading),
+    { label: '无序列表', blockType: 'list' as const, props: { ordered: false } },
+    { label: '有序列表', blockType: 'list' as const, props: { ordered: true } },
+    { label: '引用块', blockType: 'blockquote' as const },
+    { label: '提示框', blockType: 'callout' as const },
+    { label: '代码块', blockType: 'code_block' as const, props: { language: 'plaintext' } },
+    { label: '公式块', blockType: 'math_block' as const },
+    { label: '表格', blockType: 'table' as const },
+  ]
+  const targets = block.type === 'code_block' ? all.slice(0, 1) : all
+  return targets.filter((target) => {
+    if (target.blockType !== block.type) return true
+    if (target.blockType === 'heading' && block.type === 'heading') return target.props?.level !== headingLevel(block)
+    return false
+  })
 }

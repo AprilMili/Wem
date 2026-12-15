@@ -248,8 +248,12 @@ mod tests {
                 name: "修复登录".into(),
                 summary: String::new(),
                 status: status.into(),
+                phase: None,
                 model: model.into(),
                 running_tasks: 0,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
             };
         wem_protocol::wire::agent::session::SessionRoster {
             main_agent: entry("main", "idle", "main-model"),

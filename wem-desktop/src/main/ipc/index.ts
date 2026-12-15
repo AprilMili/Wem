@@ -4,11 +4,11 @@
  * 只注册 shared/ipcChannels.ts 里的通道。通道表之外没有 handler——界面
  * invoke 一个不存在的通道会被 Electron 直接拒绝，不需要额外拦截。
  *
- * 参数一律当不可信输入处理：路径只收绝对路径（openExternal / revealInFolder 要
- * 交给系统去打开，相对路径的语义取决于主进程的工作目录，不能收），选项只收枚举值。
+ * 参数一律当不可信输入处理：路径只收绝对路径（ensureDir 要在磁盘上建目录，相对路径的语义取决于
+ * 主进程的工作目录，不能收），选项只收枚举值。
  */
 
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, dialog, ipcMain } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
@@ -46,12 +46,6 @@ export function registerIpc(supervisor: DaemonSupervisor, menus: Menus): void {
       properties: [kind === 'directory' ? 'openDirectory' : 'openFile'],
     })
     return result.filePaths[0] ?? null
-  })
-  ipcMain.handle(IPC_CHANNELS.appOpenExternal, async (_event, target: unknown) => {
-    await shell.openPath(absolutePath(target, IPC_CHANNELS.appOpenExternal))
-  })
-  ipcMain.handle(IPC_CHANNELS.appRevealInFolder, (_event, target: unknown) => {
-    shell.showItemInFolder(absolutePath(target, IPC_CHANNELS.appRevealInFolder))
   })
   ipcMain.handle(IPC_CHANNELS.appEnsureDir, async (_event, target: unknown) => {
     // 路径上已经有个同名文件时 mkdir 会抛，原样交回界面——那确实是打不开

@@ -142,7 +142,8 @@
 
 /* ═══════════════════════════════════════════════════ */
 
-.wem-editor-root {
+.wem-editor-root,
+.wem-blocks {
   --wem-editor-text: var(--foreground);
   --wem-editor-muted: var(--muted-foreground);
   --wem-editor-border: var(--border);
@@ -152,7 +153,10 @@
   --wem-editor-accent: var(--primary);
   --wem-editor-radius: 6px;
   --wem-gutter-width: 36px;
+}
 
+/* 块的排版变量在上一条里，编辑器和只读块树（.wem-blocks）共用 */
+.wem-editor-root {
   position: relative;
   min-height: 280px;
   padding-bottom: 30vh;
@@ -160,6 +164,46 @@
   font-size: 16px;
   line-height: 1.6;
   letter-spacing: -0.005em;
+}
+
+/* 只读块树：对话里已结束的助手正文（components/block）。字号跟外面走，块和行内的样式与编辑器同一套 */
+.wem-blocks {
+  position: relative;
+  color: var(--wem-editor-text);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+
+/* 块与块之间的间隔：顶层块 8px（段落读起来才不坨在一起），嵌套的块保持 2px（列表项之间不散）。
+   标题块再往上多留一档，节奏跟笔记里的 .wem-block-container[data-heading-level] 一样。
+   margin 塌陷不了——它挂在块的外壳上，不是里面的标题元素上 */
+.wem-blocks .wem-block-hover {
+  margin: 2px 0;
+}
+
+.wem-blocks > .wem-block-hover {
+  margin: 8px 0;
+}
+
+.wem-blocks > .wem-block-hover:has(> .wem-heading-1),
+.wem-blocks > .wem-block-hover:has(> .wem-heading-2) {
+  margin-top: 16px;
+}
+
+.wem-blocks > .wem-block-hover:has(> .wem-heading-3) {
+  margin-top: 12px;
+}
+
+.wem-blocks > .wem-block-hover:has(> .wem-heading-4),
+.wem-blocks > .wem-block-hover:has(> .wem-heading-5),
+.wem-blocks > .wem-block-hover:has(> .wem-heading-6) {
+  margin-top: 10px;
+}
+
+/* 字符级选区的高亮和笔记里同一层（文字上拖出来的是浏览器自己的选区） */
+.wem-blocks ::selection {
+  background: color-mix(in oklab, var(--wem-editor-accent) 16%, transparent);
 }
 
 /* ─── Block 外壳 ─── */
@@ -235,15 +279,88 @@
   background: color-mix(in oklab, var(--muted) 30%, transparent);
 }
 
-/* hover — 仅文本块（paragraph / heading / blockquote / listItem / codeBlock） */
-.wem-block-container:not(:focus-within):not(.wem-block-selected):is(
-  [data-block-type="paragraph"],
-  [data-block-type="heading"],
-  [data-block-type="blockquote"],
-  [data-block-type="list_item"],
-  [data-block-type="code_block"]
-):hover > .wem-block-content {
+/* ─── 块的悬浮反馈（BlockActionLayer，编辑器和对话共用）───
+   指针所在的这块亮淡底色；嵌套时只亮最里层；整块被选中或在编辑时不亮，选区和聚焦有自己的底色 */
+
+.wem-block-hover {
+  position: relative;
+  border-radius: var(--wem-editor-radius);
+}
+
+.wem-block-hover:hover:not(:has(.wem-block-hover:hover)):not(.wem-block-selected > *):not(.wem-block-selected):not(:focus-within) {
   background: color-mix(in oklab, var(--muted) 14%, transparent);
+}
+
+/* 块级选中的底色：和笔记里选中的块同一个色，比 hover 的深一档，两样分得开 */
+.wem-block-hover.wem-block-selected {
+  background: var(--wem-editor-selected);
+}
+
+/* 块左侧的拖柄（只有给了 onSelectStart 的层才画，也就是对话里的只读块）：指针在最里层的块上才显，
+   按下是块级选中。落在消息列左边的 16px 内衬里，不出滚动容器的边 */
+.wem-block-handle {
+  position: absolute;
+  left: -16px;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 4px;
+  color: var(--wem-editor-muted);
+  cursor: pointer;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.wem-block-hover:hover:not(:has(.wem-block-hover:hover)) > .wem-block-handle {
+  opacity: 1;
+}
+
+.wem-block-handle svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 列表块和列表项的拖柄再往左让一个缩进：原来的位置正是标记那一栏 */
+.wem-blocks .wem-blocks-list-block > .wem-block-handle,
+.wem-blocks .wem-list-item > .wem-block-handle {
+  left: calc(-16px - 1.65em);
+}
+
+/* 悬浮动作：带图标的动作浮在块的右上角里面，带一层底色压住底下的字；指针在这块上（嵌套时最里层）才显。
+   必须落在块的盒子里面：放到盒子外面，指针从正文挪过去的路上会先离开这块，hover 一掉按钮就没了 */
+.wem-block-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--wem-editor-radius);
+  background: color-mix(in oklab, var(--background) 88%, transparent);
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.wem-block-hover:hover:not(:has(.wem-block-hover:hover)) > .wem-block-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.wem-block-action svg {
+  width: 14px;
+  height: 14px;
+}
+
+.wem-block-action-icon svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
 }
 
 /* ─── 段落 ─── */
@@ -438,6 +555,10 @@
 
 .wem-block-container[data-block-type="list"] > .wem-block-children-wrapper > .wem-block-children {
   padding-left: 0;
+  /* 列表项的 left 就在这一层的左边上，它的 gutter（拖柄、加号）挂在左边界的负坐标里——
+     overflow: hidden 会把它整条裁掉，拖柄就没了。列表块自己的 gutter 在 .wem-block-content 里
+     （那个是 display: none），没有折叠按钮可按，所以放开裁剪不影响折叠 */
+  overflow: visible;
 }
 
 .wem-list-item {
@@ -949,12 +1070,13 @@
 
 /* ─── Inline Marks ─── */
 
-.wem-editor-root strong { font-weight: 600; }
-.wem-editor-root em { font-style: italic; }
-.wem-editor-root u { text-decoration: underline; }
-.wem-editor-root s { text-decoration: line-through; }
+:is(.wem-editor-root, .wem-blocks) strong { font-weight: 600; }
+:is(.wem-editor-root, .wem-blocks) em { font-style: italic; }
+:is(.wem-editor-root, .wem-blocks) u { text-decoration: underline; }
+:is(.wem-editor-root, .wem-blocks) s { text-decoration: line-through; }
 
-.wem-editor-root code {
+/* pre 里的 code 是代码块，不吃行内代码的底色和内衬 */
+:is(.wem-editor-root, .wem-blocks) :not(pre) > code {
   padding: 0.1em 0.3em;
   border-radius: 3px;
   background: var(--wem-editor-soft);
@@ -963,7 +1085,7 @@
   color: var(--wem-editor-text);
 }
 
-.wem-editor-root mark {
+:is(.wem-editor-root, .wem-blocks) mark {
   background: color-mix(in oklab, #f59e0b 30%, transparent);
   border-radius: 2px;
   padding: 0.05em 0.1em;
@@ -973,15 +1095,20 @@
   cursor: pointer;
 }
 
-.wem-editor-root .inline-math:not([data-render="true"]) {
+:is(.wem-editor-root, .wem-blocks) .inline-math:not([data-render="true"]) {
   font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
   font-size: 0.92em;
   color: var(--wem-editor-accent, #7c3aed);
 }
 
-.wem-editor-root .inline-math .katex-error {
+:is(.wem-editor-root, .wem-blocks) .inline-math .katex-error {
   color: #e74c3c;
   font-size: 0.88em;
+}
+
+/* 只读块树里的行内公式不可点（编辑器里点了改公式） */
+.wem-blocks .inline-math {
+  cursor: inherit;
 }
 
 /* ─── Inline Toolbar (floating) ─── */
@@ -1060,7 +1187,8 @@
 }
 
 /* 链接是带属性的 span，不是 a，原因见 InlineParser */
-.wem-editor-root [data-type="link"] {
+.wem-editor-root [data-type="link"],
+.wem-blocks a {
   color: var(--wem-editor-text);
   text-decoration: underline;
   text-decoration-color: color-mix(in oklab, var(--wem-editor-text) 30%, transparent);
@@ -1069,8 +1197,99 @@
   transition: text-decoration-color 0.1s ease;
 }
 
-.wem-editor-root [data-type="link"]:hover {
+.wem-editor-root [data-type="link"]:hover,
+.wem-blocks a:hover {
   text-decoration-color: var(--wem-editor-text);
+}
+
+/* ─── 只读块树（components/block）───
+   编辑器里靠 .wem-block-container 的结构选择器画的几样（列表标记、表格格子、代码底色），
+   这里输出的是语义标签，用同一组变量对齐视觉 */
+
+.wem-blocks ul,
+.wem-blocks ol {
+  margin: 2px 0;
+  padding-left: 0;
+  /* 标记画在 li 的盒子外面：块级选中的底色铺在 li 上，碰不到标记 */
+  list-style-position: outside;
+}
+
+/* Tailwind 的 preflight 把列表的 list-style 清成了 none，标记要自己要回来：圆点各层级统一、
+   有序按数字（起始号跟 <ol start> 走），颜色和笔记里的标记同一个。
+   缩进不在 ul 的 padding 上，在列表块自己（.wem-blocks-list-block，就是包着 ul 的那一层）的
+   左边距上：padding 会在块级选中的底色里面，margin 不会 */
+.wem-blocks .wem-blocks-list-block {
+  margin-left: 1.65em;
+}
+
+.wem-blocks ul {
+  list-style-type: disc;
+}
+
+.wem-blocks ol {
+  list-style-type: decimal;
+}
+
+.wem-blocks li {
+  padding: 1px 0;
+}
+
+.wem-blocks li::marker {
+  color: var(--wem-editor-muted);
+}
+
+/* 任务列表的勾选框：只看，不能点 */
+.wem-blocks-task {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+  accent-color: var(--wem-editor-accent);
+}
+
+/* 表格块：格子是文字不是输入框，要内衬；列宽随内容 */
+.wem-blocks .wem-tableblock-table {
+  table-layout: auto;
+}
+
+.wem-blocks .wem-tableblock-table th,
+.wem-blocks .wem-tableblock-table td {
+  padding: 5px 10px;
+  vertical-align: top;
+}
+
+/* 代码块的静态实现：底色和字色跟着 highlight.js 的主题（github-dark），框和头部与编辑器同一套 */
+.wem-codeblock-source {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.wem-codeblock-source code.hljs {
+  display: block;
+  overflow-x: auto;
+  padding: 8px 12px;
+  border-radius: 0 0 var(--wem-editor-radius) var(--wem-editor-radius);
+  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  font-size: 0.9em;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.wem-codeblock-wrap code.hljs {
+  white-space: pre-wrap;
+}
+
+/* 公式块只读时不可点（编辑器里点了进入编辑） */
+.wem-blocks .wem-mathblock {
+  cursor: default;
+}
+
+.wem-blocks .wem-mathblock:hover {
+  background: transparent;
+}
+
+.wem-blocks img {
+  max-width: 100%;
+  border-radius: var(--wem-editor-radius);
 }
 
 /* 指向块和文档的引用用强调色，和普通网页链接分得开 */
@@ -1181,7 +1400,7 @@
 
 /* ─── Dark mode overrides ─── */
 
-.dark .wem-editor-root {
+.dark :is(.wem-editor-root, .wem-blocks) {
   --wem-editor-soft: color-mix(in oklab, var(--muted) 65%, transparent);
   --wem-editor-hover: color-mix(in oklab, var(--muted) 85%, transparent);
   --wem-editor-selected: color-mix(in oklab, var(--primary) 10%, transparent);
@@ -1823,4 +2042,36 @@
   font-weight: 500;
   border-left-color: var(--wem-editor-accent);
   background: color-mix(in oklab, var(--accent) 35%, transparent);
+}
+
+/* ── 任务列表项的复选框（`[] ` 快捷输入建出来的那种） ── */
+
+.wem-task-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  padding: 0;
+  border: 1px solid var(--wem-editor-border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--primary-foreground);
+  cursor: pointer;
+}
+
+.wem-task-checkbox:hover {
+  border-color: var(--wem-editor-accent);
+}
+
+.wem-task-checkbox.checked {
+  background: var(--wem-editor-accent);
+  border-color: var(--wem-editor-accent);
+}
+
+/* 任务项有自己的复选框，列表那一层的圆点让位 */
+.wem-block-editable:has(.wem-task-checkbox) .wem-list-item::before {
+  content: none;
 }

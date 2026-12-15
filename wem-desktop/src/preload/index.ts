@@ -65,8 +65,6 @@ const bridge: WemBridge = {
   app: {
     platform: process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'linux',
     homeDir: homedir(),
-    openExternal: (target: string) => ipcRenderer.invoke(IPC_CHANNELS.appOpenExternal, target),
-    revealInFolder: (target: string) => ipcRenderer.invoke(IPC_CHANNELS.appRevealInFolder, target),
     ensureDir: (target: string) => ipcRenderer.invoke(IPC_CHANNELS.appEnsureDir, target),
   },
   layout: {

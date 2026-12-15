@@ -1,34 +1,44 @@
 /**
- * SessionList — 对话列表：只列当前上下文这个文件夹下的对话（个人空间 = 它的数据路径，工作台 = 那个文件夹）
+ * SessionList — 对话列表：只列 folder 这一个文件夹下的对话（个人空间列表给个人空间的路径，工作台列表给工作台选的文件夹）
  *
  * 两边不混靠的就是会话记着自己的文件夹。顶上「新建对话」开一块空白对话，会话归当前文件夹，
- * 第一句话发出时才建（见 agentStore.send）；点一条切过去。两者都把会话标签开在焦点窗格。
+ * 第一句话发出时才建（见 agentStore.send，归的那个文件夹就是这里的 folder）；点一条切过去。
+ * 两者都把会话标签开在焦点窗格。
  * 列表来自 agentStore.sessions（不含助手会话，全局一份）；挂载时拉一次全量，按当前文件夹过滤。
  */
 
 import { useEffect } from 'react'
 import { FolderOpen, MessagesSquare, Plus } from 'lucide-react'
 import { isElectron } from '@/api/fs'
+import { isStale } from '@/api/listCache'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { useAgentStore } from '@/stores/agentStore'
-import { useFolderStore } from '@/stores/folderStore'
-import { CHAT_TAB } from '@/layout/windowModel'
+import { newChatIn, openSessionTab } from '@/lib/newChat'
 import { useWindowStore } from '@/layout/windowStore'
+import { useDelayed } from '@/hooks/useDelayed'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
+import { SkeletonList } from '@/components/ui/skeleton'
 
-/** 开一块空白对话（id 为 null）或切到已有会话，并把会话标签开在当前激活的窗口 */
-function openChat(id: string | null): void {
-  const agent = useAgentStore.getState()
-  if (id === null) void agent.newSession()
-  else void agent.switchSession(id)
-  useWindowStore.getState().openTab(CHAT_TAB)
+/** 开一块空白对话（归 folder；id 为 null）或切到已有会话的标签 */
+function openChat(id: string | null, folder: string): void {
+  if (id === null) newChatIn(folder)
+  else {
+    const session = useAgentStore.getState().sessions.find((candidate) => candidate.id === id)
+    openSessionTab(session ?? { id, title: '' })
+  }
 }
 
-export function SessionList() {
+export function SessionList({ folder }: { folder: string | null }) {
   const sessions = useAgentStore((s) => s.sessions)
-  const currentId = useAgentStore((s) => s.ctx.sessionId)
-  const folder = useFolderStore((s) => s.dir)
+  /** 这份列表是什么时候拿到的：null = 还没拿到过（缓存也没有） */
+  const sessionsAt = useAgentStore((s) => s.sessionsAt)
+  const loading = sessionsAt === null
+  const showSkeleton = useDelayed(loading)
+  const stale = sessionsAt !== null && isStale(sessionsAt)
+  // 开着的会话：列表里高亮那些（一条会话一个标签，切标签就是切会话）
+  const tabs = useWindowStore((s) => s.panes.tabs)
+  const openIds = new Set(Object.values(tabs).map((tab) => tab.sessionId))
 
   useEffect(() => {
     void useAgentStore.getState().init()
@@ -57,6 +67,11 @@ export function SessionList() {
   const mine = sessions.filter((session) => session.folder === folder)
   const sorted = [...mine].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 
+  if (loading) {
+    // 快的时候什么都不画（不闪骨架）；慢了才淡入骨架
+    return <div className="flex min-h-0 flex-1 flex-col">{showSkeleton ? <SkeletonList rows={6} /> : null}</div>
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col p-2">
       {sorted.length === 0 ? (
@@ -64,24 +79,27 @@ export function SessionList() {
           icon={MessagesSquare}
           title="这里还没有对话"
           action={
-            <Button size="sm" onClick={() => openChat(null)}>
+            <Button size="sm" onClick={() => openChat(null, folder)}>
               <Plus /> 新建对话
             </Button>
           }
         />
       ) : (
         <>
-        <Button variant="outline" size="sm" className="mb-1 w-full" onClick={() => openChat(null)}>
+        <Button variant="outline" size="sm" className="mb-1 w-full" onClick={() => openChat(null, folder)}>
           <Plus /> 新建对话
         </Button>
-        <ul>
+        <ul
+          className={stale ? 'opacity-60' : undefined}
+          title={stale ? '这是缓存的旧列表，正在刷新' : undefined}
+        >
           {sorted.map((session) => (
             <li key={session.id}>
               <button
-                onClick={() => openChat(session.id)}
+                onClick={() => openChat(session.id, folder)}
                 title={session.folder ?? session.id}
                 className={`flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm transition-colors cursor-pointer ${
-                  session.id === currentId
+                  openIds.has(session.id)
                     ? 'bg-accent text-foreground'
                     : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
                 }`}

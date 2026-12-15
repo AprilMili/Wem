@@ -1,14 +1,14 @@
 /**
  * Breadcrumb — 文件标签顶部的路径面包屑：crates › wem › src › lib.rs
  *
- * 点目录 = 在资源管理器里定位到那个目录；最后一级是当前文件，只高亮、不可点。放不下时从
+ * 点目录 = 把工作台的文件夹换成它（在应用里看它，不交给系统）；最后一级是当前文件，只高亮、不可点。放不下时从
  * 左边把目录折成一个「…」，整条路径仍在 title 里，不撑破标签。没打开文件夹（只读查看、
  * 文件夹外）时没有路径可点，只剩文件名。换文件时调用方要换 key：折掉的数量从新文件重算。
  */
 
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
-import { revealInFolder } from '@/api/fs'
 import { fileBaseName, joinSegments, relativeSegments } from '@/lib/paths'
+import { useFolderStore } from '@/stores/folderStore'
 
 export function Breadcrumb({ folder, filePath }: { folder: string | null; filePath: string }) {
   const segments = folder === null ? null : relativeSegments(folder, filePath)
@@ -58,9 +58,9 @@ export function Breadcrumb({ folder, filePath }: { folder: string | null; filePa
           <Fragment key={absolute ?? directory}>
             <button
               onClick={() => {
-                if (absolute !== null) void revealInFolder(absolute).catch(() => undefined)
+                if (absolute !== null) useFolderStore.getState().setDir(absolute)
               }}
-              title={absolute ?? undefined}
+              title={absolute === null ? undefined : `${absolute}（点一下把工作台的文件夹换成它）`}
               className="shrink-0 cursor-pointer rounded px-1 text-muted-foreground hover:bg-accent/40 hover:text-foreground"
             >
               {directory}

@@ -202,7 +202,8 @@ wem-rs/crates/wem-protocol/src/
 wem-rs/crates/wem-layout/src/
 ├── paths.rs        目录布局：数据根、日志、会话、配置、家目录、助手工作区
 ├── port.rs         端口：生产一个默认值，开发构建大一档
-└── normalize.rs    文件夹的规范形态：同一个目录只认一个字符串
+├── normalize.rs    文件夹的规范形态：同一个目录只认一个字符串
+└── bin/gen-layout-ts.rs  把端口那两个数落成前端常量的程序（这一层自己出，不上拽到协议层）
 ```
 
 跑 git、向上找仓库根这类采集动作不在这里，在业务侧的环境探针（`wem-agent` 的 `agent/folder.rs`，实现 core 的 `EnvironmentProbe`）；core 只拿探针采回来的事实，自己不跑 git。两端传的形状（`FolderInfo`、`FolderSummary`）在接口层里。

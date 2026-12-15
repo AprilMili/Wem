@@ -51,6 +51,7 @@ function readFileHistory(): AgentHistoryPage {
             content: [{ type: 'text', text: '# Wem' }],
             is_error: false,
             artifact: null,
+            task_id: null,
           },
         ]),
       },
@@ -215,6 +216,7 @@ test('工具结果里的图片也保留成图片块', () => {
             ],
             is_error: false,
             artifact: { path: 'C:/spill/b.png', original_bytes: 2048 },
+            task_id: null,
           },
         ]),
       },
@@ -293,4 +295,48 @@ test('流式追加只换最后一条：其余条目保持同一对象（EntryVie
   assert.equal(settled.entries[0], called.entries[0])
   assert.equal(settled.entries[1], called.entries[1])
   assert.notEqual(settled.entries[2], called.entries[2])
+})
+
+test('工具失败默认展开；历史回填带上 task_id（协议 ToolResult.task_id）；渲染端不记时长', () => {
+  const called = liveEntries([
+    { type: 'tool_call_begin', id: 'toolu_1', name: 'read_file', args: { path: 'a.md' } },
+    { type: 'tool_call_end', id: 'toolu_1', result_summary: 'boom', summary: '', is_error: true },
+  ])
+  const failed = called[0]
+  assert.ok(failed?.kind === 'tool')
+  assert.equal(failed.open, true)
+  assert.equal(failed.argsJson, JSON.stringify({ path: 'a.md' }, null, 2))
+  assert.equal('durationMs' in failed, false, '耗时不再在渲染端量')
+
+  const history = entriesOf(readFileHistory()).find((entry) => entry.kind === 'tool')
+  assert.ok(history?.kind === 'tool')
+  assert.equal(history.taskId, null, '不是后台任务的工具结果：task_id 为 null')
+  assert.equal(history.open, undefined)
+
+  const backgrounded = entriesOf({
+    next_cursor: null,
+    entries: [
+      {
+        type: 'message',
+        seq: 1,
+        message: message('assistant', [{ type: 'tool_use', id: 'toolu_2', name: 'shell_exec', input: { command: 'sleep 99' } }]),
+      },
+      {
+        type: 'message',
+        seq: 2,
+        message: message('user', [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_2',
+            content: [{ type: 'text', text: 'Background task task-7 started.' }],
+            is_error: false,
+            artifact: null,
+            task_id: 'task-7',
+          },
+        ]),
+      },
+    ],
+  }).find((entry) => entry.kind === 'tool')
+  assert.ok(backgrounded?.kind === 'tool')
+  assert.equal(backgrounded.taskId, 'task-7', '任务卡凭 task_id 锚定，不搜正文')
 })

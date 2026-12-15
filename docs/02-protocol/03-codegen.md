@@ -4,16 +4,19 @@
 
 ## 生成什么
 
-`wem-protocol` 通过 `ts-rs` 生成下面这些内容：
+生成目录里有两类东西：协议形状（`wem-protocol` 用 `ts-rs` 出）和机器约定常量（`wem-layout` 自己出）——
 
 - 出线的类型：事件与消息、会话快照与摘要、上下文快照、知识库的块树与接口形状，以及各个方法的返回体（清单、搜索命中、模型名单、MCP 状态等）。哪一份进生成物由 `src/bin/gen-ts.rs` 的导出表决定——前端要用的类型在那里登记一行，那份表就是「前端要的类型」的定义；
 - `rpcMethods` 与 `rpcNotifications` 常量表；
 - `protocolConstants.ts`：两端约定的字面量（打码前缀 `MASKED_KEY_PREFIX`、协议语义版本 `PROTOCOL_VERSION`），Rust 常量落成 TS 常量，前端不再手抄——桌面端 supervisor 握手比的那个数就从这里取；
+- `layoutConstants.ts`：机器约定里前端也要的两个数（`DEFAULT_PORT`、`DEV_PORT_OFFSET`）。端口不是报文的一部分，它的权威在 `wem-layout/src/port.rs`，所以由那一层的 `src/bin/gen-layout-ts.rs` 自己生成——不为了一个常量把 `wem-layout` 拽进协议层的依赖里；
 - 每个生成文件的头部一行 `// This file was generated from wem-protocol. Do not edit manually.`，生成物不手改。
 
 ts-rs 只认得一部分 serde 属性：改名、跳过、平铺、默认值。一个字段上出现它不认识的 serde 属性，比如 `skip_serializing_if`，那个字段上的 serde 属性就整条被忽略，生成出来的键名会是字段名。所以线上的键名和字段名不一致、或者键可以不出现的时候，`#[ts(rename)]`、`#[ts(optional)]` 要和 serde 的属性各写一遍。
 
 两份副本分别落在 `wem-desktop/src/renderer/src/api/generated` 与 `wem-vscode/src/webview-ui/generated`，目录由生成脚本指定。
+
+两个生成程序写同一个生成目录：`wem-protocol` 的出协议形状，`wem-layout` 的出机器约定。各自只删自己产出的文件（协议那边清空前跳过 `layoutConstants.ts`），所以两趟的先后不影响结果，谁也不会把对方的产物删掉。
 
 ## 命令
 

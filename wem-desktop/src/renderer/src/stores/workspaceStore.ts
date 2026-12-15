@@ -1,10 +1,10 @@
 /**
  * workspaceStore — 知识库工作空间的句柄
  *
- * 知识库只有一个（全局）：个人空间那条数据路径（contextStore.personalDir）下的 .wem，工作台不再有
+ * 知识库只有一个（全局）：个人空间那条数据路径（folderStore.personalDir）下的 .wem，工作台没有
  * 自己的知识库。工作空间由 daemon 打开，交回一个句柄；文档、@ 引用、命令面板都带着它调接口。
  * 句柄只在一回 daemon 进程里有效，所以不记句柄、也不列表：启动时按个人空间路径重新打开拿回句柄，
- * 改了路径由 enterContext 再开一次。
+ * 改了路径由设置再开一次。
  *
  * 打开失败记在 error 里，由右侧的知识库视图显示；动作本身把错误抛给调用方。
  */
@@ -14,7 +14,7 @@ import { openWorkspace } from '@/api/knowledge'
 import { wemBridge } from '@/api/wemBridge'
 import { wsClient } from '@/api/ws'
 import { describeConnectionFailure } from '@/api/daemonStatus'
-import { useContextStore } from '@/layout/contextStore'
+import { useFolderStore } from '@/stores/folderStore'
 
 interface WorkspaceStore {
   /** 当前工作空间的句柄。没打开文件夹、或 daemon 没起来时是 null */
@@ -29,14 +29,27 @@ interface WorkspaceStore {
   open(path: string): Promise<void>
 }
 
+/** 「连上就重开一次」只挂一次（init 被重复调用也不叠） */
+let openRetryHooked = false
+
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   current: null,
   root: null,
   error: null,
 
   async init() {
-    const dir = useContextStore.getState().personalDir
-    if (dir !== '') await get().open(dir).catch(() => {})
+    const dir = useFolderStore.getState().personalDir
+    if (dir === '') return
+    // 启动那一下 WS 可能还没连上（open 会被拒）：连上之前失败就等连接打开再开一次
+    const attempt = (): void => {
+      void get().open(dir).catch(() => undefined)
+    }
+    await attempt()
+    // 每次连上都试一次：已经开着时 open 幂等（daemon 交回原句柄）
+    if (!openRetryHooked) {
+      openRetryHooked = true
+      wsClient.onOpen(attempt)
+    }
   },
 
   async open(path) {

@@ -1,14 +1,14 @@
 import { memo } from 'react'
 import type { BlockNode } from '@/types/knowledge'
+import { BlockActionLayer } from '@/components/block/BlockActionLayer'
+import { BlockView, type BlockFeatures } from '@/components/block/BlockView'
 import type { BlockRendererProps } from '../core/types'
 import { ParagraphBlock } from '../blocks/ParagraphBlock'
 import { HeadingBlock } from '../blocks/HeadingBlock'
 import { ThematicBreakBlock } from '../blocks/ThematicBreakBlock'
-import { CodeBlock } from '../blocks/CodeBlock'
 import { ListItemBlock } from '../blocks/ListItemBlock'
 import { BlockquoteBlock } from '../blocks/BlockquoteBlock'
 import { MathBlock } from '../blocks/MathBlock'
-import { TableBlock } from '../blocks/TableBlock'
 import { ImageBlock } from '../blocks/ImageBlock'
 import { RenderBlock } from '../blocks/RenderBlock'
 import { VideoBlock } from '../blocks/VideoBlock'
@@ -24,6 +24,9 @@ import { matchEvent } from '../core/shortcuts/registry'
 
 // ─── BlockNode Type → Component 路由 ───
 
+/** 代码块和表格走 BlockView：按能力选实现，这里要的是可编辑 */
+const EDITING: BlockFeatures = { editing: true, streaming: false }
+
 interface ContentRouterProps extends BlockRendererProps {
   block: BlockNode
 }
@@ -37,7 +40,7 @@ function BlockContentRouter({ block, ...props }: ContentRouterProps) {
     case 'thematic_break':
       return <ThematicBreakBlock />
     case 'code_block':
-      return <CodeBlock block={block} {...props} />
+      return <BlockView block={block} features={EDITING} />
     case 'list':
       // List 是纯结构容器，不需要渲染内容（子项通过 .wem-block-children 渲染）
       return null
@@ -48,7 +51,7 @@ function BlockContentRouter({ block, ...props }: ContentRouterProps) {
     case 'math_block':
       return <MathBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} />
     case 'table':
-      return <TableBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} onAction={props.onAction} />
+      return <BlockView block={block} features={EDITING} />
     case 'image':
       return <ImageBlock block={block} readonly={props.readonly} onAction={props.onAction} />
     case 'render':
@@ -117,7 +120,7 @@ const BlockContainer = memo(function BlockContainer({
   dragState,
   dragHandlers,
   onToggleCollapse,
-  onBlockContextMenu,
+  actions,
   listItemDepth,
   ...props
 }: BlockContainerProps) {
@@ -146,10 +149,9 @@ const BlockContainer = memo(function BlockContainer({
     .filter(Boolean)
     .join(' ')
 
-  // 非文本块：为 .wem-block-content 添加 tabIndex 以支持键盘导航
-  const contentTabProps = nonText ? {
-    tabIndex: -1 as const,
-    onKeyDown: (e: React.KeyboardEvent) => {
+  // 非文本块：内容区带 tabIndex 才能用键盘导航和删除
+  const contentTabIndex = nonText ? -1 : undefined
+  const onContentKeyDown = nonText ? (e: React.KeyboardEvent) => {
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault()
         props.onAction({ type: 'delete', blockId: block.id })
@@ -162,8 +164,7 @@ const BlockContainer = memo(function BlockContainer({
         e.preventDefault()
         props.onAction({ type: 'focus-next', blockId: block.id })
       }
-    },
-  } : {}
+    } : undefined
 
   const children = block.children ?? []
 
@@ -178,7 +179,6 @@ const BlockContainer = memo(function BlockContainer({
       onDragOver={(e) => dragHandlers.onDragOver(e, block.id)}
       onDragLeave={(e) => dragHandlers.onDragLeave(e, block.id)}
       onDrop={(e) => dragHandlers.onDrop(e, block.id)}
-      onContextMenu={(e) => onBlockContextMenu?.(e, block)}
       onClick={(e) => {
         const target = e.target as HTMLElement
         // 只响应块自身内容区域的点击，忽略从子块冒泡上来的事件
@@ -194,7 +194,14 @@ const BlockContainer = memo(function BlockContainer({
         <DropIndicator position="before" />
       )}
 
-      <div className="wem-block-content" {...contentTabProps}>
+      <BlockActionLayer
+        className="wem-block-content"
+        tabIndex={contentTabIndex}
+        onKeyDown={onContentKeyDown}
+        block={block}
+        actions={actions}
+        onSelectCancel={props.onCancelBlock}
+      >
         <div className="wem-block-editable">
           {/* 块左侧操作区（折叠、拖拽等） — 绝对定位于 editable 左侧，紧贴文字 */}
           <div className="wem-block-gutter" contentEditable={false}>
@@ -246,6 +253,7 @@ const BlockContainer = memo(function BlockContainer({
           <EditorErrorBoundary blockId={block.id}>
             <BlockContentRouter
               block={block}
+              actions={actions}
               collapsedIds={collapsedIds}
               dragState={dragState}
               dragHandlers={dragHandlers}
@@ -254,7 +262,7 @@ const BlockContainer = memo(function BlockContainer({
             />
           </EditorErrorBoundary>
         </div>
-      </div>
+      </BlockActionLayer>
 
       {/* 放置指示器 — after 位置 */}
       {isDropTarget && dragState.dropTarget?.position === 'after' && (
@@ -270,6 +278,7 @@ const BlockContainer = memo(function BlockContainer({
                 key={child.id}
                 block={child}
                 listItemDepth={childListDepth}
+                actions={actions}
                 collapsedIds={collapsedIds}
                 dragState={dragState}
                 dragHandlers={dragHandlers}
@@ -294,7 +303,7 @@ const BlockContainer = memo(function BlockContainer({
   if (prev.onToggleCollapse !== next.onToggleCollapse) return false
   if (prev.onContentChange !== next.onContentChange) return false
   if (prev.onAction !== next.onAction) return false
-  if (prev.onBlockContextMenu !== next.onBlockContextMenu) return false
+  if (prev.actions !== next.actions) return false
   return true
 })
 

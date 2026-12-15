@@ -98,8 +98,12 @@ mod tests {
             name: id.to_string(),
             summary: String::new(),
             status: status.to_string(),
+            phase: None,
             model: String::new(),
             running_tasks,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
         }
     }
 

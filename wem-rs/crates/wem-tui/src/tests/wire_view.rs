@@ -84,6 +84,7 @@ fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock 
             is_error,
             artifact,
             metadata: _,
+            task_id,
         } => ContentBlock::ToolResult {
             tool_use_id: tool_use_id.clone(),
             content: content.iter().map(block_view).collect(),
@@ -98,6 +99,7 @@ fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock 
                     original_bytes: *original_bytes,
                 }
             }),
+            task_id: task_id.clone(),
         },
         wem_agent_core::vocabulary::ContentBlock::Image { path } => {
             ContentBlock::Image { path: path.clone() }
@@ -146,15 +148,9 @@ fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
             seq: *seq,
             message: message_view(message),
         },
-        HistoryEntry::CompactBoundary {
-            seq,
-            summary_preview,
-            replaced_through_seq,
-        } => AgentHistoryEntry::CompactBoundary {
-            seq: *seq,
-            summary_preview: summary_preview.clone(),
-            replaced_through_seq: *replaced_through_seq,
-        },
+        HistoryEntry::CompactBoundary { seq } => {
+            AgentHistoryEntry::CompactBoundary { seq: *seq }
+        }
         HistoryEntry::Cleared { seq } => AgentHistoryEntry::Cleared { seq: *seq },
         HistoryEntry::Rewound {
             seq,
@@ -216,7 +212,6 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
         folder,
         roster,
         queued_inputs,
-        tools_generation,
         main_agent,
     } = view;
     SessionSnapshot {
@@ -224,7 +219,6 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
         folder: folder.clone(),
         roster: roster_view(roster),
         queued_inputs: queued_inputs.iter().map(queued_input_view).collect(),
-        tools_generation: *tools_generation,
         main_agent: agent_view(main_agent),
     }
 }
@@ -238,8 +232,12 @@ pub(crate) fn roster_entry_view(
         name,
         summary,
         status,
+        phase,
         model,
         running_tasks,
+        started_at,
+        finished_at,
+        exit_code,
     } = entry;
     RosterEntry {
         id: id.clone(),
@@ -247,8 +245,28 @@ pub(crate) fn roster_entry_view(
         name: name.clone(),
         summary: summary.clone(),
         status: status.clone(),
+        phase: phase.map(|phase| match phase {
+            wem_agent::agent::sessions::session::TaskPhase::Running => {
+                wem_protocol::wire::agent::session::TaskPhase::Running
+            }
+            wem_agent::agent::sessions::session::TaskPhase::Done => {
+                wem_protocol::wire::agent::session::TaskPhase::Done
+            }
+            wem_agent::agent::sessions::session::TaskPhase::Failed => {
+                wem_protocol::wire::agent::session::TaskPhase::Failed
+            }
+            wem_agent::agent::sessions::session::TaskPhase::Cancelled => {
+                wem_protocol::wire::agent::session::TaskPhase::Cancelled
+            }
+            wem_agent::agent::sessions::session::TaskPhase::TimedOut => {
+                wem_protocol::wire::agent::session::TaskPhase::TimedOut
+            }
+        }),
         model: model.clone(),
         running_tasks: *running_tasks,
+        started_at: started_at.clone(),
+        finished_at: finished_at.clone(),
+        exit_code: *exit_code,
     }
 }
 

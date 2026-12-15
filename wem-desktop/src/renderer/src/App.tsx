@@ -1,14 +1,14 @@
 /**
  * App — 左活动栏 → 左侧边栏 → 窗口区 → 右侧边栏 → 右活动栏
  *
- * 左边活动栏两个上下文入口，中间窗口区可分屏，右边活动栏放着知识库这条参考视图。
- * 左侧边栏随上下文整体换：个人空间（对话）或工作台（文件、这个文件夹的对话）；会话、笔记、代码
- * 这些都是「标签」，开在焦点窗格，能在窗格之间搬，拖到窗格边缘能拆分。标签按上下文各自记忆，
- * 切上下文时窗口区整体换。标题栏是自绘的（TitleBar：拖拽区 + 汉堡菜单 + 窗口按钮），
- * 命令面板是浮层（不属于任何窗格）。
+ * 左边活动栏是个人空间 / 工作台两个功能区（加底部的设置），中间窗口区可分屏，右边活动栏放着知识库。
+ * 左侧边栏显示哪个功能区的视图由活动栏决定：个人空间是对话，工作台是文件 + 这个文件夹的对话；
+ * 会话、笔记、代码这些都是「标签」，开在焦点窗格，能在窗格之间搬，拖到窗格边缘能拆分。
+ * 没有上下文这回事：标签只有一套，侧边栏里点什么都不整体换窗口区。标题栏是自绘的
+ * （TitleBar：拖拽区 + 汉堡菜单 + 窗口按钮），命令面板是浮层（不属于任何窗格）。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ActivityBar } from '@/components/layout/ActivityBar'
 import { Sidebar } from '@/components/layout/Sidebar'
@@ -19,13 +19,11 @@ import { RightActivityBar } from '@/components/layout/RightActivityBar'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
-import { contextKeyOf } from '@/layout/contextModel'
-import { useContextStore } from '@/layout/contextStore'
 import { useMenuActions } from '@/layout/appMenu'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { useFolderStore } from '@/stores/folderStore'
+
 
 function AppInner() {
   const [cmdOpen, setCmdOpen] = useState(false)
@@ -40,19 +38,6 @@ function AppInner() {
     void hydrate()
   }, [hydrate])
 
-  // 同一个上下文里换了文件夹（改个人空间路径）后，指向旧文件夹的代码标签跟着关掉；会话、笔记
-  // 标签不受影响。切上下文不算：每个上下文的标签是它自己的，没有新旧可言。
-  // 要等布局读完：读之前关的是默认布局，读完又被持久化的那份盖回去
-  const hydrated = useWindowStore((s) => s.hydrated)
-  const closeTabsOutside = useWindowStore((s) => s.closeTabsOutside)
-  const folder = useFolderStore((s) => s.dir)
-  const contextKey = contextKeyOf(useContextStore((s) => s.current))
-  const lastContextKey = useRef<string | null>(null)
-  useEffect(() => {
-    const switched = lastContextKey.current !== null && lastContextKey.current !== contextKey
-    lastContextKey.current = contextKey
-    if (hydrated && !switched) closeTabsOutside(folder)
-  }, [hydrated, folder, closeTabsOutside, contextKey])
 
   // Cmd/Ctrl+K → 命令面板（浮层，不属于任何区）
   useEffect(() => {
