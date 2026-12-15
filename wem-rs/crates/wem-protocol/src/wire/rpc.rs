@@ -113,6 +113,8 @@ pub mod methods {
     pub const FS_LIST: &str = "fs.list";
     pub const FS_READ: &str = "fs.read";
     pub const FS_STAT: &str = "fs.stat";
+    /// 唯一的写入口：按版本写（expected_version=null 只许新建）
+    pub const FS_WRITE: &str = "fs.write";
 
     // ─── daemon 自身状态（daemon.*）──────────────────────────────
 
@@ -189,6 +191,7 @@ pub mod methods {
         FS_LIST,
         FS_READ,
         FS_STAT,
+        FS_WRITE,
         DAEMON_ACTIVITY,
     ];
 }

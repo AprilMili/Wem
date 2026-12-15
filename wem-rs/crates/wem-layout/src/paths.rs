@@ -107,23 +107,62 @@ pub fn session_dir(session_id: &str) -> PathBuf {
 ///
 /// 这是越界的**第一道**（调用方入口处）；权限引擎的危险路径检查是第二道安全网，
 /// 它不该是唯一防线
+///
+/// 同一个目录在 Windows 上会写出好几种形态：带 `\\?\` 长路径前缀（canonicalize
+/// 的产物）、盘符或目录大小写不同、尾部多一个分隔符。前缀判定若不按这些形态
+/// 归一，合法的目录内路径会被判成越界——这里统一处理，输出的路径也不带 `\\?\`
 pub fn contained_path(
     base: &std::path::Path,
     requested: &std::path::Path,
 ) -> Result<PathBuf, String> {
+    let base = strip_verbatim(base);
     let joined = if requested.is_absolute() {
-        requested.to_path_buf()
+        strip_verbatim(requested)
     } else {
         base.join(requested)
     };
+    let joined = strip_verbatim(&joined);
     if joined
         .components()
         .any(|component| component == std::path::Component::ParentDir)
-        || !joined.starts_with(base)
+        || !within(&base, &joined)
     {
         return Err("路径在工作目录之外".to_string());
     }
     Ok(joined)
+}
+
+/// 前缀判定按平台语义：Windows 的路径不区分大小写，而字符串前缀比较是敏感的
+/// （客户端给小写盘符就会把合法路径判成越界）
+fn within(base: &std::path::Path, joined: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        let base_parts: Vec<_> = base.components().collect();
+        let joined_parts: Vec<_> = joined.components().collect();
+        base_parts.len() <= joined_parts.len()
+            && base_parts.iter().zip(&joined_parts).all(|(a, b)| {
+                a.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        joined.starts_with(base)
+    }
+}
+
+/// 去掉 Windows 的长路径 / 设备前缀（`\\?\`、`\\.\`）：它不是路径的一部分，
+/// 只是 canonicalize 的一种写法
+fn strip_verbatim(path: &std::path::Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text
+        .strip_prefix(r"\\?\")
+        .or_else(|| text.strip_prefix(r"\\.\"))
+    {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
 }
 
 /// 生产目录骨架：首次运行把东西该在的地方一次建好，用户「文件都在哪」有答案。
@@ -312,6 +351,58 @@ mod tests {
         assert!(
             contained_path(base, std::path::Path::new("/work/session/x")).is_ok(),
             "目录内的绝对路径照常通过"
+        );
+    }
+
+    /// 同一个目录的几种写法都算在目录内：带 `\\?\` 长路径前缀、尾部多一个分隔符；
+    /// 输出不带前缀。带 `..` 的相对路径仍然拒
+    #[test]
+    fn contained_path_normalizes_the_shapes_of_the_same_directory() {
+        let base = std::path::Path::new(r"L:\CCSpace\Wem");
+
+        let long = contained_path(base, std::path::Path::new(r"\\?\L:\CCSpace\Wem\src\a.rs"))
+            .expect("带长路径前缀的目录内路径");
+        assert!(
+            !long.to_string_lossy().starts_with(r"\\?\"),
+            "输出不带 \\\\?\\\\: {}",
+            long.display()
+        );
+
+        // 根部带 `\\?\`、请求是相对路径：也要认得出
+        let from_long_base = contained_path(
+            std::path::Path::new(r"\\?\L:\CCSpace\Wem"),
+            std::path::Path::new("src"),
+        )
+        .expect("根带前缀、请求是相对路径");
+        assert!(!from_long_base.to_string_lossy().starts_with(r"\\?\"));
+
+        // 尾部多一个分隔符
+        assert!(
+            contained_path(
+                std::path::Path::new(r"L:\CCSpace\Wem\"),
+                std::path::Path::new("src")
+            )
+            .is_ok(),
+            "尾部斜杠不是另一个目录"
+        );
+
+        // 带 `..` 的相对路径无论怎么绕都拒
+        assert!(
+            contained_path(base, std::path::Path::new("src/../a.rs")).is_err(),
+            ".. 组件必须拒"
+        );
+    }
+
+    /// Windows 上路径不区分大小写：客户端给小写盘符 / 小写目录名，仍是同一个目录
+    #[test]
+    fn contained_path_compares_case_insensitively_on_windows() {
+        let base = std::path::Path::new(r"L:\CCSpace\Wem");
+        let lower = std::path::Path::new(r"l:\ccspace\wem\src\a.rs");
+
+        assert_eq!(
+            contained_path(base, lower).is_ok(),
+            cfg!(windows),
+            "Windows 上大小写不同仍是目录内；别的平台 `l:\\...` 本就不是绝对路径"
         );
     }
 }

@@ -70,7 +70,7 @@ export interface WemEditorProps {
   documentId: string
   /**
    * 这个编辑器所在的标签是不是当前活动的。只让活动的那一篇把树写进 session：
-   * 非活动标签是 hidden 但仍挂载着，都写的话右栏大纲/属性会显示另一篇文档。
+   * 非活动标签是 hidden 但仍挂载着，都写的话大纲/属性面板会显示另一篇文档。
    */
   active?: boolean
   readonly?: boolean

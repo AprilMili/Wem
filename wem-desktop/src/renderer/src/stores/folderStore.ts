@@ -2,20 +2,17 @@
  * folderStore — 当前文件夹（本地目录）
  *
  * 「文件夹」= 本地文件夹，是 agent 的工作根（读文件 / 执行命令 /
- * apply_patch 的基础路径 + 权限安全边界）、左侧文件树视图的根。
+ * apply_patch 的基础路径 + 权限安全边界）、工作台文件树的根。
  *
- * 与 `layoutStore`（dock 停靠布局）是两个概念：那个管「面板怎么摆」，
- * 这个管「当前在哪个文件夹里工作」。
- *
- * 选中目录来自 Electron `dialog:openDirectory`（见 api/fs.ts showOpenDialog），
- * 通过 IPC 由 main 进程弹出系统目录选择框，renderer 只拿回路径字符串。
+ * 它是**上下文的一份快照**：个人空间就是个人空间的数据路径，工作台是打开的那个文件夹。只有
+ * contextStore 改它（切换上下文、改个人空间路径），自己不再持久化——重启时 contextStore 读回
+ * 自己那份后再把它设回来。只关心「现在在哪个文件夹」的组件读它，不必认识上下文。
  */
 
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
 
 interface FolderState {
-  /** 当前文件夹目录的绝对路径（null = 尚未选择） */
+  /** 当前文件夹目录的绝对路径（null = 还没有：个人空间没设路径，或工作台没选文件夹） */
   dir: string | null
 }
 
@@ -25,17 +22,8 @@ interface FolderActions {
 
 export type FolderStore = FolderState & FolderActions
 
-export const useFolderStore = create<FolderStore>()(
-  persist(
-    (set) => ({
-      dir: null,
+export const useFolderStore = create<FolderStore>()((set) => ({
+  dir: null,
 
-      setDir: (dir) => set({ dir }),
-    }),
-    {
-      name: 'wem-folder',
-      // 仅持久化数据字段，actions 不写入
-      partialize: (s) => ({ dir: s.dir }),
-    },
-  ),
-)
+  setDir: (dir) => set({ dir }),
+}))

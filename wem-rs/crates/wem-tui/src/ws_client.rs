@@ -1083,6 +1083,16 @@ impl DaemonApi for AgentClient {
             .ok_or_else(|| format!("server.info 响应缺 version: {r}"))
     }
 
+    async fn server_protocol_version(&self) -> Result<u32, String> {
+        let r = self
+            .rpc::<Value>(wem_protocol::wire::rpc::methods::SERVER_INFO, Value::Null)
+            .await?;
+        r["protocol_version"]
+            .as_u64()
+            .map(|version| version as u32)
+            .ok_or_else(|| format!("server.info 响应缺 protocol_version: {r}"))
+    }
+
     async fn read_agent_settings(&self) -> Result<serde_json::Value, String> {
         let r = self
             .rpc::<Value>(

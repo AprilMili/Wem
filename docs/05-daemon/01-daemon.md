@@ -135,6 +135,8 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 
 **HTTP 只剩一个**：`GET /api/v1/health`，返回服务状态和 git 版本号（`api/server.rs` 的 `health`）。它不需要鉴权：只回状态，没有敏感数据，鉴权已经整链移除。桌面端 main 进程用它探活，也用它比对版本。
 
+**能不能连由协议版本决定**：`health` 与 `server.info` 一起回 `protocol_version`（`wem-protocol` 的 `PROTOCOL_VERSION`）。协议版本相同就能连，不同才拒绝并提示重启 daemon；`version` 是构建哈希，只回答「你跑的是哪一版」，不参与判定——两边各自重编译过、构建哈希不同，协议没变就仍然兼容。
+
 用户设置（`settings.json`）不走 HTTP，走 WebSocket 的 `settings.get` / `settings.set` 两个 RPC，三个界面各自在自己的连接上读写它。所以 HTTP 面只剩 health 一个，没有 CORS 配置。
 
 **发现文件（数据根下的 `daemon.json`）说「这一版 daemon 在哪个口」**：daemon 绑定端口成功后原子写入（临时文件 + rename）、正常退出时删除，内容是 `pid`、`host`、`port`、`version`、`started_at` 五项（`wem-layout/src/discovery.rs` 的 `DaemonRecord`，字段名是三个客户端共同的约定）。客户端连之前先读它，读不到或它记的端口不再答健康检查就按默认端口探活；崩溃残留靠这条探活判失效，不看 pid 存活。

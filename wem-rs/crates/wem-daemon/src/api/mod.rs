@@ -123,6 +123,7 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::FS_LIST => reply::answer(id, fs::list(&params, state).await),
         m::FS_READ => reply::answer(id, fs::read(&params, state).await),
         m::FS_STAT => reply::answer(id, fs::stat(&params, state).await),
+        m::FS_WRITE => reply::answer(id, fs::write(&params, state).await),
         _ => error::to_response(
             id,
             AppError::MethodNotFound(format!("未知 method: {method}")),

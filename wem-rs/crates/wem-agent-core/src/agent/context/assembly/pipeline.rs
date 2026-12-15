@@ -391,6 +391,38 @@ mod tests {
         summary: String,
     }
 
+    /// 记下「摘要请求到底收到了哪些消息」的替身：本 bug 的直接判据是**摘要压的是
+    /// 哪一段**，只断言 used 看不出它是压正文还是压上一版摘要
+    #[derive(Default)]
+    struct RecordingProvider {
+        seen: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl Provider for RecordingProvider {
+        async fn stream_generation(
+            &self,
+            _system: &str,
+            _messages: &[ProviderMessage],
+            _tools: &[ToolDef],
+        ) -> Result<GenerationStream, ProviderError> {
+            unreachable!("组装测试不走流式生成")
+        }
+
+        async fn complete_generation(
+            &self,
+            _system: &str,
+            messages: &[ProviderMessage],
+            _tools: &[ToolDef],
+        ) -> Result<String, ProviderError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("{messages:?}"));
+            Ok("[摘要]".to_string())
+        }
+    }
+
     #[async_trait]
     impl Provider for MockProvider {
         async fn stream_generation(
@@ -545,15 +577,11 @@ mod tests {
         assert!(!summary_requested, "已经压够了，不该再挂摘要请求");
     }
 
-    /// 不变式：正文占大头时，机械折叠压不到窗口一半，摘要必须接上。
+    /// 不变式：正文占大头时不给机械折叠，直接把正文交给摘要。
     ///
-    /// 机械折叠只丢过程，正文一条不删。
-    /// 正文占大头的历史折完可能停在压缩线以下、
-    /// 窗口一半以上。
-    /// 那时这条视图对下一步没有任何余量，必须把这一段正文交给摘要。
-    /// 范围与机械折叠是同一段，所以它不能取决于「机械算不算得出成品」：
-    /// 折完之后热区边上只剩一条上一版摘要，按旧的边界算法那一段会被判成「全在热区里」。
-    /// 摘要永远发不出去，占用就钉在七成左右不动
+    /// 折完仍高于窗口一半就得再摘要，而那时视图里的正文已被折成摘要文本——
+    /// 摘要能压的只剩那条摘要，占用钉在七成不动。所以「折不够落到一半以下」
+    /// 就不折，原样交摘要
     #[tokio::test]
     async fn prose_heavy_fold_hands_the_range_to_the_summary() {
         let mut cm = ContextManager::with_max(
@@ -576,7 +604,7 @@ mod tests {
 
         let (compacts, summary_requested) = assemble_step(&mut cm, None).await;
 
-        assert_eq!(compacts, 1, "工具输出折得掉：机械压缩该做一次");
+        assert_eq!(compacts, 0, "折完仍在一半以上：不折，直接把正文交摘要");
         assert!(
             cm.snapshot().used > SUMMARY_TARGET,
             "前提：折完仍在窗口一半以上，占用 {}",
@@ -586,6 +614,107 @@ mod tests {
             summary_requested,
             "压完仍高于窗口一半：这一段正文该交给摘要，不能停在七成"
         );
+    }
+
+    /// 判据：85% 触发 → 压完 ≤ 55%。
+    ///
+    /// 而且摘要必须压的是**那段正文**，不是上一版摘要——假 provider 记下它收到的
+    /// 消息，里面要有那段正文的标记串（只断言 used 看不出压错了对象）
+    #[tokio::test]
+    async fn prose_heavy_history_lands_below_the_summary_target_after_summary() {
+        const PROSE_MARK: &str = "要进摘要的正文标记";
+        let mut cm = ContextManager::with_max(
+            policy(),
+            BUDGET,
+            std::sync::Arc::new(crate::tests::TestPrompt::default()),
+            std::sync::Arc::new(crate::tests::TestProbe),
+        );
+        // 80k 正文（该进摘要）+ 13k 正文尾部（热区内保留）
+        cm.set_messages(vec![
+            LedgerMessage::user(format!("{PROSE_MARK}{}", cjk(80_000))),
+            LedgerMessage::user(cjk(13_000)),
+        ]);
+        assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
+
+        let (compacts, summary_requested) = assemble_step(&mut cm, None).await;
+        assert_eq!(compacts, 0, "全是正文：机械折叠无从下手");
+        assert!(summary_requested, "这一段正文该交给摘要");
+
+        // assemble_step 已经把请求取走进布尔返回值；这里按同一口径重建一份
+        //（keep_tail=1 由同文件 the_range_decided_on_the_pre_fold_view... 钉住）
+        let request = crate::agent::context::compaction::compact::SummaryRequest {
+            system: String::new(),
+            tools: Vec::new(),
+            keep_tail_messages: 1,
+        };
+        let provider = Arc::new(RecordingProvider::default());
+        let fold = tokio::time::timeout(
+            Duration::from_secs(20),
+            crate::agent::context::compaction::compact::summarize(
+                &cm.messages().to_vec(),
+                Some(&request),
+                provider.as_ref(),
+                request.keep_tail_messages,
+                cm.prompt().as_ref(),
+            ),
+        )
+        .await
+        .expect("摘要不超时")
+        .expect("摘要成功");
+
+        let seen = provider
+            .seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .join("\n");
+        assert!(
+            seen.contains(PROSE_MARK),
+            "摘要压的必须是那段正文，不是上一版摘要：{seen}"
+        );
+
+        let persist: PersistFn = Arc::new(|_| Ok(()));
+        assert!(cm.apply_compact(fold, &persist).expect("落账"));
+        assert!(
+            cm.snapshot().used <= BUDGET * 55 / 100,
+            "压完该落到 55% 以下，实际 {}",
+            cm.snapshot().used
+        );
+    }
+
+    /// 决定的范围必须是折叠前那一份视图上的范围。
+    ///
+    /// 折叠会把正文换成摘要文本；在折叠后的视图上重算边界，得到的只剩「上一版
+    /// 摘要」那一条——摘要压摘要，占用一动不动。所以决定要在折之前就定住
+    #[test]
+    fn the_range_decided_on_the_pre_fold_view_is_the_one_that_gets_summarized() {
+        use crate::agent::context::compaction::decide::{
+            self, CompactStep, Progress, SummaryGate, View,
+        };
+        let prompt = crate::tests::TestPrompt::default();
+        let messages = vec![
+            LedgerMessage::user(cjk(60_000)),
+            LedgerMessage::user(cjk(13_000)),
+        ];
+        let step = decide::decide(View {
+            used: 90_000,
+            budget: BUDGET,
+            policy: &policy(),
+            messages: &messages,
+            progress: Progress::default(),
+            summary_gate: SummaryGate::Allowed,
+            provider: false,
+            prompt: &prompt,
+        });
+        match step {
+            CompactStep::Summary {
+                keep_tail_messages, ..
+            } => assert_eq!(
+                keep_tail_messages, 1,
+                "范围=热区之前那一条正文（折叠前算的那一份）"
+            ),
+            CompactStep::Mechanical(_) => panic!("正文折不动，不该给机械折叠"),
+            CompactStep::Stop(reason) => panic!("越过压缩线不该收工: {reason:?}"),
+        }
     }
 
     /// 不变式：占用不下降就停手（同一步不再付第二次摘要调用）。

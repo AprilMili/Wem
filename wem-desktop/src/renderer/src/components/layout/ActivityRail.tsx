@@ -1,0 +1,91 @@
+/**
+ * ActivityRail — 活动栏那条轨：一列图标按钮，过阈值显示文字，靠窗内侧一条分隔条可拖宽
+ *
+ * 左右各一个实例（ActivityBar 放上下文入口，RightActivityBar 放跟着内容走的参考视图），方向只差
+ * 边框与分隔条在哪一侧、拖分隔条时 delta 的符号。宽度由调用方记进布局配置。
+ */
+
+import { useState, type ComponentType, type ReactNode } from 'react'
+import { ACTIVITY_LABEL_THRESHOLD, ACTIVITY_MAX_WIDTH, ACTIVITY_MIN_WIDTH } from '@/layout/windowModel'
+import { useResize } from '@/hooks/useResize'
+
+export interface RailItem {
+  id: string
+  label: string
+  icon: ComponentType<{ className?: string }>
+  lit: boolean
+  onClick(): void
+}
+
+export function ActivityRail({
+  side,
+  items,
+  footer,
+  width,
+  onWidthChange,
+}: {
+  side: 'left' | 'right'
+  items: RailItem[]
+  /** 轨底的那一截（左轨放设置） */
+  footer?: ReactNode
+  width: number
+  onWidthChange(width: number): void
+}) {
+  /** 拖动过程中的实时宽度：拖完才交给调用方落盘（不每帧写盘） */
+  const [draggingWidth, setDraggingWidth] = useState<number | null>(null)
+  const current = draggingWidth ?? width
+  const showLabels = current >= ACTIVITY_LABEL_THRESHOLD
+  const startResize = useResize({
+    direction: 'horizontal',
+    getInitial: (event) => event.clientX,
+    getSize: () => current,
+    // 右轨的分隔条在它左缘：往右拖是变窄
+    compute: (start, delta) =>
+      Math.min(ACTIVITY_MAX_WIDTH, Math.max(ACTIVITY_MIN_WIDTH, Math.round(side === 'left' ? start + delta : start - delta))),
+    onMove: setDraggingWidth,
+    onEnd: (next) => {
+      setDraggingWidth(null)
+      onWidthChange(next)
+    },
+  })
+
+  return (
+    <div
+      className={`relative flex shrink-0 flex-col gap-1 bg-muted/20 py-2 ${
+        side === 'left' ? 'border-r border-border' : 'border-l border-border'
+      }`}
+      style={{ width: current }}
+    >
+      {/* 靠窗内侧的分隔条：拖它改宽度，宽度记进布局配置 */}
+      <div
+        onMouseDown={startResize}
+        title="拖动调整宽度"
+        className={`absolute inset-y-0 w-1 cursor-col-resize hover:bg-primary/40 ${side === 'left' ? 'right-0' : 'left-0'}`}
+      />
+      {items.map((item) => (
+        <div key={item.id} className="px-2">
+          <RailButton item={item} showLabels={showLabels} />
+        </div>
+      ))}
+      {footer !== undefined && <div className="mt-auto px-2">{footer}</div>}
+    </div>
+  )
+}
+
+export function RailButton({ item, showLabels }: { item: RailItem; showLabels: boolean }) {
+  const Icon = item.icon
+  return (
+    <button
+      title={item.label}
+      onClick={item.onClick}
+      className={`flex h-8 items-center gap-2 rounded-md px-1.5 cursor-pointer ${
+        showLabels ? 'justify-start' : 'justify-center'
+      } ${
+        item.lit ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
+      }`}
+    >
+      <Icon className="h-4 w-4 shrink-0" />
+      {showLabels && <span className="truncate text-xs">{item.label}</span>}
+    </button>
+  )
+}

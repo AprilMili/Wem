@@ -10,7 +10,9 @@ use wem_protocol::wire::agent::audio::AudioSection;
 use wem_protocol::wire::agent::config::AgentSection;
 use wem_protocol::wire::agent::context::ContextSnapshot;
 use wem_protocol::wire::agent::event::AgentStreamEvent;
-use wem_protocol::wire::agent::files::{DirectoryEntry, DirectoryListing, FileContent, FileStat};
+use wem_protocol::wire::agent::files::{
+    DirectoryEntry, DirectoryListing, FileContent, FileStat, FileWriteConflict, FileWriteOutcome,
+};
 use wem_protocol::wire::agent::mcp::McpStatus;
 use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
 use wem_protocol::wire::agent::session::{
@@ -18,7 +20,7 @@ use wem_protocol::wire::agent::session::{
     SessionSnapshot,
 };
 use wem_protocol::wire::agent::snapshot::TaskOutputResult;
-use wem_protocol::wire::server_info::DaemonActivity;
+use wem_protocol::wire::server_info::{DaemonActivity, ServerInfo};
 
 use wem_protocol::wire::knowledge::{
     AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlockSearch,
@@ -58,8 +60,13 @@ fn main() {
         export::<DirectoryEntry>(&dir);
         export::<FileContent>(&dir);
         export::<FileStat>(&dir);
+        // fs.write 的返回：成功与冲突都走正常返回
+        export::<FileWriteOutcome>(&dir);
+        export::<FileWriteConflict>(&dir);
         // daemon.activity：桌面端退出前判断能不能收 daemon
         export::<DaemonActivity>(&dir);
+        // server.info：协议版本（能不能连）+ 构建哈希（只显示）
+        export::<ServerInfo>(&dir);
         export::<AgentSection>(&dir);
         export::<AudioSection>(&dir);
         export::<McpStatus>(&dir);

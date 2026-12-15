@@ -1,28 +1,22 @@
 /**
  * daemon 状态：主进程推送 + 初次拉取
  *
- * 顶栏、底栏、托盘菜单都要看它，所以订阅只建一次，组件用 useSyncExternalStore 读。
+ * 界面上没有常驻的状态灯；留着这份快照是为了把「WS 未连接」这类错误翻成带原因与
+ * 日志路径的句子（describeConnectionFailure），失败不至于只剩一句「连不上」。
+ * 订阅在模块加载时建一次，跟模块一样长；拿不到桥（纯浏览器调试）就是没有状态。
  */
 
-import { useSyncExternalStore } from 'react'
 import type { DaemonStatus } from '../../../shared/daemonStatus'
 import { wemBridge } from './wemBridge'
 
 let snapshot: DaemonStatus | null = null
-const listeners = new Set<() => void>()
 
 function publish(status: DaemonStatus): void {
   snapshot = status
-  for (const listener of listeners) listener()
 }
 
-let wired = false
-
-function wire(): void {
-  if (wired) return
-  wired = true
-  const bridge = wemBridge()
-  if (bridge === null) return
+const bridge = wemBridge()
+if (bridge !== null) {
   void bridge.daemon
     .status()
     .then(publish)
@@ -32,38 +26,34 @@ function wire(): void {
   bridge.daemon.onStatus(publish)
 }
 
-function subscribe(listener: () => void): () => void {
-  wire()
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
-
-export function useDaemonStatus(): DaemonStatus | null {
-  return useSyncExternalStore(subscribe, () => snapshot, () => null)
-}
-
-/** 一句话状态（顶栏、底栏、托盘提示共用同一套措辞） */
-export function daemonStatusLabel(status: DaemonStatus | null): string {
-  if (status === null) return '连接中…'
+/** 一句能当错误提示用的详情：带原因与日志路径，不让用户去翻控制台 */
+export function daemonStatusDetail(status: DaemonStatus | null = snapshot): string {
+  if (status === null) return 'daemon 状态未知'
   switch (status.kind) {
     case 'ready':
-      return `daemon 就绪 · ${status.port}${status.owned ? '' : '（复用）'}`
+      return `daemon 就绪（端口 ${status.port}）`
     case 'connecting':
-      return '正在探活…'
+      return '正在探活 daemon'
     case 'starting':
-      return '正在拉起 daemon…'
+      return '正在启动 daemon（首次要编译，可能要十几秒）'
     case 'version_mismatch':
-      return `版本不符（运行中 ${status.running}）`
+      return `版本不符：运行中的是 ${status.running}，本程序是 ${status.expected}，请重启那个 daemon`
     case 'failed':
-      return `daemon 起不来`
+      return `启动失败：${status.reason}。日志：${status.logPath}`
     case 'stopped':
       return 'daemon 已停止'
   }
 }
 
-/** 需要用户处理的失败态：界面用醒目的颜色 */
-export function isDaemonProblem(status: DaemonStatus | null): boolean {
-  return status?.kind === 'failed' || status?.kind === 'version_mismatch'
+/** 连接类失败的原始措辞（来自 WsClient / rpc） */
+const CONNECTION_ERRORS = ['WS 未连接', '等待重连超时', 'daemon 还没就绪']
+
+/**
+ * 把「WS 未连接」这类对用户无意义的错误翻成带状态与出路的句子。
+ * 不是连接问题就原样交回（别把真错误盖掉）。
+ */
+export function describeConnectionFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (!CONNECTION_ERRORS.some((marker) => message.includes(marker))) return message
+  return `daemon 未连接（${daemonStatusDetail()}）`
 }

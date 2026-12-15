@@ -5,6 +5,11 @@
  */
 export type FileContent = { path: string,
 /**
+ * 磁盘完整字节的内容版本（blake3 十六进制）：编辑器的 baseVersion。
+ * 它不随截断变化——截不截都是整份文件的哈希
+ */
+version: string,
+/**
  * 文件总大小（字节）：截断时前端据此显示「已截断，打开全部」
  */
 size_bytes: bigint,

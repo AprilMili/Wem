@@ -7,8 +7,8 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { FilePlus, FileText, MessagesSquare, Puzzle, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
-import { CHAT_TAB } from '@/layout/regionModel'
-import { useRegionStore } from '@/layout/regionStore'
+import { CHAT_TAB } from '@/layout/windowModel'
+import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { useAgentStore } from '@/stores/agentStore'
@@ -41,7 +41,7 @@ export function CommandPalette({
       setSelectedIndex(0)
     }
   }
-  const openTab = useRegionStore((s) => s.openTab)
+  const openTab = useWindowStore((s) => s.openTab)
   const workspace = useWorkspaceStore((s) => s.current)
 
   // 插件命令：manifest 声明的页面（未加载也可打开）+ 已注册命令（已加载插件）

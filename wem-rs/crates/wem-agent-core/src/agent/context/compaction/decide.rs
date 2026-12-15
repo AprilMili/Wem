@@ -10,6 +10,7 @@ use crate::agent::ledger::LedgerMessage;
 
 use super::masking::{self, FoldPlan};
 use super::unit::{self, compact_line_tokens, hot_window_tokens, summary_target_tokens};
+use crate::agent::context::metering::usage::estimate_tokens;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Progress {
@@ -84,26 +85,53 @@ impl StopReason {
 pub(crate) fn decide(view: View<'_>) -> CompactStep {
     let line = compact_line_tokens(view.budget, view.policy.compact_threshold);
     let hot = hot_window_tokens(view.budget, view.policy.compact_threshold);
+    // 占用 = 固定项（system + 工具声明 + 环境/runtime）+ 消息。固定项不在压缩范围
+    // 里，是「压到窗口一半」的地板——先把三个分量记下来，别在没数据时加阈值
+    let messages_tokens = estimate_tokens(view.messages);
+    let fixed = view.used.saturating_sub(messages_tokens);
+    let cutoff = unit::hot_boundary(view.messages, hot);
+    let tail_tokens = cutoff.map_or(messages_tokens, |cutoff| {
+        estimate_tokens(&view.messages[cutoff..])
+    });
+    let head_tokens = messages_tokens.saturating_sub(tail_tokens);
     // 收工：低于压缩线。刚折过一次的话还得看它压到哪——机械折叠只丢过程、
     // 正文一条不删，压到刚过线而正文仍占着大半个窗口，这次压缩没换来余地
     if view.used <= line
         && !(view.progress.folded && view.used > summary_target_tokens(view.budget))
     {
+        tracing::debug!(
+            used = view.used,
+            budget = view.budget,
+            fixed,
+            tail = tail_tokens,
+            summary = head_tokens,
+            "压缩收工：占用停在线下（分量 fixed / tail / summary）"
+        );
         return CompactStep::Stop(StopReason::BelowLine);
     }
     // 范围 = 热区之前。边界只有一处定义，且与「机械压不压得动」无关——
     // 两种手段压的是同一段，机械算不出范围不该把摘要也一起卡死
-    let Some(cutoff) = unit::hot_boundary(view.messages, hot) else {
+    let Some(cutoff) = cutoff else {
         return CompactStep::Stop(StopReason::NoRange);
     };
     let keep_tail_messages = view.messages.len() - cutoff;
-    // 手段一：机械折叠。够不够小的判据是「压完离压缩线还得差一个热区的余量」，
-    // 下一步再长一屏也不会立刻又触线。按比例判（≤ 原来的 3/4）压完可能仍贴着
-    // 线，于是每一步都压一次、缓存每步失效
+    let target = summary_target_tokens(view.budget);
+    // 手段一：机械折叠，只在「折完就落到窗口一半以下」时做。折完仍高于一半就得
+    // 再摘要，而那时视图里正文已被折成摘要文本——摘要能压的只剩这条摘要，
+    // 占用钉在七成不动。折不够就把正文原样交给摘要
     if !view.progress.folded
         && let Some(plan) = masking::plan(view.messages, cutoff, view.prompt)
-        && plan.after_tokens + hot <= line
+        && fixed + plan.after_tokens <= target
     {
+        tracing::debug!(
+            used = view.used,
+            budget = view.budget,
+            fixed,
+            tail = tail_tokens,
+            summary = head_tokens,
+            after_fold = plan.after_tokens,
+            "机械折叠：折完能落到窗口一半以下"
+        );
         return CompactStep::Mechanical(plan);
     }
     // 手段二：同一段交给摘要

@@ -13,7 +13,7 @@ import { lookupBlocks } from '@/api/knowledge'
 import type { BlockNode } from '@/types/knowledge'
 import { goTo, useEditorSession } from '../core/session'
 import { textOf } from '../core/node'
-import { useRegionStore } from '@/layout/regionStore'
+import { useWindowStore } from '@/layout/windowStore'
 import { ExternalLinkIcon, LinkIcon } from 'lucide-react'
 
 interface EmbedBlockProps {
@@ -61,7 +61,7 @@ function WebPage({ url }: { url: string }) {
 }
 
 function Embedded({ target }: { target: string }) {
-  const openTab = useRegionStore((state) => state.openTab)
+  const openTab = useWindowStore((state) => state.openTab)
   const workspace = useEditorSession((state) => state.workspace)
   // undefined 是还在读，null 是找不到
   const [found, setFound] = useState<BlockLookup | null | undefined>(target ? undefined : null)

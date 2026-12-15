@@ -66,6 +66,7 @@ export const rpcMethods = {
   fs_list: "fs.list",
   fs_read: "fs.read",
   fs_stat: "fs.stat",
+  fs_write: "fs.write",
   daemon_activity: "daemon.activity",
 } as const;
 export const rpcNotifications = {

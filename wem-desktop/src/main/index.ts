@@ -18,11 +18,13 @@ import { waitForDaemonIdle } from './daemonActivity'
 import { resolveDaemonPort } from './daemonPort'
 import { daemonDiscoveryFile, daemonLogDir, daemonSidecarLog, desktopLog, repoRoot } from './daemonPaths'
 import { registerIpc } from './ipc'
+import { createMenus } from './menu'
 import { shutdownForExit } from './shutdown'
 import { DaemonSupervisor } from './supervisor'
 import type { SidecarSpec } from './supervisor/process'
 import { createTray } from './tray'
 import type { AppTray } from './tray'
+import { TRAFFIC_LIGHT_POSITION, windowStateOf } from './windowState'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -57,6 +59,8 @@ const supervisor = new DaemonSupervisor({
   logFile: daemonSidecarLog(),
 })
 
+const menus = createMenus({ openLogDir: () => void shell.openPath(daemonLogDir()) })
+
 /**
  * 生产窗口用 loadFile 加载，WebSocket 的浏览器 Origin 是本地文件来源
  * （file://，Chromium 也可能表示为 null）；daemon 两者都不信任，只收结构化解析
@@ -80,12 +84,15 @@ function configureRendererTransport(): void {
 
 // ─── daemon 托管 ────────────────────────────────────────────
 
-/** daemon 的可执行文件与参数（单二进制 wem 的 daemon 子命令）：
- *  - 打包后的正式版：安装目录里的 resources/backend
- *  - 开发模式：wem-rs/target/debug（改完 Rust 代码 cargo build 就更新这里）
- *  - 设了 WEM_DAEMON_BIN 环境变量就用指定的路径
- *  启动目录统一设为仓库根：daemon 找 wem.json 时优先看当前目录，
- *  这样开发模式下它能读到仓库根的 wem.json。 */
+/**
+ * daemon 怎么起（单二进制 wem 的 daemon 子命令）：
+ *  - 打包版：安装目录里的 resources/backend 可执行文件；
+ *  - 开发期：走 `cargo run -p wem -- daemon …`，让 cargo 自己保证跑的是最新代码。
+ *    target/debug 里那个 exe 只在 cargo build 时更新，而开发时常驻的是 cargo run /
+ *    cargo test，exe 很容易是旧的，一握手就 version_mismatch。
+ *  - 设了 WEM_DAEMON_BIN 就用指定的可执行文件（调试别的构建时用）。
+ *  开发期工作目录设为 wem-rs（cargo 要在这儿跑）；打包版设为 exe 旁边。
+ */
 function sidecarSpec(): SidecarSpec {
   const binaryName = process.platform === 'win32' ? 'wem.exe' : 'wem'
   const args = ['daemon', '--host', DAEMON_HOST, '--port', String(DAEMON_PORT)]
@@ -93,10 +100,15 @@ function sidecarSpec(): SidecarSpec {
     const binary = path.join(process.resourcesPath, 'backend', binaryName)
     return { command: binary, args, cwd: path.dirname(binary) }
   }
-  const root = repoRoot()
-  const command =
-    process.env['WEM_DAEMON_BIN'] ?? path.resolve(root, 'wem-rs/target/debug', binaryName)
-  return { command, args, cwd: root, missingHint: '请先 cargo build -p wem 编出 daemon' }
+  const workspace = path.join(repoRoot(), 'wem-rs')
+  const override = process.env['WEM_DAEMON_BIN']
+  if (override) return { command: override, args, cwd: workspace }
+  return {
+    command: 'cargo',
+    args: ['run', '-p', 'wem', '--', ...args],
+    cwd: workspace,
+    missingHint: 'daemon 未能启动，日志见数据根 logs/ 目录下的 desktop-daemon.log',
+  }
 }
 
 // ─── 窗口 ───────────────────────────────────────────────────
@@ -113,6 +125,12 @@ function showMainWindow(): void {
   mainWindow.webContents.send(IPC_CHANNELS.windowOnTrayToggle)
 }
 
+/** 关窗 = 收进托盘（后台任务继续跑）；真正的退出只从托盘菜单走 */
+function hideToTray(): void {
+  mainWindow?.hide()
+  notifyHiddenToTray()
+}
+
 /** 首次收进托盘时提示一次：窗口消失不是退出了 */
 function notifyHiddenToTray(): void {
   if (trayHintShown) return
@@ -124,12 +142,19 @@ function notifyHiddenToTray(): void {
   }).show()
 }
 
+const isMac = process.platform === 'darwin'
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 832,
     minWidth: 800,
     minHeight: 600,
+    // 自绘标题栏：Windows / Linux 整个窗口无边框（圆角、阴影、贴边缩放都由系统给，不自己画）；
+    // macOS 保留系统外框只藏标题栏，红绿灯按标题栏高度对齐（位置在 windowState 里定）
+    ...(isMac
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: TRAFFIC_LIGHT_POSITION }
+      : { frame: false }),
 
     backgroundColor: '#ffffff',
     show: false,
@@ -141,16 +166,44 @@ function createWindow(): void {
     },
   })
 
+  // 标题栏的图标（最大化 ↔ 还原）与全屏时藏不藏，跟着这四个事件走
+  const pushState = (): void => {
+    if (mainWindow !== null && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.windowOnState, windowStateOf(mainWindow))
+    }
+  }
+  mainWindow.on('maximize', pushState)
+  mainWindow.on('unmaximize', pushState)
+  mainWindow.on('enter-full-screen', pushState)
+  mainWindow.on('leave-full-screen', pushState)
+
+  // 标题栏是拖拽区，Windows / Linux 上右键落不到页面：系统菜单换成我们自己的窗口菜单。不传坐标，
+  // 弹在鼠标处（事件给的 point 不是屏幕坐标，按文档换算反而落错地方）
+  mainWindow.on('system-context-menu', (event) => {
+    event.preventDefault()
+    if (mainWindow === null || mainWindow.isDestroyed()) return
+    void menus.popup(mainWindow, 'window')
+  })
+  // 没有应用菜单的平台，重载 / 开发者工具 / 全屏的快捷键由主进程自己接
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (mainWindow !== null && !mainWindow.isDestroyed()) menus.interceptShortcut(event, input, mainWindow)
+  })
+
   mainWindow.on('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => {
     mainWindow = null
   })
   mainWindow.on('close', (event) => {
-    // 关窗 = 收进托盘（后台任务继续跑）；真正的退出只从托盘菜单走
     if (isQuitting) return
     event.preventDefault()
-    mainWindow?.hide()
-    notifyHiddenToTray()
+    // 全屏的窗口直接藏会在屏幕上留一块黑：先退全屏，退完再藏
+    const window = mainWindow
+    if (isMac && window !== null && window.isFullScreen()) {
+      window.once('leave-full-screen', hideToTray)
+      window.setFullScreen(false)
+      return
+    }
+    hideToTray()
   })
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   if (!RENDERER_URL) {
@@ -214,7 +267,8 @@ async function startApp(): Promise<void> {
     callback(permission === 'media')
   })
   configureRendererTransport()
-  registerIpc(supervisor)
+  registerIpc(supervisor, menus)
+  menus.install()
   supervisor.onStatus((status) => {
     // 控制台播报只此一处：状态变化写一行，失败与版本不符带上原因
     const detail =

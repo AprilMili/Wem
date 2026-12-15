@@ -431,7 +431,6 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     fn earlier_summary(&self, summary: &str) -> String {
         format!("<earlier-summary:{summary}>")
     }
-
 }
 
 fn probe_path(

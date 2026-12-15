@@ -4,6 +4,8 @@
 
 **传输层是 WebSocket**，端点是 `ws://127.0.0.1:<port>/ws`；另外有一个 `GET /api/v1/health` 用来探活。两边说的话按 JSON-RPC 2.0 编解码。
 
+**能不能连由协议版本决定**：`health` 与 `server.info` 一起回 `protocol_version`（`wem-protocol` 的 `PROTOCOL_VERSION`）。协议版本相同就能连，不同才拒绝并提示重启 daemon；`version` 是构建哈希，只回答「你跑的是哪一版」，不参与判定——两边各自重编译过、构建哈希不同，协议没变就仍然兼容。
+
 daemon 只监听**回环地址**，握手时再校验 `Origin`。没有 `Origin` 的本机 Node 客户端（TUI、VSCode 扩展宿主等）放行；带 `Origin` 的，只有能解析成回环 host 的 `http(s)` 来源才放行，`file://`、`null`、`vscode-webview://` 和其他来源一律拒绝。这道校验防的是「随便一个网页在后台偷偷连上你本地内核」：服务跑在本机，不等于谁都能连。
 
 Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进程只对发往固定 daemon `/ws` 的那次 WebSocket 握手把 `Origin` 改写成 `http://127.0.0.1:<daemon 端口>`（生产 6809、开发构建 6810，见 `default_port`），同时禁止生产页跳转和新建外部窗口。daemon 这边仍只执行同一条回环 `http(s)` 规则，不为 `file://` 或 `null` 开口子。VSCode webview 不直连 daemon：它通过 `postMessage` 把消息交给扩展宿主，由扩展宿主用无 `Origin` 的本机 WebSocket 连接。

@@ -74,6 +74,15 @@
   }
 }
 
+/* ─── 窗口拖拽区（Electron）──────────────────────────────────
+   标题栏整条可拖，按钮与菜单要在自己身上标回来 no-drag；子元素不继承，得逐个标 */
+.app-drag {
+  -webkit-app-region: drag;
+}
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 /* ─── Scrollbar — Notion-style thin scrollbar ─── */
 
 @layer base {

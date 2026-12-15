@@ -37,6 +37,7 @@ pub use fingerprint_store::FileFingerprintStore;
 pub use notice_bus::{Notice, NoticeBus, NoticeReceiver, interruption_notice};
 pub use registry::{SessionRegistry, SessionRegistryConfig};
 pub use types::{
-    DirectoryEntry, DirectoryListing, FileEntry, FileStat, FileView, FileViewError, ReloadSummary,
-    ResolveQuestionError, SnapshotError, StartChatError,
+    DirectoryEntry, DirectoryListing, FileEntry, FileStat, FileView, FileViewError,
+    FileWriteConflict, FileWriteOutcome, ReloadSummary, ResolveQuestionError, SnapshotError,
+    StartChatError,
 };

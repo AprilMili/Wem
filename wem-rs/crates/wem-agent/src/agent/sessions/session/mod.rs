@@ -23,7 +23,7 @@
 mod chat;
 mod config;
 mod conversation;
-mod files;
+pub mod files;
 mod notify;
 mod permission;
 mod roster;

@@ -1,8 +1,8 @@
 /**
  * 编辑页自己的停靠面板：现在只剩「搜索」（文档内查找，跟着这篇文档走）。
  *
- * 大纲、属性、diff 都是独立的标签种类（layout/regionModel 的 TabKind），能开进任意
- * 分区；编辑页不再自留一份，免得同一件事两个入口。
+ * 大纲是独立的标签种类（layout/windowModel 的 TabKind），能开进任一窗格；编辑页不再自留一份，
+ * 免得同一件事两个入口。
  * 位置记在 localStorage；读出来的布局先按现有的面板 id 过一遍，旧配置里已经不存在的面板不占位。
  */
 import { useCallback, useState } from 'react'

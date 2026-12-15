@@ -7,6 +7,8 @@
 
 import type { WemBridge } from '../../../shared/ipcChannels'
 
+export type { MenuAction, MenuKind, WindowState, WemBridge } from '../../../shared/ipcChannels'
+
 declare global {
   interface Window {
     /** preload 注入的白名单桥；用 vite dev server 直开页面时没有 */

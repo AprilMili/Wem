@@ -4,4 +4,9 @@ export type DocumentSummary = { doc_id: string, title: string,
 /**
  * 在工作空间的哪个文件夹里，相对工作空间根，用斜杠分隔。在根上的是空串。
  */
-folder: string, };
+folder: string,
+/**
+ * 这篇文档的包在工作空间里的相对路径（`.wemd` 文件，斜杠分隔）。
+ * 客户端拿它直接定位文件，不必再用标题反向推文件名
+ */
+path: string, };

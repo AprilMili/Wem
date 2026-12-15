@@ -52,6 +52,9 @@ pub struct DirectoryListing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct FileContent {
     pub path: String,
+    /// 磁盘完整字节的内容版本（blake3 十六进制）：编辑器的 baseVersion。
+    /// 它不随截断变化——截不截都是整份文件的哈希
+    pub version: String,
     /// 文件总大小（字节）：截断时前端据此显示「已截断，打开全部」
     pub size_bytes: u64,
     /// 二进制文件不给正文，只给这个标记
@@ -76,4 +79,25 @@ pub struct FileStat {
     pub size_bytes: u64,
     /// 修改时间（RFC3339）
     pub modified_at: Option<String>,
+}
+
+/// fs.write 的返回：成功与冲突都走正常返回（写成 / 版本冲突是业务分支，不是
+/// 异常）；错误只留给越界、IO 失败、鉴权
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FileWriteOutcome {
+    /// 写成了：新版本（内容哈希串）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 版本不符，或 expected_version 为 null 而文件已存在：磁盘上那一份的现状
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<FileWriteConflict>,
+}
+
+/// 冲突时把磁盘现状交回去，客户端据此刷新编辑器，不必再读一次
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FileWriteConflict {
+    /// 磁盘当前版本的哈希串；文件不存在时为 null
+    pub current_version: Option<String>,
+    /// 磁盘当前内容（不存在时空串）
+    pub content: String,
 }

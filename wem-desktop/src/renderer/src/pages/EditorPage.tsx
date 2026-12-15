@@ -14,7 +14,7 @@ import { EditorDock } from '@/components/editor/dock/EditorDock'
 import { WemEditor } from '@/components/editor'
 import { useEditorSession } from '@/components/editor/core/session'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { useRegionStore } from '@/layout/regionStore'
+import { useWindowStore } from '@/layout/windowStore'
 
 interface Props {
   documentId: string
@@ -28,7 +28,7 @@ export default function EditorPage({ documentId, workspace, active }: Props) {
   const title = useEditorSession(
     (state) => (state.docId === documentId && state.workspace === workspace ? state.title : ''),
   )
-  const retitle = useRegionStore((state) => state.retitle)
+  const retitle = useWindowStore((state) => state.retitle)
   const settings = useSettingsStore((state) => state.settings)
   const dock = useEditorDock()
 

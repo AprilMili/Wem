@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// server.info 的返回。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ServerInfo {
-    /// daemon 的构建版本（git 短哈希 + dirty 标记）
+    /// 构建标识（git 短哈希 + dirty 标记）：只用于显示与排障，不参与兼容判定
     pub version: String,
-    /// 协议语义版本（wire::jsonrpc::PROTOCOL_VERSION）
+    /// 协议语义版本（wire::jsonrpc::PROTOCOL_VERSION）：唯一的兼容判据，
+    /// 不一致就不能连（对方是没重启的旧 daemon）。构建不同只记一条信息
     pub protocol_version: u32,
 }
 

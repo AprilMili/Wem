@@ -54,6 +54,9 @@ uuid = { version = "1", features = ["v4"] }
 # 文本 diff（tools/layer/edit_guard.rs 的变更预览）
 similar = "2"
 
+# 内容哈希：稳定（不随 Rust 版本变）且快，判「同一份内容」与 fs.write 的版本号都用它
+blake3 = "1"
+
 # 危险命令识别的模式匹配（permission/safety.rs）
 regex = "1.12.3"
 

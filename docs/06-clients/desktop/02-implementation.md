@@ -67,14 +67,20 @@ interface Supervisor {
 | `daemon.status` | 请求 | 取当前 DaemonStatus |
 | `daemon.ensure` | 请求 | 探活或启动 |
 | `daemon.restart` | 请求 | 用户点重试 |
-| `daemon.logPath` | 请求 | 失败时给用户看日志 |
 | `daemon.onStatus` | 推送 | 状态变化推给界面 |
-| `window.toggleMaximize` | 请求 | 窗口控制 |
+| `window.toggleMaximize` | 请求 | 标题栏的最大化 / 还原按钮 |
+| `window.minimize` | 请求 | 标题栏的最小化按钮 |
+| `window.close` | 请求 | 标题栏的关闭按钮（走关窗事件：收进托盘，不是退出） |
+| `window.state` | 请求 | 读窗口外观快照（最大化、全屏、macOS 红绿灯让位宽度） |
+| `window.onState` | 推送 | 最大化 / 全屏变化推给界面（换按钮图标、全屏时藏标题栏） |
 | `window.onTrayToggle` | 推送 | 托盘点击唤出 |
+| `menu.popup` | 请求 | 弹汉堡菜单或标题栏右键的窗口菜单（主进程 `Menu.buildFromTemplate`） |
+| `menu.onAction` | 推送 | 菜单里界面才能做的动作（新建对话、打开文件夹、设置）推给界面 |
 | `dialog.openPath` | 请求 | 选文件/目录（返回路径，不返回内容） |
 | `app.openExternal` | 请求 | 用系统默认应用打开文件 |
 | `app.revealInFolder` | 请求 | 在资源管理器里定位 |
-| `layout.read` | 请求 | 读界面布局（区数、标签、尺寸、折叠） |
+| `app.ensureDir` | 请求 | 确保目录存在（个人空间路径第一次用之前还没有，daemon 只开已存在的文件夹） |
+| `layout.read` | 请求 | 读界面布局（每个上下文的窗格树与标签、左右活动栏与侧边栏） |
 | `layout.write` | 请求 | 写界面布局（原子落盘，去抖） |
 
 不在这张表里的一律拒绝。**没有任何“任意 fs / 任意 spawn”通道**——文件读写与命令执行都走 daemon 的 RPC。
@@ -141,6 +147,10 @@ contributes.tools: Array<{ name: string; description: string; inputSchema: unkno
 
 **托盘**：菜单只有四项——显示窗口、打开日志目录、重启 daemon（仅 owned）、退出。
 
+**窗口与标题栏**：Windows / Linux `frame: false`，macOS `titleBarStyle: 'hiddenInset'` + `trafficLightPosition`（红绿灯按 36px 的标题栏对齐，让位宽度随 `window.state` 交给界面）。标题栏由界面自绘（`components/layout/TitleBar.tsx`），整条是拖拽区。Windows / Linux 不设应用菜单（`Menu.setApplicationMenu(null)`），File/Edit/View 的入口收进标题栏上的汉堡菜单：重载、开发者工具、全屏的快捷键由主进程在 `before-input-event` 里接，新建对话与设置经 `menu.onAction` 推给界面；标题栏右键由主进程的 `system-context-menu` 弹窗口菜单。macOS 照常设应用菜单（Cmd+Q / Cmd+H / Cmd+W 挂在上面），条目与汉堡同源（`main/menuTemplate.ts`）。
+
+**窗口区与上下文**：界面只有一条布局文档（`layout.read/write` 那份 JSON）：`{ contexts, activityWidth, sidebar, rightActivityWidth, rightSidebarWidth }`。`contexts` 按上下文各存一份——个人主页一份、每个工作台（键是文件夹路径）一份，每份是 `{ pane, right }`：`pane` 是窗格树（节点表 + 根 + 焦点窗格 + 一张全局唯一的标签表，叶子 ≤ 4、`sizes` 和为 1 且每项 ≥ 0.12、一个标签只在一个窗格里）加右侧边栏的开合与选中。规则全在 `layout/windowModel.ts` 的纯函数里（拆、并、关、挪、改比例、读取时校验），`windowStore` 只负责把变更落到当前上下文那份上；上下文本身由 `layout/contextStore.ts` 管（当前上下文、工作台列表、个人主页路径，存 localStorage），切换的副作用集中在 `lib/enterContext.ts`。旧形态（分割树、left/right、main/secondary、没有 `contexts` 的）读到就整份回默认，不迁移。
+
 **更新**：`electron-updater` 下载完成后，若 `owned` 则先 `supervisor.stop()` 再替换，替换完重启；若非 `owned`，提示「请先关闭终端里的 Wem」。
 
 **退出**：从托盘退出时，`owned` 的 daemon 先发会话收尾通知，等后台任务落定（上限 30 秒），再停进程；非 `owned` 只断开。
@@ -175,7 +185,7 @@ contributes.tools: Array<{ name: string; description: string; inputSchema: unkno
 验收：三个单测通过（假 sidecar：立刻退出、常驻、中途崩溃）。
 
 **第 2 步：`src/preload` 白名单 + `src/main/ipc`**
-把现有暴露面收成上表十个通道；主进程侧做参数校验。
+把现有暴露面收成上表里的通道；主进程侧做参数校验。
 验收：渲染进程里 `window.electron` 之外拿不到任何 Node 能力；表外通道调用被拒。
 
 **第 3 步：接上会话**

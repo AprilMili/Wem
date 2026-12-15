@@ -146,12 +146,8 @@ mod tests {
         prompt: &dyn crate::agent::prompt_text::PromptText,
     ) {
         let registry = crate::tests::probe_registry();
-        let tool_set = crate::agent::tools::AgentToolSet::resolve(
-            &registry,
-            &registry.all_names(),
-            "",
-            0,
-        );
+        let tool_set =
+            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         super::collapse_repeat_results(messages, prompt, &tool_set);
     }
 

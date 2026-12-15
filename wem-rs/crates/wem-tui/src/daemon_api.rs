@@ -192,10 +192,15 @@ pub trait DaemonApi: Send + Sync {
         dir: &str,
     ) -> Result<wem_protocol::wire::folder_info::FolderInfo, String>;
 
-    /// daemon 版本标识（连接后对比自己编译的版本，不一致 = 旧 daemon 未重启）。
+    /// daemon 的构建标识（git 短哈希）：只用于显示与排障，不参与兼容判定
     /// 默认实现不支持（内存实现等测试替身无需关心）。
     async fn server_version(&self) -> Result<String, String> {
         Err("server_version 不支持".to_string())
+    }
+
+    /// 协议语义版本：**唯一**的兼容判据。不一致就不能连（旧 daemon 没重启）
+    async fn server_protocol_version(&self) -> Result<u32, String> {
+        Err("server_protocol_version 不支持".to_string())
     }
 
     /// 模型配置读（agent.config.read；api_key 已打码 ***尾4）

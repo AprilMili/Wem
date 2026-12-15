@@ -381,8 +381,6 @@ impl PromptText for DefaultPrompt {
     fn earlier_summary(&self, summary: &str) -> String {
         format!("[Summary of earlier conversation: {summary}]")
     }
-
-
 }
 
 /// 来源标签：让模型知道那句话是谁说的（折叠摘要内部用，不是 trait 的面）

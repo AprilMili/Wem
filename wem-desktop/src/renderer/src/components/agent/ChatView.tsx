@@ -8,11 +8,11 @@
  *
  * 状态全部在容器侧的 store（卸载/切 tab 不丢）；本组件只持输入态。
  */
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
+import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
 import type { ReactNode } from 'react'
 import {
   ChevronRight, ChevronDown, Check, X, Loader2, Wrench,
-  Square, Copy, FileText, AtSign, Brain, Gauge, Sparkles, History,
+  Square, Copy, FileText, AtSign, Brain, Cpu, Gauge, Sparkles, History,
   Plus, ShieldCheck, ArrowUp, ArrowDown,
 } from 'lucide-react'
 import {
@@ -25,6 +25,7 @@ import {
 } from '@/stores/chat-kit'
 import type { ApprovalDecision, QuestionAnswer, UserQuestion } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+
 import { useFolderStore } from '@/stores/folderStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { listDocuments } from '@/api/knowledge'
@@ -51,8 +52,8 @@ export interface ChatViewProps {
   ctx: SessionContext
   /** 空态图标与用户消息配色按形态微调（助手 ✦ / 文件夹 ●） */
   variant: 'assistant' | 'folder'
-  /** 头部（会话切换器等；由容器注入） */
-  header: ReactNode
+  /** 头部（会话页壳已提供时不给，本组件就不画那一行） */
+  header?: ReactNode
   /** / 命令清单（助手无 /new；ChatView 自处理 /model） */
   commands: ChatCommand[]
   models: string[]
@@ -60,7 +61,8 @@ export interface ChatViewProps {
   thinking: ThinkingLevel
   placeholder: string
   emptyTitle: string
-  emptyHint: string
+  /** 空态补充说明；没有有用信息就不给（别写「开始你的第一次对话吧」这类） */
+  emptyHint?: string
   onSend(text: string): void
   onAbort(): void
   onApprove(decision: ApprovalDecision): void
@@ -70,16 +72,19 @@ export interface ChatViewProps {
   onCommand(name: string): void
   onSetModel(model: string): void
   onSetThinking(level: ThinkingLevel): void
+  /** 每条消息后面额外挂的东西（会话流里的内联任务卡从这里来） */
+  entryExtra?: (entry: Entry) => ReactNode
 }
 
 // ─── 主组件 ────────────────────────────────────────────────────
 
 export function ChatView(props: ChatViewProps) {
-  const { ctx, variant, header, commands, models, model, thinking } = props
+  const { ctx, variant, header, commands, thinking, model, models } = props
   const { entries, streaming, pendingApproval, pendingQuestions, activity, lastNotice, usage } = ctx
   const [input, setInput] = useState('')
-  const [modelOpen, setModelOpen] = useState(false)
+
   const [thinkingOpen, setThinkingOpen] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
   const dir = useFolderStore((s) => s.dir)
   const workspace = useWorkspaceStore((s) => s.current)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -168,16 +173,15 @@ export function ChatView(props: ChatViewProps) {
         .then((docs) => setDocCandidates({ workspace, docs }))
         .catch(() => setDocCandidates({ workspace, docs: [] }))
     }
-    // 文件候选走 daemon 的 fs.list（会话作用域）：拿不到会话就没有候选，不退回本地读盘
-    const sessionId = ctx.sessionId
-    if (sessionId !== null) {
-      listDir(sessionId, '').then((listing) =>
+    // 文件候选走 daemon 的 fs.list：没打开文件夹就没有候选，不退回本地读盘
+    if (dir !== null) {
+      listDir(dir, '').then((listing) =>
         setFileCandidates(
           listing.entries.filter((entry) => !entry.is_directory).map((entry) => entry.name).slice(0, 50),
         ),
       ).catch(() => setFileCandidates([]))
     }
-  }, [mentionQuery, docCandidates, workspace, ctx.sessionId])
+  }, [mentionQuery, docCandidates, workspace, dir])
 
   const mentionItems = useMemo(() => {
     if (mentionQuery === null) return []
@@ -222,11 +226,9 @@ export function ChatView(props: ChatViewProps) {
   const runCommand = useCallback(
     (name: string) => {
       setInput('')
-      if (name === '/model') {
-        setModelOpen(true)
-        return
-      }
-      props.onCommand(name)
+      // /model 打开输入栏里的模型选择；其余命令交给容器处理
+      if (name === '/model') setModelOpen(true)
+      else props.onCommand(name)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -332,7 +334,7 @@ export function ChatView(props: ChatViewProps) {
   }, [input])
 
   return (
-    <div className="flex flex-col h-full bg-background">
+    <div className="flex h-full flex-col bg-background">
       {/* 头部（容器注入：文件夹 = 会话切换器；助手 = 标识） */}
       <div className="shrink-0 flex items-center px-2 py-1.5 border-b border-border">
         {header}
@@ -340,11 +342,7 @@ export function ChatView(props: ChatViewProps) {
 
       {/* 消息流：跟随意图由用户决定；不跟随时浮出「回到底部」 */}
       <div className="relative flex-1 min-h-0">
-        <div
-          ref={scrollRef}
-          onScroll={onMessageScroll}
-          className="h-full overflow-y-auto px-4 py-3"
-        >
+        <div ref={scrollRef} onScroll={onMessageScroll} className="h-full overflow-y-auto px-4 py-3">
           {entries.length === 0 && !streaming && (
             <div className="flex flex-col items-center justify-center h-full text-center gap-3">
               <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
@@ -354,18 +352,22 @@ export function ChatView(props: ChatViewProps) {
               </div>
               <div>
                 <p className="text-sm font-medium text-foreground">{props.emptyTitle}</p>
-                <p className="text-xs text-muted-foreground mt-1 max-w-[260px]">{props.emptyHint}</p>
+                {props.emptyHint !== undefined && (
+                  <p className="text-xs text-muted-foreground mt-1 max-w-[260px]">{props.emptyHint}</p>
+                )}
               </div>
             </div>
           )}
           <div className="space-y-2.5">
             {entries.map((entry, index) => (
-              <EntryView
-                key={entry.id}
-                entry={entry}
-                active={streaming && index === entries.length - 1 && entry.kind === 'assistant'}
-                onToggle={props.onToggleEntry}
-              />
+              <Fragment key={entry.id}>
+                <EntryView
+                  entry={entry}
+                  active={streaming && index === entries.length - 1 && entry.kind === 'assistant'}
+                  onToggle={props.onToggleEntry}
+                />
+                {props.entryExtra?.(entry)}
+              </Fragment>
             ))}
             {lastNotice && (
               <div className="ml-6 text-[11px] text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
@@ -519,31 +521,41 @@ export function ChatView(props: ChatViewProps) {
 
             <div className="ml-auto flex items-center gap-1.5 min-w-0">
               {usage && usage.max > 0 && <ContextMeter used={usage.used} max={usage.max} />}
-              {models.length > 0 && (
-                <Popover open={modelOpen} onOpenChange={setModelOpen}>
-                  <PopoverTrigger
-                    render={
+
+              {/* 模型：这句话会用哪个模型发出去；/model 也开这里 */}
+              <Popover open={modelOpen} onOpenChange={setModelOpen}>
+                <PopoverTrigger
+                  render={
+                    <button
+                      className="flex max-w-[160px] items-center gap-1 bg-muted/40 rounded-md px-1.5 py-1 text-[11px] outline-none cursor-pointer hover:bg-muted/60 transition-colors shrink-0"
+                      title="切换模型"
+                    />
+                  }
+                >
+                  <Cpu className="h-3 w-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{model === '' ? '未配置模型' : model}</span>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="max-h-48 w-56 overflow-y-auto p-1">
+                  {models.length === 0 ? (
+                    <p className="px-2 py-1.5 text-xs text-muted-foreground">没有可用模型</p>
+                  ) : (
+                    models.map((candidate) => (
                       <button
-                        className="flex items-center gap-1 text-[11px] bg-muted/40 rounded-md px-1.5 py-1 outline-none cursor-pointer hover:bg-muted/60 transition-colors max-w-[150px] truncate"
-                        title="切换模型"
-                      />
-                    }
-                  >
-                    {model || '选择模型'}
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-56 p-1 max-h-48 overflow-y-auto">
-                    {models.map((m) => (
-                      <button
-                        key={m}
-                        onClick={() => { setModelOpen(false); props.onSetModel(m) }}
-                        className={`w-full text-left text-xs px-2 py-1.5 rounded cursor-pointer hover:bg-accent/40 ${m === model ? 'text-primary font-medium' : 'text-foreground'}`}
+                        key={candidate}
+                        onClick={() => {
+                          setModelOpen(false)
+                          props.onSetModel(candidate)
+                        }}
+                        className={`w-full rounded px-2 py-1.5 text-left text-xs cursor-pointer hover:bg-accent/40 ${
+                          candidate === model ? 'font-medium text-primary' : 'text-foreground'
+                        }`}
                       >
-                        {m}
+                        {candidate}
                       </button>
-                    ))}
-                  </PopoverContent>
-                </Popover>
-              )}
+                    ))
+                  )}
+                </PopoverContent>
+              </Popover>
 
               <Popover open={thinkingOpen} onOpenChange={setThinkingOpen}>
                 <PopoverTrigger

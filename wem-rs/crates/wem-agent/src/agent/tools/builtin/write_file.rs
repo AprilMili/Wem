@@ -80,7 +80,8 @@ impl Tool for FileWrite {
         {
             return ToolResult::soft_error(format!("Failed to create dirs: {}", e));
         }
-        match tokio::fs::write(&path, &args.content).await {
+        // 与 fs.write 共用同一个原子写：临时文件 + rename，落盘不会出现半截文件
+        match crate::agent::sessions::session::files::atomic_write(&path, args.content.as_bytes()) {
             Ok(()) => {
                 crate::agent::tools::edit_guard::touch_after_edit(ctx, &path).await;
                 // 覆盖写回带 diff（模型自查改了什么，与 apply_patch 同款回显）

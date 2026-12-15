@@ -46,12 +46,15 @@ pub(crate) fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsS
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
 }
 
-/// GET /api/v1/health — 健康检查（Electron main 探活用；version 供客户端
-/// 对比自己编译的版本——不一致说明连上了没重启的旧 daemon）。
+/// GET /api/v1/health — 健康检查（Electron main 探活用）。
+///
+/// `protocol_version` 是唯一能不能连的判据；`version` 只是构建标识（git 短哈希），
+/// 供显示与排障——前端重编、daemon 没动时它照样变，那不影响兼容
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
         "version": wem_protocol::GIT_VERSION,
+        "protocol_version": wem_protocol::wire::jsonrpc::PROTOCOL_VERSION,
     }))
 }
 

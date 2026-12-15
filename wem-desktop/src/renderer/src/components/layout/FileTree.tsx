@@ -1,62 +1,53 @@
 /**
- * FileTree — 文件夹面板（工作目录树）
+ * FileTree — 工作台侧边栏「文件」视图：这个工作台（= 一个文件夹）的文件树
  *
- * 数据全部走 daemon 的 fs.list（会话作用域，一层一层拉，展开才拉）：渲染进程不碰
- * 本地文件系统。daemon 单层有上限，超了会给 truncated——这里如实写「还有更多」，
- * 不把半个目录当成整个目录。
+ * 数据全部走 daemon 的 fs.list（按文件夹，一层一层拉，展开才拉）：渲染进程不碰
+ * 本地文件系统，也不需要先有会话。daemon 一页最多 500 条，后面还有就给 has_more——
+ * 这里如实写「还有更多」，不把半个目录当成整个目录。
  *
- * 点文件按扩展名分派（lib/openPathTab）：笔记进编辑器、代码进预览、其余交系统。
+ * 要换一个工作台用侧边栏顶上的切换器；这里顶上的按钮是再打开一个文件夹成一个工作台（lib/pickFolderToOpen）。
+ * 点文件按扩展名分派（lib/openPathTab）：笔记进编辑器，其余都进代码预览——
+ * 二进制、超大文件由预览自己判，给只读说明与「用系统应用打开」的按钮，不自动跳出去。
  */
 
-import { useEffect, useState } from 'react'
-import { ChevronRight, File, Folder, FolderOpen, MessagesSquare, NotebookPen } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ChevronRight, File, Folder, FolderOpen } from 'lucide-react'
 import { listDir } from '@/api/fs'
 import type { DirectoryListing } from '@/api/fs'
-import { fileKind } from '@/api/fileKind'
+import { isElectron } from '@/api/fs'
+import { Button } from '@/components/ui/button'
 import { openPathAsTab } from '@/lib/openPathTab'
+import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { useFolderStore } from '@/stores/folderStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { CHAT_TAB, panesOf } from '@/layout/regionModel'
-import { useRegionStore } from '@/layout/regionStore'
-import { useAgentStore } from '@/stores/agentStore'
+import { useWindowStore } from '@/layout/windowStore'
 
 const HINT = 'px-3 py-2 text-xs text-muted-foreground'
 
-/** 只看笔记时：目录都留，文件只留 .wemd */
-function visibleEntries(listing: DirectoryListing, notesOnly: boolean) {
-  return notesOnly
-    ? listing.entries.filter((entry) => entry.is_directory || fileKind(entry.path) === 'note')
-    : listing.entries
-}
-
-/** 目录里「被截断」的那句话：说清上限在哪、现在能做什么 */
-function TruncatedHint() {
+/** 这一页之后还有条目：说清一页多大 */
+function MoreHint() {
   return (
     <p className="px-2 py-1 text-[10px] text-amber-600">
-      还有更多：这一层超过 daemon 的单层上限（500 条），只显示了前面的部分
+      还有更多（每页 500 条）
     </p>
   )
 }
 
 function TreeNode({
-  sessionId,
+  folder,
   entry,
   depth,
-  notesOnly,
   workspace,
 }: {
-  sessionId: string
+  folder: string
   entry: DirectoryListing['entries'][number]
   depth: number
-  notesOnly: boolean
   workspace: string | null
 }) {
   const [expanded, setExpanded] = useState(false)
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const isActive = useRegionStore((s) =>
-    panesOf(s.layout).some((pane) => pane.activeTabId === entry.path),
-  )
+  const isActive = useWindowStore((s) => s.panes.tabs[entry.path] !== undefined)
 
   const toggle = async (): Promise<void> => {
     if (!entry.is_directory) {
@@ -65,7 +56,7 @@ function TreeNode({
     }
     if (!expanded && listing === null) {
       try {
-        setListing(await listDir(sessionId, entry.path))
+        setListing(await listDir(folder, entry.path))
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause))
       }
@@ -75,7 +66,9 @@ function TreeNode({
 
   const Icon = entry.is_directory ? (expanded ? FolderOpen : Folder) : File
   const size =
-    entry.size_bytes === null ? '' : ` · ${Math.max(1, Math.round(Number(entry.size_bytes) / 1024))} KB`
+    entry.size_bytes === null || entry.size_bytes === undefined
+      ? ''
+      : ` · ${Math.max(1, Math.round(Number(entry.size_bytes) / 1024))} KB`
 
   return (
     <div>
@@ -106,17 +99,16 @@ function TreeNode({
             <p className="px-2 py-1 text-[10px] text-muted-foreground">空目录</p>
           )}
           {listing !== null &&
-            visibleEntries(listing, notesOnly).map((child) => (
+            listing.entries.map((child) => (
               <TreeNode
                 key={child.path}
-                sessionId={sessionId}
+                folder={folder}
                 entry={child}
                 depth={depth + 1}
-                notesOnly={notesOnly}
                 workspace={workspace}
               />
             ))}
-          {listing !== null && listing.truncated && <TruncatedHint />}
+          {listing !== null && listing.has_more && <MoreHint />}
         </div>
       )}
     </div>
@@ -124,25 +116,24 @@ function TreeNode({
 }
 
 export function FileTree() {
-  const sessionId = useAgentStore((s) => s.ctx.sessionId)
-  const dir = useFolderStore((s) => s.dir)
+  const folder = useFolderStore((s) => s.dir)
   const workspace = useWorkspaceStore((s) => s.current)
-  const [notesOnly, setNotesOnly] = useState(false)
+  const openError = useWorkspaceStore((s) => s.error)
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  // 换会话或换目录：旧树作废（渲染期重置，不产生级联渲染）
+  // 换文件夹：旧树作废（渲染期重置，不产生级联渲染）
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
-  if (loadedFor !== sessionId) {
-    setLoadedFor(sessionId)
+  if (loadedFor !== folder) {
+    setLoadedFor(folder)
     setListing(null)
     setError(null)
   }
 
   useEffect(() => {
-    if (sessionId === null) return
+    if (folder === null) return
     let cancelled = false
-    listDir(sessionId, '')
+    listDir(folder, '')
       .then((next) => {
         if (!cancelled) setListing(next)
       })
@@ -152,56 +143,36 @@ export function FileTree() {
     return () => {
       cancelled = true
     }
-  }, [sessionId])
+  }, [folder])
+
+  let body: ReactNode
+  if (folder === null) {
+    body = <p className={HINT}>打开一个文件夹，文件树从这里长出来</p>
+  } else if (error !== null) {
+    body = <p className={`${HINT} text-destructive`}>列目录失败：{error}</p>
+  } else if (listing === null) {
+    body = <p className={HINT}>加载中…</p>
+  } else {
+    body = (
+      <>
+        {listing.entries.map((entry) => (
+          <TreeNode key={entry.path} folder={folder} entry={entry} depth={0} workspace={workspace} />
+        ))}
+        {listing.has_more && <MoreHint />}
+        {listing.entries.length === 0 && <p className={HINT}>空目录</p>}
+      </>
+    )
+  }
 
   return (
     <div className="p-2">
-      <div className="mb-1 flex items-center gap-2 px-1">
-        {/* 文件夹对话入口：恢复本文件夹会话并打开对话标签（与助手标签分开） */}
-        <button
-          onClick={() => {
-            void useAgentStore.getState().ensureFolder()
-            useRegionStore.getState().openTab(CHAT_TAB)
-          }}
-          className="flex flex-1 items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground hover:bg-accent/40 cursor-pointer"
-          title={dir ?? undefined}
-        >
-          <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          文件夹对话
-        </button>
-        <button
-          onClick={() => setNotesOnly((current) => !current)}
-          className={`flex items-center gap-1 rounded px-1.5 py-1 text-[11px] cursor-pointer ${
-            notesOnly ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent/40'
-          }`}
-          title="只看 .wemd 笔记"
-        >
-          <NotebookPen className="h-3 w-3" /> 只看笔记
-        </button>
-      </div>
-
-      {sessionId === null ? (
-        <p className={HINT}>文件属于会话的工作目录：先在上方开一个文件夹对话</p>
-      ) : error !== null ? (
-        <p className={`${HINT} text-destructive`}>列目录失败：{error}</p>
-      ) : listing === null ? (
-        <p className={HINT}>加载中…</p>
-      ) : (
-        <>
-          {visibleEntries(listing, notesOnly).map((entry) => (
-            <TreeNode
-              key={entry.path}
-              sessionId={sessionId}
-              entry={entry}
-              depth={0}
-              notesOnly={notesOnly}
-              workspace={workspace}
-            />
-          ))}
-          {listing.truncated && <TruncatedHint />}
-          {listing.entries.length === 0 && <p className={HINT}>这个目录是空的</p>}
-        </>
+      {isElectron() && (
+        <Button variant="outline" size="sm" className="mb-1 w-full" onClick={() => void pickFolderToOpen()}>
+          <FolderOpen /> {folder === null ? '打开文件夹…' : '打开其他文件夹…'}
+        </Button>
       )}
+      {openError !== null && <p className="px-1 py-1 text-[11px] text-destructive">{openError}</p>}
+      {body}
     </div>
   )
 }

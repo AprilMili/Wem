@@ -189,10 +189,11 @@ impl SessionRegistry {
         session.list_files(subdir).await
     }
 
-    // ─── 文件系统只读视图（fs.list / fs.read / fs.stat）─────────
+    // ─── 文件系统只读视图：会话入口 ────────────────
+    //
+    // 文件树的校验与读取只有一份实现（`session::files` 的按文件夹那一份）；
+    // 这三个只是「根与会话引擎从会话取」的入口，与按文件夹入口结果一致
 
-    /// fs.list：列一层目录的一页（offset/limit 分页）。边界与权限都在 Session
-    /// 里判，这里只负责装载与纠错
     pub async fn fs_list(
         &self,
         id: &str,
@@ -203,17 +204,15 @@ impl SessionRegistry {
         self.loaded(id).await?.fs_list(path, offset, limit).await
     }
 
-    /// fs.read：读一个文件的内容视图（二进制只给标记，超上限给截断标记）
     pub async fn fs_read(&self, id: &str, path: &str) -> Result<FileView, FileViewError> {
         self.loaded(id).await?.fs_read(path).await
     }
 
-    /// fs.stat：存在性、大小、修改时间与种类
     pub async fn fs_stat(&self, id: &str, path: &str) -> Result<FileStat, FileViewError> {
         self.loaded(id).await?.fs_stat(path).await
     }
 
-    /// 只读视图的统一装载：会话不在（内存与库都没有）就是找不到
+    /// 会话不在（内存与库都没有）就是找不到
     async fn loaded(&self, id: &str) -> Result<Arc<Session>, FileViewError> {
         self.commands()
             .load(id)

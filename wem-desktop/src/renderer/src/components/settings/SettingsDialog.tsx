@@ -4,12 +4,18 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Settings, Paintbrush, Bot, Puzzle, Mic, Info, Server } from 'lucide-react'
+import { Settings, Paintbrush, Bot, Puzzle, Mic, Info, Server, FolderOpen, UserRound } from 'lucide-react'
+import { showOpenDialog, isElectron } from '@/api/fs'
+import { defaultPersonalDir } from '@/layout/contextStore'
+import { useContextStore } from '@/layout/contextStore'
+import { enterContext } from '@/lib/enterContext'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
+import { Input } from '@/components/ui/input'
 import { ModelSettings } from './ModelSettings'
 import { McpSettings } from './McpSettings'
 import { PluginSettings } from './PluginSettings'
@@ -17,7 +23,7 @@ import { AudioSettings } from './AudioSettings'
 
 // ─── 分类定义 ───
 
-type Category = 'editor' | 'agent' | 'mcp' | 'audio' | 'appearance' | 'plugins' | 'about'
+type Category = 'editor' | 'agent' | 'mcp' | 'audio' | 'appearance' | 'plugins' | 'space' | 'about'
 
 interface CategoryDef {
   id: Category
@@ -32,6 +38,7 @@ const CATEGORIES: CategoryDef[] = [
   { id: 'audio', label: '语音', icon: Mic },
   { id: 'appearance', label: '外观', icon: Paintbrush },
   { id: 'plugins', label: '插件', icon: Puzzle },
+  { id: 'space', label: '个人空间', icon: UserRound },
   { id: 'about', label: '关于', icon: Info },
 ]
 
@@ -46,13 +53,13 @@ function EditorPanel() {
   return (
     <div className="space-y-6">
       <SettingSection title="编辑行为">
-        <SettingRow label="标题自动编号" description="为文档中的标题添加层级编号（1.1, 1.1.1…）">
+        <SettingRow label="标题自动编号" description="形如 1.1、1.1.1">
           <Switch
             checked={editor.headingNumbering}
             onCheckedChange={(v) => updateEditor('headingNumbering', v)}
           />
         </SettingRow>
-        <SettingRow label="代码块自动换行" description="当代码行过长时自动折行显示">
+        <SettingRow label="代码块自动换行">
           <Switch
             checked={editor.codeBlockWrap}
             onCheckedChange={(v) => updateEditor('codeBlockWrap', v)}
@@ -162,6 +169,73 @@ function AboutPanel() {
   )
 }
 
+/**
+ * 个人空间的数据路径：对话以它为工作目录，知识库是它下面的 .wem/。
+ * 默认 ~/.wem/space；改了之后若此刻就在个人空间，会话与知识库立刻按新路径重接管。
+ */
+function PersonalSpacePanel() {
+  const personalDir = useContextStore((s) => s.personalDir)
+  const [draft, setDraft] = useState(personalDir)
+  const next = draft.trim()
+
+  const save = (): void => {
+    useContextStore.getState().setPersonalDir(next)
+    // 知识库跟着路径走：按新路径重开，开不了记在 workspaceStore.error（右侧知识库视图会显示）
+    void useWorkspaceStore.getState().open(next).catch(() => undefined)
+    if (useContextStore.getState().current.kind === 'personal') void enterContext({ kind: 'personal' })
+  }
+
+  return (
+    <div className="space-y-6">
+      <SettingSection title="数据路径">
+        <Label className="text-sm font-normal">个人空间文件夹</Label>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          个人空间的对话以它为工作目录，知识库是它下面的 .wem/；默认是家目录下的 .wem/space。
+        </p>
+        <div className="mt-2 flex items-center gap-2">
+          <Input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            className="font-mono text-xs"
+          />
+          {isElectron() && (
+            <button
+              type="button"
+              onClick={() =>
+                void showOpenDialog()
+                  .then((picked) => {
+                    if (picked !== null) setDraft(picked)
+                  })
+                  .catch(() => undefined)
+              }
+              className="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent cursor-pointer"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> 浏览…
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={save}
+            disabled={next === '' || next === personalDir}
+            className="rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50 cursor-pointer"
+          >
+            保存
+          </button>
+          <button
+            type="button"
+            onClick={() => setDraft(defaultPersonalDir())}
+            className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            恢复默认
+          </button>
+        </div>
+      </SettingSection>
+    </div>
+  )
+}
+
 // ─── 通用布局组件 ───
 
 function SettingSection({ title, children }: { title: string; children: React.ReactNode }) {
@@ -202,8 +276,8 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-/** 设置的内容本体：分类导航 + 当前分类。对话框与「设置」标签共用这一份 */
-export function SettingsBody() {
+/** 设置的内容本体：分类导航 + 当前分类 */
+function SettingsBody() {
   const [active, setActive] = useState<Category>('editor')
 
   const panel = {
@@ -213,6 +287,7 @@ export function SettingsBody() {
     audio: <AudioSettings />,
     appearance: <AppearancePanel />,
     plugins: <PluginSettings />,
+    space: <PersonalSpacePanel />,
     about: <AboutPanel />,
   }[active]
 

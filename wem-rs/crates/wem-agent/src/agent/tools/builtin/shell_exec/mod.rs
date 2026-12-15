@@ -9,5 +9,5 @@ mod facts;
 mod pty;
 mod tool;
 
-pub(crate) use tool::register;
 pub(crate) use exec::DEFAULT_FOREGROUND_WAIT;
+pub(crate) use tool::register;

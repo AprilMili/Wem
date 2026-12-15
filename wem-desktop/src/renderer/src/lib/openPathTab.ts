@@ -2,15 +2,15 @@
  * 点一个磁盘路径 → 该开哪个标签
  *
  * `.wemd` 是笔记：先按命名规则在知识库里找那篇文档，对上就开文档标签（编辑器），
- * 对不上就退化成代码预览（显示原始内容，预览里会注明）；代码类开代码预览；其余
- * 交给系统默认应用（预览器插件接进来后会插在这条兜底之前）。
+ * 对不上就退化成代码预览（显示原始内容，预览里会注明）。其余路径一律开代码预览：
+ * 不认识的扩展名没有高亮也不要紧。二进制、超大文件由预览读了内容自己判（只读 + 一句说明
+ * +「用系统应用打开」的按钮）——点了文件就跳到系统应用这件事不再发生。
  */
 
 import { fileBaseName, fileKind } from '@/api/fileKind'
-import { openExternally } from '@/api/fs'
 import { listDocuments } from '@/api/knowledge'
 import { wemdFileName } from '@/api/wemdPath'
-import { useRegionStore } from '@/layout/regionStore'
+import { useWindowStore } from '@/layout/windowStore'
 
 /** 相对工作空间的路径（两边都换成 / 再比）；不在工作空间里返回 null */
 function relativeToWorkspace(path: string, workspace: string): string | null {
@@ -38,7 +38,7 @@ async function matchDocumentId(path: string, workspace: string): Promise<string 
 }
 
 export async function openPathAsTab(path: string, workspace: string | null): Promise<void> {
-  const { openTab } = useRegionStore.getState()
+  const { openTab } = useWindowStore.getState()
   const name = fileBaseName(path)
   const kind = fileKind(path)
 
@@ -54,13 +54,6 @@ export async function openPathAsTab(path: string, workspace: string | null): Pro
       })
       return
     }
-  }
-
-  if (kind === 'external') {
-    await openExternally(path).catch((error: unknown) => {
-      console.warn('[file] 交给系统默认应用失败：', error)
-    })
-    return
   }
 
   openTab({ id: path, kind: 'code', title: name, filePath: path })

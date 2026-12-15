@@ -134,7 +134,7 @@ test('立刻退出的 sidecar：30 秒内拉起 4 次后判 failed，并给出�
   assert.equal(existsSync(options.logFile), true)
 })
 
-test('可执行文件不存在：立刻判 failed 并给出怎么编出来，不走崩溃重启', async () => {
+test('可执行文件不存在：立刻判 failed 并给出查日志的去处，不走崩溃重启', async () => {
   const dir = workDir()
   const port = await freePort()
   const options = supervisorOptions(dir, port, [], {
@@ -142,7 +142,7 @@ test('可执行文件不存在：立刻判 failed 并给出怎么编出来，不
       command: path.join(dir, 'wem-does-not-exist.exe'),
       args: [],
       cwd: dir,
-      missingHint: '请先 cargo build -p wem 编出 daemon',
+      missingHint: 'daemon 未能启动，日志见数据根 logs/ 目录下的 desktop-daemon.log',
     },
   })
   const supervisor = new DaemonSupervisor(options)
@@ -154,7 +154,7 @@ test('可执行文件不存在：立刻判 failed 并给出怎么编出来，不
   if (status.kind !== 'failed') return
   // 配置问题而不是崩溃：原因是「找不到」+ 怎么编，而不是「反复退出」
   assert.match(status.reason, /找不到 daemon 可执行文件/)
-  assert.match(status.reason, /cargo build -p wem/)
+  assert.match(status.reason, /日志见/)
   assert.doesNotMatch(status.reason, /反复退出/)
   assert.deepEqual(kinds(seen), ['connecting', 'starting', 'failed'])
 })

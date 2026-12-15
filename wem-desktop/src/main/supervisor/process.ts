@@ -6,7 +6,7 @@
  * 上抢着 flush。
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import path from 'node:path'
 
@@ -42,9 +42,10 @@ export interface Sidecar {
 const STOP_TIMEOUT_MS = 5000
 
 export function startSidecar(spec: SidecarSpec, logFile: string): Sidecar {
-  // 二进制不存在是配置问题，不是崩溃：抛出去让 supervisor 立刻判 failed，
+  // 绝对路径的二进制不存在是配置问题，不是崩溃：抛出去让 supervisor 立刻判 failed，
   // 不走崩溃重启预算（连拉 4 次同一个不存在的路径只是白烧日志）
-  if (!existsSync(spec.command)) {
+  // PATH 上的命令（开发期的 cargo）没法这样预检，它的失败由 spawn 的 error 事件报上来
+  if (path.isAbsolute(spec.command) && !existsSync(spec.command)) {
     const hint = spec.missingHint === undefined ? '' : `；${spec.missingHint}`
     throw new Error(`找不到 daemon 可执行文件：${spec.command}${hint}`)
   }
@@ -82,7 +83,9 @@ export function startSidecar(spec: SidecarSpec, logFile: string): Sidecar {
     exited,
     async stop(): Promise<void> {
       if (settled) return
-      child.kill()
+      // 开发期的 sidecar 是 cargo：只杀 cargo 会把它拉起来的 daemon 留成孤儿，
+      // 端口还被占着，下次启动就撞「地址已在使用」。按 pid 连子进程一起收
+      killTree(child.pid)
       const timedOut = await Promise.race([
         exited.then(() => false),
         new Promise<boolean>((resolve) => {
@@ -91,5 +94,26 @@ export function startSidecar(spec: SidecarSpec, logFile: string): Sidecar {
       ])
       if (timedOut && !settled) child.kill('SIGKILL')
     },
+  }
+}
+
+/**
+ * 收走一个进程树。按 pid 精确收（不按进程名通杀：同一台机器上可能还有别的 wem 进程）。
+ * Windows 用 taskkill /T /F（cargo → daemon 这种父子关系只能这样收）；POSIX 发 SIGTERM。
+ */
+function killTree(pid: number | undefined): void {
+  if (pid === undefined) return
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(pid, 'SIGTERM')
+    } catch {
+      // 已经退了：结果由「端口是否释放」决定
+    }
+    return
+  }
+  try {
+    execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
+  } catch {
+    // 已经退了，或者没有权限：交给上层按超时处理
   }
 }

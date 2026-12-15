@@ -70,6 +70,7 @@ function showSession(
     agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
     tasks: snapshot.roster.tasks,
     selectedAgent: 'main',
+    blankRequested: false,
   })
 }
 
@@ -108,21 +109,29 @@ async function releaseSession(sessionId: string, selectedAgent: string): Promise
 
 interface AgentStore {
   ctx: SessionContext
-  /** 文件夹会话列表（当前过滤视图；不含助手会话） */
+  /** 全部文件夹的对话列表（不含助手会话） */
   sessions: SessionSummary[]
   model: string
   thinking: ThinkingLevel
   agents: RosterEntry[]
   /** 当前会话的后台任务行（roster.tasks 的投影：id、命令摘要、状态字串） */
   tasks: RosterEntry[]
+  /** 没选中的成员来了多少新事件（chip 上的计数）；选中即清零 */
+  unread: Record<string, number>
   selectedAgent: string
+  /**
+   * 用户点了「新建对话」、第一句还没发出：这块空地是点名要的，初始化与重开面板都不许把这个
+   * 文件夹最近的会话抢回来（ensureFolder 只在没人点名时才接管）
+   */
+  blankRequested: boolean
 
   /** 面板挂载入口：订阅事件 + 拉模型 + 恢复文件夹会话（幂等） */
   init(): Promise<void>
   /** 文件夹 tab 打开 / 切目录时幂等恢复：该文件夹最近会话或新建 */
   ensureFolder(): Promise<void>
   newSession(): Promise<void>
-  refreshSessions(scope?: 'folder' | 'all'): Promise<void>
+  /** 拉全部文件夹的对话列表（不含助手会话）：侧边栏 Home 那一栏显示的就是它 */
+  refreshSessions(): Promise<void>
   openFolder(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
   switchSession(id: string): Promise<void>
   selectAgent(id: string): Promise<void>
@@ -151,7 +160,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   thinking: 'default',
   agents: [],
   tasks: [],
+  unread: {},
   selectedAgent: 'main',
+  blankRequested: false,
 
   async init() {
     if (initialized) return
@@ -165,6 +176,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       const { ctx, selectedAgent } = get()
       if (n.session_id === ctx.sessionId && n.agent_id === selectedAgent) {
         set({ ctx: applyEvent(ctx, n.event) })
+      } else if (n.session_id === ctx.sessionId) {
+        // 没在看的成员：只记一笔未读，切过去时清零
+        const unread = get().unread
+        set({ unread: { ...unread, [n.agent_id]: (unread[n.agent_id] ?? 0) + 1 } })
       }
     })
     wsClient.onNotification(rpcNotifications.session_metadata, (raw) => {
@@ -189,7 +204,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   async ensureFolder() {
-    if (get().ctx.sessionId) return
+    if (get().ctx.sessionId || get().blankRequested) return
     const dir = currentFolder()
     if (!dir) return // 未打开文件夹：文件夹 tab 显示引导（FolderChatPanel 处理）
     const mine = await listSessionSummaries(dir).catch(() => [])
@@ -206,12 +221,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // 只是界面上的一个空白对话：会话在第一句话发出时才建立（见 send）
     const { ctx, selectedAgent } = get()
     if (ctx.sessionId) void releaseSession(ctx.sessionId, selectedAgent)
-    set({ ctx: emptyContext(), agents: [], tasks: [], selectedAgent: 'main' })
+    set({ ctx: emptyContext(), agents: [], tasks: [], selectedAgent: 'main', blankRequested: true })
   },
 
-  async refreshSessions(scope = 'folder') {
-    const ws = scope === 'all' ? undefined : currentFolder()
-    const all = await listSessionSummaries(ws).catch(() => get().sessions)
+  async refreshSessions() {
+    const all = await listSessionSummaries().catch(() => get().sessions)
     // 助手会话（folder NULL）归 assistantStore 域，这里一律过滤
     set({ sessions: all.filter((s) => s.folder) })
   },
@@ -220,13 +234,13 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     const prev = currentFolder()
     useFolderStore.getState().setDir(dir ?? null)
     if (!opts?.force && prev === dir) return
-    const sessions = (await listSessionSummaries(dir ?? undefined).catch(() => [])).filter(
-      (s) => s.folder,
-    )
-    set({ sessions })
+    // 列表始终是全局的（个人空间的对话列表）；挑「最近一条」时只看这个文件夹的
+    const all = (await listSessionSummaries().catch(() => [])).filter((s) => s.folder)
+    set({ sessions: all, blankRequested: false })
+    const mine = all.filter((s) => s.folder === dir)
     // 上下文重接管：最近一个会话；没有就留一块空地，不替用户建
-    if (sessions.length > 0) {
-      await get().switchSession(sessions[0].id)
+    if (mine.length > 0) {
+      await get().switchSession(mine[0].id)
     } else {
       const { ctx, selectedAgent } = get()
       if (ctx.sessionId) void releaseSession(ctx.sessionId, selectedAgent)
@@ -244,6 +258,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async selectAgent(agentId) {
     const { ctx, selectedAgent } = get()
     if (!ctx.sessionId || agentId === selectedAgent) return
+    set({ unread: { ...get().unread, [agentId]: 0 } })
     // 上一个选中成员的事件流不再看：退掉，别让它挂到连接关闭
     if (selectedAgent !== 'main') void unsubscribeAgent(ctx.sessionId, selectedAgent).catch(() => {})
     showAgent(set, ctx.sessionId, agentId, await subscribeAgent(ctx.sessionId, agentId))
@@ -293,7 +308,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         })
         // 先订阅再发：daemon 的事件只投给订阅过的连接
         await subscribeSession(sessionId)
-        set({ ctx: { ...emptyContext(), sessionId } })
+        set({ ctx: { ...emptyContext(), sessionId }, blankRequested: false })
         await get().refreshSessions()
       } catch (e) {
         console.error('[agent] create session', e)

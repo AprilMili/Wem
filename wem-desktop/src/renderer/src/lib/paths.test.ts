@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { isWithin, joinSegments, parentDir, relativeSegments } from './paths.ts'
+
+test('isWithin：分隔符方向、大小写、长路径前缀、尾斜杠都不影响；兄弟目录的前缀相同不算在内', () => {
+  assert.equal(isWithin('L:\\CCSpace\\Wem', 'L:/ccspace/wem/wem-rs/Cargo.toml'), true)
+  assert.equal(isWithin('l:\\CCSpace\\Wem\\', '\\\\?\\L:\\CCSpace\\Wem\\wem-desktop\\package.json'), true)
+  assert.equal(isWithin('L:\\CCSpace\\Wem', 'L:\\CCSpace\\Wem-notes\\a.md'), false)
+  assert.equal(isWithin(null, 'L:\\CCSpace\\Wem\\a.md'), false)
+})
+
+test('parentDir：去掉最后一段；盘符根补回分隔符', () => {
+  assert.equal(parentDir('L:\\CCSpace\\Note\\a.md'), 'L:\\CCSpace\\Note')
+  assert.equal(parentDir('L:/CCSpace/Note/a.md'), 'L:/CCSpace/Note')
+  assert.equal(parentDir('C:\\a.txt'), 'C:\\')
+})
+
+test('relativeSegments：文件夹里的文件按段拆开、大小写保留原样；文件夹外是 null', () => {
+  assert.deepEqual(relativeSegments('L:\\CCSpace\\Wem', 'L:/ccspace/wem/wem-desktop/src/lib.rs'), [
+    'wem-desktop',
+    'src',
+    'lib.rs',
+  ])
+  assert.deepEqual(relativeSegments('L:\\CCSpace\\Wem', 'L:\\CCSpace\\Wem\\lib.rs'), ['lib.rs'])
+  assert.equal(relativeSegments('L:\\CCSpace\\Wem', 'L:\\CCSpace\\Wem-notes\\a.md'), null)
+})
+
+test('joinSegments：跟着基准路径用的那种分隔符接回去，基准路径末尾多出的分隔符不重复', () => {
+  assert.equal(joinSegments('L:\\CCSpace\\Wem', ['crates', 'wem']), 'L:\\CCSpace\\Wem\\crates\\wem')
+  assert.equal(joinSegments('/home/u/wem/', ['crates']), '/home/u/wem/crates')
+})

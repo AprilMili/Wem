@@ -111,6 +111,9 @@ pub struct DirectoryListing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileView {
     pub path: String,
+    /// 磁盘完整字节的内容版本（blake3 十六进制）：编辑器的 baseVersion。
+    /// 是整份文件的哈希，不是截断后那一段的——否则打开大文件保存必撞冲突
+    pub version: String,
     /// 文件总大小（截断与否都报真实的那个数）
     pub size_bytes: u64,
     pub is_binary: bool,
@@ -140,4 +143,25 @@ pub enum FileViewError {
     Denied(String),
     #[error("{0}")]
     BadRequest(String),
+}
+
+// ─── fs.write 的结果（成功与冲突都走正常返回）──────────────────
+
+/// 写入的结果。业务分支（写成 / 版本冲突）不用错误码表达——那是正常对话，
+/// 不是异常；错误只留给越界、IO 失败、鉴权
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileWriteOutcome {
+    /// 写成了：新版本
+    pub version: Option<String>,
+    /// 版本不符（或 expected_version=None 而文件已存在）：磁盘上那一份是什么
+    pub conflict: Option<FileWriteConflict>,
+}
+
+/// 冲突时把磁盘上的现状交回去：客户端据此刷新编辑器内容，不用再读一次
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileWriteConflict {
+    /// 磁盘当前版本的哈希串；文件不存在时是 None
+    pub current_version: Option<String>,
+    /// 磁盘当前内容（不存在时空串）
+    pub content: String,
 }

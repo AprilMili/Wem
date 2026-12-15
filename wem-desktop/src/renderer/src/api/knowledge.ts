@@ -32,20 +32,6 @@ export function openWorkspace(path: string): Promise<WorkspaceInfo> {
     .then((result) => result.workspace)
 }
 
-/** 打开着的全部工作空间，按路径排。 */
-export function listWorkspaces(): Promise<WorkspaceInfo[]> {
-  return wsClient
-    .rpc<{ workspaces: WorkspaceInfo[] }>(rpcMethods.workspaces_list)
-    .then((result) => result.workspaces)
-}
-
-/** 不再打开一个工作空间。文件夹一个字节不动。 */
-export function closeWorkspace(workspace: string): Promise<void> {
-  return wsClient
-    .rpc(rpcMethods.workspaces_close, { workspace })
-    .then(() => undefined)
-}
-
 // ─── 文档 ────────────────────────────────────────────────────────
 
 /** 工作空间里的全部文档，按所在的路径排。 */
@@ -213,8 +199,6 @@ export function isDocumentEvent(params: unknown): params is DocumentEvent {
 export const DOCUMENT_CHANGED = rpcNotifications.document_changed
 /** 一篇文档被删了。参数见 DocumentEvent。 */
 export const DOCUMENT_DELETED = rpcNotifications.document_deleted
-/** 打开或关闭了一个工作空间。不带参数，收到的界面重新列一遍。 */
-export const WORKSPACES_CHANGED = rpcNotifications.workspaces_changed
 
 /**
  * 按 ID 找块：它所在的文档，和块本身。给悬浮预览和失效引用检查用。

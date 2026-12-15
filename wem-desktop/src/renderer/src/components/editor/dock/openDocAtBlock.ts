@@ -3,7 +3,7 @@
  * 标签页的标题是打开那一刻的占位，之后以编辑器读到的为准。
  */
 import { goTo } from '@/components/editor/core/session'
-import { useRegionStore } from '@/layout/regionStore'
+import { useWindowStore } from '@/layout/windowStore'
 
 export function openDocAtBlock(
   workspace: string,
@@ -12,7 +12,7 @@ export function openDocAtBlock(
   blockId: string | null = null,
 ): void {
   // 已经是活动标签页时 openTab 只是再置一次活动，不会重复打开
-  useRegionStore
+  useWindowStore
     .getState()
     .openTab({
       id: docId,

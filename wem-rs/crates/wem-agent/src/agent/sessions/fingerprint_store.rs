@@ -12,6 +12,11 @@ use wem_agent_core::agent::tools::file_tracker::{FingerprintStore, TrackedFile};
 /// file_tracker.json 的文件名（数据根下）
 const FILE_NAME: &str = "file_tracker.json";
 
+/// 内容哈希的算法标记。哈希换了算法，旧指纹一律作废：那批数字是旧算法算的，
+/// 读回来必然对不上内容（会到处报「被外部改过」）。不清空就只有一种补救——
+/// 做迁移；但指纹只是「省一次重读」，重读一次就够了，不值得为它留兼容代码
+const HASH_ALGORITHM: &str = "blake3";
+
 pub struct FileFingerprintStore {
     path: PathBuf,
 }
@@ -40,15 +45,21 @@ impl FingerprintStore for FileFingerprintStore {
     fn load(&self) -> Vec<TrackedFile> {
         std::fs::read(&self.path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<Entry>>(&bytes).ok())
-            .map(|entries| entries.into_iter().map(Entry::into_tracked).collect())
+            .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
+            // 没有标记、或标记不是当前算法的，一律当「没有存过」
+            .filter(|file| file.hash == HASH_ALGORITHM)
+            .map(|file| file.entries.into_iter().map(Entry::into_tracked).collect())
             .unwrap_or_default()
     }
 
     /// 整份替换写穿。失败只留痕：持久化失败不能反过来挡编辑
     fn save(&self, files: &[TrackedFile]) {
         let entries: Vec<Entry> = files.iter().map(Entry::from_tracked).collect();
-        match serde_json::to_vec(&entries) {
+        let file = StoreFile {
+            hash: HASH_ALGORITHM.to_string(),
+            entries,
+        };
+        match serde_json::to_vec(&file) {
             Ok(bytes) => {
                 if let Err(e) = std::fs::write(&self.path, bytes) {
                     tracing::debug!("file_tracker 持久化失败: {e}");
@@ -60,6 +71,13 @@ impl FingerprintStore for FileFingerprintStore {
 }
 
 /// 文件里的条目形状（字段名是对旧数据的承诺，不改）
+#[derive(Serialize, Deserialize)]
+struct StoreFile {
+    /// 算这些指纹用的算法（见 HASH_ALGORITHM）
+    hash: String,
+    entries: Vec<Entry>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Entry {
     agent: String,
@@ -94,7 +112,7 @@ mod tests {
     use std::sync::Arc;
     use wem_agent_core::agent::tools::file_tracker::FileReadTracker;
 
-    /// 文件形状不变：写出的 json 与旧格式逐字节相同（daemon 重启读回同一份）
+    /// 文件形状（跨重启的承诺）：带算法标记 + 条目数组；标记不在就整份作废
     #[test]
     fn writes_the_legacy_json_shape() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
@@ -107,9 +125,31 @@ mod tests {
         }]);
         assert_eq!(
             std::fs::read_to_string(store.path()).unwrap(),
-            r#"[{"agent":"main","path":"l:/work/a.rs","hash":7,"size":42}]"#
+            r#"{"hash":"blake3","entries":[{"agent":"main","path":"l:/work/a.rs","hash":7,"size":42}]}"#
         );
         assert_eq!(store.load().len(), 1);
+    }
+
+    /// 旧算法的指纹（数组形状、没有标记）读回来当「没有存过」：哈希换了算法，
+    /// 那些值已经不代表内容，宁可让模型重读一次文件
+    #[test]
+    fn fingerprints_from_another_algorithm_are_dropped() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = FileFingerprintStore::at(dir.path().join("file_tracker.json"));
+
+        std::fs::write(
+            store.path(),
+            r#"[{"agent":"main","path":"l:/work/a.rs","hash":7,"size":42}]"#,
+        )
+        .unwrap();
+        assert!(store.load().is_empty(), "旧形状（无算法标记）当空");
+
+        std::fs::write(
+            store.path(),
+            r#"{"hash":"default-hasher","entries":[{"agent":"main","path":"l:/work/a.rs","hash":7,"size":42}]}"#,
+        )
+        .unwrap();
+        assert!(store.load().is_empty(), "旧算法的标记同样当空");
     }
 
     /// 读不回来按「没有存过」：文件不存在、内容坏了都不报错

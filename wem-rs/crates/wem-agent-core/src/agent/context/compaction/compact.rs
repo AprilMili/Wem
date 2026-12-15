@@ -148,10 +148,9 @@ mod tests {
     use super::*;
     // 这两个只在用例里用：生产侧删掉文件轨迹机制后不再需要它们
     use crate::agent::ledger::MessageKind;
-    use crate::vocabulary::ContentBlock;
     use crate::agent::ledger::MessageSender;
+    use crate::vocabulary::ContentBlock;
     use serde_json::json;
-
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
     /// 摘要产物里若仍残留伪调用标记，要被发现（只告警、不改写）

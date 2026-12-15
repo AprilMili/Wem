@@ -39,10 +39,38 @@ pub trait FingerprintStore: Send + Sync {
 /// 编辑器重写同样内容、git checkout、格式化工具原样回写都会刷新 mtime，
 /// 但内容没变——把它们当成「被改过」是纯误报
 pub fn content_hash(bytes: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
+    // 不能用 DefaultHasher：它的算法不保证跨 Rust 版本稳定，而这个值要进协议
+    // 当版本号用。blake3 稳定且快，取前 8 字节当一个 u64 指纹
+    let digest = blake3::hash(bytes);
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest.as_bytes()[..8]);
+    u64::from_le_bytes(head)
+}
+
+/// 内容版本（进协议用）：blake3 全摘要的十六进制串。
+/// 与 content_hash 同源同算法，只是一个给指纹（u64）一个给线上（不可猜的整串）
+pub fn content_version(bytes: &[u8]) -> String {
+    let mut hasher = VersionHasher::new();
+    hasher.update(bytes);
     hasher.finish()
+}
+
+/// 流式算内容版本：fs.read 只把文件开头一段给客户端，但版本必须是**完整字节**的
+/// 哈希——所以边读边喂，不把整份文件读进内存
+pub struct VersionHasher(blake3::Hasher);
+
+impl VersionHasher {
+    pub fn new() -> Self {
+        Self(blake3::Hasher::new())
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finish(self) -> String {
+        self.0.finalize().to_hex().to_string()
+    }
 }
 
 /// 由 ExecutionResources 持有，通过 ToolContext 注入每次工具调用。
@@ -174,7 +202,10 @@ impl std::fmt::Display for VerifyError {
         match self {
             Self::NotRead => f.write_str("file not read in this session"),
             Self::Modified { recorded, current } => {
-                write!(f, "file changed since last read (size {recorded} → {current})")
+                write!(
+                    f,
+                    "file changed since last read (size {recorded} → {current})"
+                )
             }
         }
     }
@@ -206,6 +237,15 @@ pub(crate) fn path_key(path: &Path, working_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 内容哈希要稳定：同一份内容两次算同一个值，不同内容不同值。
+    /// 它进协议当版本号，所以「跨版本换算法」等价于换协议
+    #[test]
+    fn content_hash_is_stable_and_tells_content_apart() {
+        assert_eq!(content_hash(b"hello"), content_hash(b"hello"));
+        assert_ne!(content_hash(b"hello"), content_hash(b"hellp"));
+        assert_ne!(content_hash(b""), content_hash(b"\0"));
+    }
 
     #[test]
     fn agents_are_isolated() {

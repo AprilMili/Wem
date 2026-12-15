@@ -97,11 +97,6 @@ export class DaemonSupervisor {
     return this.current
   }
 
-  /** 失败时给界面看的日志路径（daemon.logPath 通道） */
-  logPath(): string {
-    return this.options.logFile
-  }
-
   /** daemon 的生命周期是否归我们：退出流程与托盘菜单据此决定要不要动它 */
   isOwned(): boolean {
     return this.owned
@@ -229,6 +224,13 @@ export class DaemonSupervisor {
     if (this.deliberate.has(sidecar)) return
     if (generation !== this.generation) return
     this.child = null
+
+    // spawn 本身失败（命令不存在、没有执行权限）：这是配置问题，重试几次也一样，
+    // 直接判 failed 并把怎么查（日志）说清楚，不占用崩溃重启预算
+    if (exit.error !== undefined) {
+      this.fail(`${this.options.sidecar.missingHint ?? 'daemon 未能启动'}（${exit.error}）`)
+      return
+    }
 
     const now = Date.now()
     this.crashes = this.crashes.filter((at) => now - at < RESTART_WINDOW_MS)

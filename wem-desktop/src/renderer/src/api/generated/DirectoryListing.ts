@@ -6,6 +6,7 @@ import type { DirectoryEntry } from "./DirectoryEntry";
  */
 export type DirectoryListing = { entries: Array<DirectoryEntry>,
 /**
- * 条目被上限截断：后面还有。截断而不报，界面会把半个目录当成整个目录
+ * 这一页之后还有条目：客户端凭它继续拉下一页（offset += entries.len()）。
+ * 顺序按名字稳定，翻页不漏也不重
  */
-truncated: boolean, };
+has_more: boolean, };

@@ -16,7 +16,8 @@ use wem_protocol::wire::agent::context::{
 };
 use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
 use wem_protocol::wire::agent::files::{
-    DirectoryEntry, DirectoryListing, FileContent, FileEntry, FileStat,
+    DirectoryEntry, DirectoryListing, FileContent, FileEntry, FileStat, FileWriteConflict,
+    FileWriteOutcome,
 };
 use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
@@ -910,6 +911,7 @@ pub(crate) fn directory_listing_view(
 pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileView) -> FileContent {
     let wem_agent::agent::sessions::FileView {
         path,
+        version,
         size_bytes,
         is_binary,
         content,
@@ -918,6 +920,7 @@ pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileView) -> 
     } = file;
     FileContent {
         path: path.clone(),
+        version: version.clone(),
         size_bytes: *size_bytes,
         is_binary: *is_binary,
         encoding: if *is_binary { "binary" } else { "utf-8" }.to_string(),
@@ -942,6 +945,26 @@ pub(crate) fn file_stat_view(stat: &wem_agent::agent::sessions::FileStat) -> Fil
         is_directory: *is_directory,
         size_bytes: *size_bytes,
         modified_at: modified_at.clone(),
+    }
+}
+
+/// fs.write 的返回：成功与冲突都投影成线上形状（业务分支不走错误码）
+pub(crate) fn file_write_outcome_view(
+    outcome: &wem_agent::agent::sessions::FileWriteOutcome,
+) -> FileWriteOutcome {
+    let wem_agent::agent::sessions::FileWriteOutcome { version, conflict } = outcome;
+    FileWriteOutcome {
+        version: version.clone(),
+        conflict: conflict.as_ref().map(|conflict| {
+            let wem_agent::agent::sessions::FileWriteConflict {
+                current_version,
+                content,
+            } = conflict;
+            FileWriteConflict {
+                current_version: current_version.clone(),
+                content: content.clone(),
+            }
+        }),
     }
 }
 
