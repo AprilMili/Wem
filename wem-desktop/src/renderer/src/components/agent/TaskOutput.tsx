@@ -8,7 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { readTaskOutput } from '@/api/tasks'
-import { taskActivity } from '@/api/taskStatus'
+import { taskActivity } from '@/api/taskActivity'
 import { useAgentStore } from '@/stores/agentStore'
 import type { RosterEntry } from '@/api/generated/RosterEntry'
 
@@ -16,7 +16,7 @@ import type { RosterEntry } from '@/api/generated/RosterEntry'
 const POLL_MS = 1000
 const TAIL_LINES = 400
 const TAIL_CHARS = 60_000
-const HINT = 'px-3 py-2 text-[11px] text-muted-foreground'
+const HINT = 'px-3 py-2 text-xs text-muted-foreground'
 
 function trimTail(text: string): { text: string; trimmed: boolean } {
   let trimmed = false
@@ -107,7 +107,7 @@ export function TaskOutput({ task, onGrew }: { task: RosterEntry; onGrew?: () =>
   return (
     <div className="flex h-full min-h-0 flex-col">
       {trimmed && (
-        <p className="shrink-0 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-700">
+        <p className="shrink-0 bg-amber-500/10 px-2 py-1 text-xs text-amber-700">
           只显示最近 {TAIL_LINES} 行（更早的输出在 daemon 的任务输出里，界面暂不支持读全文）
         </p>
       )}
@@ -118,7 +118,7 @@ export function TaskOutput({ task, onGrew }: { task: RosterEntry; onGrew?: () =>
       ) : (
         <pre
           ref={outputRef}
-          className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all px-2 py-1 font-mono text-[11px] text-foreground"
+          className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all px-2 py-1 font-mono text-xs text-foreground"
         >
           {output}
         </pre>

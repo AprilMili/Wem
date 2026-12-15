@@ -99,11 +99,11 @@ export function TitleBar() {
           if (fullScreen) setRevealed(false)
         }}
         style={{ paddingLeft: fullScreen ? 0 : state.systemControlsInset }}
-        className={`app-drag flex h-9 items-center border-b border-border bg-background text-muted-foreground select-none transition-transform duration-150 ${
+        className={`app-drag flex h-9 items-center border-b border-border-subtle bg-surface-2 text-muted-foreground select-none transition-transform duration-200 ${
           fullScreen && !revealed ? '-translate-y-full' : ''
         }`}
       >
-        <div className="flex min-w-0 items-center gap-1.5 pl-3 pr-1">
+        <div className="flex min-w-0 items-center gap-2 pl-3 pr-1">
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
           <span className="truncate text-xs">{title}</span>
         </div>

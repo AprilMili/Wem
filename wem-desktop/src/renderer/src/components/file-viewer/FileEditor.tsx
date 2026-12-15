@@ -13,7 +13,7 @@ import { ExternalLink, FolderOpen } from 'lucide-react'
 import { openExternally, readFile, writeFile } from '@/api/fs'
 import type { FileContent } from '@/api/fs'
 import { fetchServerInfo } from '@/api/serverInfo'
-import { fileBaseName, fileExtension } from '@/api/fileKind'
+import { fileBaseName, fileExtension } from '@/lib/paths'
 import { Button } from '@/components/ui/button'
 import { isWithin, parentDir } from '@/lib/paths'
 import { enterContext } from '@/lib/enterContext'
@@ -23,6 +23,7 @@ import { isDirty, useFileEditorStore } from '@/stores/fileEditorStore'
 import { useFolderStore } from '@/stores/folderStore'
 import { useTheme } from '@/theme'
 import { Breadcrumb } from './Breadcrumb'
+import { SkeletonList } from '@/components/ui/skeleton'
 
 type Loaded = { path: string; file: FileContent } | { path: string; error: string }
 
@@ -145,7 +146,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
     )
   }
   const file = loaded !== null && loaded.path === filePath && 'file' in loaded ? loaded.file : null
-  if (file === null) return <Hint>加载中…</Hint>
+  if (file === null) return <SkeletonList rows={10} className="p-3" />
 
   const limit = editLimit(file)
   const locked = viewingReadOnly || !limit.editable
@@ -184,7 +185,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {locked && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 py-1 text-[11px] text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 py-1 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1 truncate">{lockedReason}</span>
           {viewingReadOnly && (
             <button onClick={() => setReadOnly(null)} className="shrink-0 underline cursor-pointer hover:text-foreground">
@@ -194,7 +195,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
         </div>
       )}
       {conflict !== null && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-foreground">
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
           <span className="min-w-0 flex-1 truncate">
             磁盘上的文件在你读过之后被改过（agent 或别的工具）。先对比，再决定留哪一份。
           </span>
@@ -210,12 +211,12 @@ export function FileEditor({ filePath }: { filePath: string }) {
         </div>
       )}
       {session !== undefined && session.error !== null && (
-        <div className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+        <div className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           保存失败：{session.error}
         </div>
       )}
 
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-[11px] text-muted-foreground">
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
         <Breadcrumb key={filePath} folder={folder} filePath={filePath} />
         {fileExtension(filePath) === 'wemd' && (
           <span className="shrink-0 text-amber-600">未对上知识库文档，显示原始内容</span>
@@ -245,7 +246,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
       ) : (
         <>
           {file.truncated && (
-            <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-700">
+            <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs text-amber-700">
               已截断：文件共 {formatBytes(file.size_bytes)}，这里给出前 {formatBytes(file.returned_bytes)}（{lines} 行）。
               完整内容请「打开完整文件」。
             </div>
@@ -272,7 +273,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
         </>
       )}
 
-      <div className="flex h-6 shrink-0 items-center gap-3 border-t border-border px-2 text-[11px] text-muted-foreground">
+      <div className="flex h-6 shrink-0 items-center gap-3 border-t border-border px-2 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={filePath}>
           {filePath}
         </span>
@@ -338,11 +339,7 @@ function ReadError({
           <ExternalLink /> 用系统应用打开
         </Button>
       </div>
-      {version !== null && <p className="text-[11px] text-muted-foreground">daemon {version}</p>}
+      {version !== null && <p className="text-xs text-muted-foreground">daemon {version}</p>}
     </div>
   )
-}
-
-function Hint({ children }: { children: React.ReactNode }) {
-  return <p className="px-3 py-4 text-center text-xs text-muted-foreground">{children}</p>
 }

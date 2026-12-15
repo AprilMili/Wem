@@ -1,5 +1,5 @@
 /**
- * 后台任务的只读视图
+ * 后台任务输出的只读视图
  *
  * 清单不在客户端攒：任务行来自会话的 roster（`session.subscribe` 的快照与
  * `session.metadata` 推送里的 `roster.tasks`）。输出只有按 id 读这一条路：
@@ -8,7 +8,7 @@
  * 轮询增量，不做全量重拉。
  *
  * 协议上没有任务输出的推送，任务行也没有时间戳/退出码/stdout-stderr 区分：
- * 这些字段到了再接，现在不编。
+ * 这些字段到了再接，现在不编。状态字串怎么判在跑还是结束，见 taskActivity.ts（纯函数，有单测）。
  */
 
 import type { TaskOutputResult } from './generated/TaskOutputResult'
@@ -27,5 +27,3 @@ export function readTaskOutput(
     offset,
   })
 }
-
-

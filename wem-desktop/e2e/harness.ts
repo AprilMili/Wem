@@ -1,10 +1,10 @@
 /**
- * Wem 网页端自测台：一条 withWem() 拉起整套环境、交给回调、回调结束后收拾干净。
+ * Wem 自测台（纯浏览器跑 renderer，不经 Electron）：一条 withWem() 拉起整套环境、交给回调、回调结束后收拾干净。
  *
  * 用法——写个脚本用 node 直接跑（node e2e/xxx.ts）：
  *
  *   await withWem(async (w) => {
- *     const { workspace } = await w.rpc('workspaces.init', { path: w.workspaceDir })  // 文档都住在一个工作空间里，先初始化一个
+ *     const { workspace } = await w.rpc('workspaces.open', { path: w.workspaceDir })  // 文档都住在一个工作空间里，先打开一个
  *     await w.rpc('documents.create', { workspace: workspace.id, title: '测试' })   // 准备数据 / 断言，直连 daemon
  *     await w.page.click('[data-testid=editor]')           // puppeteer 的页
  *     await w.type('标题')                                  // 逐个字符键入（实体键盘）

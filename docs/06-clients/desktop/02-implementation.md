@@ -39,7 +39,7 @@ wem-desktop/
 type DaemonStatus =
   | { kind: 'connecting' }
   | { kind: 'ready'; version: string; owned: boolean; port: number }
-  | { kind: 'version_mismatch'; running: string; expected: string }
+  | { kind: 'version_mismatch'; runningProtocol: number | null; expectedProtocol: number }
   | { kind: 'starting' }
   | { kind: 'failed'; reason: string; logPath: string }
   | { kind: 'stopped' };
@@ -54,7 +54,8 @@ interface Supervisor {
 
 规则：
 
-- `ensureStarted` 先探活（读数据根下发现文件 → 握手拿版本），版本不符返回 `version_mismatch`，**绝不另起一个**；
+- `ensureStarted` 先探活（读数据根下发现文件 → 握手拿 `protocol_version`），协议版本不符返回 `version_mismatch`（两个数字都带上；对方老到不报协议版本时 `runningProtocol` 为 null），**绝不另起一个**；构建哈希（`version`）只进 `ready` 给人看，两边不同不拒绝——桌面端每改一次代码重编它就变，拿它判兼容会让前端永远连不上；
+- 期望的协议版本取生成物 `protocolConstants.ts` 的 `PROTOCOL_VERSION`，与 daemon 同源，不手写数字；
 - 只有自己拉起的才 `owned: true`；`stop()` 只停 `owned` 的；
 - 崩溃自动重启有上限（30 秒内 3 次），超限转 `failed` 并给出日志路径。
 

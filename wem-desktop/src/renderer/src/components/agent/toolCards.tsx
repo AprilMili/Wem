@@ -3,9 +3,6 @@
  *
  * key 用协议里的工具名（tool_use.name）。没注册的名字吃默认卡，
  * 所以新增工具不会白屏，只是先用通用样式。
- *
- * 注册走显式函数而不是改这张表：将来插件要换某个工具的渲染，
- * 就是拿同一个名字再调一次 registerToolCard（同名覆盖）。
  */
 import { memo, type ComponentType } from 'react'
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
@@ -20,7 +17,7 @@ export interface ToolCardProps {
 const CARDS = new Map<string, ComponentType<ToolCardProps>>()
 
 /** 注册（或替换）一个工具名的卡片 */
-export function registerToolCard(name: string, card: ComponentType<ToolCardProps>): void {
+function registerToolCard(name: string, card: ComponentType<ToolCardProps>): void {
   CARDS.set(name, card)
 }
 
@@ -53,7 +50,7 @@ const ToolHeader = memo(function ToolHeader({
       )}
       <span className="font-medium text-foreground/90">{tool.name}</span>
       {tool.argsSummary && (
-        <span className="text-muted-foreground text-[11px] truncate font-mono">{tool.argsSummary}</span>
+        <span className="text-muted-foreground text-xs truncate font-mono">{tool.argsSummary}</span>
       )}
     </button>
   )
@@ -66,7 +63,7 @@ const ArtifactLine = memo(function ArtifactLine({
   artifact: NonNullable<ToolEntry['artifact']>
 }) {
   return (
-    <div className="text-[10px] text-muted-foreground/70 pt-0.5">
+    <div className="text-xs text-muted-foreground/70 pt-1">
       完整结果已落盘：{artifact.path}（{artifact.original_bytes} 字节）
     </div>
   )
@@ -78,9 +75,9 @@ export const GenericToolCard = memo(function GenericToolCard({ tool, onToggle }:
     <div className="ml-6 group">
       <ToolHeader tool={tool} onToggle={onToggle} />
       {tool.open && (
-        <div className="mt-0.5 ml-5 space-y-1">
+        <div className="mt-1 ml-5 space-y-1">
           {tool.result.length === 0 ? (
-            <div className="text-[11px] text-muted-foreground/70">（无输出）</div>
+            <div className="text-xs text-muted-foreground/70">（无输出）</div>
           ) : (
             <div className="max-h-48 overflow-y-auto bg-muted/30 rounded-md p-2 border border-border/50 space-y-1">
               {tool.result.map((block, index) => (
@@ -113,8 +110,8 @@ export const DiffToolCard = memo(function DiffToolCard({ tool, onToggle }: ToolC
     <div className="ml-6 group">
       <ToolHeader tool={tool} onToggle={onToggle} />
       {tool.open && (
-        <div className="mt-0.5 ml-5 space-y-1">
-          <div className="max-h-64 overflow-y-auto bg-muted/30 rounded-md p-2 border border-border/50 text-[11px] font-mono">
+        <div className="mt-1 ml-5 space-y-1">
+          <div className="max-h-64 overflow-y-auto bg-muted/30 rounded-md p-2 border border-border/50 text-xs font-mono">
             {lines.slice(0, 200).map((line, index) => (
               <div key={index} className={`whitespace-pre-wrap ${diffLineClass(line)}`}>
                 {line || ' '}

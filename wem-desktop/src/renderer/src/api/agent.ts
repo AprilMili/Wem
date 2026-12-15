@@ -1,11 +1,9 @@
 /**
- * Agent API — AI Agent 客户端（统一走 WebSocket + JSON-RPC）
+ * Agent API — AI Agent 客户端（WebSocket + JSON-RPC）
  *
- * 所有 agent 操作（session / chat / 审批 / abort / config / context）都通过
- * wsClient.rpc 走 WS 的 JSON-RPC method，不再用 HTTP/SSE 双路径。
- * 流式事件通过 `wsClient.onNotification('agent.event', handler)` 订阅。
- *
- * 协议类型（AgentEvent / 权限）在 api/types.ts，与后端 wem-core 一一对应。
+ * 所有 agent 操作（session / chat / 审批 / abort / config）都通过 wsClient.rpc 走 WS 的
+ * JSON-RPC method；流式事件通过 wsClient.onNotification(rpcNotifications.agent_event) 订阅。
+ * 协议类型一律取 api/generated 的生成物。
  */
 
 import { wsClient } from './ws'
@@ -19,6 +17,7 @@ import type { CreatedSession } from './generated/CreatedSession'
 import type { McpServerConfig } from './generated/McpServerConfig'
 import type { McpStatus } from './generated/McpStatus'
 import type { ModelList } from './generated/ModelList'
+import type { PermissionRule } from './generated/PermissionRule'
 import type { ProviderModels } from './generated/ProviderModels'
 import type { SessionList } from './generated/SessionList'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
@@ -28,28 +27,7 @@ import { adoptSnapshot, cursorOf } from './resume'
 /** 协议里主 agent 固定叫 main */
 const MAIN_AGENT = 'main'
 
-// ─── 聊天消息（本地 UI 状态） ───
-
-export interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  toolCalls: ToolCallInfo[]
-  status: 'pending' | 'streaming' | 'done' | 'error'
-  error?: string
-}
-
-export interface ToolCallInfo {
-  id: string
-  name: string
-  args: unknown
-  result?: string
-  status: 'running' | 'done'
-}
-
-// ─── Config / Model API ───
-
-// ─── 模型配置读写（设置界面表单） ───
+// ─── 模型配置读写（设置界面表单） ───────────────────────────────
 
 /** 单个模型条目：字符串形态或带 vision/ctx 声明的对象形态（与后端 ModelInfo 同构） */
 export type ModelEntry = string | { id: string; vision?: boolean; ctx?: number }
@@ -76,7 +54,7 @@ export interface AgentSettingsForm {
 
 /** 读模型配置（api_key 已打码） */
 export async function readAgentSettings(): Promise<AgentSettingsForm> {
-  const r = await wsClient.rpc<{ agent: AgentSettingsForm }>('agent.config.read')
+  const r = await wsClient.rpc<{ agent: AgentSettingsForm }>(rpcMethods.agent_config_read)
   return r.agent ?? { providers: [] }
 }
 
@@ -89,7 +67,7 @@ export async function readAgentSettings(): Promise<AgentSettingsForm> {
  * 等别的东西，原样回传会让「保存模型配置」顺带改写别的段的管理权
  */
 export async function writeAgentSettings(agent: AgentSettingsForm): Promise<void> {
-  await wsClient.rpc('agent.config.write', {
+  await wsClient.rpc(rpcMethods.agent_config_write, {
     agent: {
       providers: agent.providers,
       default_model: agent.default_model,
@@ -122,7 +100,7 @@ export async function readMcpStatus(): Promise<Record<string, string>> {
 }
 
 export async function listModels(): Promise<string[]> {
-  const r = await wsClient.rpc<ModelList>('agent.model.list')
+  const r = await wsClient.rpc<ModelList>(rpcMethods.agent_model_list)
   return r.models ?? []
 }
 
@@ -134,7 +112,7 @@ export async function listModels(): Promise<string[]> {
 export async function listProviderModels(
   provider: Pick<ProviderConfig, 'id' | 'wire' | 'base_url' | 'api_key'>,
 ): Promise<string[]> {
-  const r = await wsClient.rpc<ProviderModels>('agent.provider.models', { provider })
+  const r = await wsClient.rpc<ProviderModels>(rpcMethods.agent_provider_models, { provider })
   return r.models ?? []
 }
 
@@ -147,34 +125,26 @@ export async function setSessionModel(
   sessionId: string,
   settings: { model?: string; thinking?: string | null },
 ): Promise<void> {
-  await wsClient.rpc('sessions.set_model', { session_id: sessionId, ...settings })
+  await wsClient.rpc(rpcMethods.sessions_set_model, { session_id: sessionId, ...settings })
 }
 
-// ─── Session API ───
+// ─── Session API ───────────────────────────────────────────────
 
 export interface CreateSessionOpts {
   model?: string
-  temperature?: number
-  systemPrompt?: string
   /** 会话归属的文件夹（绝对路径；不给 = 不归属任何文件夹，也就是全局助手） */
   folder?: string
-  allowedTools?: string[]
-  enabledSources?: string[]
   /** true = 全局助手会话（folder 归 NULL；锚点由 daemon 填 ~/.wem/workspace） */
   global?: boolean
   /** 思考档位（off/low/medium/high；缺省 = 端点默认） */
   thinking?: string
 }
 
-/** 创建会话（后端返回 session_id；权限模式恒为 bypass，不再下发） */
+/** 创建会话；后端返回 session_id（权限模式恒为 bypass，没有可下发的字段） */
 export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string }> {
   const r = await wsClient.rpc<CreatedSession>(rpcMethods.sessions_create, {
     model: opts?.model,
-    temperature: opts?.temperature,
-    system_prompt: opts?.systemPrompt,
     folder: opts?.folder,
-    allowed_tools: opts?.allowedTools,
-    enabled_sources: opts?.enabledSources,
     global: opts?.global,
     thinking: opts?.thinking,
   })
@@ -182,7 +152,7 @@ export async function createSession(opts?: CreateSessionOpts): Promise<{ session
 }
 
 export async function destroySession(id: string): Promise<void> {
-  await wsClient.rpc('sessions.destroy', { session_id: id })
+  await wsClient.rpc(rpcMethods.sessions_destroy, { session_id: id })
 }
 
 /** 会话摘要列表（folder 过滤：传文件夹只看该文件夹；缺省全部） */
@@ -191,16 +161,6 @@ export async function listSessionSummaries(folder?: string): Promise<SessionSumm
     folder: folder || undefined,
   })
   return r.sessions ?? []
-}
-
-/** 文件夹聚合列表（folders.list：按最近活跃倒序） */
-export async function listFolders(): Promise<
-  Array<import('./types').FolderSummary>
-> {
-  const r = await wsClient.rpc<{ folders: Array<import('./types').FolderSummary> }>(
-    rpcMethods.folders_list,
-  )
-  return r.folders ?? []
 }
 
 /** 建立 Session 订阅并取快照。带上「看到第几条了」：内核补得上就接着补发 */
@@ -213,17 +173,10 @@ export async function subscribeSession(id: string): Promise<SessionSnapshot> {
   return snapshot
 }
 
-export async function subscribeAgent(
-  sessionId: string,
-  agentId: string,
-  cursor?: string,
-  limit = 100,
-): Promise<AgentSnapshot> {
+export async function subscribeAgent(sessionId: string, agentId: string): Promise<AgentSnapshot> {
   const snapshot = await wsClient.rpc<AgentSnapshot>(rpcMethods.agent_subscribe, {
     session_id: sessionId,
     agent_id: agentId,
-    cursor,
-    limit,
     since: cursorOf(sessionId, agentId),
   })
   adoptSnapshot(sessionId, agentId, snapshot)
@@ -240,10 +193,10 @@ export async function unsubscribeAgent(sessionId: string, agentId: string): Prom
   await wsClient.rpc(rpcMethods.agent_unsubscribe, { session_id: sessionId, agent_id: agentId })
 }
 
-// ─── Chat ───
+// ─── Chat ──────────────────────────────────────────────────────
 
 export async function abortSession(sessionId: string): Promise<void> {
-  await wsClient.rpc('session.abort', { session_id: sessionId })
+  await wsClient.rpc(rpcMethods.session_abort, { session_id: sessionId })
 }
 
 /** 发消息（事件经常驻 agent.event 订阅消费；request_id 缺省走无幂等路径） */
@@ -269,17 +222,14 @@ export async function cancelAgent(sessionId: string, agentId: string): Promise<v
 
 /** 手动压缩上下文（/compact） */
 export async function compactSession(sessionId: string): Promise<void> {
-  await wsClient.rpc('session.compact', { session_id: sessionId })
+  await wsClient.rpc(rpcMethods.session_compact, { session_id: sessionId })
 }
 
 /** 权限规则快照（/permissions） */
-export async function listPermissions(
-  sessionId: string,
-): Promise<Array<import('./types').PermissionRule>> {
-  const r = await wsClient.rpc<{ rules: Array<import('./types').PermissionRule> }>(
-    'session.permissions',
-    { session_id: sessionId },
-  )
+export async function listPermissions(sessionId: string): Promise<PermissionRule[]> {
+  const r = await wsClient.rpc<{ rules: PermissionRule[] }>(rpcMethods.session_permissions, {
+    session_id: sessionId,
+  })
   return r.rules ?? []
 }
 
@@ -288,7 +238,7 @@ export async function resolvePermission(
   approvalId: string,
   decision: ApprovalDecision,
 ): Promise<void> {
-  await wsClient.rpc('session.resolve_permission', {
+  await wsClient.rpc(rpcMethods.session_resolve_permission, {
     session_id: sessionId,
     approval_id: approvalId,
     decision,
@@ -304,4 +254,3 @@ export async function resolveQuestions(
     answers,
   })
 }
-

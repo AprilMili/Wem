@@ -132,7 +132,7 @@ export function EmojiPicker({ value, onChange, children }: EmojiPickerProps) {
       {open && (
         <div
           ref={popoverRef}
-          className="absolute z-50 w-[320px] bg-popover border border-border rounded-lg shadow-xl overflow-hidden"
+          className="absolute z-50 w-[320px] bg-popover border border-border rounded-lg shadow-md overflow-hidden"
           style={{
             top: triggerHeight + 4,
             left: 0,
@@ -171,7 +171,7 @@ export function EmojiPicker({ value, onChange, children }: EmojiPickerProps) {
                 <div className="text-xs font-medium text-muted-foreground px-1 mb-1">
                   {group.label}
                 </div>
-                <div className="grid grid-cols-8 gap-0.5">
+                <div className="grid grid-cols-8 gap-1">
                   {group.emojis.map((emoji, i) => (
                     <button
                       key={`${emoji}-${i}`}

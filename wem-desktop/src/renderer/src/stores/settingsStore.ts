@@ -1,6 +1,5 @@
 /**
- * settingsStore — 统一设置管理（后端优先 + localStorage 缓存）。
- * keybindings/shortcuts 随老 editor 移除（待编辑器重写时重新设计）。
+ * settingsStore — 统一设置管理（后端优先 + localStorage 缓存）
  */
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
@@ -9,8 +8,6 @@ import * as settingsApi from '@/api/settings'
 export interface EditorSettings {
   headingNumbering: boolean
   codeBlockWrap: boolean
-  fontSize: number
-  lineHeight: number
 }
 
 export interface WemSettings {
@@ -20,8 +17,6 @@ export interface WemSettings {
 const DEFAULT_EDITOR: EditorSettings = {
   headingNumbering: false,
   codeBlockWrap: false,
-  fontSize: 16,
-  lineHeight: 1.6,
 }
 
 const DEFAULT_SETTINGS: WemSettings = {

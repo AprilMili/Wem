@@ -191,7 +191,7 @@ export function entriesOf(history: AgentHistoryPage): Entry[] {
   /** 工具行按 tool_use id 索引：结果在后面的消息里回来时按它回填 */
   const tools = new Map<string, ToolEntry>()
   for (const item of history.entries) {
-    // 压缩边界 / 清空 / 回退 / 运行终态暂不进时间线
+    // 压缩边界 / 清空 / 回退 / 运行终态不进时间线
     if (item.type === 'message') pushMessage(entries, tools, item.seq, item.message)
   }
   return entries
@@ -455,7 +455,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
         ],
       }
     default:
-      // step_progress / phase_changed / tool_progress / input_*：暂不展示
+      // step_progress / phase_changed / tool_progress / input_*：不展示
       return ctx
   }
 }

@@ -26,6 +26,7 @@ import { createTray } from './tray'
 import type { AppTray } from './tray'
 import { TRAFFIC_LIGHT_POSITION, windowStateOf } from './windowState'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
+import { describeProtocolVersion } from '../shared/daemonStatus'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -40,7 +41,8 @@ const DAEMON_HOST = '127.0.0.1'
  * 开发机上桌面端连 6809、TUI 连 6810，会各自拉起一个 daemon、各写一份数据库。
  */
 const DAEMON_PORT = resolveDaemonPort(!app.isPackaged)
-// electron.vite.config 构建期注入的 git 版本（与 daemon 的 GIT_VERSION 同源）
+// electron.vite.config 构建期注入的 git 版本（与 daemon 的 GIT_VERSION 同源）：只拿来做诊断比对，
+// 兼容判定在 supervisor 里看协议版本，不看它
 declare const __WEM_GIT_VERSION__: string
 
 let mainWindow: BrowserWindow | null = null
@@ -51,7 +53,6 @@ let isQuitting = false
 let trayHintShown = false
 
 const supervisor = new DaemonSupervisor({
-  expectedVersion: __WEM_GIT_VERSION__,
   // 发现文件：daemon 侧目前还不写它，读不到就当没有，退回按协议端口探活
   discoveryFile: daemonDiscoveryFile(),
   port: DAEMON_PORT,
@@ -89,7 +90,7 @@ function configureRendererTransport(): void {
  *  - 打包版：安装目录里的 resources/backend 可执行文件；
  *  - 开发期：走 `cargo run -p wem -- daemon …`，让 cargo 自己保证跑的是最新代码。
  *    target/debug 里那个 exe 只在 cargo build 时更新，而开发时常驻的是 cargo run /
- *    cargo test，exe 很容易是旧的，一握手就 version_mismatch。
+ *    cargo test，exe 很容易是旧的；协议没变就照样能连，变了握手就 version_mismatch。
  *  - 设了 WEM_DAEMON_BIN 就用指定的可执行文件（调试别的构建时用）。
  *  开发期工作目录设为 wem-rs（cargo 要在这儿跑）；打包版设为 exe 旁边。
  */
@@ -261,28 +262,27 @@ async function startApp(): Promise<void> {
   await app.whenReady()
   // 控制台编码检测先于一切 [backend] 输出（GBK 终端中文转码依赖它）
   await initConsoleEncoding()
-  // 麦克风权限：无 handler 时 Electron 默认拒绝 getUserMedia（语音输入
-  // 静默失败）。本地单用户应用，媒体权限直接放行，其余保守拒绝
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === 'media')
-  })
   configureRendererTransport()
   registerIpc(supervisor, menus)
   menus.install()
   supervisor.onStatus((status) => {
-    // 控制台播报只此一处：状态变化写一行，失败与版本不符带上原因
+    // 控制台播报只此一处：状态变化写一行，失败与协议不符带上原因
     const detail =
       status.kind === 'ready'
         ? `：端口 ${status.port}，版本 ${status.version}，本次${status.owned ? '由桌面端拉起' : '复用已有的 daemon'}`
         : status.kind === 'failed'
           ? `：${status.reason}（日志 ${status.logPath}）`
           : status.kind === 'version_mismatch'
-            ? `：运行中的 daemon 是 ${status.running}，本程序是 ${status.expected}——请重启它`
+            ? `：daemon 的协议版本是 ${describeProtocolVersion(status.runningProtocol)}，本程序是 ${describeProtocolVersion(status.expectedProtocol)}——请重启它`
             : ''
     writeConsole(
       `[backend] daemon ${status.kind}${detail}\n`,
       status.kind === 'failed' || status.kind === 'version_mismatch',
     )
+    // 构建哈希只回答「你跑的是哪一版」：两边不同记一行 info 就够，不拒绝（兼容只看协议版本）
+    if (status.kind === 'ready' && status.version !== __WEM_GIT_VERSION__) {
+      writeConsole(`[backend] 构建不同：本程序 ${__WEM_GIT_VERSION__}，daemon ${status.version}（协议版本一致，不影响连接）\n`)
+    }
     if (mainWindow !== null && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC_CHANNELS.daemonOnStatus, status)
     }

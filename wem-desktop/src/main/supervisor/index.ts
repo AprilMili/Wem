@@ -5,9 +5,12 @@
  * 每次变化经 onStatus 推给界面。
  *
  * 两条铁律：
- * 1. 版本不符绝不另起一个——端口上已经坐着一个不认识版本的 daemon，再拉一个要么
+ * 1. 协议版本不符绝不另起一个——端口上已经坐着一个协议对不上的 daemon，再拉一个要么
  *    绑不上端口，要么两个 daemon 各写一份数据库。把结论交给界面，让用户自己重启它。
  * 2. owned 只属于自己拉起来的那个。TUI 起的 daemon 不是我们的，退出与重启都不动它。
+ *
+ * 兼容只看协议版本（health 的 protocol_version，期望值取生成物里的 PROTOCOL_VERSION，与 daemon
+ * 同源）；构建哈希（health 的 version）只进 ready 状态给人看，两边不同不拒绝。
  *
  * 本目录的模块由 node --test 直接执行（src/main/supervisor/index.test.ts），
  * Node 的类型剥离要求 import 写全扩展名，所以这里的相对导入带 .ts——tsconfig
@@ -17,13 +20,12 @@
 import { findRunningDaemon, waitForReady } from './discovery.ts'
 import { startSidecar } from './process.ts'
 import type { Sidecar, SidecarExit, SidecarSpec } from './process.ts'
+import { PROTOCOL_VERSION } from '../../renderer/src/api/generated/protocolConstants.ts'
 import type { DaemonStatus } from '../../shared/daemonStatus'
 
 export type { DaemonStatus }
 
 export interface SupervisorOptions {
-  /** 期望版本（构建期注入的 git 短哈希，与 daemon health 的 version 同源） */
-  expectedVersion: string
   /** 发现文件路径；null = daemon 侧还没写它，这一路不存在 */
   discoveryFile: string | null
   /** 没有发现文件时的探测/拉起端口（协议默认端口） */
@@ -85,6 +87,11 @@ export class DaemonSupervisor {
   private waiters: Array<(status: DaemonStatus) => void> = []
 
   constructor(options: SupervisorOptions) {
+    // 期望值来自生成物：拿到不是数字说明 protocolConstants.ts 没带它（生成物过期或被打包成了空壳），
+    // 这时候比出来的任何结论都是假的，宁可启动就报清楚
+    if (typeof PROTOCOL_VERSION !== 'number') {
+      throw new Error('PROTOCOL_VERSION 不是数字：重新跑 wem-rs/scripts/gen-ts.ps1 生成 protocolConstants.ts')
+    }
     this.options = {
       ...options,
       readyTimeoutMs: options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
@@ -152,7 +159,7 @@ export class DaemonSupervisor {
     })
     if (found !== null) {
       this.owned = false
-      if (found.version === this.options.expectedVersion) {
+      if (found.protocolVersion === PROTOCOL_VERSION) {
         return this.setStatus({
           kind: 'ready',
           version: found.version,
@@ -161,11 +168,7 @@ export class DaemonSupervisor {
         })
       }
       // 绝不另起一个：结论交给界面，用户去重启那个 daemon
-      return this.setStatus({
-        kind: 'version_mismatch',
-        running: found.version,
-        expected: this.options.expectedVersion,
-      })
+      return this.protocolMismatch(found.protocolVersion)
     }
     return this.startAndWait()
   }
@@ -184,7 +187,7 @@ export class DaemonSupervisor {
     this.owned = true
     void sidecar.exited.then((exit) => this.onExit(generation, sidecar, exit))
 
-    const version = await waitForReady({
+    const handshake = await waitForReady({
       port: this.options.port,
       timeoutMs: this.options.readyTimeoutMs,
       intervalMs: this.options.pollIntervalMs,
@@ -193,7 +196,7 @@ export class DaemonSupervisor {
     // 这次尝试被 stop()/restart() 取代（或在途重启已经接管）：等新链路出结果，
     // 别把「还在 starting」当结论交回去
     if (generation !== this.generation) return this.awaitSettled()
-    if (version === null) {
+    if (handshake === null) {
       // 子进程已经自己退了：崩溃路径正在接管（重启或判失败），这里等它的结论
       if (this.child !== sidecar) return this.awaitSettled()
       // 进程还在但不回话：收掉，判失败
@@ -202,21 +205,23 @@ export class DaemonSupervisor {
         `daemon 在 ${Math.round(this.options.readyTimeoutMs / 1000)} 秒内没有应答 health`,
       )
     }
-    if (version !== this.options.expectedVersion) {
-      // 自己拉起的 exe 版本不符 = 跑的不是这一版构建，重启解决不了
+    if (handshake.protocolVersion !== PROTOCOL_VERSION) {
+      // 自己拉起的 exe 协议对不上 = 那不是这一版构建（或端口被别的 daemon 抢了先），重启解决不了
       await this.reap(sidecar)
-      return this.setStatus({
-        kind: 'version_mismatch',
-        running: version,
-        expected: this.options.expectedVersion,
-      })
+      // 进程已经收走，所有权随之交回：退出流程不必再去找一个不存在的子进程
+      this.owned = false
+      return this.protocolMismatch(handshake.protocolVersion)
     }
     return this.setStatus({
       kind: 'ready',
-      version,
+      version: handshake.version,
       owned: true,
       port: this.options.port,
     })
+  }
+
+  private protocolMismatch(runningProtocol: number | null): DaemonStatus {
+    return this.setStatus({ kind: 'version_mismatch', runningProtocol, expectedProtocol: PROTOCOL_VERSION })
   }
 
   /** 崩溃路径的唯一入口：计入预算，要么排下一次重启，要么判 failed */
@@ -334,8 +339,8 @@ function sameStatus(left: DaemonStatus, right: DaemonStatus): boolean {
   if (left.kind === 'version_mismatch') {
     return (
       right.kind === 'version_mismatch' &&
-      left.running === right.running &&
-      left.expected === right.expected
+      left.runningProtocol === right.runningProtocol &&
+      left.expectedProtocol === right.expectedProtocol
     )
   }
   if (left.kind === 'failed') {

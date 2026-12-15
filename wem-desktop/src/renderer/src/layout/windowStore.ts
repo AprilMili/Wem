@@ -61,8 +61,8 @@ interface WindowStore {
   /** 开标签：已经在某个窗格里就切过去，否则开到焦点窗格 */
   openTab(tab: LayoutTab): void
   closeTab(tabId: string): void
-  /** 换文件夹（或知识库）后，把不属于它的 code / note 标签关掉；规则在 windowModel */
-  closeTabsOutside(folder: string | null, workspace: string | null): void
+  /** 换文件夹后，把不属于它的代码标签关掉；规则在 windowModel */
+  closeTabsOutside(folder: string | null): void
   /** 把标签挪到某个窗格（index 默认末尾）并激活；源窗格空了收起 */
   moveTab(tabId: string, toPaneId: PaneId, index?: number): void
   /** 把窗格拆成两个，标签搬进新窗格 */
@@ -132,7 +132,7 @@ export const useWindowStore = create<WindowStore>()((set, get) => {
         return
       }
       try {
-        // 旧形态（分割树、left/right、main/secondary、没有 contexts 的）与坏数据在 deserializeLayout 里整份回默认
+        // 坏数据在 deserializeLayout 里整份回默认
         const doc = deserializeLayout(await bridge.layout.read())
         const current = contextLayoutOf(doc, currentKey())
         set({ doc, panes: current.pane, right: current.right, hydrated: true })
@@ -144,7 +144,7 @@ export const useWindowStore = create<WindowStore>()((set, get) => {
 
     openTab: (tab) => commitPanes(openTabIn(get().panes, tab)),
     closeTab: (tabId) => commitPanes(closeTabIn(get().panes, tabId)),
-    closeTabsOutside: (folder, workspace) => commitPanes(closeTabsOutsideIn(get().panes, folder, workspace)),
+    closeTabsOutside: (folder) => commitPanes(closeTabsOutsideIn(get().panes, folder)),
     moveTab: (tabId, toPaneId, index) => commitPanes(moveTabIn(get().panes, tabId, toPaneId, index)),
     splitPane: (paneId, direction, tabId, placement) =>
       commitPanes(splitPaneIn(get().panes, paneId, direction, tabId, placement)),

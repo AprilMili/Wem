@@ -170,7 +170,7 @@ function BlockContextMenuInner({
   return (
     <div
       ref={menuRef}
-      className="fixed z-[9999] bg-popover border border-border rounded-lg shadow-xl py-1 min-w-[180px]"
+      className="fixed z-[9999] bg-popover border border-border rounded-lg shadow-md py-1 min-w-[180px]"
       style={menuStyle}
     >
       {/* 块信息头 */}
@@ -197,7 +197,7 @@ function BlockContextMenuInner({
       >
         <MenuItem label="转换为…" hasSubmenu />
         {showConvert && (
-          <div className="absolute left-full top-0 bg-popover border border-border rounded-lg shadow-xl py-1 min-w-[140px]">
+          <div className="absolute left-full top-0 bg-popover border border-border rounded-lg shadow-md py-1 min-w-[140px]">
             {convertibleTypes.map((ct) => (
               <MenuItem
                 key={ct.label}
@@ -247,7 +247,7 @@ function MenuItem({
   return (
     <button
       className={`
-        w-full flex items-center px-3 py-1.5 text-sm transition-colors cursor-pointer
+        w-full flex items-center px-3 py-2 text-sm transition-colors cursor-pointer
         ${destructive
           ? 'text-destructive hover:bg-destructive/10'
           : 'text-popover-foreground hover:bg-accent'

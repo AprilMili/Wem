@@ -72,32 +72,6 @@ export function renameDocument(
   })
 }
 
-/** 换一个文件夹。 */
-export function moveDocument(
-  workspace: string,
-  docId: string,
-  folder: string,
-  version?: string | null,
-): Promise<DocumentSnapshot> {
-  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_move, {
-    workspace,
-    doc_id: docId,
-    folder,
-    version,
-  })
-}
-
-/** 删掉一篇文档。删除是永久的。 */
-export function deleteDocument(
-  workspace: string,
-  docId: string,
-  version?: string | null,
-): Promise<void> {
-  return wsClient
-    .rpc(rpcMethods.documents_delete, { workspace, doc_id: docId, version })
-    .then(() => undefined)
-}
-
 // ─── 块 ─────────────────────────────────────────────────────────
 
 /** 插入一个块，连同它的子块。block 的 id 由调用方生成。 */

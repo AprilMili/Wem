@@ -28,6 +28,7 @@ use wem_protocol::wire::knowledge::{
     DocumentChangeNotification, DocumentList, DocumentSnapshot, DocumentSummary, Position,
     SearchHit, WorkspaceInfo,
 };
+use wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
 use wem_protocol::wire::rpc::{methods, notifications};
 
 fn main() {
@@ -109,10 +110,12 @@ fn main() {
             eprintln!("generate rpc methods to {} failed: {error}", dir.display());
             std::process::exit(1);
         }
-        // 两端约定的字面量：Rust 常量落成 TS 常量。前端从这里取，不手抄一份
+        // 两端约定的字面量：Rust 常量落成 TS 常量。前端从这里取，不手抄一份。
+        // PROTOCOL_VERSION 是桌面端 supervisor 握手时比的那个数：期望值必须与 daemon 同源
         let constants = format!(
             "// This file was generated from wem-protocol. Do not edit manually.\n\
-             export const MASKED_KEY_PREFIX = {MASKED_KEY_PREFIX:?};\n"
+             export const MASKED_KEY_PREFIX = {MASKED_KEY_PREFIX:?};\n\
+             export const PROTOCOL_VERSION = {PROTOCOL_VERSION};\n"
         );
         if let Err(error) = std::fs::write(dir.join("protocolConstants.ts"), constants) {
             eprintln!(

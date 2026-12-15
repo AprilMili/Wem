@@ -10,9 +10,12 @@ import { createContext, useContext, useEffect, useState, useCallback, useMemo, t
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 
+/** 实际生效的那一套：system 模式按系统偏好落到这里 */
+export type ResolvedTheme = 'light' | 'dark'
+
 interface ThemeContextValue {
   mode: ThemeMode
-  resolved: 'light' | 'dark'
+  resolved: ResolvedTheme
   setMode: (mode: ThemeMode) => void
 }
 
@@ -25,11 +28,11 @@ function getSystemPreference(): 'light' | 'dark' {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
-function resolveMode(mode: ThemeMode): 'light' | 'dark' {
+function resolveMode(mode: ThemeMode): ResolvedTheme {
   return mode === 'system' ? getSystemPreference() : mode
 }
 
-function applyTheme(resolved: 'light' | 'dark') {
+function applyTheme(resolved: ResolvedTheme) {
   document.documentElement.classList.toggle('dark', resolved === 'dark')
 }
 

@@ -94,7 +94,7 @@ function Embedded({ target }: { target: string }) {
   const text = textOf(found.block)
   const open = () => {
     if (!workspace) return
-    openTab({ id: docId, kind: 'note', title: docTitle, documentId: docId, workspace })
+    openTab({ id: docId, kind: 'note', title: docTitle, documentId: docId })
     goTo(workspace, docId, blockId)
   }
 

@@ -26,11 +26,11 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { searchKeymap } from '@codemirror/search'
 
 import type { BlockNode } from '@/types/knowledge'
+import { useSettingsStore } from '@/stores/settingsStore'
 import type { BlockAction } from '../core/types'
 import { codeLanguage } from '../core/node'
 import { wemCmTheme, wemCmHighlight } from './codeblock/cm6-theme'
 import { getLanguageExtension, getLanguageDisplayName, LANGUAGE_OPTIONS } from './codeblock/cm6-languages'
-import { useEditorSettings } from '../contexts/EditorSettings'
 
 // ── Compartment：允许运行时替换的扩展槽 ──
 const languageCompartment = new Compartment()
@@ -62,7 +62,7 @@ export function CodeBlock({
 }: CodeBlockProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
-  const { codeBlockWrap } = useEditorSettings()
+  const codeBlockWrap = useSettingsStore((state) => state.settings.editor.codeBlockWrap)
 
   // ── 折叠状态 ──
   const [collapsed, setCollapsed] = useState(false)

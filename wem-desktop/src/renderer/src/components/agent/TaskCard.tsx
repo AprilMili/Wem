@@ -10,7 +10,7 @@
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import type { RosterEntry } from '@/api/generated/RosterEntry'
-import { taskActivity } from '@/api/taskStatus'
+import { taskActivity } from '@/api/taskActivity'
 import { TaskOutput } from './TaskOutput'
 
 /** 状态点：运行中琥珀 + 脉动、完成绿、失败红 */
@@ -46,12 +46,12 @@ export function TaskCard({ task }: { task: RosterEntry }) {
         hasNew && !expanded ? 'border-l-2 border-l-primary' : ''
       }`}
     >
-      <div className="flex items-center gap-2 px-2 py-1 text-[11px]">
+      <div className="flex items-center gap-2 px-2 py-1 text-xs">
         <button onClick={toggle} className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer">
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot} ${look.pulse ? 'animate-pulse' : ''}`} />
           <span className="min-w-0 truncate font-mono text-foreground/90">{task.summary || task.id}</span>
           <ChevronDown
-            className={`h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-[120ms] ${
+            className={`h-3 w-3 shrink-0 text-muted-foreground transition-transform ${
               expanded ? 'rotate-180' : ''
             }`}
           />
@@ -63,12 +63,12 @@ export function TaskCard({ task }: { task: RosterEntry }) {
 
       {/* 展开：高度 + 透明度一起过渡（120ms），限高 300、内部滚动 */}
       <div
-        className={`overflow-hidden transition-[max-height,opacity] duration-[120ms] ease-out ${
+        className={`overflow-hidden transition-[max-height,opacity] ease-out ${
           expanded ? 'max-h-[300px] opacity-100' : 'max-h-0 opacity-0'
         }`}
       >
         {mounted && (
-          <div className="h-[300px] border-t border-border/60 bg-[#0d1117] text-[11px]">
+          <div className="h-[300px] border-t border-border/60 bg-[#0d1117] text-xs">
             <TaskOutput task={task} onGrew={() => setHasNew(true)} />
           </div>
         )}

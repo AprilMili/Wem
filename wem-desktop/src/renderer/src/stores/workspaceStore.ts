@@ -19,6 +19,8 @@ import { useContextStore } from '@/layout/contextStore'
 interface WorkspaceStore {
   /** 当前工作空间的句柄。没打开文件夹、或 daemon 没起来时是 null */
   current: string | null
+  /** 工作空间根目录的规范路径（daemon 给的）。磁盘上的 .wemd 要按它算相对路径才对得上知识库里的文档 */
+  root: string | null
   /** 最近一次打开失败的原因；成功之后清掉 */
   error: string | null
   /** 启动时按个人空间路径把句柄找回来（已经开着的交回原句柄，幂等） */
@@ -29,6 +31,7 @@ interface WorkspaceStore {
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   current: null,
+  root: null,
   error: null,
 
   async init() {
@@ -44,7 +47,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       // 个人空间的路径第一次用之前还没有它（默认的 ~/.wem/space 没人建）：daemon 只开已经存在的文件夹
       await wemBridge()?.app.ensureDir(path)
       const workspace = await openWorkspace(path)
-      set({ current: workspace.id })
+      set({ current: workspace.id, root: workspace.root })
     } catch (error) {
       const message = `无法打开工作空间：${describeConnectionFailure(error)}`
       set({ error: message })

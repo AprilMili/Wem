@@ -161,7 +161,7 @@ export function ImageBlock({ block, readonly, onAction }: ImageBlockProps) {
         </span>
         {!readonly && (
           <button
-            className="mt-2 px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground border border-border rounded hover:bg-accent transition-colors cursor-pointer"
+            className="mt-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground border border-border rounded hover:bg-accent transition-colors cursor-pointer"
             onClick={() => fileInputRef.current?.click()}
           >
             <UploadIcon className="h-3.5 w-3.5 inline mr-1" />

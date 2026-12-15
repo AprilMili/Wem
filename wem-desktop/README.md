@@ -1,73 +1,31 @@
-# React + TypeScript + Vite
+# wem-desktop
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Wem 的桌面端（Electron）。主进程只做三件事：托管 daemon、管窗口、白名单 IPC；业务全在
+渲染进程，直连 daemon 的 WebSocket。架构与产品决定在 `docs/06-clients/desktop/`，这里不重复。
 
-Currently, two official plugins are available:
+## 开发
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```sh
+npm install
+npm run dev          # electron-vite dev：开发期按 cargo run -p wem -- daemon 拉 daemon
+npm run typecheck    # 主进程 / 渲染进程 / 测试 / e2e 四份 tsconfig
+npm test             # node --test src/**/*.test.ts
+npm run lint
+npm run e2e          # 自测台：沙箱里拉 daemon + 浏览器跑 renderer，见 e2e/harness.ts
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+打包：`npm run build:win` / `build:mac`（electron-builder；daemon 可执行文件取自
+`../wem-rs/target/release/`，先在那里 `cargo build --release -p wem`）。
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## 目录
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+| 路径 | 放什么 |
+|---|---|
+| `src/main/` | 主进程：daemon 托管（supervisor/）、菜单、托盘、窗口、IPC |
+| `src/preload/` | contextBridge 白名单桥，通道表在 `src/shared/ipcChannels.ts` |
+| `src/shared/` | 主进程与渲染进程共用的类型 |
+| `src/renderer/src/api/` | daemon 的客户端：WebSocket JSON-RPC、生成物（generated/，勿手改） |
+| `src/renderer/src/layout/` | 上下文（个人空间 / 工作台）与窗口区模型 |
+| `src/renderer/src/stores/` | zustand 状态 |
+| `src/renderer/src/components/` | 界面：布局壳、对话、块编辑器、文件预览、设置 |
+| `e2e/` | 自测台与冒烟脚本 |

@@ -24,7 +24,7 @@ export type { FileWriteOutcome } from './generated/FileWriteOutcome'
 
 /** 列一层目录。path 为空串 = 文件夹本身 */
 export function listDir(folder: string, path = ''): Promise<DirectoryListing> {
-  return call(rpcMethods.fs_list, { folder, path })
+  return wsClient.rpc<DirectoryListing>(rpcMethods.fs_list, { folder, path })
 }
 
 /**
@@ -32,7 +32,7 @@ export function listDir(folder: string, path = ''): Promise<DirectoryListing> {
  * version 是整段字节的内容指纹（blake3），保存时原样交回做版本检查
  */
 export function readFile(folder: string, path: string): Promise<FileContent> {
-  return call<FileContent>(rpcMethods.fs_read, { folder, path })
+  return wsClient.rpc<FileContent>(rpcMethods.fs_read, { folder, path })
 }
 
 /**
@@ -47,25 +47,9 @@ export function writeFile(
 ): Promise<FileWriteOutcome> {
   // daemon 对 none 的字段是整个省略（serde skip_serializing_if），这里补成显式的 null，
   // 调用方只认「非 null 就是冲突」一种判法
-  return call<FileWriteOutcome>(rpcMethods.fs_write, { folder, path, content, expected_version: expectedVersion }).then(
-    (outcome) => ({ version: outcome.version ?? null, conflict: outcome.conflict ?? null }),
-  )
-}
-
-/**
- * 诊断用（「路径在工作目录之外」查清后删）：失败时把参数原样记下来。
- * 这类报错最难查的是「客户端到底传了什么形态的字符串」，格式化过就看不出来。
- */
-async function call<T>(method: string, params: Record<string, unknown>): Promise<T> {
-  try {
-    return await wsClient.rpc<T>(method, params)
-  } catch (error) {
-    // 写入的 content 可能很大，日志只记路径与版本，不记正文
-    const rest: Record<string, unknown> = { ...params }
-    delete rest['content']
-    console.error(`[fs] ${method} 失败；参数原样：${JSON.stringify(rest)}；错误：${String(error)}`)
-    throw error
-  }
+  return wsClient
+    .rpc<FileWriteOutcome>(rpcMethods.fs_write, { folder, path, content, expected_version: expectedVersion })
+    .then((outcome) => ({ version: outcome.version ?? null, conflict: outcome.conflict ?? null }))
 }
 
 /** 桌面端（有 preload 白名单桥）才有下面这些位；纯浏览器调试没有 */

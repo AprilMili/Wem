@@ -1,8 +1,9 @@
 /**
  * DaemonSupervisor 的场景测试（node --test 跑）
  *
- * 三个假 sidecar 场景 + 两条与「已有 daemon」打交道的路径：立刻退出、常驻、
- * 中途崩溃重启、版本不符（绝不另起）、发现文件指向别的端口（复用别人的）。
+ * 三个假 sidecar 场景 + 几条与「已有 daemon」打交道的路径：立刻退出、常驻、
+ * 中途崩溃重启、协议版本不符（绝不另起）、构建不同协议相同（照常 ready）、
+ * 发现文件指向别的端口（复用别人的）。
  * 断言的是 status() 的变化序列，不是内部字段。
  */
 
@@ -20,9 +21,13 @@ import { fileURLToPath } from 'node:url'
 import { DaemonSupervisor } from './index.ts'
 import type { DaemonStatus, SupervisorOptions } from './index.ts'
 import { LOOPBACK_HOST, probeDaemon } from './discovery.ts'
+import { PROTOCOL_VERSION } from '../../renderer/src/api/generated/protocolConstants.ts'
 
 const FAKE_DAEMON = fileURLToPath(new URL('./fake-daemon.ts', import.meta.url))
-const EXPECTED_VERSION = 'test-version'
+/** 假 daemon 自报的构建哈希：与协议版本无关，随便一个串 */
+const BUILD = 'test-build'
+/** 关掉假 daemon 的 http 服务后最多等多久：连接已全部掐断，回调再不来也只是慢，不等它 */
+const CLOSE_SERVER_GRACE_MS = 2000
 
 /** 每个用例一个独占目录：日志、标记文件都在里面，用例之间互不干扰，跑完随系统清理 */
 function workDir(): string {
@@ -47,7 +52,6 @@ function supervisorOptions(
   overrides: Partial<SupervisorOptions> = {},
 ): SupervisorOptions {
   return {
-    expectedVersion: EXPECTED_VERSION,
     discoveryFile: null,
     port,
     sidecar: { command: process.execPath, args: sidecarArgs, cwd: dir },
@@ -59,9 +63,9 @@ function supervisorOptions(
   }
 }
 
-/** 假 sidecar 的参数：模式 + 端口 + 版本（+ 可选的崩溃标记文件） */
-function fakeDaemonArgs(mode: string, port: number, marker?: string): string[] {
-  return [FAKE_DAEMON, mode, String(port), EXPECTED_VERSION, ...(marker ? [marker] : [])]
+/** 假 sidecar 的参数：模式 + 端口 + 构建哈希 + 协议版本（+ 可选的崩溃标记文件） */
+function fakeDaemonArgs(mode: string, port: number, protocol = PROTOCOL_VERSION, marker?: string): string[] {
+  return [FAKE_DAEMON, mode, String(port), BUILD, String(protocol), ...(marker ? [marker] : [])]
 }
 
 function recordStatuses(supervisor: DaemonSupervisor): DaemonStatus[] {
@@ -84,12 +88,22 @@ async function until(condition: () => boolean, timeoutMs = 5000): Promise<void> 
   throw new Error('等待条件超时')
 }
 
-/** 一个只应答 health 的「别人的 daemon」 */
-async function startHealthServer(port: number, version: string): Promise<Server> {
+/** 一个只应答 health 的「别人的 daemon」；protocolVersion 传 null 时 health 里不带这个字段 */
+async function startHealthServer(
+  port: number,
+  version: string,
+  protocolVersion: number | null = PROTOCOL_VERSION,
+): Promise<Server> {
   const server = createServer((request, response) => {
     if (request.url === '/api/v1/health') {
       response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ status: 'ok', version }))
+      response.end(
+        JSON.stringify({
+          status: 'ok',
+          version,
+          ...(protocolVersion === null ? {} : { protocol_version: protocolVersion }),
+        }),
+      )
       return
     }
     response.writeHead(404)
@@ -109,7 +123,13 @@ async function deadPid(): Promise<number> {
 }
 
 async function closeServer(server: Server): Promise<void> {
-  await new Promise<void>((resolve) => server.close(() => resolve()))
+  // 先掐掉所有连接（含 fetch 留下的 keep-alive 空闲连接）：close() 的回调要等连接全断，
+  // 机器一慢连接断得晚，整个进程就跟着不退出；掐完还等不到回调就不再等（连接已经没了）
+  server.closeAllConnections()
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve())
+    setTimeout(resolve, CLOSE_SERVER_GRACE_MS).unref()
+  })
 }
 
 test('立刻退出的 sidecar：30 秒内拉起 4 次后判 failed，并给出日志路径', async () => {
@@ -169,7 +189,7 @@ test('常驻 sidecar：ready 报 owned，stop 之后进程真的没了', async (
   const status = await supervisor.ensureStarted()
 
   assert.deepEqual(kinds(seen), ['connecting', 'starting', 'ready'])
-  assert.deepEqual(status, { kind: 'ready', version: EXPECTED_VERSION, owned: true, port })
+  assert.deepEqual(status, { kind: 'ready', version: BUILD, owned: true, port })
 
   await supervisor.stop()
   assert.deepEqual(supervisor.status(), { kind: 'stopped' })
@@ -181,7 +201,7 @@ test('中途崩溃的 sidecar：回到 starting 后重新拉起并再次 ready',
   const dir = workDir()
   const port = await freePort()
   const marker = path.join(dir, 'crashed.once')
-  const options = supervisorOptions(dir, port, fakeDaemonArgs('crash-once', port, marker))
+  const options = supervisorOptions(dir, port, fakeDaemonArgs('crash-once', port, PROTOCOL_VERSION, marker))
   const supervisor = new DaemonSupervisor(options)
   const seen = recordStatuses(supervisor)
 
@@ -198,10 +218,10 @@ test('中途崩溃的 sidecar：回到 starting 后重新拉起并再次 ready',
   await supervisor.stop()
 })
 
-test('版本不符：返回 version_mismatch，绝不另起一个 sidecar', async () => {
+test('协议版本不同：返回 version_mismatch 带两边的协议版本号，绝不另起一个 sidecar', async () => {
   const dir = workDir()
   const port = await freePort()
-  const stub = await startHealthServer(port, 'someone-elses-build')
+  const stub = await startHealthServer(port, 'someone-elses-build', PROTOCOL_VERSION + 1)
   // sidecar 指向一个不存在的可执行文件：真的拉起过就只会得到 failed
   const options = supervisorOptions(dir, port, [], {
     sidecar: { command: path.join(dir, 'wem-does-not-exist.exe'), args: [], cwd: dir },
@@ -213,8 +233,8 @@ test('版本不符：返回 version_mismatch，绝不另起一个 sidecar', asyn
 
   assert.deepEqual(status, {
     kind: 'version_mismatch',
-    running: 'someone-elses-build',
-    expected: EXPECTED_VERSION,
+    runningProtocol: PROTOCOL_VERSION + 1,
+    expectedProtocol: PROTOCOL_VERSION,
   })
   assert.deepEqual(kinds(seen), ['connecting', 'version_mismatch'])
   assert.equal(existsSync(options.logFile), false)
@@ -222,11 +242,66 @@ test('版本不符：返回 version_mismatch，绝不另起一个 sidecar', asyn
   await closeServer(stub)
 })
 
+test('构建哈希不同、协议版本相同：照常 ready，带着 daemon 自己的构建标识', async () => {
+  const dir = workDir()
+  const port = await freePort()
+  const stub = await startHealthServer(port, 'another-build')
+  const options = supervisorOptions(dir, port, [])
+  const supervisor = new DaemonSupervisor(options)
+  const seen = recordStatuses(supervisor)
+
+  const status = await supervisor.ensureStarted()
+
+  assert.deepEqual(status, { kind: 'ready', version: 'another-build', owned: false, port })
+  assert.deepEqual(kinds(seen), ['connecting', 'ready'])
+
+  await supervisor.stop()
+  await closeServer(stub)
+})
+
+test('对方的 health 不报协议版本：按不兼容处理，runningProtocol 为 null', async () => {
+  const dir = workDir()
+  const port = await freePort()
+  const stub = await startHealthServer(port, 'ancient-build', null)
+  const options = supervisorOptions(dir, port, [])
+  const supervisor = new DaemonSupervisor(options)
+
+  const status = await supervisor.ensureStarted()
+
+  assert.deepEqual(status, {
+    kind: 'version_mismatch',
+    runningProtocol: null,
+    expectedProtocol: PROTOCOL_VERSION,
+  })
+
+  await closeServer(stub)
+})
+
+test('自己拉起的 daemon 协议版本不同：收走它并报 version_mismatch', async () => {
+  const dir = workDir()
+  const port = await freePort()
+  const options = supervisorOptions(dir, port, fakeDaemonArgs('resident', port, PROTOCOL_VERSION + 1))
+  const supervisor = new DaemonSupervisor(options)
+  const seen = recordStatuses(supervisor)
+
+  const status = await supervisor.ensureStarted()
+
+  assert.deepEqual(status, {
+    kind: 'version_mismatch',
+    runningProtocol: PROTOCOL_VERSION + 1,
+    expectedProtocol: PROTOCOL_VERSION,
+  })
+  assert.deepEqual(kinds(seen), ['connecting', 'starting', 'version_mismatch'])
+  // 收走的是真进程：端口不再应答
+  assert.equal(await probeDaemon(LOOPBACK_HOST, port), null)
+  assert.equal(supervisor.isOwned(), false)
+})
+
 test('发现文件决定去哪找：版本以 health 为准，owned 为 false 且 stop 不动它', async () => {
   const dir = workDir()
   const configuredPort = await freePort()
   const actualPort = await freePort()
-  const stub = await startHealthServer(actualPort, EXPECTED_VERSION)
+  const stub = await startHealthServer(actualPort, BUILD)
   const discoveryFile = path.join(dir, 'daemon.json')
   writeFileSync(
     discoveryFile,
@@ -249,7 +324,7 @@ test('发现文件决定去哪找：版本以 health 为准，owned 为 false �
 
   assert.deepEqual(status, {
     kind: 'ready',
-    version: EXPECTED_VERSION,
+    version: BUILD,
     owned: false,
     port: actualPort,
   })
@@ -267,9 +342,9 @@ test('发现文件的 pid 已不在（崩溃残留）：当没有文件，回退
   const configuredPort = await freePort()
   const stalePort = await freePort()
   const stalePid = await deadPid()
-  // 残留文件指向的这个 daemon 会给出「文件里的版本」——真照它连，结论会是 version_mismatch
-  const stale = await startHealthServer(stalePort, 'from-stale-file')
-  const configured = await startHealthServer(configuredPort, EXPECTED_VERSION)
+  // 残留文件指向的这个 daemon 协议对不上——真照它连，结论会是 version_mismatch
+  const stale = await startHealthServer(stalePort, 'from-stale-file', PROTOCOL_VERSION + 1)
+  const configured = await startHealthServer(configuredPort, BUILD)
   const discoveryFile = path.join(dir, 'daemon.json')
   writeFileSync(
     discoveryFile,
@@ -291,7 +366,7 @@ test('发现文件的 pid 已不在（崩溃残留）：当没有文件，回退
 
   assert.deepEqual(status, {
     kind: 'ready',
-    version: EXPECTED_VERSION,
+    version: BUILD,
     owned: false,
     port: configuredPort,
   })

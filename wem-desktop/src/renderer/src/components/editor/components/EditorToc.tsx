@@ -1,11 +1,13 @@
-export interface TocItem { id: string; level: number; text: string }
 /**
  * EditorTocContent — 大纲面板内容
  *
  * 纯内容渲染组件，面板外壳由 EditorDock 提供。
  */
-
-
+export interface TocItem {
+  id: string
+  level: number
+  text: string
+}
 
 interface EditorTocContentProps {
   items: TocItem[]

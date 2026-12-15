@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { taskActivity } from './taskStatus.ts'
+import { taskActivity } from './taskActivity.ts'
 
 test('认识的在跑字样算在跑', () => {
   for (const status of ['running', 'RUNNING', 'started', 'active', 'pending', 'in_progress']) {

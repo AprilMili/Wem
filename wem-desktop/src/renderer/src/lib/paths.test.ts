@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isWithin, joinSegments, parentDir, relativeSegments } from './paths.ts'
+import { fileBaseName, fileExtension, isWithin, joinSegments, parentDir, relativeSegments } from './paths.ts'
 
 test('isWithin：分隔符方向、大小写、长路径前缀、尾斜杠都不影响；兄弟目录的前缀相同不算在内', () => {
   assert.equal(isWithin('L:\\CCSpace\\Wem', 'L:/ccspace/wem/wem-rs/Cargo.toml'), true)
@@ -28,4 +28,14 @@ test('relativeSegments：文件夹里的文件按段拆开、大小写保留原�
 test('joinSegments：跟着基准路径用的那种分隔符接回去，基准路径末尾多出的分隔符不重复', () => {
   assert.equal(joinSegments('L:\\CCSpace\\Wem', ['crates', 'wem']), 'L:\\CCSpace\\Wem\\crates\\wem')
   assert.equal(joinSegments('/home/u/wem/', ['crates']), '/home/u/wem/crates')
+})
+
+test('fileBaseName / fileExtension：两种分隔符都认；点开头的文件名没有扩展名；扩展名小写', () => {
+  assert.equal(fileBaseName('/a/b/c.ts'), 'c.ts')
+  assert.equal(fileBaseName('C:\\a\\b\\c.ts'), 'c.ts')
+  assert.equal(fileBaseName('\\\\?\\C:\\a\\b\\c.ts'), 'c.ts')
+  assert.equal(fileBaseName(''), '')
+  assert.equal(fileExtension('/a/.gitignore'), '')
+  assert.equal(fileExtension('/a/b.TS'), 'ts')
+  assert.equal(fileExtension('C:\\a\\notes'), '')
 })

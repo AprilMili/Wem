@@ -14,8 +14,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { wemBridge } from '@/api/wemBridge'
 import { joinSegments } from '@/lib/paths'
-import { folderOfContext } from '@/layout/contextModel'
-import type { Context } from '@/layout/contextModel'
+import { type Context, folderOfContext } from './contextModel'
 import { useFolderStore } from '@/stores/folderStore'
 
 /** 个人空间的默认数据路径：家目录下的 .wem/space（与 daemon 的 wem_home 同一个根）；纯浏览器调试没有家目录 */

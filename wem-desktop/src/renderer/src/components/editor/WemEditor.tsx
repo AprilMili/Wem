@@ -9,6 +9,8 @@
  * 是自己刚才那次改动传回来的，什么都不做；不一样、并且本地没有没发出去的改动，
  * 才换成后端的那一版。只认自己这个工作空间、这篇文档的通知。
  */
+// 块编辑器的样式必须随组件进来（否则整篇文档渲染成无样式的裸 HTML）
+import './editor.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { BlockNode, DocumentSnapshot } from '@/types/knowledge'
@@ -52,12 +54,12 @@ import { SlashCommandMenu } from './components/SlashCommandMenu'
 import { InlineToolbar } from './components/InlineToolbar'
 import { MathEditPopup } from './components/MathEditPopup'
 import { HeadingNumberingProvider, computeHeadingNumbers } from './contexts/HeadingNumbering'
-import { EditorSettingsProvider, type EditorSettings } from './contexts/EditorSettings'
 import { UndoStack } from './core/undo/UndoStack'
 import { focusBlock, getCursorPosition } from './core/SelectionManager'
 import { useContentSave } from './hooks/useContentSave'
 import { useImageHandlers } from './hooks/useImageHandlers'
 import { useUndoRedo } from './hooks/useUndoRedo'
+import { useSettingsStore } from '@/stores/settingsStore'
 
 // 编辑器存一次盘会连着触发好几个文件事件，这段时间里到的一并算一次
 const NOTIFY_DEBOUNCE_MS = 300
@@ -70,13 +72,11 @@ export interface WemEditorProps {
   documentId: string
   /**
    * 这个编辑器所在的标签是不是当前活动的。只让活动的那一篇把树写进 session：
-   * 非活动标签是 hidden 但仍挂载着，都写的话大纲/属性面板会显示另一篇文档。
+   * 非活动标签仍挂载着，都写的话大纲面板会显示另一篇文档。
    */
   active?: boolean
   readonly?: boolean
   placeholder?: string
-  headingNumbering?: boolean
-  codeBlockWrap?: boolean
 }
 
 // ─── Main Component ─────────────────────────────────────────────
@@ -87,11 +87,16 @@ export function WemEditor({
   active = true,
   readonly = false,
   placeholder = '输入内容，或输入 / 插入块…',
-  headingNumbering = false,
-  codeBlockWrap = false,
 }: WemEditorProps) {
   const [tree, setTreeState] = useState<BlockNode[]>([])
   const [title, setTitle] = useState('')
+  // 标题的草稿。编辑器报上来的标题变了，草稿跟着换；没存上的时候也退回它
+  const [titleDraft, setTitleDraft] = useState('')
+  const [titleDraftSource, setTitleDraftSource] = useState('')
+  if (titleDraftSource !== title) {
+    setTitleDraftSource(title)
+    setTitleDraft(title)
+  }
   const [loaded, setLoaded] = useState(false)
   const [gone, setGone] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -103,6 +108,8 @@ export function WemEditor({
     y: 0,
     block: null,
   })
+  // 标题编号是编辑器自己的设置，直接从设置店读，不经标签页转手
+  const headingNumbering = useSettingsStore((state) => state.settings.editor.headingNumbering)
 
   const rootRef = useRef<HTMLDivElement>(null)
   // treeRef.current 是单一的真相：命令读它、改它，React 的 state 只是它的影子
@@ -138,7 +145,6 @@ export function WemEditor({
     return computeHeadingNumbers(tree)
   }, [headingNumbering, tree])
 
-  const editorSettings = useMemo<EditorSettings>(() => ({ codeBlockWrap }), [codeBlockWrap])
 
   // ─── 失败 ────────────────────────────────────────────────────
 
@@ -183,6 +189,24 @@ export function WemEditor({
     },
     [reportFailure],
   )
+
+  /**
+   * 改标题。标题算进版本号（规范形式连标题一起哈希），所以它必须和正文走同一条队列、
+   * 带同一个版本号：交回的新版本号进 versionRef，紧接着的正文保存才不会拿着改标题之前的
+   * 版本被拒。单独发一次改名、把交回的版本号丢掉，下一篇正文就必然被判成「别处改过」。
+   */
+  const commitTitle = useCallback(() => {
+    const next = titleDraft.trim()
+    // 空的标题和没改的标题都不发
+    if (!next || next === title) {
+      setTitleDraft(title)
+      return
+    }
+    commit('rename', (version) => api.renameDocument(workspace, documentId, next, version))
+      .then((snapshot) => setTitle(snapshot.document.title))
+      // 没存上：commit 已经报过错（别处改过时随后会换成最新的一版，标题跟着过来）
+      .catch(() => setTitleDraft(title))
+  }, [titleDraft, title, commit, workspace, documentId])
 
   // ─── 正文输入 ────────────────────────────────────────────────
 
@@ -642,6 +666,8 @@ export function WemEditor({
 
   const handleEditorKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // 标题框里的按键不是对正文树的编辑（Ctrl+Z 之类交给输入框自己）
+      if ((e.target as HTMLElement).closest('.wem-editor-title')) return
       if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
         e.preventDefault()
         handleUndo()
@@ -826,9 +852,8 @@ export function WemEditor({
 
   return (
     <SlashMenuProvider>
-      <EditorSettingsProvider value={editorSettings}>
-        <HeadingNumberingProvider map={headingNumberMap}>
-          <div
+      <HeadingNumberingProvider map={headingNumberMap}>
+        <div
             ref={rootRef}
             className="wem-editor-root"
             onClick={handleEditorClick}
@@ -838,6 +863,19 @@ export function WemEditor({
             onFocusCapture={handleEditorFocusIn}
             {...selectionHandlers}
           >
+            <input
+              className="wem-editor-title text-3xl font-bold mb-8 w-full bg-transparent outline-none placeholder:text-muted-foreground"
+              value={titleDraft}
+              placeholder="无标题"
+              spellCheck={false}
+              readOnly={readonly}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onMouseDown={(e) => e.stopPropagation()}
+              onBlur={commitTitle}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur()
+              }}
+            />
             {notice && (
               <div
                 role="status"
@@ -867,12 +905,11 @@ export function WemEditor({
               onClose={handleContextMenuClose}
               onAction={handleContextAction}
             />
-          </div>
-          <SlashCommandMenu onSelect={handleSlashSelect} />
-          <InlineToolbar onContentChange={handleContentChange} />
-          <MathEditPopup onContentChange={handleContentChange} />
-        </HeadingNumberingProvider>
-      </EditorSettingsProvider>
+        </div>
+        <SlashCommandMenu onSelect={handleSlashSelect} />
+        <InlineToolbar onContentChange={handleContentChange} />
+        <MathEditPopup onContentChange={handleContentChange} />
+      </HeadingNumberingProvider>
     </SlashMenuProvider>
   )
 }

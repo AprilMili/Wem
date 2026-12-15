@@ -7,7 +7,7 @@
 
 import { useState } from 'react'
 import { ChevronDown, FolderOpen, X } from 'lucide-react'
-import { fileBaseName } from '@/api/fileKind'
+import { fileBaseName } from '@/lib/paths'
 import { isElectron } from '@/api/fs'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { enterContext } from '@/lib/enterContext'
@@ -24,14 +24,14 @@ export function WorkbenchSwitcher() {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         title={folder ?? '工作台'}
-        className="flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground cursor-pointer"
+        className="flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-1 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground cursor-pointer"
       >
         <span className="truncate">{folder === undefined ? '工作台' : fileBaseName(folder)}</span>
         <ChevronDown className="h-3 w-3 shrink-0" />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-72 gap-0 p-1">
         {workbenches.length === 0 && (
-          <p className="px-2 py-1.5 text-xs text-muted-foreground">还没有打开过工作台</p>
+          <p className="px-2 py-2 text-xs text-muted-foreground">还没有打开过工作台</p>
         )}
         <ul>
           {workbenches.map((candidate) => (
@@ -47,7 +47,7 @@ export function WorkbenchSwitcher() {
                   void enterContext({ kind: 'workbench', folder: candidate })
                 }}
                 title={candidate}
-                className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm cursor-pointer"
+                className="min-w-0 flex-1 truncate px-2 py-2 text-left text-sm cursor-pointer"
               >
                 {fileBaseName(candidate)}
               </button>
@@ -67,7 +67,7 @@ export function WorkbenchSwitcher() {
               setOpen(false)
               void pickFolderToOpen()
             }}
-            className="mt-1 flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent/40 hover:text-foreground cursor-pointer"
+            className="mt-1 flex w-full items-center gap-2 rounded px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent/40 hover:text-foreground cursor-pointer"
           >
             <FolderOpen className="h-3.5 w-3.5 shrink-0" /> 打开文件夹…
           </button>

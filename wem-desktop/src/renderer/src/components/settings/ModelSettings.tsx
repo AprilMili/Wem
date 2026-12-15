@@ -118,14 +118,14 @@ export function ModelSettings() {
 
       <button
         onClick={addProvider}
-        className="w-full flex items-center justify-center gap-1.5 rounded-md border border-dashed border-border py-2 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors cursor-pointer"
+        className="w-full flex items-center justify-center gap-2 rounded-md border border-dashed border-border py-2 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors cursor-pointer"
       >
         <Plus className="h-3.5 w-3.5" /> 添加 provider
       </button>
 
       {/* 全局：默认模型 + max_tokens */}
       <div className="rounded-md border border-border p-3 space-y-3">
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label className="text-xs">默认模型</Label>
           <select
             value={form.default_model ?? ''}
@@ -137,11 +137,11 @@ export function ModelSettings() {
               <option key={m} value={m}>{m}</option>
             ))}
           </select>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             新会话用它；已有会话的模型在各会话里单独切换
           </p>
         </div>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label className="text-xs">单次回复最大 token</Label>
           <Input
             type="number"
@@ -159,7 +159,7 @@ export function ModelSettings() {
 
       {/* 保存 + 反馈 */}
       <div className="flex items-center gap-3 pb-1">
-        <Button onClick={() => void handleSave()} disabled={saving} className="h-8 text-xs gap-1.5">
+        <Button onClick={() => void handleSave()} disabled={saving} className="h-8 text-xs gap-2">
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
           保存
         </Button>
@@ -222,7 +222,7 @@ function ProviderCard({
 
   return (
     <div className="rounded-md border border-border p-3 space-y-3 group">
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label className="text-xs">标识（id）</Label>
           <Input
@@ -265,7 +265,7 @@ function ProviderCard({
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label className="text-xs">API key</Label>
           <Input
@@ -274,7 +274,7 @@ function ProviderCard({
             onChange={(e) => onChange({ api_key: e.target.value })}
             className="font-mono text-xs"
           />
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             *** 开头 = 已保存（未修改）；清空 = 改用环境变量
           </p>
         </div>
@@ -290,7 +290,7 @@ function ProviderCard({
       </div>
 
       {/* 模型列表 */}
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         <div className="flex items-center justify-between">
           <Label className="text-xs">模型列表</Label>
           <button
@@ -306,7 +306,7 @@ function ProviderCard({
           </button>
         </div>
         {fetchMsg && (
-          <p className={`text-[11px] ${fetchMsg.ok ? 'text-green-600' : 'text-destructive'}`}>
+          <p className={`text-xs ${fetchMsg.ok ? 'text-green-600' : 'text-destructive'}`}>
             {fetchMsg.text}
           </p>
         )}
@@ -320,7 +320,7 @@ function ProviderCard({
               }
               className="font-mono text-xs"
             />
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
+            <label className="flex items-center gap-2 text-xs text-muted-foreground shrink-0">
               <Switch
                 checked={row.vision}
                 onCheckedChange={(v) =>

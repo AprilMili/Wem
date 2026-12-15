@@ -112,11 +112,11 @@ export function AudioSettings() {
     <div className="h-full overflow-y-auto px-1 py-2 space-y-5">
       {/* 本地模型（出厂默认兜底；状态来自 audio.status，只查文件不加载） */}
       <div className="rounded-lg border border-border/60 p-4 flex gap-3">
-        <Mic className={`h-5 w-5 shrink-0 mt-0.5 ${status?.local_ready ? 'text-foreground' : 'text-muted-foreground/50'}`} />
+        <Mic className={`h-5 w-5 shrink-0 mt-1 ${status?.local_ready ? 'text-foreground' : 'text-muted-foreground/50'}`} />
         <div className="text-sm space-y-1 min-w-0">
           <p className="font-medium flex items-center gap-2">
             本地语音识别
-            <span className={`text-xs font-normal px-1.5 py-0.5 rounded ${status?.local_ready ? 'bg-primary/15 text-foreground' : 'bg-muted text-muted-foreground'}`}>
+            <span className={`text-xs font-normal px-2 py-1 rounded ${status?.local_ready ? 'bg-primary/15 text-foreground' : 'bg-muted text-muted-foreground'}`}>
               {status?.local_ready ? '已就绪' : '未就绪'}
             </span>
           </p>
@@ -158,7 +158,7 @@ export function AudioSettings() {
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label className="text-xs">ID</Label>
               <Input
                 value={p.id}
@@ -166,7 +166,7 @@ export function AudioSettings() {
                 placeholder="如 siliconflow"
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label className="text-xs">协议</Label>
               <select
                 value={p.wire}
@@ -179,7 +179,7 @@ export function AudioSettings() {
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label className="text-xs">服务地址</Label>
             <Input
               value={p.base_url}
@@ -189,7 +189,7 @@ export function AudioSettings() {
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label className="text-xs">API Key</Label>
               <Input
                 type="password"
@@ -198,7 +198,7 @@ export function AudioSettings() {
                 placeholder="留空改用环境变量"
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label className="text-xs">模型</Label>
               <Input
                 value={p.model}

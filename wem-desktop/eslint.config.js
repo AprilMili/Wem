@@ -26,7 +26,7 @@ export default defineConfig([
       // 新规则对其误报——组件不读 ref.current，只做传递
       'react-hooks/refs': 'off',
       // context + useContext hook 同文件是 React 官方文档模式
-      // （EditorSettings / SlashMenuContext / theme 等）；按钮导出 variants
+      // （SlashMenuContext / HeadingNumbering / theme 等）；按钮导出 variants
       // 供 cva 复用也是 shadcn 标准形态。fast-refresh 热更粒度损失可接受
       'react-refresh/only-export-components': 'off',
     },

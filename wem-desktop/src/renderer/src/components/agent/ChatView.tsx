@@ -336,7 +336,7 @@ export function ChatView(props: ChatViewProps) {
   return (
     <div className="flex h-full flex-col bg-background">
       {/* 头部（容器注入：文件夹 = 会话切换器；助手 = 标识） */}
-      <div className="shrink-0 flex items-center px-2 py-1.5 border-b border-border">
+      <div className="shrink-0 flex items-center px-2 py-2 border-b border-border">
         {header}
       </div>
 
@@ -345,7 +345,7 @@ export function ChatView(props: ChatViewProps) {
         <div ref={scrollRef} onScroll={onMessageScroll} className="h-full overflow-y-auto px-4 py-3">
           {entries.length === 0 && !streaming && (
             <div className="flex flex-col items-center justify-center h-full text-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
+              <div className="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center">
                 {variant === 'assistant'
                   ? <Sparkles className="h-6 w-6 text-primary" />
                   : <History className="h-6 w-6 text-primary" />}
@@ -358,7 +358,7 @@ export function ChatView(props: ChatViewProps) {
               </div>
             </div>
           )}
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {entries.map((entry, index) => (
               <Fragment key={entry.id}>
                 <EntryView
@@ -370,13 +370,13 @@ export function ChatView(props: ChatViewProps) {
               </Fragment>
             ))}
             {lastNotice && (
-              <div className="ml-6 text-[11px] text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
+              <div className="ml-6 text-xs text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
                 {lastNotice}
               </div>
             )}
             {/* 进行时状态行（当前动作；纯文本流式段只留光标） */}
             {streaming && (activity || entries[entries.length - 1]?.kind !== 'assistant') && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground py-1">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 <span>{activity ?? '思考中…'}</span>
               </div>
@@ -387,7 +387,7 @@ export function ChatView(props: ChatViewProps) {
           <button
             onClick={() => setFollowing(true)}
             title="回到底部并继续跟随新消息"
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border border-border bg-background/95 px-2.5 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground transition-colors cursor-pointer"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border border-border bg-background/95 px-3 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground transition-colors cursor-pointer"
           >
             <ArrowDown className="h-3 w-3" /> 回到底部
           </button>
@@ -429,10 +429,10 @@ export function ChatView(props: ChatViewProps) {
       )}
 
       {/* 输入区 */}
-      <div className="shrink-0 p-2.5 space-y-1">
+      <div className="shrink-0 p-3 space-y-1">
         {/* @ 引用浮层（贴输入框上方） */}
         {mentionQuery !== null && mentionItems.length > 0 && (
-          <div className="rounded-md border border-border bg-background shadow-lg overflow-hidden">
+          <div className="rounded-md border border-border bg-background shadow-md overflow-hidden">
             {mentionItems.map((item, i) => (
               <button
                 key={`${item.kind}-${item.label}`}
@@ -444,7 +444,7 @@ export function ChatView(props: ChatViewProps) {
                   pickMention(item.insert, start)
                 }}
                 onMouseEnter={() => setMentionSelected(i)}
-                className={`w-full flex items-center gap-2 text-left text-xs px-3 py-1.5 cursor-pointer ${
+                className={`w-full flex items-center gap-2 text-left text-xs px-3 py-2 cursor-pointer ${
                   i === mentionSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40'
                 }`}
               >
@@ -452,7 +452,7 @@ export function ChatView(props: ChatViewProps) {
                   ? <FileText className="h-3 w-3 shrink-0 text-muted-foreground" />
                   : <AtSign className="h-3 w-3 shrink-0 text-muted-foreground" />}
                 <span className="truncate">{item.label}</span>
-                <span className="ml-auto text-[10px] text-muted-foreground shrink-0">
+                <span className="ml-auto text-xs text-muted-foreground shrink-0">
                   {item.kind === 'doc' ? '文档' : '文件'}
                 </span>
               </button>
@@ -462,13 +462,13 @@ export function ChatView(props: ChatViewProps) {
 
         {/* 命令浮层 */}
         {cmdCandidates.length > 0 && (
-          <div className="rounded-md border border-border bg-background shadow-lg overflow-hidden">
+          <div className="rounded-md border border-border bg-background shadow-md overflow-hidden">
             {cmdCandidates.map((c, i) => (
               <button
                 key={c.name}
                 onMouseDown={(e) => { e.preventDefault(); runCommand(c.name) }}
                 onMouseEnter={() => setCmdSelected(i)}
-                className={`w-full flex items-center gap-3 text-left text-xs px-3 py-1.5 cursor-pointer ${
+                className={`w-full flex items-center gap-3 text-left text-xs px-3 py-2 cursor-pointer ${
                   i === cmdSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40'
                 }`}
               >
@@ -480,7 +480,7 @@ export function ChatView(props: ChatViewProps) {
         )}
 
         {/* 一体输入卡：textarea + 底栏（ZCode 式：+ 引用 / 完全访问 · 模型 / 思考 / 用量 / ↑ 发送） */}
-        <div className="rounded-2xl border border-border bg-muted/20 focus-within:border-primary/40 focus-within:bg-background transition-colors px-3 pt-2.5 pb-2">
+        <div className="rounded-lg border border-border bg-muted/20 focus-within:border-primary/40 focus-within:bg-background transition-colors px-3 pt-3 pb-2">
           <div className="flex items-end gap-2">
             <textarea
               ref={textareaRef}
@@ -501,7 +501,7 @@ export function ChatView(props: ChatViewProps) {
           </div>
 
           {/* 底栏：左 = 引用与权限态；右 = 用量 + 模型/思考 + 发送 */}
-          <div className="flex items-center gap-1.5 pt-2 mt-1.5 border-t border-border/60">
+          <div className="flex items-center gap-2 pt-2 mt-2 border-t border-border/60">
             {isElectron() && (
               <button
                 onClick={() => void pickFileToMention()}
@@ -512,14 +512,14 @@ export function ChatView(props: ChatViewProps) {
               </button>
             )}
             <span
-              className="flex items-center gap-1 text-[11px] text-amber-500/90 bg-amber-500/10 rounded-md px-1.5 py-1 shrink-0"
+              className="flex items-center gap-1 text-xs text-amber-500/90 bg-amber-500/10 rounded-md px-2 py-1 shrink-0"
               title="Bypass 模式：工具默认放行，仅危险路径拦截"
             >
               <ShieldCheck className="h-3 w-3" />
               完全访问
             </span>
 
-            <div className="ml-auto flex items-center gap-1.5 min-w-0">
+            <div className="ml-auto flex items-center gap-2 min-w-0">
               {usage && usage.max > 0 && <ContextMeter used={usage.used} max={usage.max} />}
 
               {/* 模型：这句话会用哪个模型发出去；/model 也开这里 */}
@@ -527,7 +527,7 @@ export function ChatView(props: ChatViewProps) {
                 <PopoverTrigger
                   render={
                     <button
-                      className="flex max-w-[160px] items-center gap-1 bg-muted/40 rounded-md px-1.5 py-1 text-[11px] outline-none cursor-pointer hover:bg-muted/60 transition-colors shrink-0"
+                      className="flex max-w-[160px] items-center gap-1 bg-muted/40 rounded-md px-2 py-1 text-xs outline-none cursor-pointer hover:bg-muted/60 transition-colors shrink-0"
                       title="切换模型"
                     />
                   }
@@ -537,7 +537,7 @@ export function ChatView(props: ChatViewProps) {
                 </PopoverTrigger>
                 <PopoverContent align="end" className="max-h-48 w-56 overflow-y-auto p-1">
                   {models.length === 0 ? (
-                    <p className="px-2 py-1.5 text-xs text-muted-foreground">没有可用模型</p>
+                    <p className="px-2 py-2 text-xs text-muted-foreground">没有可用模型</p>
                   ) : (
                     models.map((candidate) => (
                       <button
@@ -546,7 +546,7 @@ export function ChatView(props: ChatViewProps) {
                           setModelOpen(false)
                           props.onSetModel(candidate)
                         }}
-                        className={`w-full rounded px-2 py-1.5 text-left text-xs cursor-pointer hover:bg-accent/40 ${
+                        className={`w-full rounded px-2 py-2 text-left text-xs cursor-pointer hover:bg-accent/40 ${
                           candidate === model ? 'font-medium text-primary' : 'text-foreground'
                         }`}
                       >
@@ -561,7 +561,7 @@ export function ChatView(props: ChatViewProps) {
                 <PopoverTrigger
                   render={
                     <button
-                      className="flex items-center gap-1 text-[11px] bg-muted/40 rounded-md px-1.5 py-1 outline-none cursor-pointer hover:bg-muted/60 transition-colors shrink-0"
+                      className="flex items-center gap-1 text-xs bg-muted/40 rounded-md px-2 py-1 outline-none cursor-pointer hover:bg-muted/60 transition-colors shrink-0"
                       title="思考强度"
                     />
                   }
@@ -574,7 +574,7 @@ export function ChatView(props: ChatViewProps) {
                     <button
                       key={o.value}
                       onClick={() => { setThinkingOpen(false); props.onSetThinking(o.value) }}
-                      className={`w-full text-left text-xs px-2 py-1.5 rounded cursor-pointer hover:bg-accent/40 flex items-center justify-between ${o.value === thinking ? 'text-primary font-medium' : 'text-foreground'}`}
+                      className={`w-full text-left text-xs px-2 py-2 rounded cursor-pointer hover:bg-accent/40 flex items-center justify-between ${o.value === thinking ? 'text-primary font-medium' : 'text-foreground'}`}
                     >
                       {o.label}
                       {o.value === thinking && <Check className="h-3 w-3" />}
@@ -607,7 +607,7 @@ export function ChatView(props: ChatViewProps) {
         </div>
 
         {/* 快捷键提示行 */}
-        <div className="flex items-center gap-2 px-1 text-[10px] text-muted-foreground/70">
+        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground/70">
           <span>Enter 发送</span>
           <span>·</span>
           <span>Shift+Enter 换行</span>
@@ -632,11 +632,11 @@ function ContextMeter({ used, max }: { used: number; max: number }) {
   const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500'
   return (
     <div
-      className="ml-auto flex items-center gap-1.5"
+      className="ml-auto flex items-center gap-2"
       title={`上下文 ${fmt(used)} / ${fmt(max)} tokens（自动压缩阈值内）`}
     >
       <Gauge className="h-3 w-3 text-muted-foreground" />
-      <span className="text-[10px] text-muted-foreground tabular-nums">{pct}%</span>
+      <span className="text-xs text-muted-foreground tabular-nums">{pct}%</span>
       <div className="w-12 h-1 rounded-full bg-muted overflow-hidden">
         <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
       </div>
@@ -694,14 +694,14 @@ function QuestionPanel({
           {question.detail && (
             <p className="text-xs text-muted-foreground ml-6">{question.detail}</p>
           )}
-          <div className="ml-6 flex flex-col gap-1.5">
+          <div className="ml-6 flex flex-col gap-2">
             {question.options.map((option, index) => {
               const active = selected[question.id]?.includes(index) ?? false
               return (
                 <button
                   key={`${question.id}-${index}`}
                   onClick={() => choose(question, index)}
-                  className={`text-left px-2.5 py-1.5 rounded-md border text-xs transition-colors cursor-pointer ${
+                  className={`text-left px-3 py-2 rounded-md border text-xs transition-colors cursor-pointer ${
                     active
                       ? 'border-primary/60 bg-primary/10 text-foreground'
                       : 'border-border bg-background text-muted-foreground hover:bg-accent/40'
@@ -709,7 +709,7 @@ function QuestionPanel({
                 >
                   <span className="font-medium">{option.label}</span>
                   {option.description && (
-                    <span className="block text-[11px] text-muted-foreground">{option.description}</span>
+                    <span className="block text-xs text-muted-foreground">{option.description}</span>
                   )}
                 </button>
               )
@@ -720,7 +720,7 @@ function QuestionPanel({
                 setCustom((current) => ({ ...current, [question.id]: event.target.value }))
               }
               placeholder="其它答案（可选）"
-              className="px-2.5 py-1.5 rounded-md border border-border bg-background text-xs outline-none focus:border-primary/60"
+              className="px-3 py-2 rounded-md border border-border bg-background text-xs outline-none focus:border-primary/60"
             />
           </div>
         </div>
@@ -761,8 +761,8 @@ const EntryView = memo(function EntryViewImpl({
       const text = blocksText(entry.blocks)
       // ZCode 桌面式：右对齐圆角气泡，hover 出复制
       return (
-        <div className="group flex items-start justify-end gap-1.5">
-          <div className="max-w-[78%] rounded-2xl rounded-br-md border border-primary/15 bg-primary/10 px-3.5 py-2 space-y-1">
+        <div className="group flex items-start justify-end gap-2">
+          <div className="max-w-[78%] rounded-lg rounded-br-md border border-primary/15 bg-primary/10 px-4 py-2 space-y-1">
             {entry.blocks.map((block, index) => (
               <BlockView key={index} block={block} mode="plain" />
             ))}
@@ -775,12 +775,12 @@ const EntryView = memo(function EntryViewImpl({
       const thinking = thinkingText(entry.blocks)
       const text = blocksText(entry.blocks)
       return (
-        <div className="group flex gap-2.5">
-          <div className="flex-1 min-w-0 pt-0.5">
+        <div className="group flex gap-3">
+          <div className="flex-1 min-w-0 pt-1">
             {thinking && (
               <button
                 onClick={() => onToggle(entry.id)}
-                className="flex items-center gap-1.5 text-xs text-muted-foreground/80 hover:text-foreground cursor-pointer mb-1"
+                className="flex items-center gap-2 text-xs text-muted-foreground/80 hover:text-foreground cursor-pointer mb-1"
               >
                 {entry.thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
                 <Brain className="h-3 w-3" />
@@ -788,7 +788,7 @@ const EntryView = memo(function EntryViewImpl({
               </button>
             )}
             {entry.thinkingOpen && thinking && (
-              <div className="text-xs text-muted-foreground italic border-l-2 border-border pl-2.5 mb-1.5 whitespace-pre-wrap leading-relaxed">
+              <div className="text-xs text-muted-foreground italic border-l-2 border-border pl-3 mb-2 whitespace-pre-wrap leading-relaxed">
                 {thinking}
               </div>
             )}
@@ -800,7 +800,7 @@ const EntryView = memo(function EntryViewImpl({
                 ),
               )}
               {active && text && (
-                <span className="inline-block w-2 h-4 -mb-0.5 bg-primary animate-pulse rounded-sm" />
+                <span className="inline-block w-2 h-4 -mb-1 bg-primary animate-pulse rounded-sm" />
               )}
             </div>
           </div>
@@ -817,7 +817,7 @@ const EntryView = memo(function EntryViewImpl({
     }
     case 'notice':
       return (
-        <div className="ml-6 text-[11px] text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
+        <div className="ml-6 text-xs text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
           {entry.text}
         </div>
       )

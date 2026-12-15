@@ -3,6 +3,7 @@
  *
  * 左右各一个实例（ActivityBar 放上下文入口，RightActivityBar 放跟着内容走的参考视图），方向只差
  * 边框与分隔条在哪一侧、拖分隔条时 delta 的符号。宽度由调用方记进布局配置。
+ * hover 是背景 120ms 渐变 + 图标跟着变色，没有位移。
  */
 
 import { useState, type ComponentType, type ReactNode } from 'react'
@@ -12,6 +13,8 @@ import { useResize } from '@/hooks/useResize'
 export interface RailItem {
   id: string
   label: string
+  /** 补在提示里的一句（如收着时的「展开侧边栏」），没有就不写 */
+  hint?: string
   icon: ComponentType<{ className?: string }>
   lit: boolean
   onClick(): void
@@ -51,8 +54,8 @@ export function ActivityRail({
 
   return (
     <div
-      className={`relative flex shrink-0 flex-col gap-1 bg-muted/20 py-2 ${
-        side === 'left' ? 'border-r border-border' : 'border-l border-border'
+      className={`relative flex shrink-0 flex-col gap-1 bg-surface-2 py-2 ${
+        side === 'left' ? 'border-r border-border-subtle' : 'border-l border-border-subtle'
       }`}
       style={{ width: current }}
     >
@@ -60,7 +63,7 @@ export function ActivityRail({
       <div
         onMouseDown={startResize}
         title="拖动调整宽度"
-        className={`absolute inset-y-0 w-1 cursor-col-resize hover:bg-primary/40 ${side === 'left' ? 'right-0' : 'left-0'}`}
+        className={`absolute inset-y-0 w-1 cursor-col-resize transition-colors hover:bg-primary/40 ${side === 'left' ? 'right-0' : 'left-0'}`}
       />
       {items.map((item) => (
         <div key={item.id} className="px-2">
@@ -76,15 +79,17 @@ export function RailButton({ item, showLabels }: { item: RailItem; showLabels: b
   const Icon = item.icon
   return (
     <button
-      title={item.label}
+      title={item.hint === undefined ? item.label : `${item.label}（${item.hint}）`}
       onClick={item.onClick}
-      className={`flex h-8 items-center gap-2 rounded-md px-1.5 cursor-pointer ${
+      className={`flex h-8 items-center gap-2 rounded-sm px-2 transition-colors cursor-pointer ${
         showLabels ? 'justify-start' : 'justify-center'
       } ${
-        item.lit ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
+        item.lit
+          ? 'bg-accent text-foreground'
+          : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
       }`}
     >
-      <Icon className="h-4 w-4 shrink-0" />
+      <Icon className="h-4 w-4 shrink-0 transition-colors" />
       {showLabels && <span className="truncate text-xs">{item.label}</span>}
     </button>
   )

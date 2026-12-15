@@ -8,8 +8,7 @@
 
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { revealInFolder } from '@/api/fs'
-import { fileBaseName } from '@/api/fileKind'
-import { joinSegments, relativeSegments } from '@/lib/paths'
+import { fileBaseName, joinSegments, relativeSegments } from '@/lib/paths'
 
 export function Breadcrumb({ folder, filePath }: { folder: string | null; filePath: string }) {
   const segments = folder === null ? null : relativeSegments(folder, filePath)
@@ -22,7 +21,7 @@ export function Breadcrumb({ folder, filePath }: { folder: string | null; filePa
 
   // 折几级靠量：容器多宽、内容多宽都是外部事实，所以 setState 只在 ResizeObserver 的回调里。
   // effect 不带依赖：每次重画后重新 observe，观察者下一帧再量一次，直到放得下或目录折完。
-  // 容器宽度变了（窗口拉宽、副窗口折叠）就先全部放回来，再按需重折。
+  // 容器宽度变了（窗口拉宽、窗格拉宽）就先全部放回来，再按需重折。
   useLayoutEffect(() => {
     const element = container.current
     if (element === null || directories.length === 0) return
@@ -76,5 +75,5 @@ export function Breadcrumb({ folder, filePath }: { folder: string | null; filePa
 }
 
 function Chevron() {
-  return <span className="shrink-0 px-0.5 text-muted-foreground/60">›</span>
+  return <span className="shrink-0 px-1 text-muted-foreground/60">›</span>
 }

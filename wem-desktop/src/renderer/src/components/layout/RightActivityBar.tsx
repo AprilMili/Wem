@@ -1,8 +1,8 @@
 /**
  * RightActivityBar — 右侧活动栏：跟着当前内容走的参考视图
  *
- * 现在只有知识库一项——唯一「已经能用、值得常驻在右边」的东西；轨留着，将来要加大纲这类
- * 再往 items 里加，不改结构。点一下拉开右侧边栏看它，再点一下收起。开合按上下文各记各的。
+ * 现在只有知识库一项——唯一「已经能用、值得常驻在右边」的东西。
+ * 点一下拉开右侧边栏看它，再点一下收起。开合按上下文各记各的。
  */
 
 import { BookOpen } from 'lucide-react'
@@ -22,6 +22,7 @@ export function RightActivityBar() {
       label: '知识库',
       icon: BookOpen,
       lit: !right.collapsed,
+      hint: right.collapsed ? '展开右侧边栏' : undefined,
       onClick: () => (right.collapsed ? setRightSidebarView('knowledge') : toggleRightSidebar()),
     },
   ]

@@ -21,7 +21,7 @@ export type BlockMode = 'markdown' | 'plain' | 'mono'
 
 const Prose = memo(function Prose({ text }: { text: string }) {
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 prose-pre:bg-muted prose-pre:rounded-md prose-code:text-xs prose-p:my-1.5">
+    <div className="prose prose-sm dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 prose-pre:bg-muted prose-pre:rounded-md prose-code:text-xs prose-p:my-2">
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
         {text}
       </ReactMarkdown>
@@ -34,7 +34,7 @@ const Plain = memo(function Plain({ text }: { text: string }) {
 })
 
 const Mono = memo(function Mono({ text }: { text: string }) {
-  return <div className="text-[11px] font-mono whitespace-pre-wrap">{text}</div>
+  return <div className="text-xs font-mono whitespace-pre-wrap">{text}</div>
 })
 
 /** 图片占位卡：协议只给路径（没有尺寸），所以标题用文件名，悬停看全路径 */
@@ -42,7 +42,7 @@ const ImageBlock = memo(function ImageBlock({ path }: { path: string }) {
   const name = path.split(/[\\/]/).pop() || path
   return (
     <div
-      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground"
+      className="inline-flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2 py-1 text-xs text-muted-foreground"
       title={path}
     >
       <FileImage className="h-3 w-3 shrink-0" />
@@ -56,8 +56,8 @@ const ImageBlock = memo(function ImageBlock({ path }: { path: string }) {
 const RawBlock = memo(function RawBlock({ blockType, json }: { blockType: string; json: string }) {
   return (
     <div className="rounded-md border border-border/60 bg-muted/20 px-2 py-1">
-      <div className="text-[10px] text-muted-foreground/70">{blockType}（本版本不认识的块）</div>
-      <div className="text-[11px] font-mono whitespace-pre-wrap break-all text-muted-foreground">
+      <div className="text-xs text-muted-foreground/70">{blockType}（本版本不认识的块）</div>
+      <div className="text-xs font-mono whitespace-pre-wrap break-all text-muted-foreground">
         {json.length > 2000 ? json.slice(0, 2000) + '…' : json}
       </div>
     </div>

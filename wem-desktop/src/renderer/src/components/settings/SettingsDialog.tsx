@@ -4,7 +4,7 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Settings, Paintbrush, Bot, Puzzle, Mic, Info, Server, FolderOpen, UserRound } from 'lucide-react'
+import { Settings, Paintbrush, Bot, Mic, Info, Server, FolderOpen, UserRound } from 'lucide-react'
 import { showOpenDialog, isElectron } from '@/api/fs'
 import { defaultPersonalDir } from '@/layout/contextStore'
 import { useContextStore } from '@/layout/contextStore'
@@ -14,16 +14,14 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
-import { Slider } from '@/components/ui/slider'
 import { Input } from '@/components/ui/input'
 import { ModelSettings } from './ModelSettings'
 import { McpSettings } from './McpSettings'
-import { PluginSettings } from './PluginSettings'
 import { AudioSettings } from './AudioSettings'
 
 // ─── 分类定义 ───
 
-type Category = 'editor' | 'agent' | 'mcp' | 'audio' | 'appearance' | 'plugins' | 'space' | 'about'
+type Category = 'editor' | 'agent' | 'mcp' | 'audio' | 'appearance' | 'space' | 'about'
 
 interface CategoryDef {
   id: Category
@@ -37,7 +35,6 @@ const CATEGORIES: CategoryDef[] = [
   { id: 'mcp', label: 'MCP', icon: Server },
   { id: 'audio', label: '语音', icon: Mic },
   { id: 'appearance', label: '外观', icon: Paintbrush },
-  { id: 'plugins', label: '插件', icon: Puzzle },
   { id: 'space', label: '个人空间', icon: UserRound },
   { id: 'about', label: '关于', icon: Info },
 ]
@@ -67,29 +64,6 @@ function EditorPanel() {
         </SettingRow>
       </SettingSection>
 
-      <SettingSection title="排版">
-        <SettingRow label={`字体大小：${editor.fontSize}px`}>
-          <Slider
-            value={[editor.fontSize]}
-            onValueChange={(v) => updateEditor('fontSize', (v as number[])[0])}
-            min={12}
-            max={24}
-            step={1}
-            className="w-40"
-          />
-        </SettingRow>
-        <SettingRow label={`行高：${editor.lineHeight.toFixed(1)}`}>
-          <Slider
-            value={[editor.lineHeight]}
-            onValueChange={(v) => updateEditor('lineHeight', Math.round((v as number[])[0] * 10) / 10)}
-            min={1.2}
-            max={2.4}
-            step={0.1}
-            className="w-40"
-          />
-        </SettingRow>
-      </SettingSection>
-
       <div className="pt-2">
         <button
           type="button"
@@ -103,8 +77,7 @@ function EditorPanel() {
   )
 }
 
-/** Agent 分类 = 模型管理（读写 wem.json 的 providers，保存即热重载）。
- *  旧的温度/步数/系统提示表单没有消费方（存了没人读），已撤。 */
+/** Agent 分类 = 模型管理（读写 wem.json 的 providers，保存即热重载）。 */
 function AgentPanel() {
   return <ModelSettings />
 }
@@ -189,7 +162,7 @@ function PersonalSpacePanel() {
     <div className="space-y-6">
       <SettingSection title="数据路径">
         <Label className="text-sm font-normal">个人空间文件夹</Label>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <p className="mt-1 text-xs text-muted-foreground">
           个人空间的对话以它为工作目录，知识库是它下面的 .wem/；默认是家目录下的 .wem/space。
         </p>
         <div className="mt-2 flex items-center gap-2">
@@ -261,7 +234,7 @@ function SettingRow({
       <div className="min-w-0">
         <Label className="text-sm font-normal">{label}</Label>
         {description && (
-          <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
+          <p className="text-xs text-muted-foreground mt-1">{description}</p>
         )}
       </div>
       <div className="shrink-0">{children}</div>
@@ -286,7 +259,6 @@ function SettingsBody() {
     mcp: <McpPanel />,
     audio: <AudioSettings />,
     appearance: <AppearancePanel />,
-    plugins: <PluginSettings />,
     space: <PersonalSpacePanel />,
     about: <AboutPanel />,
   }[active]

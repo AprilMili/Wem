@@ -11,23 +11,23 @@
  */
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { ChevronRight, File, Folder, FolderOpen } from 'lucide-react'
+import { ChevronRight, File, Folder, FolderOpen, FolderTree } from 'lucide-react'
 import { listDir } from '@/api/fs'
 import type { DirectoryListing } from '@/api/fs'
 import { isElectron } from '@/api/fs'
 import { Button } from '@/components/ui/button'
+import { EmptyState } from '@/components/ui/empty-state'
+import { SkeletonList } from '@/components/ui/skeleton'
 import { openPathAsTab } from '@/lib/openPathTab'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { useFolderStore } from '@/stores/folderStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useWindowStore } from '@/layout/windowStore'
 
-const HINT = 'px-3 py-2 text-xs text-muted-foreground'
-
 /** 这一页之后还有条目：说清一页多大 */
 function MoreHint() {
   return (
-    <p className="px-2 py-1 text-[10px] text-amber-600">
+    <p className="px-2 py-1 text-xs text-amber-600">
       还有更多（每页 500 条）
     </p>
   )
@@ -37,12 +37,10 @@ function TreeNode({
   folder,
   entry,
   depth,
-  workspace,
 }: {
   folder: string
   entry: DirectoryListing['entries'][number]
   depth: number
-  workspace: string | null
 }) {
   const [expanded, setExpanded] = useState(false)
   const [listing, setListing] = useState<DirectoryListing | null>(null)
@@ -51,7 +49,7 @@ function TreeNode({
 
   const toggle = async (): Promise<void> => {
     if (!entry.is_directory) {
-      await openPathAsTab(entry.path, workspace)
+      await openPathAsTab(entry.path)
       return
     }
     if (!expanded && listing === null) {
@@ -83,10 +81,10 @@ function TreeNode({
             <ChevronRight className={`h-3 w-3 transition-transform ${expanded ? 'rotate-90' : ''}`} />
           )}
         </span>
-        <Icon className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <Icon className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <button
           onClick={() => void toggle()}
-          className="flex-1 truncate py-1.5 text-left cursor-pointer"
+          className="flex-1 truncate py-2 text-left cursor-pointer"
           title={`${entry.path}${size}`}
         >
           {entry.name}
@@ -94,9 +92,9 @@ function TreeNode({
       </div>
       {expanded && (
         <div>
-          {error !== null && <p className="px-2 py-1 text-[10px] text-destructive">读不出来：{error}</p>}
+          {error !== null && <p className="px-2 py-1 text-xs text-destructive">读不出来：{error}</p>}
           {listing !== null && listing.entries.length === 0 && (
-            <p className="px-2 py-1 text-[10px] text-muted-foreground">空目录</p>
+            <p className="px-2 py-1 text-xs text-muted-foreground">空目录</p>
           )}
           {listing !== null &&
             listing.entries.map((child) => (
@@ -105,7 +103,6 @@ function TreeNode({
                 folder={folder}
                 entry={child}
                 depth={depth + 1}
-                workspace={workspace}
               />
             ))}
           {listing !== null && listing.has_more && <MoreHint />}
@@ -117,10 +114,11 @@ function TreeNode({
 
 export function FileTree() {
   const folder = useFolderStore((s) => s.dir)
-  const workspace = useWorkspaceStore((s) => s.current)
   const openError = useWorkspaceStore((s) => s.error)
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** 改一下就让 effect 重跑：列目录失败后的「重试」 */
+  const [attempt, setAttempt] = useState(0)
 
   // 换文件夹：旧树作废（渲染期重置，不产生级联渲染）
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
@@ -143,35 +141,67 @@ export function FileTree() {
     return () => {
       cancelled = true
     }
-  }, [folder])
+  }, [folder, attempt])
 
   let body: ReactNode
   if (folder === null) {
-    body = <p className={HINT}>打开一个文件夹，文件树从这里长出来</p>
+    body = (
+      <EmptyState
+        icon={FolderTree}
+        title="还没有工作台"
+        hint="打开一个文件夹，它的文件树从这里长出来。"
+        action={
+          isElectron() ? (
+            <Button size="sm" onClick={() => void pickFolderToOpen()}>
+              <FolderOpen /> 打开文件夹…
+            </Button>
+          ) : undefined
+        }
+      />
+    )
   } else if (error !== null) {
-    body = <p className={`${HINT} text-destructive`}>列目录失败：{error}</p>
+    body = (
+      <EmptyState
+        icon={FolderTree}
+        title="列不出这个文件夹"
+        hint={error}
+        action={
+          <Button
+            size="sm"
+            onClick={() => {
+              // 先把上次的失败清掉：骨架屏顶上，再让 effect 重跑
+              setError(null)
+              setListing(null)
+              setAttempt((value) => value + 1)
+            }}
+          >
+            重试
+          </Button>
+        }
+      />
+    )
   } else if (listing === null) {
-    body = <p className={HINT}>加载中…</p>
+    body = <SkeletonList rows={6} />
   } else {
     body = (
       <>
         {listing.entries.map((entry) => (
-          <TreeNode key={entry.path} folder={folder} entry={entry} depth={0} workspace={workspace} />
+          <TreeNode key={entry.path} folder={folder} entry={entry} depth={0} />
         ))}
         {listing.has_more && <MoreHint />}
-        {listing.entries.length === 0 && <p className={HINT}>空目录</p>}
+        {listing.entries.length === 0 && <EmptyState icon={Folder} title="空目录" />}
       </>
     )
   }
 
   return (
-    <div className="p-2">
+    <div className="flex min-h-0 flex-1 flex-col">
       {isElectron() && (
-        <Button variant="outline" size="sm" className="mb-1 w-full" onClick={() => void pickFolderToOpen()}>
+        <Button variant="ghost" size="sm" className="m-2 self-start" onClick={() => void pickFolderToOpen()}>
           <FolderOpen /> {folder === null ? '打开文件夹…' : '打开其他文件夹…'}
         </Button>
       )}
-      {openError !== null && <p className="px-1 py-1 text-[11px] text-destructive">{openError}</p>}
+      {openError !== null && <p className="px-2 pb-1 text-xs text-destructive">{openError}</p>}
       {body}
     </div>
   )

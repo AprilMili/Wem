@@ -108,7 +108,7 @@ test('默认：一块空窗格、焦点在它；文档里没有任何上下文�
   assert.equal(canSplit(defaultPaneLayout()), true)
 })
 
-test('侧边栏视图：个人主页只有对话，工作台是文件与对话；两边合起来正好是全部视图', () => {
+test('侧边栏视图：个人空间只有对话，工作台是文件与对话；两边合起来正好是全部视图', () => {
   assert.deepEqual(SIDEBAR_CONTEXT_VIEWS.personal, ['sessions'])
   assert.deepEqual(SIDEBAR_CONTEXT_VIEWS.workbench, ['files', 'sessions'])
   const all = [...new Set([...SIDEBAR_CONTEXT_VIEWS.personal, ...SIDEBAR_CONTEXT_VIEWS.workbench])]
@@ -272,7 +272,7 @@ test('normalizeSizes：按比例归一、坏值按平均、低于下限的抬起
   assert.deepEqual(normalizeSizes([]), [])
 })
 
-test('按上下文分别存：个人主页与两个工作台的窗格树、右侧边栏互不影响', () => {
+test('按上下文分别存：个人空间与两个工作台的窗格树、右侧边栏互不影响', () => {
   let doc = defaultLayout()
   doc = withPaneLayout(doc, 'personal', openTab(defaultPaneLayout(), CHAT_TAB))
   const workbench = splitPane(openTab(openTab(defaultPaneLayout(), code('a.ts')), code('b.ts')), 'pane-1', 'row', 'a.ts', 'after')
@@ -388,23 +388,19 @@ test('侧边栏坏字段各回各的默认，不连累上下文', () => {
   assert.deepEqual(restored.contexts, layout.contexts)
 })
 
-test('换文件夹：旧文件夹的 code / note 标签关掉，新文件夹的与会话标签留着', () => {
+test('换文件夹：旧文件夹的 code 标签关掉，新文件夹的与会话、笔记标签留着', () => {
   let layout = openTab(defaultPaneLayout(), CHAT_TAB)
   layout = openTab(layout, { id: 'L:/A/x.ts', kind: 'code', title: 'x.ts', filePath: 'L:/A/x.ts' })
   layout = openTab(layout, { id: 'L:/B/y.ts', kind: 'code', title: 'y.ts', filePath: 'L:/B/y.ts' })
-  layout = openTab(layout, { id: 'doc-old', kind: 'note', title: '旧库文档', workspace: 'ws-old' })
-  layout = openTab(layout, { id: 'doc-new', kind: 'note', title: '新库文档', workspace: 'ws-new' })
+  layout = openTab(layout, { id: 'doc-a', kind: 'note', title: '文档 A', documentId: 'doc-a' })
+  layout = openTab(layout, { id: 'doc-b', kind: 'note', title: '文档 B', documentId: 'doc-b' })
 
-  const switched = closeTabsOutside(layout, 'l:\\b', 'ws-new')
-  assert.deepEqual(Object.keys(switched.tabs).toSorted(), ['L:/B/y.ts', 'chat', 'doc-new'])
-  assert.equal(pane(switched, 'pane-1').activeTabId, 'doc-new')
+  const switched = closeTabsOutside(layout, 'l:\\b')
+  assert.deepEqual(Object.keys(switched.tabs).toSorted(), ['L:/B/y.ts', 'chat', 'doc-a', 'doc-b'])
+  assert.equal(pane(switched, 'pane-1').activeTabId, 'doc-b')
 
-  // 知识库还没打开：note 先不判，code 照判
-  const noWorkspace = closeTabsOutside(layout, 'L:\\B', null)
-  assert.deepEqual(Object.keys(noWorkspace.tabs).toSorted(), ['L:/B/y.ts', 'chat', 'doc-new', 'doc-old'])
-
-  // 没有文件夹：code 全关，note 按工作空间判
-  const noFolder = closeTabsOutside(layout, null, 'ws-new')
-  assert.deepEqual(Object.keys(noFolder.tabs).toSorted(), ['chat', 'doc-new'])
+  // 没有文件夹：code 全关，笔记跟会话一样留着
+  const noFolder = closeTabsOutside(layout, null)
+  assert.deepEqual(Object.keys(noFolder.tabs).toSorted(), ['chat', 'doc-a', 'doc-b'])
   assertInvariants(noFolder)
 })

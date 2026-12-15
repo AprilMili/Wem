@@ -1,7 +1,7 @@
 /**
  * 路径的客户端判断：只用来挑界面怎么画，不作安全边界——越界的最终判定在 daemon
  * （wem_layout 的 contained_path）。两边按同一套形态归一：去掉 `\\?\` 前缀、分隔符不分
- * 方向、Windows 不分大小写。面包屑要的拆段、拼回也在这里：拆的时候保留原样大小写。
+ * 方向、Windows 不分大小写。文件名、扩展名、面包屑要的拆段与拼回也在这里：拆的时候保留原样大小写。
  */
 
 /** 路径拆成段：去掉 `\\?\` 前缀与空段，大小写原样 */
@@ -41,4 +41,17 @@ export function relativeSegments(folder: string, file: string): string[] | null 
 export function joinSegments(base: string, tail: string[]): string {
   const separator = base.includes('\\') ? '\\' : '/'
   return [base.replace(/[\\/]+$/, ''), ...tail].join(separator)
+}
+
+/** 路径的最后一段（文件名或目录名），两种分隔符都认 */
+export function fileBaseName(path: string): string {
+  const parts = segments(path)
+  return parts[parts.length - 1] ?? path
+}
+
+/** 小写的扩展名（不带点）；没有扩展名返回空串。点开头的文件名（.gitignore）不算有扩展名 */
+export function fileExtension(path: string): string {
+  const name = fileBaseName(path).toLowerCase()
+  const dot = name.lastIndexOf('.')
+  return dot <= 0 ? '' : name.slice(dot + 1)
 }

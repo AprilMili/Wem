@@ -49,7 +49,7 @@ function SplitView({ node }: { node: SplitNode }) {
         <Fragment key={childId}>
           {index > 0 && (
             <PanelResizeHandle
-              className={`bg-border hover:bg-primary/50 data-[resize-handle-state=drag]:bg-primary/60 ${
+              className={`bg-border-subtle transition-colors hover:bg-primary/50 data-[resize-handle-state=drag]:bg-primary/60 ${
                 node.direction === 'row' ? 'w-px' : 'h-px'
               }`}
             />

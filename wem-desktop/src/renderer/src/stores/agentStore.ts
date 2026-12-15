@@ -1,9 +1,10 @@
 /**
- * agentStore — 文件夹对话（● tab）的会话状态
+ * agentStore — 文件夹对话（● 标签）的会话状态
  *
  * 与全局助手（assistantStore）完全解耦：本店只管绑定文件夹的文件夹
  * 会话——多会话列表 / 切换 / 新建 / 删除；助手会话（folder NULL）
- * 不在本店视野内（列表过滤掉）。共享的纯领域内核在 chat-kit。
+ * 不在本店视野内（列表过滤掉）。共享的纯领域内核在 chat-kit，两边一样的
+ * 动作（审批、换模型、压缩这些）在 chatControls。
  *
  * 模型与思考档位是当前会话的设置（sessions.set_model 运行时覆盖）。
  */
@@ -22,33 +23,28 @@ import {
   sendSubAgentMessage,
   abortSession,
   cancelAgent,
-  compactSession,
-  listPermissions,
-  resolvePermission,
-  resolveQuestions,
-  setSessionModel,
 } from '@/api/agent'
-import { useFolderStore } from '@/stores/folderStore'
-import { useModelStore } from '@/stores/modelStore'
-import {
-  type SessionContext,
-  type ThinkingLevel,
-  applyEvent,
-  emptyContext,
-  entriesOf,
-  hasThinking,
-  localEntryId,
-  thinkingToRpc,
-  errorToEvent,
-  type Entry,
-} from '@/stores/chat-kit'
-import type { AgentErrorNotification, ApprovalDecision, SessionSummary } from '@/api/types'
+import type { AgentErrorNotification, SessionSummary } from '@/api/types'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
 import type { AgentSnapshot } from '@/api/generated/AgentSnapshot'
 import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import type { RosterEntry } from '@/api/generated/RosterEntry'
 import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
+import { useFolderStore } from '@/stores/folderStore'
+import { useModelStore } from '@/stores/modelStore'
+import { type ChatControls, chatControls } from '@/stores/chatControls'
+import {
+  type SessionContext,
+  type ThinkingLevel,
+  applyEvent,
+  emptyContext,
+  entriesOf,
+  localEntryId,
+  thinkingToRpc,
+  errorToEvent,
+  type Entry,
+} from '@/stores/chat-kit'
 
 /** folderStore 的目录（文件夹会话绑定文件夹；惰性读快照） */
 function currentFolder(): string | undefined {
@@ -107,7 +103,7 @@ async function releaseSession(sessionId: string, selectedAgent: string): Promise
   await unsubscribeSession(sessionId).catch(() => {})
 }
 
-interface AgentStore {
+interface AgentStore extends ChatControls {
   ctx: SessionContext
   /** 全部文件夹的对话列表（不含助手会话） */
   sessions: SessionSummary[]
@@ -127,12 +123,13 @@ interface AgentStore {
 
   /** 面板挂载入口：订阅事件 + 拉模型 + 恢复文件夹会话（幂等） */
   init(): Promise<void>
-  /** 文件夹 tab 打开 / 切目录时幂等恢复：该文件夹最近会话或新建 */
+  /** 文件夹标签打开 / 切目录时幂等恢复：该文件夹最近会话或新建 */
   ensureFolder(): Promise<void>
   newSession(): Promise<void>
   /** 拉全部文件夹的对话列表（不含助手会话）：侧边栏 Home 那一栏显示的就是它 */
   refreshSessions(): Promise<void>
-  openFolder(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
+  /** 切到这个文件夹的会话：载入列表，接管它最近的一条；没有就留一块空地 */
+  openFolder(dir: string | null | undefined): Promise<void>
   switchSession(id: string): Promise<void>
   selectAgent(id: string): Promise<void>
   /** 断线重连后重新订阅当前会话 */
@@ -140,20 +137,14 @@ interface AgentStore {
   destroySession(id: string): Promise<void>
   send(text: string): Promise<void>
   abort(): Promise<void>
-  approve(decision: ApprovalDecision): Promise<void>
-  answerQuestions(answers: import('@/api/types').QuestionAnswer[] | null): Promise<void>
-  setModel(model: string): Promise<void>
-  setThinking(level: ThinkingLevel): Promise<void>
-  compact(): Promise<void>
-  showPermissions(): Promise<void>
-  toggleEntry(id: string): void
-  clearEntries(): void
 }
 
 /** init 单例守卫：面板每次挂载都调 init()，重复订阅会让事件被处理 N 遍 */
 let initialized = false
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
+  ...chatControls(set, get),
+
   ctx: emptyContext(),
   sessions: [],
   model: '',
@@ -206,7 +197,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async ensureFolder() {
     if (get().ctx.sessionId || get().blankRequested) return
     const dir = currentFolder()
-    if (!dir) return // 未打开文件夹：文件夹 tab 显示引导（FolderChatPanel 处理）
+    if (!dir) return // 未打开文件夹：文件夹标签显示引导（FolderChatPanel 处理）
     const mine = await listSessionSummaries(dir).catch(() => [])
     const latest = mine.find((s) => s.folder === dir)
     if (latest) {
@@ -230,10 +221,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     set({ sessions: all.filter((s) => s.folder) })
   },
 
-  async openFolder(dir, opts) {
-    const prev = currentFolder()
-    useFolderStore.getState().setDir(dir ?? null)
-    if (!opts?.force && prev === dir) return
+  async openFolder(dir) {
+    // 当前文件夹由 contextStore 换好（见 lib/enterContext），这里只管会话那条线。
     // 列表始终是全局的（个人空间的对话列表）；挑「最近一条」时只看这个文件夹的
     const all = (await listSessionSummaries().catch(() => [])).filter((s) => s.folder)
     set({ sessions: all, blankRequested: false })
@@ -369,97 +358,5 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           : cur.entries,
       },
     })
-  },
-
-  async answerQuestions(answers) {
-    const { ctx } = get()
-    if (!ctx.sessionId) return
-    const questions = ctx.pendingQuestions
-    set({ ctx: { ...ctx, pendingQuestions: [] } })
-    try {
-      await resolveQuestions(ctx.sessionId, answers)
-    } catch (e) {
-      console.error('[agent] answer questions', e)
-      const current = get().ctx
-      set({ ctx: { ...current, pendingQuestions: questions } })
-    }
-  },
-
-  async approve(decision) {
-    const { ctx } = get()
-    if (!ctx.sessionId || !ctx.pendingApproval) return
-    const approvalId = ctx.pendingApproval.approvalId
-    set({ ctx: { ...get().ctx, pendingApproval: null } })
-    await resolvePermission(ctx.sessionId, approvalId, decision).catch((e) =>
-      console.error('[agent] resolvePermission', e),
-    )
-  },
-
-  async setModel(model) {
-    set({ model })
-    const { ctx } = get()
-    if (ctx.sessionId) {
-      await setSessionModel(ctx.sessionId, { model }).catch((e) =>
-        console.error('[agent] set model', e),
-      )
-    }
-  },
-
-  async setThinking(level) {
-    set({ thinking: level })
-    const { ctx } = get()
-    if (ctx.sessionId) {
-      await setSessionModel(ctx.sessionId, { thinking: thinkingToRpc(level) }).catch((e) =>
-        console.error('[agent] set thinking', e),
-      )
-    }
-  },
-
-  async compact() {
-    const { ctx } = get()
-    if (!ctx.sessionId) return
-    try {
-      await compactSession(ctx.sessionId)
-      set({ ctx: { ...get().ctx, lastNotice: '✓ 上下文已压缩' } })
-    } catch (e) {
-      set({ ctx: { ...get().ctx, lastNotice: `compact 失败: ${e}` } })
-    }
-  },
-
-  async showPermissions() {
-    const { ctx } = get()
-    if (!ctx.sessionId) return
-    try {
-      const rules = await listPermissions(ctx.sessionId)
-      const text = rules.length
-        ? rules
-            .map((r) => `${r.behavior} ${r.source} ${r.value.tool_name}${r.value.rule_content ? `(${r.value.rule_content})` : ''}`)
-            .join('\n')
-        : '（无 deny/ask 规则 — bypass 默认放行 + 危险路径拦截）'
-      set({ ctx: { ...get().ctx, lastNotice: `Permission rules:\n${text}` } })
-    } catch (e) {
-      set({ ctx: { ...get().ctx, lastNotice: `permissions 失败: ${e}` } })
-    }
-  },
-
-  toggleEntry(id) {
-    const ctx = get().ctx
-    set({
-      ctx: {
-        ...ctx,
-        entries: ctx.entries.map((e) => {
-          if (e.id !== id) return e
-          if (e.kind === 'assistant' && hasThinking(e.blocks)) {
-            return { ...e, thinkingOpen: !e.thinkingOpen }
-          }
-          if (e.kind === 'tool') return { ...e, open: !e.open }
-          return e
-        }),
-      },
-    })
-  },
-
-  clearEntries() {
-    set({ ctx: { ...get().ctx, entries: [] } })
   },
 }))

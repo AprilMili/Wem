@@ -11,10 +11,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import path from 'node:path'
 
 export interface DesktopConfig {
-  /** 界面布局（两块窗口的标签与活动栏宽度），由界面序列化后交过来（主进程不解释它的形状） */
+  /** 界面布局（窗口区的标签、两条活动栏与侧边栏的宽度），由界面序列化后交过来（主进程不解释它的形状） */
   layout?: unknown
-  /** 窗口尺寸与位置；与布局同住一份文件，窗口创建时读 */
-  window?: unknown
 }
 
 function configFile(): string {

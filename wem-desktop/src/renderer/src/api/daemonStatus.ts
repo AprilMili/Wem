@@ -6,7 +6,7 @@
  * 订阅在模块加载时建一次，跟模块一样长；拿不到桥（纯浏览器调试）就是没有状态。
  */
 
-import type { DaemonStatus } from '../../../shared/daemonStatus'
+import { describeProtocolVersion, type DaemonStatus } from '../../../shared/daemonStatus'
 import { wemBridge } from './wemBridge'
 
 let snapshot: DaemonStatus | null = null
@@ -37,7 +37,7 @@ export function daemonStatusDetail(status: DaemonStatus | null = snapshot): stri
     case 'starting':
       return '正在启动 daemon（首次要编译，可能要十几秒）'
     case 'version_mismatch':
-      return `版本不符：运行中的是 ${status.running}，本程序是 ${status.expected}，请重启那个 daemon`
+      return `daemon 的协议版本是 ${describeProtocolVersion(status.runningProtocol)}，本程序是 ${describeProtocolVersion(status.expectedProtocol)}，请重启 daemon`
     case 'failed':
       return `启动失败：${status.reason}。日志：${status.logPath}`
     case 'stopped':

@@ -27,8 +27,8 @@ interface Snapshot {
 const t0 = performance.now()
 
 await withWem(async (w) => {
-  // ─── 1. 初始化工作空间、建文档 ───
-  const { workspace } = await w.rpc<{ workspace: WorkspaceInfo }>('workspaces.init', { path: w.workspaceDir })
+  // ─── 1. 打开工作空间、建文档 ───
+  const { workspace } = await w.rpc<{ workspace: WorkspaceInfo }>('workspaces.open', { path: w.workspaceDir })
   const { document: created } = await w.rpc<{ document: { id: string } }>('documents.create', {
     workspace: workspace.id,
     title: TITLE,

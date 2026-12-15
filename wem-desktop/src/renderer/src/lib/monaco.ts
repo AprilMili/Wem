@@ -9,6 +9,7 @@
 
 import * as monaco from 'monaco-editor'
 import { loader } from '@monaco-editor/react'
+import type { ResolvedTheme } from '@/theme'
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker&inline'
 import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker&inline'
 import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker&inline'
@@ -39,8 +40,6 @@ self.MonacoEnvironment = {
 
 loader.config({ monaco })
 
-export type AppTheme = 'light' | 'dark'
-
 /** 把 CSS 颜色换成 Monaco 认的 #rrggbb：token 是 oklch，画到 1 像素画布上读回来，不自己算色彩空间 */
 function cssColorToHex(css: string): string {
   const canvas = document.createElement('canvas')
@@ -60,7 +59,7 @@ function token(name: string): string {
 }
 
 /** 定义一个与应用令牌对齐的主题；令牌随 .dark 切换，所以每次切主题都要重新取色再定义 */
-function defineMonacoTheme(theme: AppTheme): void {
+function defineMonacoTheme(theme: ResolvedTheme): void {
   monaco.editor.defineTheme(`wem-${theme}`, {
     base: theme === 'dark' ? 'vs-dark' : 'vs',
     inherit: true,
@@ -87,7 +86,7 @@ defineMonacoTheme('light')
 defineMonacoTheme('dark')
 
 /** 切换应用主题后调用：按当下的令牌重新定义并启用 */
-export function applyMonacoTheme(theme: AppTheme): string {
+export function applyMonacoTheme(theme: ResolvedTheme): string {
   const name = `wem-${theme}`
   defineMonacoTheme(theme)
   monaco.editor.setTheme(name)

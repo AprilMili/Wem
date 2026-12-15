@@ -13,7 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEV_DAEMON_PORT = resolveDaemonPort(true)
 
 // git 版本标识（与 Rust 侧 wem-protocol build.rs 同规则：短哈希 + dirty）。
-// 注入 main 进程，用于和 daemon 的 /api/v1/health 版本对比（旧 daemon 提醒）。
+// 注入 main 进程：握手后与 daemon 自报的构建标识比对，不同只记一行日志（兼容只看协议版本）。
 function gitVersion(): string {
   try {
     const hash = execSync('git rev-parse --short HEAD').toString().trim()
@@ -33,7 +33,7 @@ function gitVersion(): string {
 //   preload — contextBridge 安全桥：仅暴露白名单 IPC 给 renderer
 //   renderer— Chromium 渲染进程：React UI，直连 daemon 的 HTTP/WS
 //
-// renderer 与 daemon 的业务通信（agent / Loro 同步）走 fetch/WebSocket 直连，
+// renderer 与 daemon 的业务通信（会话、知识库、文件）走 WebSocket 直连，
 // 不经 main 中转；只有需要 OS 能力（打开文件对话框、读本地文件）才走 preload→main。
 export default defineConfig({
   main: {

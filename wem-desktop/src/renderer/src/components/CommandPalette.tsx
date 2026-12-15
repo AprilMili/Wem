@@ -1,18 +1,15 @@
 /**
  * CommandPalette — 命令面板（Cmd+K，VS Code/Codex 范式）
  *
- * memory `no_url_routing`：Wem 不用 URL 路由，复杂度走 VS Code 命令/视图状态范式。
  * Cmd+K 打开全局命令面板：搜索命令 + 搜索/打开文档 + 新建文档。
  */
 import { useState, useEffect, useMemo, useCallback } from 'react'
-import { FilePlus, FileText, MessagesSquare, Puzzle, Search, Sparkles } from 'lucide-react'
+import { FilePlus, FileText, MessagesSquare, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
 import { CHAT_TAB } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { usePluginStore } from '@/stores/pluginStore'
 import { useAgentStore } from '@/stores/agentStore'
-import { ensurePluginLoaded, openPluginPage } from '@/plugins/host'
 import type { DocumentSummary } from '@/types/knowledge'
 
 interface Command {
@@ -44,32 +41,6 @@ export function CommandPalette({
   const openTab = useWindowStore((s) => s.openTab)
   const workspace = useWorkspaceStore((s) => s.current)
 
-  // 插件命令：manifest 声明的页面（未加载也可打开）+ 已注册命令（已加载插件）
-  const pluginManifests = usePluginStore((s) => s.manifests)
-  const pluginCommands = usePluginStore((s) => s.commands)
-  const pluginCmds: Command[] = useMemo(() => {
-    const pageCmds: Command[] = pluginManifests.flatMap((m) =>
-      (m.pages ?? []).map((p) => ({
-        id: `plugin-page-${m.name}-${p.id}`,
-        label: `打开${p.title}`,
-        icon: Puzzle,
-        hint: '插件',
-        action: () => { void openPluginPage(m.name, p.id); onClose() },
-      })),
-    )
-    const regCmds: Command[] = pluginCommands.map((c) => ({
-      id: `plugin-cmd-${c.config.name}`,
-      label: c.config.name,
-      icon: Puzzle,
-      hint: c.config.description,
-      action: () => {
-        void ensurePluginLoaded(c.pluginName).then(() => c.config.handler())
-        onClose()
-      },
-    }))
-    return [...pageCmds, ...regCmds]
-  }, [pluginManifests, pluginCommands, onClose])
-
   // 列出来的文档和它们所在的工作空间；换工作空间后旧的那份不显示
   const [docList, setDocList] = useState<{ workspace: string | null; docs: DocumentSummary[] }>({
     workspace: null,
@@ -87,20 +58,20 @@ export function CommandPalette({
 
   const handleCreateDoc = useCallback(async (workspace: string) => {
     const { document: doc } = await knowledgeApi.createDocument(workspace, '无标题文档')
-    openTab({ id: doc.id, kind: 'note', title: doc.title || '无标题', documentId: doc.id, workspace })
+    openTab({ id: doc.id, kind: 'note', title: doc.title || '无标题', documentId: doc.id })
     onClose()
   }, [openTab, onClose])
 
   const handleOpenDoc = useCallback(
-    (workspace: string, doc: DocumentSummary) => {
-      openTab({ id: doc.doc_id, kind: 'note', title: doc.title || '无标题', documentId: doc.doc_id, workspace })
+    (doc: DocumentSummary) => {
+      openTab({ id: doc.doc_id, kind: 'note', title: doc.title || '无标题', documentId: doc.doc_id })
       onClose()
     },
     [openTab, onClose],
   )
 
   const commands: Command[] = useMemo(() => {
-    // 对话入口：与文件树里的入口一致，命令面板也能到
+    // 对话入口
     const chatCmds: Command[] = [
       {
         id: 'chat-assistant',
@@ -133,12 +104,12 @@ export function CommandPalette({
           id: `doc-${d.doc_id}`,
           label: d.title || '无标题',
           icon: FileText,
-          action: () => handleOpenDoc(workspace, d),
+          action: () => handleOpenDoc(d),
           hint: '文档',
         }))
       : []
-    return [...builtIn, ...chatCmds, ...docCmds, ...pluginCmds]
-  }, [workspace, docs, handleCreateDoc, handleOpenDoc, pluginCmds, openTab, onClose])
+    return [...builtIn, ...chatCmds, ...docCmds]
+  }, [workspace, docs, handleCreateDoc, handleOpenDoc, openTab, onClose])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -180,7 +151,7 @@ export function CommandPalette({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-background border border-border rounded-xl shadow-2xl overflow-hidden"
+        className="w-full max-w-lg bg-background border border-border rounded-lg shadow-md overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -194,7 +165,7 @@ export function CommandPalette({
             placeholder="输入命令或搜索文档…"
             className="flex-1 bg-transparent outline-none text-sm text-foreground placeholder:text-muted-foreground"
           />
-          <kbd className="text-xs text-muted-foreground bg-muted/50 px-1.5 py-0.5 rounded">ESC</kbd>
+          <kbd className="text-xs text-muted-foreground bg-muted/50 px-2 py-1 rounded">ESC</kbd>
         </div>
 
         {/* 命令列表 */}
@@ -207,7 +178,7 @@ export function CommandPalette({
                 key={cmd.id}
                 onMouseEnter={() => setSelectedIndex(i)}
                 onClick={cmd.action}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors text-left cursor-pointer ${
                   isActive ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/50'
                 }`}
               >

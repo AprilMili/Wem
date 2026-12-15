@@ -21,7 +21,6 @@ export interface TrayHandlers {
 export interface AppTray {
   /** 按当前归属重建菜单；owned 会变（自己拉起→崩溃判失败、复用别人的） */
   refresh(): void
-  destroy(): void
 }
 
 export function createTray(iconPath: string, handlers: TrayHandlers): AppTray {
@@ -52,8 +51,5 @@ export function createTray(iconPath: string, handlers: TrayHandlers): AppTray {
   // 左键点图标：唤出窗口（Windows / Linux 的常见期待；macOS 走菜单）
   tray.on('click', handlers.showWindow)
 
-  return {
-    refresh,
-    destroy: () => tray.destroy(),
-  }
+  return { refresh }
 }

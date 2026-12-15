@@ -1,5 +1,5 @@
 /**
- * 窗口区模型：可分屏的窗格树 + 一张全局唯一的标签表（取代原来的主窗口 / 副窗口）
+ * 窗口区模型：可分屏的窗格树 + 一张全局唯一的标签表
  *
  * 窗口区是一棵分割树：叶子是窗格（一组标签），枝是分割节点（横排或竖排，带每份的比例）。
  * 没有主副之分、没有折叠，只有拆与合：拖标签到窗格边缘拆出新窗格，拖回已有窗格并入，
@@ -10,10 +10,9 @@
  *   - 一个标签只在一个窗格里；activeTabId 要么是 null 要么在自己窗格的 tabs 里；
  *   - 根窗格可以空着（默认状态）；非根窗格至少一个标签。
  *
- * 按上下文各自记忆：每个上下文（个人主页、每个工作台）各有一份 ContextLayout——窗格树 + 右侧边栏的
+ * 按上下文各自记忆：每个上下文（个人空间、每个工作台）各有一份 ContextLayout——窗格树 + 右侧边栏的
  * 开合与选中。Layout 是整份持久化文档：所有上下文的那份 + 左右两条活动栏的宽度 + 左侧边栏 +
- * 右侧边栏的宽度。旧的形态（分割树、left/right、main/secondary、没有 contexts 的）不做迁移，
- * 读到不认识的形状整份回默认。
+ * 右侧边栏的宽度。读回来的文档先校验，认不出的整份回默认（见 deserializeLayout）。
  */
 
 // 用相对路径并带 .ts 后缀：这份模型的单测跑在 node --test 里，不解析 @/ 别名，也不补后缀
@@ -25,19 +24,17 @@ export type NodeId = string
 export type PaneId = string
 
 /**
- * 标签种类：只有「看得见内容」的几种。对话列表与文件树是侧边栏视图、设置是弹窗，都不是标签；
- * 属性、diff、任务那三样是实现细节不是产品功能，已撤（旧数据里残留的种类在读取时按未知种类丢掉）
+ * 标签种类：只有「看得见内容」的几种。对话列表与文件树是侧边栏视图、设置是弹窗，都不是标签。
  */
-export type TabKind = 'chat' | 'assistant' | 'note' | 'code' | 'outline'
+export type TabKind = 'chat' | 'assistant' | 'note' | 'code'
 
-export const TAB_KINDS: readonly TabKind[] = ['chat', 'assistant', 'note', 'code', 'outline']
+export const TAB_KINDS: readonly TabKind[] = ['chat', 'assistant', 'note', 'code']
 
 export interface LayoutTab {
   id: string
   kind: TabKind
   title: string
   documentId?: string
-  workspace?: string
   filePath?: string
 }
 
@@ -79,10 +76,7 @@ export const SIDEBAR_CONTEXT_VIEWS: Record<ContextKind, readonly SidebarView[]> 
   workbench: ['files', 'sessions'],
 }
 
-/**
- * 右侧侧边栏（跟着当前内容走的参考）显示哪个视图。现在只有知识库一项；留成类型，
- * 将来加大纲、属性这些时只扩这里。
- */
+/** 右侧侧边栏（跟着当前内容走的参考）显示哪个视图。现在只有知识库一项 */
 export type RightSidebarView = 'knowledge'
 
 export const RIGHT_SIDEBAR_VIEWS: readonly RightSidebarView[] = ['knowledge']
@@ -362,14 +356,12 @@ export function resizeSplit(layout: PaneLayout, splitId: NodeId, sizes: number[]
 }
 
 /**
- * 换文件夹后把不属于它的文件标签关掉：code 看 filePath 落不落在 folder 里，note 看它属于
- * 哪个知识库工作空间。会话、助手、diff 这些跟文件夹无关，原样留着。
- * workspace 为 null（这个文件夹的知识库还没打开）时不判 note，等它打开后再判一次。
+ * 换文件夹后把不属于它的代码标签关掉（看 filePath 落不落在 folder 里）。会话、助手、笔记
+ * 跟文件夹无关，原样留着。
  */
-export function closeTabsOutside(layout: PaneLayout, folder: string | null, workspace: string | null): PaneLayout {
+export function closeTabsOutside(layout: PaneLayout, folder: string | null): PaneLayout {
   const belongs = (tab: LayoutTab): boolean => {
     if (tab.kind === 'code') return folder !== null && tab.filePath !== undefined && isWithin(folder, tab.filePath)
-    if (tab.kind === 'note') return workspace === null || tab.workspace === workspace
     return true
   }
   let next = layout
@@ -430,8 +422,7 @@ export function serializeLayout(layout: Layout): string {
 }
 
 /**
- * 认不出（含旧的分割树版本、旧的 left/right、旧的 main/secondary、没有 contexts 的）就整份回默认：
- * 现在没有在用旧布局的人
+ * 认不出或坏了的整份回默认，不做迁移：没有人在用旧形态的布局，坏一个字段也不值得猜。
  */
 export function deserializeLayout(raw: string | null): Layout {
   if (raw === null) return defaultLayout()

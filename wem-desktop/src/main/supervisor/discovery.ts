@@ -7,8 +7,12 @@
  *   { "pid": 12382, "host": "127.0.0.1", "port": 6810,
  *     "version": "1ca5543e", "started_at": "RFC3339" }
  * 它可能是上次崩溃留下的残留（pid 已经不在了），所以文件只回答「去哪找」，
- * 谁真的应答 health 谁才算数。版本一律以 health 的应答为准：文件里的 version
+ * 谁真的应答 health 谁才算数。两个版本号一律以 health 的应答为准：文件里的 version
  * 与 started_at 只是给人看的，daemon 重启之后那份副本就过期了。
+ *
+ * 握手拿到两个数：protocol_version 是协议语义版本，唯一的兼容判据；version 是构建哈希
+ * （git 短哈希 + dirty），只回答「你跑的是哪一版」——桌面端每改一次代码重编它就变，拿它拦连接
+ * 会让前端永远连不上新编译的 daemon。
  *
  * 访问控制不在本轮：daemon 只绑回环、校验 Origin，没有 token。
  */
@@ -18,11 +22,21 @@ import { readFile } from 'node:fs/promises'
 /** 本机回环地址：没有发现文件时按它探活 */
 export const LOOPBACK_HOST = '127.0.0.1'
 
-/** 握手拿到的事实：哪个地址端口上坐着哪个版本 */
-export interface RunningDaemon {
+/** health 的应答里我们认的两件事 */
+export interface Handshake {
+  /** 构建标识（git 短哈希 + dirty）：只用于显示与排障，不参与兼容判定 */
+  version: string
+  /**
+   * 协议语义版本：唯一的兼容判据。null = 对方不报协议版本（比这个字段还老的 daemon），
+   * 按不兼容处理——但别去另起一个，端口上坐着的就是它
+   */
+  protocolVersion: number | null
+}
+
+/** 握手拿到的事实：哪个地址端口上坐着哪个构建、说的哪一版协议 */
+export interface RunningDaemon extends Handshake {
   host: string
   port: number
-  version: string
 }
 
 export interface DiscoveryOptions {
@@ -41,27 +55,30 @@ const PROBE_TIMEOUT_MS = 1000
 export async function findRunningDaemon(options: DiscoveryOptions): Promise<RunningDaemon | null> {
   const discovered = options.discoveryFile === null ? null : await readDiscovery(options.discoveryFile)
   if (discovered !== null) {
-    const version = await probeDaemon(discovered.host, discovered.port)
-    if (version !== null) return { ...discovered, version }
+    const handshake = await probeDaemon(discovered.host, discovered.port)
+    if (handshake !== null) return { ...discovered, ...handshake }
     // 文件陈旧（那个地址端口上没人应答）：继续按配置端口找
   }
-  const version = await probeDaemon(LOOPBACK_HOST, options.port)
-  return version === null ? null : { host: LOOPBACK_HOST, port: options.port, version }
+  const handshake = await probeDaemon(LOOPBACK_HOST, options.port)
+  return handshake === null ? null : { host: LOOPBACK_HOST, port: options.port, ...handshake }
 }
 
 /**
- * 握手：health 应答里的 version。连不上返回 null——没在跑是常态，不是错误。
- * 应答里没有版本号同样返回 null：握不上手的 daemon 不能复用。
+ * 握手：health 应答里的 version 与 protocol_version。连不上返回 null——没在跑是常态，不是错误。
+ * 应答里没有构建标识同样返回 null：握不上手的 daemon 不能复用。没有 protocol_version 的
+ * 老 daemon 握得上手但 protocolVersion 为 null，交给调用方按不兼容处理。
  */
-export async function probeDaemon(host: string, port: number): Promise<string | null> {
+export async function probeDaemon(host: string, port: number): Promise<Handshake | null> {
   try {
     const response = await fetch(`http://${host}:${port}/api/v1/health`, {
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     })
     if (!response.ok) return null
     const body: unknown = await response.json()
-    if (typeof body !== 'object' || body === null || !('version' in body)) return null
-    return typeof body.version === 'string' ? body.version : null
+    if (typeof body !== 'object' || body === null) return null
+    const { version, protocol_version } = body as { version?: unknown; protocol_version?: unknown }
+    if (typeof version !== 'string') return null
+    return { version, protocolVersion: typeof protocol_version === 'number' ? protocol_version : null }
   } catch {
     return null
   }
@@ -75,20 +92,20 @@ export interface WaitOptions {
   isCancelled: () => boolean
 }
 
-/** 拉起 sidecar 之后等它就绪：轮询 health 直到应答，返回版本；超时或中止返回 null */
-export async function waitForReady(options: WaitOptions): Promise<string | null> {
+/** 拉起 sidecar 之后等它就绪：轮询 health 直到应答，返回握手结果；超时或中止返回 null */
+export async function waitForReady(options: WaitOptions): Promise<Handshake | null> {
   const deadline = Date.now() + options.timeoutMs
   while (Date.now() < deadline) {
     if (options.isCancelled()) return null
-    const version = await probeDaemon(LOOPBACK_HOST, options.port)
-    if (version !== null) return version
+    const handshake = await probeDaemon(LOOPBACK_HOST, options.port)
+    if (handshake !== null) return handshake
     if (options.isCancelled()) return null
     await new Promise((resolve) => setTimeout(resolve, options.intervalMs))
   }
   return null
 }
 
-/** 发现文件里我们用得上的两件事（版本不进这里：它以 health 为准） */
+/** 发现文件里我们用得上的两件事（版本不进这里：两个版本号都以 health 为准） */
 interface DiscoveredDaemon {
   host: string
   port: number

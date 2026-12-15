@@ -84,7 +84,7 @@ export function FolderChatPanel() {
   if (!dir) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 bg-background">
-        <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
+        <div className="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center">
           <Sparkles className="h-6 w-6 text-primary/40" />
         </div>
         <div>

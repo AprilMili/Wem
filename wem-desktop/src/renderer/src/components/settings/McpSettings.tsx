@@ -154,13 +154,13 @@ export function McpSettings() {
 
       <button
         onClick={addRow}
-        className="w-full flex items-center justify-center gap-1.5 rounded-md border border-dashed border-border py-2 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors cursor-pointer"
+        className="w-full flex items-center justify-center gap-2 rounded-md border border-dashed border-border py-2 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors cursor-pointer"
       >
         <Plus className="h-3.5 w-3.5" /> 添加 MCP server
       </button>
 
       <div className="flex items-center gap-3 pb-1">
-        <Button onClick={() => void handleSave()} disabled={saving} className="h-8 text-xs gap-1.5">
+        <Button onClick={() => void handleSave()} disabled={saving} className="h-8 text-xs gap-2">
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
           保存
         </Button>
@@ -206,10 +206,10 @@ function ServerCard({
         </button>
       </div>
       {failure && (
-        <p className="text-[11px] text-destructive">最近失败: {failure}</p>
+        <p className="text-xs text-destructive">最近失败: {failure}</p>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label className="text-xs">名字</Label>
           <Input
@@ -218,7 +218,7 @@ function ServerCard({
             onChange={(e) => onChange({ name: e.target.value })}
             className="font-mono text-xs"
           />
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             工具名按 mcp__{'<名字>'}__{'<工具>'} 拼，不能为空、不能重名、不能含 __ 或 :
           </p>
         </div>
@@ -247,7 +247,7 @@ function ServerCard({
             />
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label className="text-xs">参数</Label>
             {row.args.map((arg, i) => (
               <div key={i} className="flex items-center gap-2">
@@ -276,7 +276,7 @@ function ServerCard({
             </button>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label className="text-xs">环境变量</Label>
             <KeyValueRows
               rows={row.env}
@@ -285,7 +285,7 @@ function ServerCard({
               valuePlaceholder="${GITHUB_TOKEN}"
               addLabel="添加环境变量"
             />
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               值可写 ${'{VAR}'} 取环境变量，建连接时才展开；*** 开头 = 已保存（未修改）
             </p>
           </div>
@@ -300,10 +300,10 @@ function ServerCard({
               onChange={(e) => onChange({ url: e.target.value })}
               className="font-mono text-xs"
             />
-            <p className="text-[11px] text-muted-foreground">只支持 http:// 与 https://</p>
+            <p className="text-xs text-muted-foreground">只支持 http:// 与 https://</p>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label className="text-xs">请求头</Label>
             <KeyValueRows
               rows={row.headers}
@@ -312,7 +312,7 @@ function ServerCard({
               valuePlaceholder="Bearer ${MCP_TOKEN}"
               addLabel="添加请求头"
             />
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               鉴权头写在这里；值可写 ${'{VAR}'} 取环境变量，明文 token 不必落盘；*** 开头 = 已保存（未修改）
             </p>
           </div>
@@ -334,7 +334,7 @@ function KeyValueRows({
   addLabel: string
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {rows.map(([key, value], i) => (
         <div key={i} className="flex items-center gap-2">
           <Input

@@ -1,18 +1,38 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+/* 字体走本地包（随构建产物打包，离线可用；@fontsource 的 index.css 自带 font-display: swap）：
+   拉丁与符号用 Geist，中文落到思源黑体；代码用 JetBrains Mono */
 @import "@fontsource-variable/geist";
+@import "@fontsource-variable/noto-sans-sc";
+@import "@fontsource-variable/jetbrains-mono";
 @import "./tokens.css";
 
 @custom-variant dark (&:is(.dark *));
 
+/* 字号四档、圆角两档、阴影两级、过渡一个：全应用只从这里取，组件里不再写别的数值 */
 @theme inline {
-
+  /* 字体：拉丁 Geist 优先，思源黑体接中文（按字符回退，各管各的） */
   --font-heading: var(--font-sans);
-  --font-sans: 'Geist Variable', sans-serif;
+  --font-sans: 'Geist Variable', 'Noto Sans SC Variable', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+
+  /* 字号：12 / 13 / 14 / 16，正文 14、辅助 12–13；行高正文 1.6，其余 1.5 */
+  --text-xs: 12px;
+  --text-xs--line-height: 1.5;
+  --text-sm: 13px;
+  --text-sm--line-height: 1.5;
+  --text-base: 14px;
+  --text-base--line-height: 1.6;
+  --text-lg: 16px;
+  --text-lg--line-height: 1.6;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
 
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
@@ -35,6 +55,7 @@
   --color-destructive: var(--destructive);
 
   --color-border: var(--border);
+  --color-border-subtle: var(--border-subtle);
   --color-input: var(--input);
   --color-ring: var(--ring);
 
@@ -44,13 +65,18 @@
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
 
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  /* 圆角两档：按钮 4，卡片 6（lg 与 md 同值，shadcn 的基础样式用 lg） */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+
+  /* 阴影两级：sm 给浮层，md 给弹窗 */
+  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.08), 0 1px 3px oklch(0 0 0 / 0.05);
+  --shadow-md: 0 4px 16px oklch(0 0 0 / 0.12), 0 2px 4px oklch(0 0 0 / 0.06);
+
+  /* 过渡：所有 hover / 开合的默认时长与曲线，transition-* 工具类都从这里取 */
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: ease;
 
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
@@ -66,11 +92,24 @@
   * {
     @apply border-border outline-ring/50;
   }
-  body {
-    @apply bg-background text-foreground;
-  }
+  /* 字间距：英文 -0.01em 让拉丁字母更紧；中文没有字间距的概念，0.01em 在汉字上只是 0.14px，看不出挤 */
   html {
     @apply font-sans;
+    letter-spacing: -0.01em;
+  }
+  body {
+    @apply bg-background text-foreground;
+    line-height: 1.6;
+    /* 文字渲染：深浅色都按字体的形状来，不让系统再加粗或抹平 */
+    -webkit-font-smoothing: antialiased;
+  }
+  /* 代码与等宽：行高 1.5，字间距回到 0（等宽字体本身已经排好） */
+  pre,
+  code,
+  kbd,
+  .font-mono {
+    line-height: 1.5;
+    letter-spacing: 0;
   }
 }
 
@@ -83,17 +122,28 @@
   -webkit-app-region: no-drag;
 }
 
-/* ─── Scrollbar — Notion-style thin scrollbar ─── */
+/* 骨架屏的微光：一道亮带从左扫到右 */
+@keyframes shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
 
+/* ─── Scrollbar ───────────────────────────────────────────────
+   8px、圆角、默认半透明，悬停才显出来；深浅两套色值在 tokens.css。
+   Firefox 走 scrollbar-width / scrollbar-color；WebKit 走 ::-webkit-scrollbar-*。 */
 @layer base {
   * {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklab, var(--foreground) 15%, transparent) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 
   *::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
   }
 
   *::-webkit-scrollbar-track {
@@ -101,12 +151,13 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background: color-mix(in oklab, var(--foreground) 15%, transparent);
-    border-radius: 3px;
+    background-color: var(--scrollbar-thumb);
+    border-radius: 8px;
+    transition: background-color var(--default-transition-duration) var(--default-transition-timing-function);
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in oklab, var(--foreground) 25%, transparent);
+    background-color: var(--scrollbar-thumb-hover);
   }
 
   *::-webkit-scrollbar-corner {

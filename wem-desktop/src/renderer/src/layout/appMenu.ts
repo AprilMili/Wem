@@ -16,7 +16,7 @@ import { useWindowStore } from './windowStore'
 export function runMenuAction(action: MenuAction, openSettings: () => void): void {
   switch (action) {
     case 'session.new':
-      // 与侧边栏「新建对话」同一条路：开一块空白对话，把会话标签开在当前激活的窗口
+      // 与侧边栏「新建对话」同一条路：开一块空白对话，把会话标签开在焦点窗格
       void useAgentStore.getState().newSession()
       useWindowStore.getState().openTab(CHAT_TAB)
       return
