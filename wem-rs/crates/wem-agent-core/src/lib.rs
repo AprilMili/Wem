@@ -15,7 +15,7 @@
 #![warn(unreachable_pub)]
 
 pub mod agent;
-pub mod provider;
+pub mod model_api;
 pub mod vocabulary;
 
 #[cfg(test)]

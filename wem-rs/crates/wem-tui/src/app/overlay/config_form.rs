@@ -1,4 +1,4 @@
-//! ConfigForm — /config 配置表单状态（列表 → provider / MCP server 编辑 → 选择）
+﻿//! ConfigForm — /config 配置表单状态（列表 → provider / MCP server 编辑 → 选择）
 //!
 //! 对齐 Cherry Studio 的配置流：先配 provider（连接），再从服务商拉取模型
 //! 列表（拉取成功 = 地址和 key 都对，兼作连接测试），最后选定默认模型。
@@ -33,11 +33,14 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 
-/// 协议选项（←→ 切换）：名字从协议层的 WireApi 派生——手抄一份的下场是
+/// 选项（←→ 切换）：名字从 ModelApiKind 派生——手抄一份的下场是
 /// 加了新协议没人提醒，表单里永远切不到
-pub fn wires() -> [&'static str; 3] {
+pub fn protocols() -> [&'static str; 3] {
     let mut out = [""; 3];
-    for (i, w) in wem_protocol::settings::WireApi::ALL.into_iter().enumerate() {
+    for (i, w) in wem_protocol::settings::ModelApiKind::ALL
+        .into_iter()
+        .enumerate()
+    {
         out[i] = w.as_str();
     }
     out
@@ -54,10 +57,10 @@ pub struct ModelForm {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ProviderForm {
+pub struct EndpointForm {
     pub id: String,
     pub name: String,
-    pub wire: String,
+    pub protocol: String,
     pub base_url: String,
     /// 打码值（***尾4）= 未修改原样传回；空串 = 清除；其他 = 新 key
     pub api_key: String,
@@ -77,7 +80,7 @@ pub struct ProviderForm {
 pub enum FieldRow {
     Id,
     Name,
-    Wire,
+    Protocol,
     BaseUrl,
     ApiKey,
     /// 模型行：id 编辑 + 视觉开关
@@ -91,8 +94,8 @@ impl FieldRow {
     fn next(&self, model_count: usize) -> FieldRow {
         match self {
             Self::Id => Self::Name,
-            Self::Name => Self::Wire,
-            Self::Wire => Self::BaseUrl,
+            Self::Name => Self::Protocol,
+            Self::Protocol => Self::BaseUrl,
             Self::BaseUrl => Self::ApiKey,
             Self::ApiKey => {
                 if model_count > 0 {
@@ -117,8 +120,8 @@ impl FieldRow {
         match self {
             Self::Id => Self::Id,
             Self::Name => Self::Id,
-            Self::Wire => Self::Name,
-            Self::BaseUrl => Self::Wire,
+            Self::Protocol => Self::Name,
+            Self::BaseUrl => Self::Protocol,
             Self::ApiKey => Self::BaseUrl,
             Self::Model(i) => {
                 if *i == 0 {
@@ -467,7 +470,7 @@ const DELETE_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(3)
 
 pub struct ConfigFormState {
     pub stage: ConfigStage,
-    pub providers: Vec<ProviderForm>,
+    pub endpoints: Vec<EndpointForm>,
     pub mcp_servers: Vec<McpServerForm>,
     /// MCP 失败原因（server 名 → daemon 给的原因）。agent.mcp.status 只列没
     /// 连上的 server——「没有」不等于「原因为空」
@@ -501,7 +504,7 @@ impl ConfigFormState {
     pub fn new() -> Self {
         Self {
             stage: ConfigStage::List,
-            providers: Vec::new(),
+            endpoints: Vec::new(),
             mcp_servers: Vec::new(),
             mcp_failures: HashMap::new(),
             default_model: String::new(),
@@ -521,7 +524,7 @@ impl ConfigFormState {
 
     /// 全部模型候选（默认模型选择层的范围）
     pub fn all_models(&self) -> Vec<String> {
-        self.providers
+        self.endpoints
             .iter()
             .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
             .collect()
@@ -547,7 +550,7 @@ impl ConfigFormState {
     /// 保存前本地校验：返回 Some(人话错误) = 有必填字段没填好，不发请求
     /// （省得打到服务端再弹一个笼统的参数错误）
     pub fn validate(&self) -> Option<String> {
-        for (i, p) in self.providers.iter().enumerate() {
+        for (i, p) in self.endpoints.iter().enumerate() {
             let which = if p.name.is_empty() {
                 format!("#{}", i + 1)
             } else {
@@ -564,9 +567,9 @@ impl ConfigFormState {
     }
 
     /// 当前编辑的 provider（编辑页/拉取层必然停在某个 provider 行上）
-    fn current(&self) -> Option<&ProviderForm> {
+    fn current(&self) -> Option<&EndpointForm> {
         match self.list_row {
-            ListRow::Provider(i) => self.providers.get(i),
+            ListRow::Provider(i) => self.endpoints.get(i),
             ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => None,
         }
     }
@@ -584,7 +587,7 @@ impl ConfigFormState {
             FieldRow::Name => p.name.clone(),
             FieldRow::BaseUrl => p.base_url.clone(),
             FieldRow::ApiKey => p.api_key.clone(),
-            FieldRow::Wire => p.wire.clone(),
+            FieldRow::Protocol => p.protocol.clone(),
             FieldRow::Model(i) => p.models.get(i).map(|m| m.id.clone()).unwrap_or_default(),
             FieldRow::ModelCtx(i) => p
                 .models
@@ -772,9 +775,9 @@ impl ConfigFormState {
         self.dirty = true;
     }
 
-    fn current_mut(&mut self) -> Option<&mut ProviderForm> {
+    fn current_mut(&mut self) -> Option<&mut EndpointForm> {
         match self.list_row {
-            ListRow::Provider(i) => self.providers.get_mut(i),
+            ListRow::Provider(i) => self.endpoints.get_mut(i),
             ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => None,
         }
     }
@@ -811,7 +814,7 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    if let Some(arr) = agent.get("providers").and_then(|v| v.as_array()) {
+    if let Some(arr) = agent.get("endpoints").and_then(|v| v.as_array()) {
         for p in arr {
             let models = p
                 .get("models")
@@ -840,7 +843,7 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                         .collect()
                 })
                 .unwrap_or_default();
-            form.providers.push(ProviderForm {
+            form.endpoints.push(EndpointForm {
                 id: p
                     .get("id")
                     .and_then(|v| v.as_str())
@@ -851,8 +854,8 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string(),
-                wire: p
-                    .get("wire")
+                protocol: p
+                    .get("protocol")
                     .and_then(|v| v.as_str())
                     .unwrap_or("chat")
                     .to_string(),
@@ -889,8 +892,8 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
 /// 会退回的只有表达不出来的输入（MCP 的 KEY=VALUE 行）：静默丢内容比报错更
 /// 难查，也丢不起
 pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
-    let providers: Vec<Value> = form
-        .providers
+    let endpoints: Vec<Value> = form
+        .endpoints
         .iter()
         .map(|p| {
             let models: Vec<Value> = p
@@ -923,7 +926,7 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
             };
             obj.insert("id".into(), json!(p.id));
             obj.insert("name".into(), json!(p.name));
-            obj.insert("wire".into(), json!(p.wire));
+            obj.insert("protocol".into(), json!(p.protocol));
             obj.insert("base_url".into(), json!(p.base_url));
             obj.insert("api_key".into(), json!(p.api_key));
             obj.insert("env_key".into(), json!(p.env_key));
@@ -938,7 +941,7 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({
         "default_model": form.default_model,
-        "providers": providers,
+        "endpoints": endpoints,
         "mcp_servers": mcp_servers,
     }))
 }
@@ -1006,7 +1009,7 @@ impl App {
         }
     }
 
-    /// 列表页：↑↓ 导航（默认模型行 → providers → MCP server 一路走）、Enter
+    /// 列表页：↑↓ 导航（默认模型行 → endpoints → MCP server 一路走）、Enter
     /// 按行分发、a 新增（按所在节）、d 删整段（两段式确认）、s / Ctrl+S 保存
     fn handle_config_list_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
@@ -1017,7 +1020,7 @@ impl App {
         // d 分支自己重新武装
         let delete_armed = self.config_form.delete_confirm_live();
         self.config_form.delete_armed_at = None;
-        let n = self.config_form.providers.len();
+        let n = self.config_form.endpoints.len();
         let m = self.config_form.mcp_servers.len();
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
@@ -1044,7 +1047,7 @@ impl App {
                     }
                 }
                 ListRow::Provider(i) => {
-                    if self.config_form.providers.get(i).is_some() {
+                    if self.config_form.endpoints.get(i).is_some() {
                         self.config_form.stage = ConfigStage::Edit;
                         self.config_form.field = FieldRow::Id;
                         self.config_form.message = None;
@@ -1066,10 +1069,10 @@ impl App {
             KeyCode::Char('a') => match self.config_form.list_row {
                 ListRow::Mcp(_) | ListRow::AddMcp => self.begin_new_mcp_server(),
                 ListRow::DefaultModel | ListRow::Provider(_) => {
-                    self.config_form.providers.push(ProviderForm {
+                    self.config_form.endpoints.push(EndpointForm {
                         id: String::new(),
                         name: String::new(),
-                        wire: "chat".into(),
+                        protocol: "chat".into(),
                         base_url: String::new(),
                         api_key: String::new(),
                         env_key: String::new(),
@@ -1079,7 +1082,7 @@ impl App {
                         raw: Value::Object(serde_json::Map::new()),
                     });
                     self.config_form.list_row =
-                        ListRow::Provider(self.config_form.providers.len() - 1);
+                        ListRow::Provider(self.config_form.endpoints.len() - 1);
                     self.config_form.stage = ConfigStage::Edit;
                     self.config_form.field = FieldRow::Id;
                     self.config_form.editing = Some(String::new());
@@ -1134,9 +1137,9 @@ impl App {
         match self.config_form.list_row {
             ListRow::Provider(i) => {
                 // provider 至少要留一个（保存校验也要求非空）
-                if self.config_form.providers.len() > 1 {
-                    self.config_form.providers.remove(i);
-                    let n = self.config_form.providers.len();
+                if self.config_form.endpoints.len() > 1 {
+                    self.config_form.endpoints.remove(i);
+                    let n = self.config_form.endpoints.len();
                     self.config_form.list_row = ListRow::Provider(i.min(n - 1));
                     self.config_form.dirty = true;
                     self.config_form.message = Some("已删除（s 保存生效，退出则放弃）".into());
@@ -1184,7 +1187,7 @@ impl App {
         };
         let models_len = self
             .config_form
-            .providers
+            .endpoints
             .get(pi)
             .map(|p| p.models.len())
             .unwrap_or(0);
@@ -1198,32 +1201,32 @@ impl App {
             }
             KeyCode::Left | KeyCode::Right
                 // 协议循环切换（只在协议字段上生效）
-                if self.config_form.field == FieldRow::Wire =>
+                if self.config_form.field == FieldRow::Protocol =>
             {
-                let step = if key.code == KeyCode::Left { wires().len() - 1 } else { 1 };
-                if let Some(p) = self.config_form.providers.get_mut(pi) {
-                    let idx = wires()
+                let step = if key.code == KeyCode::Left { protocols().len() - 1 } else { 1 };
+                if let Some(p) = self.config_form.endpoints.get_mut(pi) {
+                    let idx = protocols()
                         .iter()
-                        .position(|w| *w == p.wire)
-                        .map(|i| (i + step) % wires().len())
+                        .position(|w| *w == p.protocol)
+                        .map(|i| (i + step) % protocols().len())
                         .unwrap_or(0);
-                    p.wire = wires()[idx].to_string();
+                    p.protocol = protocols()[idx].to_string();
                     self.config_form.dirty = true;
                     // 切换即反馈（协议选错是 404 的头号来源，让用户看见切成了什么）
-                    self.config_form.message = Some(format!("协议 → {}", p.wire));
+                    self.config_form.message = Some(format!("协议 → {}", p.protocol));
                 }
             }
             KeyCode::Enter => match self.config_form.field {
                 // id 锁定的字段不给编辑（旧 key 还原按 id 匹配）
                 FieldRow::Id if self
                     .config_form
-                    .providers
+                    .endpoints
                     .get(pi)
                     .is_some_and(|p| p.id_locked) => {}
-                FieldRow::Wire | FieldRow::AddModel => {
+                FieldRow::Protocol | FieldRow::AddModel => {
                     // 协议不用文本编辑（←→ 切）；添加模型：新增空行并直接进编辑
                     if self.config_form.field == FieldRow::AddModel
-                        && let Some(p) = self.config_form.providers.get_mut(pi) {
+                        && let Some(p) = self.config_form.endpoints.get_mut(pi) {
                         p.models.push(ModelForm { id: String::new(), vision: false, ctx: None });
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
                         self.config_form.editing = Some(String::new());
@@ -1248,7 +1251,7 @@ impl App {
             // 空格：模型行切换视觉开关
             KeyCode::Char(' ') => {
                 if let FieldRow::Model(i) = self.config_form.field
-                    && let Some(p) = self.config_form.providers.get_mut(pi)
+                    && let Some(p) = self.config_form.endpoints.get_mut(pi)
                     && let Some(m) = p.models.get_mut(i) {
                     m.vision = !m.vision;
                     self.config_form.dirty = true;
@@ -1261,7 +1264,7 @@ impl App {
                     FieldRow::Model(i) | FieldRow::ModelCtx(i) => i,
                     _ => unreachable!(),
                 };
-                if let Some(p) = self.config_form.providers.get_mut(pi) {
+                if let Some(p) = self.config_form.endpoints.get_mut(pi) {
                     p.models.remove(i);
                     let n = p.models.len();
                     self.config_form.field = if n == 0 {
@@ -1276,7 +1279,7 @@ impl App {
             KeyCode::Char('r') => {
                 let ready = self
                     .config_form
-                    .providers
+                    .endpoints
                     .get(pi)
                     .is_some_and(|p| !p.id.trim().is_empty() && !p.base_url.trim().is_empty());
                 if ready {
@@ -1387,7 +1390,7 @@ impl App {
                         .map(|s| s.to_string());
                     if let ListRow::Provider(pi) = self.config_form.list_row
                         && let Some(id) = picked
-                        && let Some(p) = self.config_form.providers.get_mut(pi)
+                        && let Some(p) = self.config_form.endpoints.get_mut(pi)
                         && !p.models.iter().any(|m| m.id == id)
                     {
                         p.models.push(ModelForm {
@@ -1490,7 +1493,7 @@ impl App {
             ListRow::Provider(i) => i,
             ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => return,
         };
-        let Some(p) = self.config_form.providers.get(pi) else {
+        let Some(p) = self.config_form.endpoints.get(pi) else {
             return;
         };
         if p.id.trim().is_empty() || p.base_url.trim().is_empty() {
@@ -1499,7 +1502,7 @@ impl App {
         }
         let payload = json!({
             "id": p.id,
-            "wire": p.wire,
+            "protocol": p.protocol,
             "base_url": p.base_url,
             "api_key": p.api_key,
         });
@@ -1580,7 +1583,7 @@ impl App {
             self.config_form.list_row = match list_row {
                 row @ ListRow::DefaultModel => row,
                 ListRow::Provider(i) => {
-                    ListRow::Provider(i.min(self.config_form.providers.len().saturating_sub(1)))
+                    ListRow::Provider(i.min(self.config_form.endpoints.len().saturating_sub(1)))
                 }
                 // MCP 节删空了就没有行可站：落到「＋ 新增 MCP server」
                 ListRow::Mcp(i) => match self.config_form.mcp_servers.len() {
@@ -1651,8 +1654,8 @@ mod tests {
     fn save_preserves_fields_the_form_does_not_show() {
         let agent = serde_json::json!({
             "default_model": "m",
-            "providers": [{
-                "id": "p", "name": "P", "wire": "chat", "base_url": "u",
+            "endpoints": [{
+                "id": "p", "name": "P", "protocol": "chat", "base_url": "u",
                 "api_key": "***1234", "env_key": "K", "models": ["m"],
                 "reasoning_effort": "high",
                 "thinking_enabled": true,
@@ -1664,7 +1667,7 @@ mod tests {
             }]
         });
         let out = to_json(&from_json(&agent)).expect("表单里的输入都能表达");
-        let p = &out["providers"][0];
+        let p = &out["endpoints"][0];
         for key in [
             "reasoning_effort",
             "thinking_enabled",
@@ -1676,7 +1679,7 @@ mod tests {
         ] {
             assert_eq!(
                 p.get(key),
-                agent["providers"][0].get(key),
+                agent["endpoints"][0].get(key),
                 "{key} 被表单保存抹掉了"
             );
         }
@@ -1689,9 +1692,9 @@ mod tests {
     fn sample() -> Value {
         json!({
             "default_model": "m1",
-            "providers": [
+            "endpoints": [
                 {
-                    "id": "deepseek", "name": "DeepSeek", "wire": "responses",
+                    "id": "deepseek", "name": "DeepSeek", "protocol": "responses",
                     "base_url": "https://api.deepseek.com", "api_key": "***3456",
                     "env_key": "DEEPSEEK_API_KEY",
                     "models": ["m1", { "id": "mv", "vision": true, "ctx": 128000 }]
@@ -1703,10 +1706,10 @@ mod tests {
     #[test]
     fn json_roundtrip_preserves_form_fields() {
         let form = from_json(&sample());
-        assert_eq!(form.providers.len(), 1);
-        let p = &form.providers[0];
+        assert_eq!(form.endpoints.len(), 1);
+        let p = &form.endpoints[0];
         assert_eq!(p.id, "deepseek");
-        assert_eq!(p.wire, "responses");
+        assert_eq!(p.protocol, "responses");
         assert_eq!(p.api_key, "***3456");
         assert_eq!(p.models.len(), 2);
         assert!(p.models[1].vision);
@@ -1715,7 +1718,7 @@ mod tests {
 
         // 回转：纯字符串无能力声明；有 vision/ctx 用对象形态；打码 key 原样传回
         let out = to_json(&form).expect("表单里的输入都能表达");
-        let ps = out["providers"].as_array().unwrap();
+        let ps = out["endpoints"].as_array().unwrap();
         assert_eq!(ps[0]["api_key"], json!("***3456"));
         let models = ps[0]["models"].as_array().unwrap();
         assert_eq!(models[0], json!("m1"));
@@ -1745,7 +1748,7 @@ mod tests {
 
     #[test]
     fn list_row_navigation_covers_all_sections() {
-        // 一路 ↓：默认模型 → providers → MCP server → 「＋ 新增 MCP server」
+        // 一路 ↓：默认模型 → endpoints → MCP server → 「＋ 新增 MCP server」
         assert_eq!(ListRow::DefaultModel.next(2, 2), ListRow::Provider(0));
         assert_eq!(ListRow::Provider(0).next(2, 2), ListRow::Provider(1));
         assert_eq!(ListRow::Provider(1).next(2, 2), ListRow::Mcp(0));
@@ -1776,7 +1779,7 @@ mod tests {
     fn validate_reports_which_provider_is_incomplete() {
         let mut form = from_json(&sample());
         assert!(form.validate().is_none());
-        form.providers[0].base_url = "  ".into();
+        form.endpoints[0].base_url = "  ".into();
         let err = form.validate().unwrap();
         assert!(err.contains("DeepSeek"), "错误里指名道姓: {err}");
         assert!(err.contains("接口地址"));
@@ -1791,12 +1794,12 @@ mod tests {
         form.field = FieldRow::ApiKey;
         form.editing = Some(String::new());
         form.commit_or_cancel_edit();
-        assert_eq!(form.providers[0].api_key, "***3456");
+        assert_eq!(form.endpoints[0].api_key, "***3456");
         assert!(!form.dirty);
         // 有输入 = 正常提交（dirty 置位）
         form.editing = Some("sk-new".into());
         form.commit_or_cancel_edit();
-        assert_eq!(form.providers[0].api_key, "sk-new");
+        assert_eq!(form.endpoints[0].api_key, "sk-new");
         assert!(form.dirty);
     }
 
@@ -2022,7 +2025,7 @@ mod tests {
     #[test]
     fn mcp_servers_roundtrip_through_the_form() {
         let agent = json!({
-            "providers": [],
+            "endpoints": [],
             "mcp_servers": [
                 { "name": "local", "command": "npx", "args": ["-y", "srv"],
                   "env": { "TOKEN": "${T}" } },
@@ -2238,13 +2241,13 @@ mod tests {
         app.handle_key(key(KeyCode::Up));
 
         // provider 也是整段（带 key 与模型）：同一套两段式
-        let extra = app.config_form.providers[0].clone();
-        app.config_form.providers.push(extra);
+        let extra = app.config_form.endpoints[0].clone();
+        app.config_form.endpoints.push(extra);
         app.config_form.list_row = ListRow::Provider(1);
         app.handle_key(key(KeyCode::Char('d')));
-        assert_eq!(app.config_form.providers.len(), 2, "第一击不删 provider");
+        assert_eq!(app.config_form.endpoints.len(), 2, "第一击不删 provider");
         app.handle_key(key(KeyCode::Char('d')));
-        assert_eq!(app.config_form.providers.len(), 1);
+        assert_eq!(app.config_form.endpoints.len(), 1);
     }
 
     /// 编辑页的 d 只对「已存在的行」生效：切过形态留下的旧光标可能指向不存在

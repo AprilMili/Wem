@@ -1,20 +1,20 @@
 //! 产品配置（[agent] 段 + providers 列表）→ 模型注册表。
 //!
 //! 这是产品侧的编排，不属于 provider 模块：把全局默认与每个服务商的局域
-//! 配置合流成 ProviderConfig，交给 Provider 构造入口，
+//! 配置合流成 EndpointConfig，交给 ModelApi 构造入口，
 //! 再组装成路由表。配置文件的读取与热重载在 daemon 层；
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use crate::agent::endpoints::declaration::ProviderInfo;
-use crate::agent::endpoints::registry::ModelRegistry;
+use crate::agent::endpoints::catalog::Catalog;
+use crate::agent::endpoints::declaration::EndpointInfo;
 use crate::agent::settings::AgentSettings;
 
 use wem_agent_core::agent::prompt_text::PromptText;
 use wem_agent_core::agent::runtime::{ModelRouter, RouteFailure, TurnModel};
-use wem_agent_core::provider::ProviderConfig;
+use wem_agent_core::model_api::EndpointConfig;
 
 /// 内核的问路口：拿端点注册表回答「这一轮用哪个模型」。
 /// 注册表热重载是原地换内容（同一把锁），所以这里持一份 Arc 就够，
@@ -73,20 +73,27 @@ impl ModelRouter for RegisteredRouter {
         let current = crate::agent::sessions::runtime_config::load(&self.config);
         let registry = &current.models;
         // 空串落默认模型的判据在注册表；失败路径带着 requested 与窗口回去
-        let (requested, requested_window) = registry.resolve_window(&config.model);
+        let (requested, _) = registry.resolve_window(&config.model);
         let requested = requested.to_string();
-        match registry.resolve_route(&requested, config.temperature, config.thinking.as_deref()) {
-            Ok((model, provider)) => {
-                let window = registry.context_budget(&model);
+        match registry.resolve_turn(&requested, config.temperature, config.thinking.as_deref()) {
+            Ok((endpoint, model, api)) => {
+                let Some(capabilities) = registry.capabilities(&model) else {
+                    return Err(RouteFailure {
+                        message: format!("模型 '{model}' 的能力查不到（登记表不一致）"),
+                        requested,
+                        capabilities: None,
+                    });
+                };
                 Ok(TurnModel {
+                    endpoint,
                     model,
-                    provider,
-                    window,
+                    api,
+                    capabilities,
                 })
             }
             Err(message) => Err(RouteFailure {
+                capabilities: registry.capabilities(&requested),
                 requested,
-                window: requested_window,
                 message,
             }),
         }
@@ -102,30 +109,31 @@ impl ModelRouter for RegisteredRouter {
         let fb_model = config.fallback_model.clone()?;
         let current = crate::agent::sessions::runtime_config::load(&self.config);
         let registry = &current.models;
-        let (model, provider) = registry
-            .resolve_route(&fb_model, config.temperature, config.thinking.as_deref())
+        let (endpoint, model, api) = registry
+            .resolve_turn(&fb_model, config.temperature, config.thinking.as_deref())
             .ok()?;
-        let window = registry.context_budget(&model);
+        let capabilities = registry.capabilities(&model)?;
         Some(TurnModel {
+            endpoint,
             model,
-            provider,
-            window,
+            api,
+            capabilities,
         })
     }
 }
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
-pub fn build_registry(
-    cfg: &AgentSettings,
-    prompt: &dyn PromptText,
-) -> Result<ModelRegistry, String> {
-    let providers = build_endpoints(cfg, prompt)?;
-    ModelRegistry::from_providers(providers, cfg.default_model.clone())
+pub fn build_registry(cfg: &AgentSettings, prompt: &dyn PromptText) -> Result<Catalog, String> {
+    let endpoints = build_endpoints(cfg, prompt)?;
+    Ok(
+        Catalog::from_providers(endpoints, cfg.default_model.clone())?
+            .with_provider_choice(cfg.provider.clone()),
+    )
 }
 
-/// 端点条目：ProviderConfig 模板 + 它的端点描述
-type EndpointRoute = (ProviderConfig, ProviderInfo);
+/// 端点条目：EndpointConfig 模板 + 它的端点描述
+type EndpointRoute = (EndpointConfig, EndpointInfo);
 
 fn build_endpoints(
     cfg: &AgentSettings,
@@ -138,7 +146,7 @@ fn build_endpoints(
         let headers = merge_headers(cfg, &info);
         if let Some((name, _)) = headers
             .iter()
-            .find(|(name, value)| !wem_agent_core::provider::http::is_valid_header(name, value))
+            .find(|(name, value)| !wem_agent_core::model_api::http::is_valid_header(name, value))
         {
             return Err(format!(
                 "provider '{}' 的 HTTP header '{name}' 名字或值非法",
@@ -151,8 +159,8 @@ fn build_endpoints(
             .map(|m| m.id().to_string())
             .unwrap_or_else(|| cfg.default_model.clone());
         // 两级配置合流成端点构造参数（局域优先，全局兜底）
-        let mut provider_cfg = ProviderConfig {
-            wire: info.wire,
+        let mut provider_cfg = EndpointConfig {
+            wire: info.protocol,
             api_key: info.api_key().unwrap_or_default(),
             base_url: info.base_url.clone(),
             model: endpoint_model,
@@ -176,19 +184,19 @@ fn build_endpoints(
 }
 
 /// providers 未配置 = 配置缺失（无内置表，端点定义全在用户配置）
-fn resolve_infos(cfg: &AgentSettings) -> Result<Vec<ProviderInfo>, String> {
-    if cfg.providers.is_empty() {
+fn resolve_infos(cfg: &AgentSettings) -> Result<Vec<EndpointInfo>, String> {
+    if cfg.endpoints.is_empty() {
         return Err(
-            "wem.json 未配置 [agent].providers（无内置端点表，需在配置文件定义 provider）".into(),
+            "wem.json 未配置 [agent].endpoints（无内置端点表，需在配置文件定义端点）".into(),
         );
     }
-    Ok(cfg.providers.clone())
+    Ok(cfg.endpoints.clone())
 }
 
 /// headers 合流：局域 http_headers 先占位，全局 custom_headers 只补缺（同名不覆盖）
 fn merge_headers(
     cfg: &AgentSettings,
-    info: &ProviderInfo,
+    info: &EndpointInfo,
 ) -> std::collections::HashMap<String, String> {
     let mut headers = info.headers_hashmap();
     for (k, v) in &cfg.custom_headers {
@@ -199,9 +207,9 @@ fn merge_headers(
 
 /// 生成参数合流：思考类参数局域优先、全局兜底
 fn apply_generation_defaults(
-    provider: &mut ProviderConfig,
+    provider: &mut EndpointConfig,
     cfg: &AgentSettings,
-    info: &ProviderInfo,
+    info: &EndpointInfo,
 ) {
     provider.reasoning_effort = info
         .reasoning_effort
@@ -215,19 +223,19 @@ fn apply_generation_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::endpoints::declaration::ModelInfo;
-    use wem_agent_core::provider::WireApi;
+    use crate::agent::endpoints::declaration::test_model;
+    use wem_agent_core::model_api::ModelApiKind;
 
     fn settings() -> AgentSettings {
         AgentSettings::default()
     }
 
-    fn deepseek_like() -> ProviderInfo {
-        ProviderInfo {
+    fn deepseek_like() -> EndpointInfo {
+        EndpointInfo {
             id: "deepseek".into(),
             name: "DeepSeek".into(),
             base_url: "https://api.deepseek.com".into(),
-            wire: WireApi::Responses,
+            protocol: ModelApiKind::Responses,
             api_key: None,
             env_key: Some("DEEPSEEK_API_KEY".into()),
             reasoning_effort: None,
@@ -237,7 +245,7 @@ mod tests {
             temperature: None,
             http_headers: Default::default(),
             env_http_headers: Default::default(),
-            models: vec![ModelInfo::Id("deepseek-v4-flash".into())],
+            models: vec![test_model("deepseek-v4-flash", None)],
             allow_empty_signature: false,
         }
     }
@@ -253,7 +261,7 @@ mod tests {
             .is_err()
         );
         let mut cfg = settings();
-        cfg.providers = vec![deepseek_like()];
+        cfg.endpoints = vec![deepseek_like()];
         assert!(build_registry(&cfg, &crate::agent::sessions::prompt_text::DefaultPrompt).is_ok());
     }
 
@@ -279,11 +287,85 @@ mod tests {
         let mut info = deepseek_like();
         info.reasoning_effort = Some("max".into());
 
-        let mut provider = ProviderConfig::default();
+        let mut provider = EndpointConfig::default();
         apply_generation_defaults(&mut provider, &cfg, &info);
         // 局域有值 → 局域赢
         assert_eq!(provider.reasoning_effort.as_deref(), Some("max"));
         // 局域 None → 全局兜底
         assert_eq!(provider.thinking_budget, Some(2048));
+    }
+
+    /// 换「走哪家供应商」只换下一轮交回的那个对象：配置（热重载整份快照换掉）改完，
+    /// 同一个 agent 的下一轮 resolve 拿到的是另一个 provider——内核一行不动
+    #[test]
+    fn switching_the_provider_choice_hands_the_next_turn_another_object() {
+        use crate::agent::config::AgentConfig;
+        use crate::agent::hook::HookEngine;
+        use crate::agent::sessions::runtime_config::{RuntimeConfig, snapshot};
+
+        let registry = |provider: Option<&str>| {
+            let mut cfg = settings();
+            cfg.default_model = "gpt-x".to_string();
+            cfg.provider = provider.map(str::to_string);
+            cfg.endpoints = vec![
+                EndpointInfo {
+                    id: "openai".into(),
+                    models: vec![test_model("gpt-x", None)],
+                    ..deepseek_like()
+                },
+                EndpointInfo {
+                    id: "gateway".into(),
+                    base_url: "https://gateway.invalid".into(),
+                    models: vec![test_model("gw-model", None)],
+                    ..deepseek_like()
+                },
+            ];
+            build_registry(&cfg, &crate::agent::sessions::prompt_text::DefaultPrompt)
+                .expect("装配测试用的模型登记表")
+        };
+        let runtime_config = |provider: Option<&str>| -> RuntimeConfig {
+            RuntimeConfig {
+                models: registry(provider),
+                hooks: HookEngine::new(vec![]),
+                max_sub_agents: 10,
+                idle_timeout_secs: 300,
+                context_limits: Default::default(),
+                harness: Default::default(),
+            }
+        };
+        let configs = new_configs();
+        configs.write().unwrap_or_else(|e| e.into_inner()).insert(
+            "main-s1".to_string(),
+            AgentConfig {
+                model: "gpt-x".to_string(),
+                ..Default::default()
+            },
+        );
+        let snap = snapshot(runtime_config(Some("auto")));
+        let router = RegisteredRouter::new(snap.clone(), configs, "main-s1".to_string());
+        let name_of = |router: &RegisteredRouter| {
+            router
+                .resolve("")
+                .ok()
+                .expect("路由应成功")
+                .api
+                .name()
+                .expect("装配出来的 provider 要报名号")
+        };
+
+        assert_eq!(name_of(&router), "auto");
+        // 热重载 = 整份快照换掉：下一轮换成指定的那一家
+        *snap.write().unwrap_or_else(|e| e.into_inner()) =
+            Arc::new(runtime_config(Some("gateway")));
+        assert_eq!(name_of(&router), "gateway");
+        // 指回 auto、或锚到另一家：每一轮都按当时的配置交对象
+        *snap.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(runtime_config(Some("openai")));
+        assert_eq!(name_of(&router), "openai");
+        *snap.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(runtime_config(None));
+        assert_eq!(
+            name_of(&router),
+            "openai",
+            "不写 provider 时由模型名找到声明它的端点"
+        );
     }
 }

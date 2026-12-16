@@ -8,61 +8,40 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-// 协议族（WireApi）与模型名规范化属于 provider 自己的词汇，住内核：
+// 协议种类（ModelApiKind）与模型名规范化属于端点自己的词汇，住内核：
 // 端点声明只引用它们，不改写它们的定义，也不再转出一份别名
-use wem_agent_core::provider::{WireApi, normalize_model};
+use wem_agent_core::agent::ModelCapabilities;
+use wem_agent_core::model_api::{ModelApiKind, normalize_model};
 
 // ─── 模型条目（models 列表元素）──────────────────────────────
 
-/// 端点可用模型的配置条目。两种写法（serde untagged）：
-/// - 纯字符串（"gpt-4o"）：无能力声明，vision 等能力取默认 false
-/// - 对象（{"id":"gpt-4o","vision":true,"ctx":128000}）：带能力声明
+/// 端点可用模型的声明：id + 能力。
+///
+/// 能力必填：写配置时没写（None）到注册（Catalog::from_providers）就按模型点名
+/// 报错，不给默认值——「没声明」不许冒充成某档能力。发现接口拉回来的名单只带
+/// 名字、不带能力，只是候选，保存前必须在表单里补齐能力
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum ModelInfo {
-    Id(String),
-    Detailed {
-        id: String,
-        /// 是否支持图片输入（多模态）。false 的模型投影时图片块降级为文字（防 400）
-        #[serde(default)]
-        vision: bool,
-        /// 上下文窗口（token 数）。缺省用全局默认（DEFAULT_MAX_CONTEXT_TOKENS）；
-        /// 压缩阈值和截断按它计算——各模型窗口差异大，按模型声明更准
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        ctx: Option<u32>,
-    },
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub capabilities: Option<ModelCapabilities>,
 }
 
 impl ModelInfo {
     pub fn id(&self) -> &str {
-        match self {
-            ModelInfo::Id(s) => s,
-            ModelInfo::Detailed { id, .. } => id,
-        }
-    }
-
-    pub fn vision(&self) -> bool {
-        matches!(self, ModelInfo::Detailed { vision: true, .. })
-    }
-
-    /// 声明的上下文窗口（未声明返回 None，用全局默认）
-    pub fn context_budget(&self) -> Option<u32> {
-        match self {
-            ModelInfo::Id(_) => None,
-            ModelInfo::Detailed { ctx, .. } => *ctx,
-        }
+        &self.id
     }
 }
 
-// ─── ProviderInfo（纯数据，serde 可序列化）─────────────────────
+// ─── EndpointInfo（纯数据，serde 可序列化）─────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ProviderInfo {
+pub struct EndpointInfo {
     /// provider id（"glm"/"deepseek"/...），配置与切换命令用
     pub id: String,
     pub name: String,
     pub base_url: String,
-    pub wire: WireApi,
+    pub protocol: ModelApiKind,
     /// 明文 API key（个人本地用方便，优先级高于 env_key）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -102,14 +81,14 @@ pub struct ProviderInfo {
     pub allow_empty_signature: bool,
 }
 
-impl ProviderInfo {
+impl EndpointInfo {
     /// 空白端点（仅 id）——模型拉取探测等场景的构造基座
     pub fn blank(id: &str) -> Self {
         Self {
             id: id.to_string(),
             name: String::new(),
             base_url: String::new(),
-            wire: WireApi::Chat,
+            protocol: ModelApiKind::Chat,
             api_key: None,
             env_key: None,
             reasoning_effort: None,
@@ -129,7 +108,11 @@ impl ProviderInfo {
     pub fn vision_models(&self) -> std::collections::HashSet<String> {
         self.models
             .iter()
-            .filter(|m| m.vision())
+            .filter(|m| {
+                m.capabilities
+                    .as_ref()
+                    .is_some_and(|capabilities| capabilities.input.image)
+            })
             .map(|m| normalize_model(m.id()))
             .collect()
     }
@@ -160,6 +143,25 @@ impl ProviderInfo {
     }
 }
 
+/// 测试夹具：一个带完整能力声明的模型（窗口按给的来，缺省 200k，其余给常见值）
+#[cfg(test)]
+pub(crate) fn test_model(id: &str, context_window: Option<u32>) -> ModelInfo {
+    ModelInfo {
+        id: id.to_string(),
+        capabilities: Some(ModelCapabilities {
+            context_window: context_window.unwrap_or(200_000),
+            max_output: 8_192,
+            input: wem_agent_core::agent::ModelInput {
+                text: true,
+                image: false,
+            },
+            reasoning: false,
+            thinking_levels: Vec::new(),
+            cost: wem_agent_core::agent::ModelCost::default(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,44 +169,60 @@ mod tests {
     /// as_str 与 serde 名必须逐字一致（展示层与配置文件用的是同一个名字）
     #[test]
     fn wire_api_names_match_serde() {
-        for w in WireApi::ALL {
+        for w in ModelApiKind::ALL {
             assert_eq!(
                 serde_json::to_value(w).unwrap(),
                 serde_json::json!(w.as_str()),
                 "{w:?}"
             );
-            assert_eq!(WireApi::from_str_name(w.as_str()), Some(w));
+            assert_eq!(ModelApiKind::from_str_name(w.as_str()), Some(w));
         }
-        assert_eq!(WireApi::from_str_name("nonsense"), None);
+        assert_eq!(ModelApiKind::from_str_name("nonsense"), None);
     }
 
     #[test]
-    fn model_info_serde_two_forms() {
-        let id_only: ModelInfo = serde_json::from_str("\"gpt-4o\"").unwrap();
-        assert_eq!(id_only.id(), "gpt-4o");
-        assert!(!id_only.vision());
-        let full: ModelInfo = serde_json::from_str("{\"id\":\"gpt-4o\",\"vision\":true}").unwrap();
-        assert!(full.vision());
-        let no_vision: ModelInfo = serde_json::from_str("{\"id\":\"glm-4v\"}").unwrap();
-        assert!(!no_vision.vision());
+    fn model_info_carries_declared_capabilities() {
+        let full: ModelInfo = serde_json::from_str(
+            r#"{"id":"gpt-4o","capabilities":{"context_window":128000,"max_output":8192,"input":{"text":true,"image":true},"reasoning":true,"thinking_levels":["high"],"cost":{"input_per_million":1.5,"output_per_million":2.0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(full.id(), "gpt-4o");
+        let capabilities = full.capabilities.as_ref().expect("能力");
+        assert_eq!(capabilities.context_window, 128_000);
+        assert!(capabilities.input.image);
+        // 整块没写：capabilities 是 None，到注册时按模型点名报错
+        let bare: ModelInfo = serde_json::from_str(r#"{"id":"glm-4v"}"#).unwrap();
+        assert!(bare.capabilities.is_none());
     }
 
     #[test]
-    fn vision_models_ignores_context_suffix() {
+    fn vision_models_reads_the_declared_input_modalities() {
         // 声明按 normalize 后形态进集合（[1M] 标注不影响能力判断）
-        let mut p = ProviderInfo::blank("x");
+        let mut p = EndpointInfo::blank("x");
         p.models = vec![
-            ModelInfo::Detailed {
+            ModelInfo {
                 id: "gpt-4o[1M]".into(),
-                vision: true,
-                ctx: None,
+                capabilities: Some(ModelCapabilities {
+                    context_window: 128_000,
+                    max_output: 8_192,
+                    input: wem_agent_core::agent::ModelInput {
+                        text: true,
+                        image: true,
+                    },
+                    reasoning: false,
+                    thinking_levels: Vec::new(),
+                    cost: wem_agent_core::agent::ModelCost::default(),
+                }),
             },
-            ModelInfo::Id("deepseek-v4-flash".into()),
+            ModelInfo {
+                id: "deepseek-v4-flash".into(),
+                capabilities: None,
+            },
         ];
         let vision_set = p.vision_models();
         assert!(vision_set.contains("gpt-4o"));
         assert!(!vision_set.contains("gpt-4o[1M]"));
-        // 未声明 vision 的模型（纯字符串条目）不进集合
+        // 没声明图片输入的模型不进集合
         assert!(!vision_set.contains("deepseek-v4-flash"));
     }
 

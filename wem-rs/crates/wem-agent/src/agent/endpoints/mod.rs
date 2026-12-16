@@ -5,10 +5,14 @@
 //! 回答「协议怎么说话」——依赖方向 本目录 → provider。
 
 pub mod assembly;
+pub mod catalog;
 pub mod declaration;
 pub mod discovery;
-pub mod registry;
+pub mod route;
+mod selection;
 
 pub use assembly::{AgentConfigTable, RegisteredRouter, build_registry, new_configs};
-pub use declaration::{ModelInfo, ProviderInfo};
-pub use registry::{ModelEntry, ModelRegistry};
+pub use catalog::{Catalog, ModelEntry};
+pub use declaration::{EndpointInfo, ModelInfo};
+pub use route::{AUTO_PROVIDER, Credential, Endpoint, RoutePolicy};
+pub use selection::{Selection, SelectionPath, parse_selection};

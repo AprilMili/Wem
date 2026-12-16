@@ -130,6 +130,8 @@ mod tests {
 
     fn usage_json(report: Option<UsageReport>) -> serde_json::Value {
         serde_json::to_value(AgentEvent::Usage {
+            model: "deepseek-v4".to_string(),
+            endpoint: Some("auto".to_string()),
             context_used: 1_000,
             context_max: 2_000,
             compact: Default::default(),
@@ -306,6 +308,12 @@ pub enum AgentEvent {
     /// 没给用量时这一项不出现：「没有」不能写成 0，否则界面分不清「这次命中
     /// 为零」和「还没有回报」
     Usage {
+        /// 这一轮实际用的模型名（界面按它显示「现在用哪个」，不按配置猜）
+        model: String,
+        /// 这一路端点的名号（自动路由换了一家之后报的是实际那一家）
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
         context_used: u32,
         context_max: u32,
         #[serde(default)]

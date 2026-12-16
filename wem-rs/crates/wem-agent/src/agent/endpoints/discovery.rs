@@ -8,9 +8,9 @@
 
 use std::time::Duration;
 
-use wem_agent_core::provider::WireApi;
+use wem_agent_core::model_api::ModelApiKind;
 
-use super::declaration::ProviderInfo;
+use super::declaration::EndpointInfo;
 
 /// 模型列表端点：{base_url}/models（与各协议消息端点同一路径工作空间，
 /// base_url 写到 /v1 就是 /v1/models）
@@ -45,7 +45,11 @@ fn status_error(status: u16, body: &str) -> String {
     }
 }
 
-pub async fn fetch_model_list(info: &ProviderInfo) -> Result<Vec<String>, String> {
+/// 从服务商的模型列表接口拉名字。
+///
+/// 只回名字、不带能力——这些名字只是表单的候选，不能当能力来源（能力必须由用户
+/// 按模型声明补全，缺了注册时按模型点名报错）；任何地方都不许拿它填 capabilities
+pub async fn fetch_model_list(info: &EndpointInfo) -> Result<Vec<String>, String> {
     if info.base_url.trim().is_empty() {
         return Err("接口地址（base_url）为空，先在表单里填好".into());
     }
@@ -62,8 +66,8 @@ pub async fn fetch_model_list(info: &ProviderInfo) -> Result<Vec<String>, String
 
     // Anthropic 协议可能有两个候选端点（带/不带 /v1），逐个尝试；
     // Chat/Responses 单端点
-    let candidates: Vec<String> = match info.wire {
-        WireApi::AnthropicMessages => anthropic_models_candidates(&info.base_url),
+    let candidates: Vec<String> = match info.protocol {
+        ModelApiKind::AnthropicMessages => anthropic_models_candidates(&info.base_url),
         _ => vec![models_url(&info.base_url)],
     };
     let mut last_err: Option<String> = None;
@@ -73,14 +77,14 @@ pub async fn fetch_model_list(info: &ProviderInfo) -> Result<Vec<String>, String
         for (k, v) in &headers {
             req = req.header(k, v);
         }
-        match info.wire {
-            WireApi::AnthropicMessages => {
+        match info.protocol {
+            ModelApiKind::AnthropicMessages => {
                 // Anthropic 消息端点的鉴权头组合，列表端点同款
                 req = req
                     .header("x-api-key", &api_key)
                     .header("anthropic-version", "2023-06-01");
             }
-            WireApi::Chat | WireApi::Responses => {
+            ModelApiKind::Chat | ModelApiKind::Responses => {
                 if !api_key.is_empty() && !has_authorization_header {
                     req = req.header("Authorization", format!("Bearer {api_key}"));
                 }
@@ -221,9 +225,9 @@ mod tests {
             }
         });
 
-        let mut info = ProviderInfo::blank("glm");
+        let mut info = EndpointInfo::blank("glm");
         info.base_url = base;
-        info.wire = WireApi::AnthropicMessages;
+        info.protocol = ModelApiKind::AnthropicMessages;
         info.api_key = Some("test-key".into());
         let models = fetch_model_list(&info).await.unwrap();
         assert_eq!(models, vec!["glm-4.6", "glm-5.2"]);

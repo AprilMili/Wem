@@ -69,7 +69,7 @@ impl AgentRuntime {
             .router
             .resolve(&cp.id)
             .ok()
-            .and_then(|route| route.window);
+            .map(|route| route.capabilities.context_window);
         let context_budget = effective_context_budget(model_window, deps.context_max_tokens);
         let inherited_policy = cp.policy.clone();
         let mut cm = ContextManager::with_max(

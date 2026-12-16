@@ -10,10 +10,12 @@ pub mod events;
 pub mod hook;
 pub mod inbox;
 pub mod ledger;
+pub mod model;
 pub mod permission;
 pub mod prompt_text;
 pub mod runtime;
 pub mod time;
 pub mod tools;
 
+pub use model::{ModelCapabilities, ModelCost, ModelInput};
 pub use runtime::{AgentRuntime, PendingInteraction};

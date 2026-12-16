@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use wem_agent::agent::endpoints::ModelRegistry;
+use wem_agent::agent::endpoints::Catalog;
 use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 use wem_agent::agent::{SessionRegistry, SessionRegistryConfig};
@@ -77,7 +77,7 @@ fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
     Knowledge::load(&registry)
 }
 
-fn build_model_registry(cfg: &Config) -> ModelRegistry {
+fn build_model_registry(cfg: &Config) -> Catalog {
     let settings = crate::config::kernel::agent_settings(&cfg.agent);
     match wem_agent::agent::endpoints::build_registry(
         &settings,
@@ -89,7 +89,7 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
             // 用户是在界面里配供应商的；真用模型时再给「未配置供应商」的
             // 明确错误。配好后配置热重载，注册表随之生效
             tracing::warn!("{e}；以内核空注册表启动，配置供应商后自动生效");
-            ModelRegistry::empty()
+            Catalog::empty()
         }
     }
 }
@@ -112,7 +112,7 @@ fn recover_interrupted_tasks(db: &wem_agent::repo::Db) {
 fn build_runtime(
     cfg: &Config,
     db: Db,
-    model_registry: ModelRegistry,
+    model_registry: Catalog,
     tools: ToolRegistry,
 ) -> Arc<SessionRegistry> {
     let settings = crate::config::kernel::agent_settings(&cfg.agent);

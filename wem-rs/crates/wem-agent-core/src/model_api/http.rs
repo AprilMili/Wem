@@ -11,7 +11,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use reqwest::{Client, RequestBuilder};
 
-use crate::provider::{GenerationEvent, GenerationEventStream, ProviderError};
+use crate::model_api::{GenerationEvent, GenerationEventStream, ModelApiError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -60,17 +60,17 @@ pub fn apply_headers(request: RequestBuilder, headers: &HashMap<String, String>)
 
 /// 发送 Provider 请求并统一 HTTP 状态映射。协议差异留在 body/parser；
 /// 429、retry-after、认证失败和普通 API 错误只有这一处。
-pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, ProviderError> {
+pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, ModelApiError> {
     let response = request
         .send()
         .await
-        .map_err(crate::provider::network_error)?;
+        .map_err(crate::model_api::network_error)?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let code = status.as_u16();
-    let retry_after = crate::provider::response_retry_after(&response);
+    let retry_after = crate::model_api::response_retry_after(&response);
     // 错误体读失败时按空体上报：状态码与重试建议才是判定依据
     let body = response.text().await.unwrap_or_default();
     Err(status_error(code, retry_after.as_deref(), body))
@@ -78,18 +78,18 @@ pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, Provider
 
 /// 非 2xx 的统一错误映射：429 携带建议重试间隔，其余按 API 错误。
 /// 手动检查状态码的调用方（如 Anthropic 的 cache_control 重试分支）复用它。
-pub fn status_error(code: u16, retry_after: Option<&str>, body: String) -> ProviderError {
+pub fn status_error(code: u16, retry_after: Option<&str>, body: String) -> ModelApiError {
     if code == 429 {
-        crate::provider::rate_limit_error(retry_after)
+        crate::model_api::rate_limit_error(retry_after)
     } else {
         // 529 过载与部分 5xx 也带 Retry-After：留给重试层，别在这里丢掉
-        crate::provider::api_error_with_retry_after(code, retry_after, body)
+        crate::model_api::api_error_with_retry_after(code, retry_after, body)
     }
 }
 
 pub fn sse_stream<F>(response: reqwest::Response, mut parse: F) -> GenerationEventStream
 where
-    F: FnMut(&str) -> Vec<Result<GenerationEvent, ProviderError>> + Send + 'static,
+    F: FnMut(&str) -> Vec<Result<GenerationEvent, ModelApiError>> + Send + 'static,
 {
     // 在字节层计时而不是事件层：SSE 的保活注释被解析器当非事件跳过，
     // 按事件计时会把正常的长时间思考误判成断流
@@ -106,9 +106,9 @@ where
             };
             let item = match tokio::time::timeout(limit, stream.next()).await {
                 Ok(Some(Ok(bytes))) => Ok(bytes),
-                Ok(Some(Err(error))) => Err(crate::provider::network_error(error)),
+                Ok(Some(Err(error))) => Err(crate::model_api::network_error(error)),
                 Ok(None) => return None,
-                Err(_) => Err(ProviderError::StreamIdle {
+                Err(_) => Err(ModelApiError::StreamIdle {
                     waited_secs: limit.as_secs(),
                 }),
             };
@@ -121,10 +121,10 @@ where
     let stream = timed.eventsource().flat_map(move |item| {
         let events = match item {
             Ok(event) => parse(&event.data),
-            // 传输层的错误已经是 ProviderError；解析层的（非法 UTF8、坏帧）
+            // 传输层的错误已经是 ModelApiError；解析层的（非法 UTF8、坏帧）
             // 归到 StreamParse，不重试——同一条坏流重发也还是坏的
             Err(eventsource_stream::EventStreamError::Transport(error)) => vec![Err(error)],
-            Err(other) => vec![Err(ProviderError::StreamParse(other.to_string()))],
+            Err(other) => vec![Err(ModelApiError::StreamParse(other.to_string()))],
         };
         futures::stream::iter(events)
     });

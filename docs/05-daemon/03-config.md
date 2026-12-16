@@ -82,7 +82,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `compaction` | 压缩策略的名字（今天只有 `threshold`） |
 | `hot_window_floor_tokens` / `max_tool_concurrency` / `sub_agent_concurrency` | 形状与校验在，旋钮还没有（内核那边是常量） |
 
-启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」。越权的组合（工具超出主 agent、预算比主宽、模型未注册、策略名不认识）在派发那一刻拒，不静默夹掉。设计与为什么这么切见 `docs/03-agent-core/可装配harness/harness.md`。
+启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」。越权的组合（工具超出主 agent、预算比主宽、模型未注册、策略名不认识）在派发那一刻拒，不静默夹掉。设计与为什么这么切见 `docs/03-agent-core/01-harness/01-可装配harness.md`。
 
 ### providers 列表
 

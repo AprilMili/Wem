@@ -1,7 +1,7 @@
-use crate::provider::retry::Retryable;
+use crate::model_api::retry::Retryable;
 
 #[derive(Debug, thiserror::Error)]
-pub enum ProviderError {
+pub enum ModelApiError {
     #[error("Network error: {0}")]
     Network(String),
     #[error("API error (status {status}): {message}")]
@@ -14,7 +14,7 @@ pub enum ProviderError {
     },
     #[error("Rate limited, retry after {retry_after_ms:?}ms")]
     RateLimited { retry_after_ms: Option<u64> },
-    /// 上下文超长（provider 明确报告）。不是重试错误，由 loop 层压缩上下文后重发。
+    /// 上下文超长（服务商明确报告）。不是重试错误，由 loop 层压缩上下文后重发。
     #[error("Context too long: {message}")]
     ContextTooLong { message: String },
     #[error("Serialization error: {0}")]
@@ -23,13 +23,13 @@ pub enum ProviderError {
     StreamParse(String),
     /// 流在途中静默：连接还在，但超过上限一个字节都没收到。服务端不返回也不
     /// 关连接时（半死 TCP、静默丢包的网关），读会永远阻塞，不判死就一直等下去。
-    #[error("Provider stream idle for {waited_secs}s: no bytes received")]
+    #[error("Model API stream idle for {waited_secs}s: no bytes received")]
     StreamIdle { waited_secs: u64 },
 }
 
 /// 保留网络错误的完整 source chain。reqwest 顶层错误经常只有
 /// "error sending request"，连接失败、TLS、代理和超时原因藏在 source 里。
-pub fn network_error<E: std::error::Error>(error: E) -> ProviderError {
+pub fn network_error<E: std::error::Error>(error: E) -> ModelApiError {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(error) = source {
@@ -37,7 +37,7 @@ pub fn network_error<E: std::error::Error>(error: E) -> ProviderError {
         message.push_str(&error.to_string());
         source = error.source();
     }
-    ProviderError::Network(message)
+    ModelApiError::Network(message)
 }
 
 /// 上下文超长的报文特征（小写包含匹配）。三家协议的措辞：
@@ -59,7 +59,7 @@ fn looks_like_context_too_long(message: &str) -> bool {
 
 /// 构造 API 错误的统一入口。401/403 说明 key 配错了（不会自己好），在原始
 /// 报错后面补一句怎么修，免得用户对着 "Authentication Fails" 猜半天。
-pub fn api_error(status: u16, message: String) -> ProviderError {
+pub fn api_error(status: u16, message: String) -> ModelApiError {
     api_error_with_retry_after(status, None, message)
 }
 
@@ -69,21 +69,21 @@ pub fn api_error_with_retry_after(
     status: u16,
     retry_after: Option<&str>,
     message: String,
-) -> ProviderError {
+) -> ModelApiError {
     if (status == 400 || status == 413) && looks_like_context_too_long(&message) {
-        return ProviderError::ContextTooLong { message };
+        return ModelApiError::ContextTooLong { message };
     }
     if status == 401 || status == 403 {
-        ProviderError::Api {
+        ModelApiError::Api {
             status,
             message: format!(
-                "{message}（鉴权失败（{status}）：请检查 provider 的 api_key \
+                "{message}（鉴权失败（{status}）：请检查端点的 api_key \
                  配置或对应的环境变量。）"
             ),
             retry_after_ms: retry_after.and_then(parse_retry_after_ms),
         }
     } else {
-        ProviderError::Api {
+        ModelApiError::Api {
             status,
             message,
             retry_after_ms: retry_after.and_then(parse_retry_after_ms),
@@ -93,8 +93,8 @@ pub fn api_error_with_retry_after(
 
 /// 优先读标准 Retry-After（秒数或 HTTP 日期）；缺失或解析不出返回 None，
 /// 由调用方指数退避。
-pub fn rate_limit_error(retry_after: Option<&str>) -> ProviderError {
-    ProviderError::RateLimited {
+pub fn rate_limit_error(retry_after: Option<&str>) -> ModelApiError {
+    ModelApiError::RateLimited {
         retry_after_ms: retry_after.and_then(parse_retry_after_ms),
     }
 }
@@ -109,8 +109,7 @@ pub fn response_retry_after(response: &reqwest::Response) -> Option<String> {
 }
 
 fn parse_retry_after_ms(value: &str) -> Option<u64> {
-    let value = value.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
+    if let Ok(seconds) = value.trim().parse::<u64>() {
         return Some(seconds.saturating_mul(1000));
     }
     let deadline = chrono::DateTime::parse_from_rfc2822(value).ok()?;
@@ -121,27 +120,27 @@ fn parse_retry_after_ms(value: &str) -> Option<u64> {
     Some(millis.max(0) as u64)
 }
 
-impl Retryable for ProviderError {
+impl Retryable for ModelApiError {
     fn is_retryable(&self) -> bool {
         match self {
-            ProviderError::Network(_) => true,
-            ProviderError::RateLimited { .. } => true,
-            ProviderError::Api { status, .. } => *status >= 500,
+            ModelApiError::Network(_) => true,
+            ModelApiError::RateLimited { .. } => true,
+            ModelApiError::Api { status, .. } => *status >= 500,
             // 超长不走重试：重试同一条请求必然再失败，恢复在 loop 层（压缩重发）
-            ProviderError::ContextTooLong { .. } => false,
-            ProviderError::Serialization(_) => false,
-            ProviderError::StreamParse(_) => false,
+            ModelApiError::ContextTooLong { .. } => false,
+            ModelApiError::Serialization(_) => false,
+            ModelApiError::StreamParse(_) => false,
             // 静默断开属于连接层故障：换一条连接重发通常就好了
-            ProviderError::StreamIdle { .. } => true,
+            ModelApiError::StreamIdle { .. } => true,
         }
     }
 
     fn retry_after(&self) -> Option<std::time::Duration> {
         match self {
-            ProviderError::RateLimited {
+            ModelApiError::RateLimited {
                 retry_after_ms: Some(ms),
             }
-            | ProviderError::Api {
+            | ModelApiError::Api {
                 retry_after_ms: Some(ms),
                 ..
             } => Some(std::time::Duration::from_millis(*ms)),
@@ -180,33 +179,33 @@ mod tests {
             400,
             "prompt is too long: 210000 tokens > 200000 maximum".into(),
         );
-        assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
+        assert!(matches!(e, ModelApiError::ContextTooLong { .. }), "{e:?}");
         // OpenAI / DeepSeek 兼容措辞
         let e = api_error(
             400,
             "This model's maximum context length is 65536 tokens".into(),
         );
-        assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
+        assert!(matches!(e, ModelApiError::ContextTooLong { .. }), "{e:?}");
         // 普通 400 不误判
         let e = api_error(400, "invalid model name".into());
-        assert!(matches!(e, ProviderError::Api { .. }), "{e:?}");
+        assert!(matches!(e, ModelApiError::Api { .. }), "{e:?}");
         // 关键词出现在非 400 状态码下不误判（防瞎猜）
         let e = api_error(500, "maximum context length".into());
-        assert!(matches!(e, ProviderError::Api { .. }), "{e:?}");
+        assert!(matches!(e, ModelApiError::Api { .. }), "{e:?}");
         // 413 也算（个别端点用 Request Entity Too Large）
         let e = api_error(413, "context_length_exceeded".into());
-        assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
+        assert!(matches!(e, ModelApiError::ContextTooLong { .. }), "{e:?}");
     }
 
     #[test]
     fn retry_after_accepts_seconds_and_http_dates() {
-        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(Some("7")) else {
+        let ModelApiError::RateLimited { retry_after_ms } = rate_limit_error(Some("7")) else {
             panic!("expected rate limit error");
         };
         assert_eq!(retry_after_ms, Some(7000));
 
         let future = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc2822();
-        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(Some(&future)) else {
+        let ModelApiError::RateLimited { retry_after_ms } = rate_limit_error(Some(&future)) else {
             panic!("expected rate limit error");
         };
         assert!(retry_after_ms.is_some_and(|ms| ms > 0));
@@ -214,12 +213,12 @@ mod tests {
 
     #[test]
     fn retry_after_missing_or_invalid_uses_backoff() {
-        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(None) else {
+        let ModelApiError::RateLimited { retry_after_ms } = rate_limit_error(None) else {
             panic!("expected rate limit error");
         };
         assert_eq!(retry_after_ms, None);
 
-        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(Some("not-a-time"))
+        let ModelApiError::RateLimited { retry_after_ms } = rate_limit_error(Some("not-a-time"))
         else {
             panic!("expected rate limit error");
         };

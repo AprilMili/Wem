@@ -29,13 +29,17 @@ fn mask_secret(v: &mut Value) {
     }
 }
 
-/// 配置段（agent 或 audio）里的密钥全部打码：providers[].api_key，与
-/// mcp_servers[].env / headers 的值。audio 段没有 mcp_servers，那一半扫不到东西
+/// 配置段（agent 或 audio）里的密钥全部打码：agent 的 endpoints[]、audio 的
+/// providers[] 里的 api_key，与 mcp_servers[].env / headers 的值。audio 段没有
+/// mcp_servers，那一半扫不到东西
 pub(crate) fn mask_secrets(section: &mut Value) {
-    if let Some(providers) = section.get_mut("providers").and_then(Value::as_array_mut) {
-        for provider in providers {
-            if let Some(key) = provider.get_mut("api_key") {
-                mask_secret(key);
+    // agent 段的端点在 endpoints，audio 段的在 providers：两把键都扫
+    for list_key in ["endpoints", "providers"] {
+        if let Some(list) = section.get_mut(list_key).and_then(Value::as_array_mut) {
+            for entry in list {
+                if let Some(key) = entry.get_mut("api_key") {
+                    mask_secret(key);
+                }
             }
         }
     }
@@ -54,9 +58,12 @@ pub(crate) fn mask_secrets(section: &mut Value) {
 }
 
 /// 写回时还原：打码值（*** 开头）换回旧值，空串清掉（表单清空语义）。
-/// old_section 是保存前的配置段（agent 或 audio），内部取其 providers
+/// old_section 是保存前的配置段（agent 或 audio），内部取其端点列表
 pub(crate) fn restore_api_keys(new_providers: &mut [Value], old_section: &Value) {
-    let old_list = old_section.get("providers").and_then(|p| p.as_array());
+    let old_list = old_section
+        .get("endpoints")
+        .or_else(|| old_section.get("providers"))
+        .and_then(|p| p.as_array());
     for p in new_providers.iter_mut() {
         let Some(id) = p.get("id").and_then(|i| i.as_str()).map(str::to_string) else {
             continue;

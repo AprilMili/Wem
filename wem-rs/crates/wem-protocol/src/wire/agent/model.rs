@@ -12,7 +12,7 @@ pub struct ModelList {
     pub default_model: String,
 }
 
-/// agent.provider.models 的返回：配置界面按表单当前值探测回来的名单
+/// agent.endpoint.models 的返回：配置界面按表单当前值探测回来的名单
 ///（拉取成功即说明地址和 key 都配对了）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ProviderModels {

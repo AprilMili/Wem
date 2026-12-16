@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+﻿use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use wem_protocol::ContentBlock;
@@ -165,7 +165,7 @@ impl App {
     pub(crate) fn open_model_picker(&mut self) {
         if self.agent.models.is_empty() {
             self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "没有可用模型（检查 wem.json providers）".into(),
+                text: "没有可用模型（检查 wem.json endpoints）".into(),
             });
             return;
         }

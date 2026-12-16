@@ -68,7 +68,7 @@ export function SettingsApp(): ReactNode {
   const apply = (next: SettingsForm): void => {
     setForm(next)
     setBaseline(JSON.stringify(next))
-    setSelected((index) => Math.min(index, Math.max(0, next.providers.length - 1)))
+    setSelected((index) => Math.min(index, Math.max(0, next.endpoints.length - 1)))
   }
 
   const load = async (): Promise<void> => {
@@ -97,7 +97,7 @@ export function SettingsApp(): ReactNode {
   const patchProvider = (index: number, patch: Partial<ProviderForm>): void => {
     mutate((current) => ({
       ...current,
-      providers: current.providers.map((provider, i) =>
+      endpoints: current.endpoints.map((provider, i) =>
         i === index ? { ...provider, ...patch } : provider,
       ),
     }))
@@ -106,7 +106,7 @@ export function SettingsApp(): ReactNode {
   const patchModel = (providerIndex: number, modelIndex: number, patch: Partial<ModelForm>): void => {
     mutate((current) => ({
       ...current,
-      providers: current.providers.map((provider, i) =>
+      endpoints: current.endpoints.map((provider, i) =>
         i === providerIndex
           ? {
               ...provider,
@@ -121,19 +121,19 @@ export function SettingsApp(): ReactNode {
 
   const addProvider = (): void => {
     if (!form) return
-    mutate((current) => ({ ...current, providers: [...current.providers, blankProvider()] }))
-    setSelected(form.providers.length)
+    mutate((current) => ({ ...current, endpoints: [...current.endpoints, blankProvider()] }))
+    setSelected(form.endpoints.length)
   }
 
   const removeProvider = (index: number): void => {
     if (!form) return
-    if (form.providers.length <= 1) {
+    if (form.endpoints.length <= 1) {
       setStatus({ tone: 'warn', text: '至少保留一个供应商' })
       return
     }
     mutate((current) => ({
       ...current,
-      providers: current.providers.filter((_, i) => i !== index),
+      endpoints: current.endpoints.filter((_, i) => i !== index),
     }))
     setSelected((current) => Math.max(0, current > index ? current - 1 : current))
   }
@@ -141,7 +141,7 @@ export function SettingsApp(): ReactNode {
   const addModel = (providerIndex: number): void => {
     mutate((current) => ({
       ...current,
-      providers: current.providers.map((provider, i) =>
+      endpoints: current.endpoints.map((provider, i) =>
         i === providerIndex
           ? { ...provider, models: [...provider.models, { id: '', ctx: '', vision: false }] }
           : provider,
@@ -152,7 +152,7 @@ export function SettingsApp(): ReactNode {
   const removeModel = (providerIndex: number, modelIndex: number): void => {
     mutate((current) => ({
       ...current,
-      providers: current.providers.map((provider, i) =>
+      endpoints: current.endpoints.map((provider, i) =>
         i === providerIndex
           ? { ...provider, models: provider.models.filter((_, j) => j !== modelIndex) }
           : provider,
@@ -179,7 +179,7 @@ export function SettingsApp(): ReactNode {
   }
 
   const probe = async (): Promise<void> => {
-    const provider = form?.providers[selected]
+    const provider = form?.endpoints[selected]
     if (!provider) return
     setBusy('probe')
     setStatus(null)
@@ -221,7 +221,7 @@ export function SettingsApp(): ReactNode {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [dirty, escapeArmed, form, busy])
 
-  const provider = form?.providers[selected]
+  const provider = form?.endpoints[selected]
   const models = form ? allModelIds(form) : []
   const defaultOptions =
     form && form.defaultModel && !models.includes(form.defaultModel)
@@ -253,7 +253,7 @@ export function SettingsApp(): ReactNode {
 
       <div className="settings-body">
         <aside className="provider-list">
-          {form?.providers.map((item, index) => (
+          {form?.endpoints.map((item, index) => (
             <button
               key={index}
               className={`provider-item${index === selected ? ' active' : ''}`}
@@ -266,7 +266,7 @@ export function SettingsApp(): ReactNode {
                 {item.name.trim() || item.id.trim() || '（未命名）'}
               </span>
               <span className="provider-meta">
-                {wireLabel(item.wire)} · {item.models.length} 个模型
+                {wireLabel(item.protocol)} · {item.models.length} 个模型
               </span>
             </button>
           ))}
@@ -340,11 +340,11 @@ export function SettingsApp(): ReactNode {
                     onChange={(e) => patchProvider(selected, { baseUrl: e.target.value })}
                   />
                 </Field>
-                <Field label="协议 wire">
+                <Field label="协议">
                   <select
-                    value={provider.wire}
+                    value={provider.protocol}
                     onChange={(e) =>
-                      patchProvider(selected, { wire: e.target.value as ProviderForm['wire'] })
+                      patchProvider(selected, { protocol: e.target.value as ProviderForm['protocol'] })
                     }
                   >
                     {WIRE_OPTIONS.map((option) => (

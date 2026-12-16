@@ -8,7 +8,7 @@ use super::audio::AudioConfig;
 use super::context::{ContextLimits, ContextPolicy};
 use super::hook::HookConfig;
 use super::mcp::McpServerConfig;
-use super::provider::ProviderInfo;
+use super::provider::EndpointInfo;
 
 /// 顶层配置
 #[derive(Debug, Deserialize, Default)]
@@ -109,15 +109,46 @@ impl<'de> Deserialize<'de> for HarnessConfigTable {
     }
 }
 
+/// 一条具名路由：它包住哪些端点、按什么顺序试（数组顺序就是试的顺序）
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RouteConfig {
+    pub endpoints: Vec<String>,
+}
+
+/// 压缩这一路的配置：`model` 与 `[agent].model` 同一种写法
+/// （`<endpoint>/<model-id>`）；缺省 = 沿用会话模型
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CompactionConfig {
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
 /// 两级配置模型：全局（本 struct，wem.json 的 agent 段）给默认值，
-/// 局域（providers[] 的 ProviderInfo）同名字段优先覆盖，
+/// 局域（providers[] 的 EndpointInfo）同名字段优先覆盖，
 /// 合并点在 wem-agent 的 agent/endpoints（build_registry）
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {
+    /// 默认走哪一路：`<endpoint>/<model-id>`（`<endpoint>` 位可以写端点 id 或
+    /// `[routes]` 里的路由名）。空串 = 没配
+    pub model: String,
+    /// 具名路由：`[routes.auto] = { "endpoints": ["deepseek", "openai"] }`，
+    /// 数组顺序就是试的顺序（一家失败换下一家）
+    #[serde(default)]
+    pub routes: HashMap<String, RouteConfig>,
+    /// 压缩这一路的配置（缺省 = 沿用会话模型）
+    #[serde(default)]
+    pub compaction: CompactionConfig,
     /// 默认模型（必须存在于某 provider 的 models 中）
     pub default_model: String,
+    /// 走哪个供应商：`"auto"` = 在各家之间自动选（一家失败换下一家，装配时交的是
+    /// 一个自动路由的 Provider 实现）；某个端点 id（如 `"openai"`）= 固定那一家；
+    /// 缺省 = 由 `default_model` 找到声明它的端点
+    #[serde(default)]
+    pub provider: Option<String>,
     /// 最大输出 token（全局默认；provider 可用 max_tokens 覆盖）
     pub max_tokens: u32,
     /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算；到顶新建需先释放；默认 10）
@@ -153,9 +184,9 @@ pub struct AgentSettings {
     /// 生命周期 hooks
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
-    /// 多端点 provider 配置（空 = daemon 启动报错）
+    /// 多端点配置（[agent].endpoints；空 = 装配报错）
     #[serde(default)]
-    pub providers: Vec<ProviderInfo>,
+    pub endpoints: Vec<EndpointInfo>,
     /// 主/子 Agent 的上下文额度；未设置时跟随模型窗口。
     #[serde(default)]
     pub context_limits: ContextLimits,
@@ -170,7 +201,11 @@ pub struct AgentSettings {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
+            model: String::new(),
+            routes: HashMap::new(),
+            compaction: CompactionConfig::default(),
             default_model: String::new(),
+            provider: None,
             max_tokens: 16384,
             max_sub_agents: 10,
             idle_timeout_secs: 300,
@@ -184,7 +219,7 @@ impl Default for AgentSettings {
             custom_headers: HashMap::new(),
             mcp_servers: Vec::new(),
             hooks: Vec::new(),
-            providers: Vec::new(),
+            endpoints: Vec::new(),
             context_limits: ContextLimits::default(),
             context_policy: ContextPolicy::default(),
             harness: HarnessConfigTable::default(),

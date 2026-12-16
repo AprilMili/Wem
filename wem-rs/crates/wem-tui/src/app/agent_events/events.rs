@@ -425,6 +425,7 @@ impl App {
                 compact,
                 by_kind,
                 report,
+                ..
             } => {
                 self.env.context_used = context_used;
                 self.env.context_max = context_max;
@@ -710,6 +711,8 @@ mod tests {
     async fn usage_without_a_report_keeps_the_last_report() {
         let mut app = test_app().await;
         app.handle_agent_event(AgentEvent::Usage {
+            model: "deepseek-chat".into(),
+            endpoint: Some("deepseek".into()),
             context_used: 9_000,
             context_max: 10_000,
             compact: Default::default(),
@@ -724,6 +727,8 @@ mod tests {
         assert_eq!(app.env.last_cache_hit_percent(), Some(87));
 
         app.handle_agent_event(AgentEvent::Usage {
+            model: "deepseek-chat".into(),
+            endpoint: Some("deepseek".into()),
             context_used: 9_500,
             context_max: 10_000,
             compact: Default::default(),

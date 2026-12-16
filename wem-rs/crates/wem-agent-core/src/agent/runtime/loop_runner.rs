@@ -52,8 +52,8 @@ use crate::agent::ledger::{MessageSender, RunEnded, RunOutcome};
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
 use crate::agent::runtime::AgentRunState;
-use crate::provider::retry::{self, RetryPolicy};
-use crate::provider::{GenerationEvent, ProviderError};
+use crate::model_api::retry::{self, RetryPolicy};
+use crate::model_api::{GenerationEvent, ModelApiError};
 use crate::vocabulary::ContentBlock;
 use crate::vocabulary::{Usage, has_any};
 
@@ -84,8 +84,8 @@ const MAX_INVALID_TOOL_CALL_NUDGES: u32 = 3;
 struct StepInput {
     // 怎么调（本步定格）
     model: String,
-    /// 本 Turn 解析出的 Provider；None = 模型未注册
-    provider: Option<Arc<dyn crate::provider::Provider>>,
+    /// 本 Turn 解析出的协议适配器；None = 模型未注册
+    api: Option<Arc<dyn crate::model_api::ModelApi>>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + 工具声明面）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
@@ -96,7 +96,7 @@ struct StepInput {
 /// 外部修改会话模型或思考档位只影响下一个 Turn。
 struct Turn {
     model: String,
-    provider: Option<Arc<dyn crate::provider::Provider>>,
+    api: Option<Arc<dyn crate::model_api::ModelApi>>,
     context_budget: u32,
 }
 
@@ -116,13 +116,13 @@ enum GenerationFailure {
     /// 上下文超长：重试同一条请求必然再失败，恢复在 run 层（压缩重发）
     ContextTooLong(String),
     /// 建流失败：与流中断同一套重试策略（计数器只有外层这一份）
-    Build(ProviderError),
+    Build(ModelApiError),
     /// 收尾（finish）失败：不重放
-    Provider(ProviderError),
+    ModelApi(ModelApiError),
     /// 已有产出后的中断：保住已生成内容，交给 run 层落盘收尾
     PartialOutput { text: String, thinking: String },
     /// 尚无产出的中断：可重试（是否真重试与等待多久都听底层错误的）
-    EmptyStream(ProviderError),
+    EmptyStream(ModelApiError),
 }
 
 impl retry::Retryable for GenerationFailure {
@@ -145,8 +145,8 @@ impl GenerationFailure {
     fn into_agent_error(self) -> AgentError {
         match self {
             Self::ContextTooLong(message) => AgentError::ContextTooLong(message),
-            Self::Build(error) | Self::Provider(error) => {
-                AgentError::ProviderError(error.to_string())
+            Self::Build(error) | Self::ModelApi(error) => {
+                AgentError::ModelApiError(error.to_string())
             }
             Self::PartialOutput { text, thinking } => {
                 AgentError::StreamInterrupted { text, thinking }
@@ -197,6 +197,8 @@ struct LoopState {
     budget_used: u64,
     /// 单轮 token 上限，None 表示不限
     budget: Option<u64>,
+    /// 到线后已经请模型收尾过一次：只提醒一次，之后仍在涨才硬停
+    budget_exhausted: bool,
 }
 
 impl LoopState {
@@ -210,6 +212,7 @@ impl LoopState {
             fallback_tried: false,
             budget_used: 0,
             budget,
+            budget_exhausted: false,
         }
     }
 }
@@ -228,12 +231,16 @@ impl AgentLoop {
     /// 在 Turn 开始时冻结 Provider、模型、上下文窗口和生成参数。
     /// 运行期间修改会话配置，只影响下一个 Turn。
     async fn resolve_turn_model(&self) -> Turn {
-        let (model, provider, model_window) = match self
+        let (model, api, model_window) = match self
             .deps
             .router
             .resolve(self.deps.agent_id.as_deref().unwrap_or(""))
         {
-            Ok(route) => (route.model, Some(route.provider), route.window),
+            Ok(route) => (
+                route.model,
+                Some(route.api),
+                Some(route.capabilities.context_window),
+            ),
             Err(failure) => {
                 // 路由失败的原因要留痕：模型未注册 / provider 消失，
                 // 下游 generate_model_output 报「模型未注册」时能对上因
@@ -242,13 +249,19 @@ impl AgentLoop {
                     %failure.message,
                     "模型路由失败"
                 );
-                (failure.requested, None, failure.window)
+                (
+                    failure.requested,
+                    None,
+                    failure
+                        .capabilities
+                        .map(|capabilities| capabilities.context_window),
+                )
             }
         };
         let context_budget = effective_context_budget(model_window, self.deps.context_max_tokens);
         Turn {
             model,
-            provider,
+            api,
             context_budget,
         }
     }
@@ -378,7 +391,7 @@ impl AgentLoop {
             let input = self.prepare_step(turn).await?;
             // 请求发出前先广播一次占用估算：发消息后头栏立刻反映本步组装后的占用，
             // 不必等整步完成
-            self.broadcast_usage(None).await;
+            self.broadcast_usage(&input, None).await;
             // 圈数不设上限（上限只来自 token 预算），界面只显示当前第几圈
             self.deps
                 .sink
@@ -458,11 +471,11 @@ impl AgentLoop {
             AgentError::ContextTooLong(message) => {
                 tracing::warn!(%message, "上下文超长：填账 + 就地压缩后重发一次");
                 // 没有可用的 provider 就压不成：按普通失败路径上抛
-                let recovered = match input.provider.as_ref() {
-                    Some(provider) => {
+                let recovered = match input.api.as_ref() {
+                    Some(api) => {
                         self.deps
                             .transform
-                            .recover_overflow(&self.context_manager, provider)
+                            .recover_overflow(&self.context_manager, api)
                             .await
                     }
                     None => false,
@@ -472,14 +485,14 @@ impl AgentLoop {
                 }
                 // 旧的组装产物已超长，必须重新组装
                 let retry_input = self.prepare_step(turn).await?;
-                self.broadcast_usage(None).await;
+                self.broadcast_usage(&retry_input, None).await;
                 self.generate_model_output(&retry_input).await
             }
             AgentError::StreamInterrupted { text, thinking } => {
                 // 已生成的内容落盘保住，本轮以可恢复错误收尾：用户回「继续」即可接续。
                 // 不自动重放，内容会重复
                 self.persist_interrupted_output(text, thinking).await?;
-                Err(AgentError::ProviderError(
+                Err(AgentError::ModelApiError(
                     "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
                 ))
             }
@@ -548,18 +561,35 @@ impl AgentLoop {
         if let Some(cap) = state.budget
             && state.budget_used > cap
         {
-            return Err(AgentError::ProviderError(
-                self.deps.prompt.budget_exceeded(cap),
-            ));
+            if !state.budget_exhausted {
+                state.budget_exhausted = true;
+                let notice = LedgerMessage::notice(
+                    MessageSender::new("runtime-nudge"),
+                    self.deps.prompt.budget_exceeded(cap),
+                );
+                self.persist_message(notice).await?;
+                self.deps
+                    .sink
+                    .emit(AgentUpdate::SystemNotice {
+                        text: format!(
+                            "已到单次 Run token 预算上限（{cap}），已请模型收尾并交回进度"
+                        ),
+                    })
+                    .await;
+            } else if state.budget_used > cap.saturating_mul(3) / 2 {
+                return Err(AgentError::ModelApiError(
+                    self.deps.prompt.budget_exceeded(cap),
+                ));
+            }
         }
-        self.broadcast_usage(reported).await;
+        self.broadcast_usage(input, reported).await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
         self.deps
             .transform
             .schedule(
                 &self.context_manager,
-                &input.provider,
-                self.deps.compact_provider.as_ref(),
+                &input.api,
+                self.deps.compaction_protocol.as_ref(),
             )
             .await;
         Ok(())
@@ -573,7 +603,7 @@ impl AgentLoop {
     ) -> Result<(), AgentError> {
         state.invalid_calls += 1;
         if state.invalid_calls >= MAX_INVALID_TOOL_CALL_NUDGES {
-            return Err(AgentError::ProviderError(format!(
+            return Err(AgentError::ModelApiError(format!(
                 "模型连续 {} 次返回不完整的工具调用，最后错误：{}",
                 MAX_INVALID_TOOL_CALL_NUDGES,
                 malformed.join("；")
@@ -730,7 +760,7 @@ impl AgentLoop {
         };
         if state.consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
             self.persist_tool_results(results).await?;
-            return Err(AgentError::ProviderError(format!(
+            return Err(AgentError::ModelApiError(format!(
                 "已停止：连续 {} 步工具调用全部失败（模型可能陷入错误循环）",
                 MAX_CONSECUTIVE_TOOL_FAILURES
             )));
@@ -748,7 +778,7 @@ impl AgentLoop {
         // 用户上下文归 ContextManager（环境层），不挂 AgentRuntime
         let user_context = self.context_manager.lock().await.user_context().clone();
         let model = turn_model.model.clone();
-        let provider = turn_model.provider.clone();
+        let api = turn_model.api.clone();
         // 上下文窗口上限按当前模型重设（优先用模型声明，没有则全局默认）
         self.context_manager
             .lock()
@@ -777,7 +807,7 @@ impl AgentLoop {
                 context_policy,
                 tools: self.deps.tools.clone(),
                 tool_names,
-                provider: provider.clone(),
+                api: api.clone(),
                 compaction: self.deps.compaction.clone(),
                 persist: self.deps.persist_fn.clone(),
             })
@@ -801,14 +831,14 @@ impl AgentLoop {
             .transform
             .schedule(
                 &self.context_manager,
-                &provider,
-                self.deps.compact_provider.as_ref(),
+                &api,
+                self.deps.compaction_protocol.as_ref(),
             )
             .await;
 
         Ok(StepInput {
             model,
-            provider,
+            api,
             // 上下文（组装器产物整体透传）
             context: assembled,
         })
@@ -818,11 +848,13 @@ impl AgentLoop {
     /// 请求发出前（让占用立刻跟上本步组装后的样子）与本步完成后。reported 是
     /// 服务商对刚完成那次请求的回报：请求发出前没有回报；服务商没给用量的也
     /// 不算回报——一份全 0 的「回报」会把界面上一次的真实数字冲掉
-    async fn broadcast_usage(&self, reported: Option<Usage>) {
+    async fn broadcast_usage(&self, input: &StepInput, reported: Option<Usage>) {
         let snap = self.context_manager.lock().await.snapshot();
         self.deps
             .sink
             .emit(AgentUpdate::Usage {
+                model: input.model.clone(),
+                endpoint: input.api.as_ref().and_then(|api| api.name()),
                 context_used: snap.used,
                 context_max: snap.max,
                 compact: snap.compact,
@@ -849,11 +881,8 @@ impl AgentLoop {
     async fn generate_model_output(&self, input: &StepInput) -> Result<ModelOutput, AgentError> {
         // provider 从 StepInput 拿（为什么不现查：见其字段注释）；
         // None = 模型未注册，这里报错
-        let provider = input.provider.clone().ok_or_else(|| {
-            AgentError::ProviderError(format!(
-                "模型 '{}' 未注册（无对应 provider 端点）",
-                input.model
-            ))
+        let api = input.api.clone().ok_or_else(|| {
+            AgentError::ModelApiError(format!("模型 '{}' 未注册（无对应端点）", input.model))
         })?;
         // 有序 ContextEntry 只在请求边界投影一次，重试继续借用这份 wire 输入。
         let ProviderInput { system, messages } = self.deps.projector.project(&input.context);
@@ -862,7 +891,7 @@ impl AgentLoop {
         // （建流失败与「流中断且尚无产出」都按底层错误的重试建议走）。
         // 早前建流内部还有一层 retry，两次相乘最坏 36 次请求
         let failure = retry::retry(&self.retry_policy, || async {
-            self.attempt_generation(&provider, &system, &messages, tool_defs)
+            self.attempt_generation(&api, &system, &messages, tool_defs)
                 .await
         })
         .await;
@@ -873,23 +902,20 @@ impl AgentLoop {
     /// 「流中断且尚无产出」标成可重试，其余一律不重试
     async fn attempt_generation(
         &self,
-        provider: &Arc<dyn crate::provider::Provider>,
+        api: &Arc<dyn crate::model_api::ModelApi>,
         system: &str,
-        messages: &[crate::vocabulary::ProviderMessage],
-        tool_defs: &[crate::provider::ToolDef],
+        messages: &[crate::vocabulary::ProtocolMessage],
+        tool_defs: &[crate::model_api::ToolDef],
     ) -> Result<ModelOutput, GenerationFailure> {
-        let mut stream = match provider
-            .stream_generation(system, messages, tool_defs)
-            .await
-        {
+        let mut stream = match api.stream_generation(system, messages, tool_defs).await {
             Ok(s) => s,
-            Err(ProviderError::ContextTooLong { message }) => {
+            Err(ModelApiError::ContextTooLong { message }) => {
                 return Err(GenerationFailure::ContextTooLong(message));
             }
             Err(e) => return Err(GenerationFailure::Build(e)),
         };
 
-        let mut stream_error: Option<ProviderError> = None;
+        let mut stream_error: Option<ModelApiError> = None;
         let mut stream_ended = false;
 
         loop {
@@ -934,7 +960,7 @@ impl AgentLoop {
         // 正常读完：finish 把该收的收齐（流已到头，不再 poll）；
         // 取消 / 出错：就地取「到此刻为止」的部分，不再读流
         let reply = if stream_ended {
-            stream.finish().await.map_err(GenerationFailure::Provider)?
+            stream.finish().await.map_err(GenerationFailure::ModelApi)?
         } else {
             stream.into_reply()
         };
@@ -1186,7 +1212,7 @@ impl AgentLoop {
         }
         Some(StepInput {
             model: route.model,
-            provider: Some(route.provider),
+            api: Some(route.api),
             context: input.context.clone(),
         })
     }
@@ -1234,17 +1260,17 @@ mod tests {
         EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, ToolRegistry, ToolResult,
     };
 
-    use crate::provider::{GenerationEventStream, ProviderError};
+    use crate::model_api::{GenerationEventStream, ModelApiError};
     use crate::tests::{NoCompaction, ScriptedProvider, call_stream, reply_stream};
 
     /// 流中断包成 Retryable：重不重试、等多久都听底层错误的（同一条策略），
     /// 已有产出的中断与超长一律不重试
     #[test]
     fn stream_interruption_follows_the_underlying_retry_hints() {
-        use crate::provider::retry::Retryable;
+        use crate::model_api::retry::Retryable;
 
         let rate_limited =
-            GenerationFailure::EmptyStream(crate::provider::rate_limit_error(Some("7")));
+            GenerationFailure::EmptyStream(crate::model_api::rate_limit_error(Some("7")));
         assert!(rate_limited.is_retryable(), "429 可重试");
         assert_eq!(
             rate_limited.retry_after(),
@@ -1253,7 +1279,7 @@ mod tests {
         );
 
         let unauthorized =
-            GenerationFailure::EmptyStream(crate::provider::api_error(401, "bad key".to_string()));
+            GenerationFailure::EmptyStream(crate::model_api::api_error(401, "bad key".to_string()));
         assert!(!unauthorized.is_retryable(), "鉴权错误不该重发");
 
         let partial = GenerationFailure::PartialOutput {
@@ -1372,7 +1398,7 @@ mod tests {
 
     /// 返回的工作目录必须绑到变量上活到用例结尾（见下 call site）
     async fn loop_rig(
-        script: Vec<Result<GenerationEventStream, ProviderError>>,
+        script: Vec<Result<GenerationEventStream, ModelApiError>>,
     ) -> (LoopRig, tempfile::TempDir) {
         crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
@@ -1383,7 +1409,7 @@ mod tests {
         let deps = RuntimeDeps {
             agent_id: None,
             router: Arc::new(router),
-            compact_provider: None,
+            compaction_protocol: None,
             working_dir: dir.path().to_path_buf(),
             budget_tokens: None,
             context_max_tokens: None,
@@ -1462,7 +1488,7 @@ mod tests {
             // 最终回答（ThinkingDelta / TextDelta）
             reply_stream("想一想", "完成了"),
             // 第二轮：建立即失败（StreamParse 不可重试，不拖退避）
-            Err(ProviderError::StreamParse("mock 建立失败".to_string())),
+            Err(ModelApiError::StreamParse("mock 建立失败".to_string())),
         ])
         .await;
 

@@ -196,8 +196,8 @@ pub struct RuntimeDeps {
     pub agent_id: Option<String>,
     /// 模型路由：本轮用哪个模型、配哪个 provider、窗口多大（实现在业务侧）
     pub router: Arc<dyn ModelRouter>,
-    /// 压缩模型用的 provider（业务装配时选好；None = 沿用本轮 provider）
-    pub compact_provider: Option<Arc<dyn crate::provider::Provider>>,
+    /// 压缩这一路用的模型接口（业务装配时按压缩模型路由好；None = 沿用本轮）
+    pub compaction_protocol: Option<Arc<dyn crate::model_api::ModelApi>>,
     /// 这个 agent 的工作目录（文件夹事实、AGENTS.md 查找、权限引擎的工作根）
     pub working_dir: std::path::PathBuf,
     /// 单轮预算（input+output 累计硬上限；None = 不限）
@@ -813,7 +813,7 @@ mod tests {
         let deps = RuntimeDeps {
             agent_id: None,
             router: Arc::new(crate::tests::TestRouter::empty()),
-            compact_provider: None,
+            compaction_protocol: None,
             working_dir: std::env::temp_dir(),
             budget_tokens: None,
             context_max_tokens: None,

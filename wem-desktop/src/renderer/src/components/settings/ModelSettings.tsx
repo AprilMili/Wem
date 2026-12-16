@@ -1,7 +1,7 @@
 /**
- * ModelSettings — 模型配置表单（providers 增删改 + 默认模型 + 保存）
+ * ModelSettings — 模型配置表单（endpoints 增删改 + 默认模型 + 保存）
  *
- * 保存是合并语义：只写 providers / default_model / max_tokens 三个字段，
+ * 保存是合并语义：只写 endpoints / default_model / max_tokens 三个字段，
  * wem.json 里手写的其他内容（hooks、mcp_servers 等）不会被碰。
  * 保存即热重载：正在进行的回复不中断，下一轮对话用新配置。
  *
@@ -20,8 +20,8 @@ import {
   type AgentSettingsForm, type ProviderConfig,
 } from '@/api/agent'
 
-/** wire 协议选项（与后端 WireApi 枚举一一对应，snake_case 序列化） */
-const WIRE_OPTIONS: Array<{ value: NonNullable<ProviderConfig['wire']>; label: string }> = [
+/** 端点协议选项（与后端 ModelApiKind 枚举一一对应，snake_case 序列化） */
+const WIRE_OPTIONS: Array<{ value: NonNullable<ProviderConfig['protocol']>; label: string }> = [
   { value: 'chat', label: 'Chat（OpenAI 兼容：glm / kimi / qwen / ollama…）' },
   { value: 'responses', label: 'Responses（OpenAI 新协议：deepseek…）' },
   { value: 'anthropic_messages', label: 'Messages（Anthropic：Claude）' },
@@ -31,7 +31,7 @@ const WIRE_OPTIONS: Array<{ value: NonNullable<ProviderConfig['wire']>; label: s
 interface ModelRow { id: string; vision: boolean; ctx?: number }
 
 export function ModelSettings() {
-  const [form, setForm] = useState<AgentSettingsForm>({ providers: [] })
+  const [form, setForm] = useState<AgentSettingsForm>({ endpoints: [] })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
@@ -42,7 +42,7 @@ export function ModelSettings() {
     try {
       const agent = await readAgentSettings()
       setForm(agent)
-      setSavedIds(new Set(agent.providers.map((p) => p.id)))
+      setSavedIds(new Set(agent.endpoints.map((p) => p.id)))
     } catch (e) {
       setMessage({ ok: false, text: `读取失败: ${e}` })
     } finally {
@@ -55,19 +55,19 @@ export function ModelSettings() {
   const patchProvider = (idx: number, patch: Partial<ProviderConfig>) => {
     setForm((f) => ({
       ...f,
-      providers: f.providers.map((p, i) => (i === idx ? { ...p, ...patch } : p)),
+      endpoints: f.endpoints.map((p, i) => (i === idx ? { ...p, ...patch } : p)),
     }))
   }
 
   const addProvider = () => {
     setForm((f) => ({
       ...f,
-      providers: [...f.providers, { id: '', wire: 'chat', base_url: '', models: [] }],
+      endpoints: [...f.endpoints, { id: '', protocol: 'chat', base_url: '', models: [] }],
     }))
   }
 
   const removeProvider = (idx: number) => {
-    setForm((f) => ({ ...f, providers: f.providers.filter((_, i) => i !== idx) }))
+    setForm((f) => ({ ...f, endpoints: f.endpoints.filter((_, i) => i !== idx) }))
   }
 
   /** 模型行编辑（在某个 provider 下增删改） */
@@ -90,7 +90,7 @@ export function ModelSettings() {
   }
 
   /** 默认模型候选：所有 provider 的模型展平（带 provider 前缀区分） */
-  const modelCandidates = form.providers.flatMap((p) =>
+  const modelCandidates = form.endpoints.flatMap((p) =>
     (p.models ?? []).map((m) => (typeof m === 'string' ? m : m.id)),
   )
 
@@ -105,7 +105,7 @@ export function ModelSettings() {
   return (
     <div className="h-full overflow-y-auto px-4 py-3 space-y-4">
       {/* provider 列表 */}
-      {form.providers.map((p, idx) => (
+      {form.endpoints.map((p, idx) => (
         <ProviderCard
           key={idx}
           provider={p}
@@ -200,7 +200,7 @@ function ProviderCard({
     try {
       const models = await listProviderModels({
         id: provider.id,
-        wire: provider.wire,
+        protocol: provider.protocol,
         base_url: provider.base_url,
         api_key: provider.api_key,
       })
@@ -246,8 +246,8 @@ function ProviderCard({
       <div className="space-y-1">
         <Label className="text-xs">协议</Label>
         <select
-          value={provider.wire ?? 'chat'}
-          onChange={(e) => onChange({ wire: e.target.value as ProviderConfig['wire'] })}
+          value={provider.protocol ?? 'chat'}
+          onChange={(e) => onChange({ protocol: e.target.value as ProviderConfig['protocol'] })}
           className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring"
         >
           {WIRE_OPTIONS.map((w) => (

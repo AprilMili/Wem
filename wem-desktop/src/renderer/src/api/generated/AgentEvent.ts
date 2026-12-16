@@ -43,4 +43,12 @@ summary: string,
 /**
  * 结果是否标红（结构化，客户端不必猜文案前缀；旧客户端缺省 false）
  */
-is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReason, suggestions: Array<RuleUpdate>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: Phase, } | { "type": "usage", context_used: number, context_max: number, compact: CompactStatus, by_kind: Array<[MessageKind, number]>, report?: UsageReport, } | { "type": "system_notice", text: string, } | { "type": "user_question_required", questions: Array<UserQuestion>, auto_resolution_ms: number | null, } | { "type": "loop_end" } | { "type": "run_settled", outcome: RunOutcome, } | { "type": "error", message: string, };
+is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReason, suggestions: Array<RuleUpdate>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: Phase, } | { "type": "usage",
+/**
+ * 这一轮实际用的模型名（界面按它显示「现在用哪个」，不按配置猜）
+ */
+model: string,
+/**
+ * 这一路端点的名号（自动路由换了一家之后报的是实际那一家）
+ */
+endpoint?: string, context_used: number, context_max: number, compact: CompactStatus, by_kind: Array<[MessageKind, number]>, report?: UsageReport, } | { "type": "system_notice", text: string, } | { "type": "user_question_required", questions: Array<UserQuestion>, auto_resolution_ms: number | null, } | { "type": "loop_end" } | { "type": "run_settled", outcome: RunOutcome, } | { "type": "error", message: string, };

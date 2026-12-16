@@ -3,7 +3,7 @@ use std::pin::Pin;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 
-use crate::provider::error::ProviderError;
+use crate::model_api::error::ModelApiError;
 use crate::vocabulary::usage::Usage;
 
 /// 事件可能来自流式响应，也可能由一次性响应拆分而来。
@@ -38,4 +38,4 @@ pub enum GenerationEvent {
 }
 
 pub type GenerationEventStream =
-    Pin<Box<dyn Stream<Item = Result<GenerationEvent, ProviderError>> + Send>>;
+    Pin<Box<dyn Stream<Item = Result<GenerationEvent, ModelApiError>> + Send>>;

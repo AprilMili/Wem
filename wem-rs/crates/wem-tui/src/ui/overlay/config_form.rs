@@ -123,13 +123,13 @@ fn render_list(f: &mut Frame, app: &App) {
     lines.push(separator(inner.width));
 
     // provider 列表
-    if app.config_form.providers.is_empty() {
+    if app.config_form.endpoints.is_empty() {
         lines.push(Line::from(Span::styled(
             "  （空）按 a 新增 provider",
             subtle,
         )));
     }
-    for (i, p) in app.config_form.providers.iter().enumerate() {
+    for (i, p) in app.config_form.endpoints.iter().enumerate() {
         let selected = app.config_form.list_row == ListRow::Provider(i);
         let deleting = selected && app.config_form.delete_confirm_live();
         let mut parts = vec![Span::raw(" ")];
@@ -152,7 +152,7 @@ fn render_list(f: &mut Frame, app: &App) {
             parts.push(Span::raw("  再按 d 确认删除"));
         } else {
             parts.push(Span::styled(
-                format!("  {} 模型 · {}", p.models.len(), p.wire),
+                format!("  {} 模型 · {}", p.models.len(), p.protocol),
                 Style::default().fg(theme::subtle()),
             ));
         }
@@ -229,7 +229,7 @@ fn render_edit(f: &mut Frame, app: &App) {
         ListRow::Provider(i) => i,
         ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => return,
     };
-    let Some(p) = app.config_form.providers.get(pi) else {
+    let Some(p) = app.config_form.endpoints.get(pi) else {
         return;
     };
     let title = if p.id.is_empty() {
@@ -303,7 +303,13 @@ fn render_edit(f: &mut Frame, app: &App) {
         &mut lines,
     );
     field(FieldRow::Name, "显示名", &p.name, None, &mut lines);
-    field(FieldRow::Wire, "协议", &p.wire, Some("←→ 切换"), &mut lines);
+    field(
+        FieldRow::Protocol,
+        "协议",
+        &p.protocol,
+        Some("←→ 切换"),
+        &mut lines,
+    );
     field(FieldRow::BaseUrl, "接口地址", &p.base_url, None, &mut lines);
     let key_note = if p
         .api_key
@@ -536,7 +542,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
         match app.config_form.list_row {
             ListRow::Provider(i) => app
                 .config_form
-                .providers
+                .endpoints
                 .get(i)
                 .map(|p| format!("{}（已有 {} 模型）", p.id, p.models.len()))
                 .unwrap_or_default(),
@@ -573,7 +579,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
     let added: Vec<String> = match (is_pick_model, app.config_form.list_row) {
         (true, ListRow::Provider(i)) => app
             .config_form
-            .providers
+            .endpoints
             .get(i)
             .map(|p| p.models.iter().map(|m| m.id.clone()).collect())
             .unwrap_or_default(),
@@ -727,7 +733,7 @@ mod tests {
         let mut app = test_app().await;
         app.picker.open(OverlayKind::Config);
         app.config_form = from_json(&serde_json::json!({
-            "providers": [],
+            "endpoints": [],
             "mcp_servers": [
                 { "name": "github", "command": "npx", "args": ["-y", "mcp-github"] },
                 { "name": "hosted", "url": "https://mcp.example.com/mcp" }
@@ -768,7 +774,7 @@ mod tests {
     async fn mcp_edit_page_labels_follow_shape() {
         let mut app = test_app().await;
         app.picker.open(OverlayKind::Config);
-        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form = from_json(&serde_json::json!({ "endpoints": [] }));
         app.config_form.mcp_servers = vec![McpServerForm {
             name: "github".into(),
             command: "npx".into(),
@@ -799,7 +805,7 @@ mod tests {
     async fn unsaved_hint_stays_after_leaving_the_edit_page() {
         let mut app = test_app().await;
         app.picker.open(OverlayKind::Config);
-        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form = from_json(&serde_json::json!({ "endpoints": [] }));
         app.config_form.mcp_servers = vec![McpServerForm::new(McpShape::Stdio)];
         app.config_form.stage = ConfigStage::McpEdit;
         app.config_form.list_row = ListRow::Mcp(0);
@@ -827,7 +833,7 @@ mod tests {
     async fn list_row_asks_for_a_second_d_before_deleting() {
         let mut app = test_app().await;
         app.picker.open(OverlayKind::Config);
-        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form = from_json(&serde_json::json!({ "endpoints": [] }));
         app.config_form.mcp_servers = vec![McpServerForm {
             name: "github".into(),
             command: "npx".into(),
@@ -854,7 +860,7 @@ mod tests {
     async fn masked_secret_row_explains_what_enter_does() {
         let mut app = test_app().await;
         app.picker.open(OverlayKind::Config);
-        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form = from_json(&serde_json::json!({ "endpoints": [] }));
         app.config_form.mcp_servers = vec![McpServerForm {
             name: "hosted".into(),
             url: "https://mcp.example.com/mcp".into(),

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// Provider 使用的 wire 协议。Wem 多协议（非 Codex 的单协议收敛）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WireApi {
+pub enum ModelApiKind {
     /// OpenAI Chat Completions（/chat/completions）—— glm/deepseek/kimi/qwen/openrouter/ollama
     Chat,
     /// Anthropic Messages（/v1/messages）—— Claude
@@ -21,71 +21,81 @@ pub enum WireApi {
     Responses,
 }
 
-impl WireApi {
+impl ModelApiKind {
     /// 全部变体（客户端做 ←→ 切换、表单校验用它，别再手抄一份）
-    pub const ALL: [WireApi; 3] = [
-        WireApi::Chat,
-        WireApi::Responses,
-        WireApi::AnthropicMessages,
+    pub const ALL: [ModelApiKind; 3] = [
+        ModelApiKind::Chat,
+        ModelApiKind::Responses,
+        ModelApiKind::AnthropicMessages,
     ];
 
     /// 线上的名字（= serde 名）。展示层要这个名字，且必须与序列化一致——
     /// 有两处手抄的年代，加了新协议不会有人提醒
     pub fn as_str(self) -> &'static str {
         match self {
-            WireApi::Chat => "chat",
-            WireApi::Responses => "responses",
-            WireApi::AnthropicMessages => "anthropic_messages",
+            ModelApiKind::Chat => "chat",
+            ModelApiKind::Responses => "responses",
+            ModelApiKind::AnthropicMessages => "anthropic_messages",
         }
     }
 
     /// 名字 → 变体（表单读回时用）
     pub fn from_str_name(name: &str) -> Option<Self> {
-        WireApi::ALL.into_iter().find(|w| w.as_str() == name)
+        ModelApiKind::ALL.into_iter().find(|w| w.as_str() == name)
     }
 }
 
 // ─── 模型条目（models 列表元素）──────────────────────────────
 
-/// 端点可用模型的配置条目。两种写法（serde untagged）：
-/// - 纯字符串（"gpt-4o"）：无能力声明，vision 等能力取默认 false
-/// - 对象（{"id":"gpt-4o","vision":true,"ctx":128000}）：带能力声明
+/// 一个模型的声明：id + 能力。
+///
+/// 能力整份必填（六项缺一项就是配置错，serde 会在那项上报缺）——
+/// 「没声明」不许冒充成某档默认能力。发现接口拉回来的名单不含能力，
+/// 只能当可选名字用，保存前必须在表单里把能力补齐
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum ModelInfo {
-    Id(String),
-    Detailed {
-        id: String,
-        /// 是否支持图片输入（多模态）。false 的模型投影时图片块降级为文字（防 400）
-        #[serde(default)]
-        vision: bool,
-        /// 上下文窗口（token 数）。缺省用全局默认（见 wem-protocol 的
-        /// DEFAULT_MAX_CONTEXT_TOKENS）；压缩阈值和截断按它计算——各模型窗口
-        /// 差异大，按模型声明更准
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        ctx: Option<u32>,
-    },
+pub struct ModelInfo {
+    pub id: String,
+    /// 能力声明；整块没写时是 None（装配时按模型点名报错）
+    #[serde(default)]
+    pub capabilities: Option<ModelCapabilities>,
 }
 
 impl ModelInfo {
     pub fn id(&self) -> &str {
-        match self {
-            ModelInfo::Id(s) => s,
-            ModelInfo::Detailed { id, .. } => id,
-        }
+        &self.id
     }
+}
 
-    pub fn vision(&self) -> bool {
-        matches!(self, ModelInfo::Detailed { vision: true, .. })
-    }
+/// 模型能力声明（wem.json 里写的形状，六项都要写）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelCapabilities {
+    /// 上下文窗口（token）：压缩阈值与截断按它算
+    pub context_window: u32,
+    /// 单次最大输出（token）
+    pub max_output: u32,
+    /// 能接收的输入模态
+    pub input: ModelInput,
+    /// 是否支持推理 / 思考
+    pub reasoning: bool,
+    /// 支持的思考档位（空 = 不开放档位选择）
+    pub thinking_levels: Vec<String>,
+    /// 价格（每百万 token 的计费单位）
+    pub cost: ModelCost,
+}
 
-    /// 声明的上下文窗口（未声明返回 None，用全局默认）
-    pub fn context_budget(&self) -> Option<u32> {
-        match self {
-            ModelInfo::Id(_) => None,
-            ModelInfo::Detailed { ctx, .. } => *ctx,
-        }
-    }
+/// 模型能接收的输入模态
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelInput {
+    pub text: bool,
+    /// false 的模型投影时图片块降级为文字（防 400）
+    pub image: bool,
+}
+
+/// 一次调用的价格表（每百万 token）
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct ModelCost {
+    pub input_per_million: f64,
+    pub output_per_million: f64,
 }
 
 /// 规范化模型名：剥离上下文标注后缀（[1M]/[200k] 等，展示约定，API 只认纯名；
@@ -98,20 +108,20 @@ pub fn normalize_model(name: &str) -> String {
     }
 }
 
-// ─── ProviderInfo（纯数据，serde 可序列化）─────────────────────
+// ─── EndpointInfo（纯数据，serde 可序列化）─────────────────────
 
 /// Provider 定义。对标 Codex ModelProviderInfo，裁剪 OpenAI 特有字段（requires_openai_auth 等），
 /// 裁剪到当前用得到的字段。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ProviderInfo {
+pub struct EndpointInfo {
     /// provider id（"glm"/"deepseek"/...），config 与切换命令用
     pub id: String,
     /// 显示名
     pub name: String,
     /// API base URL
     pub base_url: String,
-    /// 协议族
-    pub wire: WireApi,
+    /// 端点说哪种模型接口方言（`chat` / `responses` / `anthropic_messages`）
+    pub protocol: ModelApiKind,
     /// 明文 API key（config 里直接写；个人本地用方便，优先级高于 env_key）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -153,14 +163,14 @@ pub struct ProviderInfo {
     pub allow_empty_signature: bool,
 }
 
-impl ProviderInfo {
+impl EndpointInfo {
     /// 空白端点（仅 id）——模型拉取探测等场景的构造基座
     pub fn blank(id: &str) -> Self {
         Self {
             id: id.to_string(),
             name: String::new(),
             base_url: String::new(),
-            wire: WireApi::Chat,
+            protocol: ModelApiKind::Chat,
             api_key: None,
             env_key: None,
             reasoning_effort: None,
@@ -180,7 +190,11 @@ impl ProviderInfo {
     pub fn vision_models(&self) -> std::collections::HashSet<String> {
         self.models
             .iter()
-            .filter(|m| m.vision())
+            .filter(|m| {
+                m.capabilities
+                    .as_ref()
+                    .is_some_and(|capabilities| capabilities.input.image)
+            })
             .map(|m| normalize_model(m.id()))
             .collect()
     }
@@ -199,7 +213,7 @@ impl ProviderInfo {
     }
 
     /// headers 合并为 HashMap（静态 http_headers + 解析 env_http_headers）。
-    /// 供装配合流进 ProviderConfig.http_headers。
+    /// 供装配合流进 EndpointConfig.http_headers。
     pub fn headers_hashmap(&self) -> HashMap<String, String> {
         let mut m = self.http_headers.clone();
         for (header, env_var) in &self.env_http_headers {
@@ -220,19 +234,19 @@ mod tests {
     /// as_str 与 serde 名必须逐字一致（展示层与线上协议用的是同一个名字）
     #[test]
     fn wire_api_names_match_serde() {
-        for w in WireApi::ALL {
+        for w in ModelApiKind::ALL {
             assert_eq!(
                 serde_json::to_value(w).unwrap(),
                 serde_json::json!(w.as_str()),
                 "{w:?}"
             );
-            assert_eq!(WireApi::from_str_name(w.as_str()), Some(w));
+            assert_eq!(ModelApiKind::from_str_name(w.as_str()), Some(w));
         }
-        assert_eq!(WireApi::from_str_name("nonsense"), None);
+        assert_eq!(ModelApiKind::from_str_name("nonsense"), None);
     }
 
-    fn info() -> ProviderInfo {
-        ProviderInfo::blank("x")
+    fn info() -> EndpointInfo {
+        EndpointInfo::blank("x")
     }
 
     #[test]
@@ -267,36 +281,56 @@ mod tests {
         assert_eq!(None.or(Some(global.max_tokens)), Some(global.max_tokens));
     }
 
+    /// 模型条目的能力必须整块写：缺一项 serde 就在那项上报错，不给默认值
     #[test]
-    fn model_info_serde_two_forms() {
-        // 纯字符串条目（无能力声明）
-        let id_only: ModelInfo = serde_json::from_str("\"gpt-4o\"").unwrap();
-        assert_eq!(id_only.id(), "gpt-4o");
-        assert!(!id_only.vision());
-        // 对象条目（vision 声明）
-        let full: ModelInfo = serde_json::from_str("{\"id\":\"gpt-4o\",\"vision\":true}").unwrap();
-        assert!(full.vision());
-        // 对象缺 vision 字段 → 默认 false
-        let no_vision: ModelInfo = serde_json::from_str("{\"id\":\"glm-4v\"}").unwrap();
-        assert!(!no_vision.vision());
+    fn model_info_requires_the_whole_capability_block() {
+        let full: ModelInfo = serde_json::from_str(
+            r#"{"id":"gpt-4o","capabilities":{"context_window":128000,"max_output":8192,"input":{"text":true,"image":true},"reasoning":false,"thinking_levels":[],"cost":{"input_per_million":0.0,"output_per_million":0.0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(full.id(), "gpt-4o");
+        assert!(full.capabilities.as_ref().expect("能力").input.image);
+        // 整块没写：能反序列化但 capabilities 是 None，装配时按模型点名报错
+        let bare: ModelInfo = serde_json::from_str(r#"{"id":"glm-4v"}"#).unwrap();
+        assert!(bare.capabilities.is_none());
+        // 能力块里缺项：反序列化直接失败，报错点名缺的那项
+        let missing =
+            serde_json::from_str::<ModelInfo>(r#"{"id":"x","capabilities":{"context_window":1}}"#)
+                .expect_err("缺能力项必须报错");
+        assert!(missing.to_string().contains("missing field"), "{missing}");
     }
 
     #[test]
-    fn vision_models_ignores_context_suffix() {
+    fn vision_models_reads_the_declared_input_modalities() {
         // 声明按 normalize 后形态进集合（[1M] 标注不影响能力判断）
         let mut p = info();
         p.models = vec![
-            ModelInfo::Detailed {
+            ModelInfo {
                 id: "gpt-4o[1M]".into(),
-                vision: true,
-                ctx: None,
+                capabilities: Some(ModelCapabilities {
+                    context_window: 128_000,
+                    max_output: 8_192,
+                    input: ModelInput {
+                        text: true,
+                        image: true,
+                    },
+                    reasoning: false,
+                    thinking_levels: Vec::new(),
+                    cost: ModelCost {
+                        input_per_million: 0.0,
+                        output_per_million: 0.0,
+                    },
+                }),
             },
-            ModelInfo::Id("deepseek-v4-flash".into()),
+            ModelInfo {
+                id: "deepseek-v4-flash".into(),
+                capabilities: None,
+            },
         ];
         let vision_set = p.vision_models();
         assert!(vision_set.contains("gpt-4o"));
         assert!(!vision_set.contains("gpt-4o[1M]"));
-        // 未声明 vision 的模型（纯字符串条目）不进集合
+        // 没声明图片输入的模型不进集合
         assert!(!vision_set.contains("deepseek-v4-flash"));
     }
 

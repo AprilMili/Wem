@@ -28,7 +28,7 @@
 //!   回传，不发回直接 400（deepseek 官方明说；glm 同规矩）。
 //!   无工具轮次的思考回传会被忽略，统一全量回传最简单。
 //!   reasoning_content 是 deepseek/glm/kimi/qwen3 一致的事实标准，内建在
-//!   ChatClient（CHAT_THINKING_FIELD），非配置项
+//!   OpenaiCompletions（CHAT_THINKING_FIELD），非配置项
 //! - Responses：转成扁平 {type:"reasoning", content:[{type:"reasoning_text"}]}
 //!   item 明文回传（deepseek 支持；Codex 每轮都这么做，让模型延续上一轮思考）
 //! - Anthropic：thinking 块回传带原始 signature 签名。签名在流里随

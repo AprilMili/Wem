@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// Provider 使用的 wire 协议。Wem 多协议（非单协议收敛）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WireApi {
+pub enum ModelApiKind {
     /// OpenAI Chat Completions（/chat/completions）—— glm/deepseek/kimi/qwen/openrouter/ollama
     Chat,
     /// Anthropic Messages（/v1/messages）—— Claude
@@ -16,25 +16,25 @@ pub enum WireApi {
     Responses,
 }
 
-impl WireApi {
-    pub const ALL: [WireApi; 3] = [
-        WireApi::Chat,
-        WireApi::Responses,
-        WireApi::AnthropicMessages,
+impl ModelApiKind {
+    pub const ALL: [ModelApiKind; 3] = [
+        ModelApiKind::Chat,
+        ModelApiKind::Responses,
+        ModelApiKind::AnthropicMessages,
     ];
 
     /// 线上的名字（= serde 名）。展示层要这个名字，且必须与序列化一致
     pub fn as_str(self) -> &'static str {
         match self {
-            WireApi::Chat => "chat",
-            WireApi::Responses => "responses",
-            WireApi::AnthropicMessages => "anthropic_messages",
+            ModelApiKind::Chat => "chat",
+            ModelApiKind::Responses => "responses",
+            ModelApiKind::AnthropicMessages => "anthropic_messages",
         }
     }
 
     /// 名字 → 变体（表单读回时用）
     pub fn from_str_name(name: &str) -> Option<Self> {
-        WireApi::ALL.into_iter().find(|w| w.as_str() == name)
+        ModelApiKind::ALL.into_iter().find(|w| w.as_str() == name)
     }
 }
 
@@ -49,8 +49,8 @@ pub fn normalize_model(name: &str) -> String {
 }
 
 #[derive(Debug, Clone)]
-pub struct ProviderConfig {
-    pub wire: WireApi,
+pub struct EndpointConfig {
+    pub wire: ModelApiKind,
     /// API key（空 = ollama/vLLM 等本地 provider 无鉴权）
     pub api_key: String,
     pub base_url: String,
@@ -79,10 +79,10 @@ pub struct ProviderConfig {
     pub no_vision_text: Option<String>,
 }
 
-impl Default for ProviderConfig {
+impl Default for EndpointConfig {
     fn default() -> Self {
         Self {
-            wire: WireApi::Chat,
+            wire: ModelApiKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             model: String::new(),
@@ -99,7 +99,7 @@ impl Default for ProviderConfig {
     }
 }
 
-impl ProviderConfig {
+impl EndpointConfig {
     /// 会话未设置 thinking 时沿用端点默认。
     pub fn for_turn(mut self, model: String, temperature: f32, thinking: Option<&str>) -> Self {
         self.model = model;
@@ -125,7 +125,7 @@ impl ProviderConfig {
     pub(crate) fn no_vision(&self) -> &str {
         self.no_vision_text
             .as_deref()
-            .expect("图片降级文案必须由业务装配提供（ProviderConfig.no_vision_text）")
+            .expect("图片降级文案必须由业务装配提供（EndpointConfig.no_vision_text）")
     }
 }
 
@@ -135,11 +135,11 @@ mod tests {
 
     #[test]
     fn turn_settings_are_baked_into_provider_config() {
-        let config = ProviderConfig {
+        let config = EndpointConfig {
             reasoning_effort: Some("max".into()),
             thinking_enabled: Some(true),
             thinking_budget: Some(4096),
-            ..ProviderConfig::default()
+            ..EndpointConfig::default()
         };
 
         let off = config.clone().for_turn("glm-5".into(), 0.7, Some("off"));
@@ -153,9 +153,9 @@ mod tests {
         assert_eq!(high.thinking_enabled, Some(true));
         assert_eq!(high.reasoning_effort.as_deref(), Some("high"));
 
-        let endpoint_fixed = ProviderConfig {
+        let endpoint_fixed = EndpointConfig {
             temperature: Some(0.4),
-            ..ProviderConfig::default()
+            ..EndpointConfig::default()
         }
         .for_turn("glm-5".into(), 0.8, None);
         assert_eq!(endpoint_fixed.temperature, Some(0.4));

@@ -36,7 +36,7 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> Active : spawn_agent / fork_current
-    Active --> Idle : 一轮完成
+    Active --> Idle : 一轮完成 / stop_sub_agent（打断这一轮）
     Idle --> Active : 派发
     Idle --> Hibernated : 空闲超时
     Hibernated --> Active : 唤醒并派发
@@ -83,7 +83,7 @@ spawn_agent(task, tools?, name?, harness?)
   → 返回 agent_id
 ```
 
-`harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。能换哪几样、收窄怎么判，见 `docs/03-agent-core/可装配harness/harness.md`。装出来的结果落在 `agents.config`（`AgentConfig`，含压缩策略名 `compaction_strategy`），休眠唤醒照它重建。
+`harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。能换哪几样、收窄怎么判，见 `docs/03-agent-core/01-harness/01-可装配harness.md`。装出来的结果落在 `agents.config`（`AgentConfig`，含压缩策略名 `compaction_strategy`），休眠唤醒照它重建。
 
 任务描述是子 Agent 的唯一初始输入。它必须写清目标、边界和期望产出，否则子 Agent 只能猜。
 
@@ -112,6 +112,7 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
   spawn_agent
   fork_current
   send_to_sub_agent
+  stop_sub_agent
   release_agent
   agent_list
 
@@ -127,12 +128,15 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 主 Agent 看不到 send_to_main
 子 Agent 看不到 spawn_agent / fork_current / release_agent / agent_list
 子 Agent 看不到 send_to_sub_agent
+子 Agent 看不到 stop_sub_agent
 子 Agent 看不到 ask_user
 ```
 
 这几条是会话域的工具面规则，住在业务侧（`agent/sessions/agent_tools.rs` 的 `SessionToolSurface`：主 agent 的排除项 `MAIN_AGENT_EXCLUDED_TOOLS`，子 agent 的正向清单 `SUB_AGENT_TOOLS`），不是内核的：内核只按业务交上来的名单吸附，不认识任何工具名，也不知道角色。白名单能裁掉能力工具，但裁不掉 `send_to_main`，否则子 Agent 跑完交不回结果。
 
 子 Agent 需要用户决策时，通过 `send_to_main` 交给主 Agent，由主 Agent 决定是否提问。
+
+`stop_sub_agent(agent_id)` 打断一个正在跑的子 Agent：取消它当前这一轮、等这一轮退出、把它落回待机。它不是 `release_agent`——人还在池子里、上下文保留，之后照旧能用 `send_to_sub_agent` 派活；`release_agent` 才删除成员、腾出池位。被打断的那一轮不会再有结果交回，所以会话会回一条通知给主 Agent（「已被主 agent 打断」），否则主 Agent 会一直等回报。它没在跑（待机 / 休眠）时调用是明确的错误，不静默成功。
 
 ## 五、通信
 
@@ -188,12 +192,13 @@ Hibernated：从事件流重建 Runtime，再派发
 ```text
 spawn_agent      派发新子 Agent（返回 id 与名字）
 send_to_sub_agent 续聊：给运行中/待机的子 Agent 发新指令
+stop_sub_agent   打断正在跑的那一轮：回待机、上下文保留
 release_agent    释放池位并移出活跃成员表
 ```
 
-`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令），不列子 Agent（`agent/sessions/agent_tools.rs` 的模块说明）。子 Agent 是对话伙伴：发现用 `agent_list`，续聊用 `send_to_sub_agent`，释放用 `release_agent`，正式结果由 `send_to_main` 交回。
+`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令），不列子 Agent（`agent/sessions/agent_tools.rs` 的模块说明）。子 Agent 是对话伙伴：发现用 `agent_list`，续聊用 `send_to_sub_agent`，打断用 `stop_sub_agent`，释放用 `release_agent`，正式结果由 `send_to_main` 交回。
 
-`send_to_sub_agent` 只把新指令送进它的队列，不打断当前执行；`release_agent` 才释放池位并移出活跃成员表。释放后的日志仍可通过归档登记读取。
+`send_to_sub_agent` 只把新指令送进它的队列，不打断当前执行；要打断当前那一轮用 `stop_sub_agent`（回待机、人和上下文都留着）；`release_agent` 才释放池位并移出活跃成员表。释放后的日志仍可通过归档登记读取。
 
 ## 八、持久化与恢复
 
@@ -226,6 +231,7 @@ Session 销毁时取消子 Agent、清理成员登记和任务登记，并删除
 主/子同型 AgentRuntime（内核里同一个类型，差别全在装配时给的参数）
 一层子 Agent 池
 spawn（含按 harness 配置装）/ fork / release
+stop_sub_agent 打断当前一轮
 单向通信
 Idle / Hibernated / 唤醒
 独立事件流

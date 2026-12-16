@@ -3,17 +3,18 @@
 //! 文件的形状（[agent] 段、audio 段、providers 与 mcp_servers 条目）是前端表单与
 //! daemon 之间的约定，住在 wem-protocol 的 settings；内核只认自己那一套词
 //! （wem-agent 的 AgentSettings / AudioConfig / McpServerConfig、endpoint 的
-//! ProviderInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个内核
+//! EndpointInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个内核
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
 
 use wem_agent::agent::context::ContextPolicy;
-use wem_agent::agent::endpoints::{ModelInfo, ProviderInfo};
+use wem_agent::agent::endpoints::{EndpointInfo, ModelInfo};
 use wem_agent::agent::harness::{HarnessConfig, HarnessConfigTable};
 use wem_agent::agent::hook::{HookConfig, HookEvent};
 use wem_agent::agent::settings::{AgentSettings, ContextLimits};
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
-use wem_agent_core::provider::WireApi;
+use wem_agent_core::agent::{ModelCapabilities, ModelCost, ModelInput};
+use wem_agent_core::model_api::ModelApiKind;
 use wem_protocol::settings;
 
 // ─── agent 段 ─────────────────────────────────────────────────
@@ -23,6 +24,9 @@ use wem_protocol::settings;
 /// MCP 对齐、探测），内核看不到它们
 pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
     let settings::AgentSettings {
+        model,
+        routes,
+        compaction,
         default_model,
         max_tokens,
         max_sub_agents,
@@ -32,7 +36,8 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         thinking_budget,
         custom_headers,
         hooks,
-        providers,
+        endpoints,
+        provider: provider_choice,
         context_limits,
         context_policy,
         temperature: _,
@@ -43,6 +48,21 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         harness,
     } = s;
     AgentSettings {
+        model: model.clone(),
+        routes: routes
+            .iter()
+            .map(|(name, route)| {
+                (
+                    name.clone(),
+                    wem_agent::agent::settings::RouteConfig {
+                        endpoints: route.endpoints.clone(),
+                    },
+                )
+            })
+            .collect(),
+        compaction: wem_agent::agent::settings::CompactionConfig {
+            model: compaction.model.clone(),
+        },
         default_model: default_model.clone(),
         max_tokens: *max_tokens,
         max_sub_agents: *max_sub_agents,
@@ -52,20 +72,21 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         thinking_budget: *thinking_budget,
         custom_headers: custom_headers.clone(),
         hooks: hooks.iter().map(hook).collect(),
-        providers: providers.iter().map(provider).collect(),
+        endpoints: endpoints.iter().map(endpoint).collect(),
+        provider: provider_choice.clone(),
         context_limits: context_limits_view(context_limits),
         context_policy: context_policy_view(context_policy),
         harness: harness_configs(harness),
     }
 }
 
-/// providers 条目 → 端点的内核形状
-pub(crate) fn provider(info: &settings::ProviderInfo) -> ProviderInfo {
-    let settings::ProviderInfo {
+/// [agent].endpoints 条目 → 端点的内核形状
+pub(crate) fn endpoint(info: &settings::EndpointInfo) -> EndpointInfo {
+    let settings::EndpointInfo {
         id,
         name,
         base_url,
-        wire,
+        protocol,
         api_key,
         env_key,
         reasoning_effort,
@@ -78,11 +99,11 @@ pub(crate) fn provider(info: &settings::ProviderInfo) -> ProviderInfo {
         models,
         allow_empty_signature,
     } = info;
-    ProviderInfo {
+    EndpointInfo {
         id: id.clone(),
         name: name.clone(),
         base_url: base_url.clone(),
-        wire: wire_api(*wire),
+        protocol: wire_api(*protocol),
         api_key: api_key.clone(),
         env_key: env_key.clone(),
         reasoning_effort: reasoning_effort.clone(),
@@ -97,24 +118,36 @@ pub(crate) fn provider(info: &settings::ProviderInfo) -> ProviderInfo {
     }
 }
 
-/// 模型条目：两种写法各自搬，能力声明不丢
+/// 模型条目：一份译成一份，能力声明不丢（缺整块到注册时按模型点名报错）
 fn model_info(model: &settings::ModelInfo) -> ModelInfo {
-    match model {
-        settings::ModelInfo::Id(id) => ModelInfo::Id(id.clone()),
-        settings::ModelInfo::Detailed { id, vision, ctx } => ModelInfo::Detailed {
-            id: id.clone(),
-            vision: *vision,
-            ctx: *ctx,
-        },
+    ModelInfo {
+        id: model.id.clone(),
+        capabilities: model
+            .capabilities
+            .as_ref()
+            .map(|capabilities| ModelCapabilities {
+                context_window: capabilities.context_window,
+                max_output: capabilities.max_output,
+                input: ModelInput {
+                    text: capabilities.input.text,
+                    image: capabilities.input.image,
+                },
+                reasoning: capabilities.reasoning,
+                thinking_levels: capabilities.thinking_levels.clone(),
+                cost: ModelCost {
+                    input_per_million: capabilities.cost.input_per_million,
+                    output_per_million: capabilities.cost.output_per_million,
+                },
+            }),
     }
 }
 
 /// 协议族三档一一对应（探测表单里的值也从这里过）
-pub(crate) fn wire_api(wire: settings::WireApi) -> WireApi {
+pub(crate) fn wire_api(wire: settings::ModelApiKind) -> ModelApiKind {
     match wire {
-        settings::WireApi::Chat => WireApi::Chat,
-        settings::WireApi::Responses => WireApi::Responses,
-        settings::WireApi::AnthropicMessages => WireApi::AnthropicMessages,
+        settings::ModelApiKind::Chat => ModelApiKind::Chat,
+        settings::ModelApiKind::Responses => ModelApiKind::Responses,
+        settings::ModelApiKind::AnthropicMessages => ModelApiKind::AnthropicMessages,
     }
 }
 

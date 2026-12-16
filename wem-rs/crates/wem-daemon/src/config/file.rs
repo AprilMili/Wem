@@ -22,9 +22,46 @@ pub(crate) fn read_config() -> Result<Arc<Config>, String> {
     build_config(&read_config_value()?)
 }
 
+/// 旧键直接报错：点名旧键与它的新写法。不做兼容——旧配置静默落成空表比报错难查得多
+fn reject_old_keys(value: &serde_json::Value) -> Result<(), String> {
+    let Some(agent) = value.get("agent") else {
+        return Ok(());
+    };
+    if agent.get("providers").is_some() {
+        return Err(
+            "wem.json 的 [agent].providers 已改名为 [agent].endpoints：把 \"providers\": [...] 写成 \
+             \"endpoints\": [...]，端点里的 \"wire\" 一并改成 \"protocol\"（例：\"endpoints\": \
+             [{ \"id\": \"deepseek\", \"protocol\": \"responses\", ... }]）"
+                .to_string(),
+        );
+    }
+    if let Some(endpoints) = agent.get("endpoints").and_then(|e| e.as_array())
+        && endpoints.iter().any(|e| e.get("wire").is_some())
+    {
+        return Err(
+            "端点里的 \"wire\" 已改名为 \"protocol\"（值仍是 chat / responses / anthropic_messages）\
+             （例：\"protocol\": \"anthropic_messages\"）"
+                .to_string(),
+        );
+    }
+    if agent
+        .get("context_policy")
+        .and_then(|p| p.get("compact_model"))
+        .is_some()
+    {
+        return Err(
+            "context_policy.compact_model 已删除：压缩模型改配 [agent].compaction.model\
+             （例：\"compaction\": { \"model\": \"cheap-1\" }；缺省用会话模型）"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// 配置原文 → 可用快照（解析 + daemon 补的缺省值 + 环境变量覆盖）。写盘路径也走这里做校验：
 /// 先在内存构建成功，才允许落盘——校验规则只有一份，写和读不会各判各的
 pub(crate) fn build_config(value: &serde_json::Value) -> Result<Arc<Config>, String> {
+    reject_old_keys(value)?;
     serde_json::from_value::<Config>(value.clone())
         .map(finalize)
         .map_err(|e| format!("配置校验失败（未写入）: {e}"))
@@ -49,7 +86,7 @@ pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
     build_config(v)?;
     let providers_empty = v
         .get("agent")
-        .and_then(|a| a.get("providers"))
+        .and_then(|a| a.get("endpoints"))
         .and_then(|p| p.as_array())
         .map(|a| a.is_empty())
         .unwrap_or(false);
@@ -158,7 +195,7 @@ mod tests {
     fn build_config_fills_defaults() {
         crate::tests::init_test_data_root();
         let config = super::build_config(&serde_json::json!({})).expect("空配置可构建");
-        assert!(config.agent.providers.is_empty());
+        assert!(config.agent.endpoints.is_empty());
         assert!(
             !config.database.path.is_empty(),
             "数据库路径有默认值（数据根下的 wem.db）"

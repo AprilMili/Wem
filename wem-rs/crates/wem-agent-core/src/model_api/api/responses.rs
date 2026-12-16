@@ -1,6 +1,6 @@
 //! OpenAI Responses API（/responses）客户端。
 //!
-//! 对标 Codex 的 WireApi::Responses（Codex 新版已废弃 chat wire，仅剩 Responses）。
+//! 对标 Codex 的 ModelApiKind::Responses（Codex 新版已废弃 chat wire，仅剩 Responses）。
 //! deepseek 官方同样提供 /responses 端点（实测返回标准 Responses 协议），默认走它。
 //!
 //! 【为什么单独客户端 —— 与 Chat Completions 的差异】
@@ -29,31 +29,31 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::provider::config::normalize_model;
+use crate::model_api::config::normalize_model;
 use crate::vocabulary::content::ContentBlock;
 use crate::vocabulary::role::Role;
 
-use crate::provider::{
-    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
-    ProviderError, ToolDef,
+use crate::model_api::{
+    EndpointConfig, GenerationEvent, GenerationEventStream, GenerationStream, ModelApi,
+    ModelApiError, ToolDef,
 };
-use crate::vocabulary::message::ProviderMessage;
+use crate::vocabulary::message::ProtocolMessage;
 use crate::vocabulary::usage::Usage;
 
-pub struct ResponsesClient {
+pub struct OpenaiResponses {
     http: Client,
-    config: ProviderConfig,
+    config: EndpointConfig,
     /// HTTP headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
     has_authorization_header: bool,
 }
 
-impl ResponsesClient {
-    pub fn new(cfg: ProviderConfig) -> Self {
+impl OpenaiResponses {
+    pub fn new(cfg: EndpointConfig) -> Self {
         let has_authorization_header = cfg
             .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = crate::provider::http::shared_client().clone();
+        let http = crate::model_api::http::shared_client().clone();
         Self {
             http,
             config: cfg,
@@ -63,7 +63,7 @@ impl ResponsesClient {
 
     /// 加 Authorization Bearer（api_key 为空 / http_headers 已接管鉴权时不加）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = crate::provider::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::model_api::http::apply_headers(req, &self.config.http_headers);
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
@@ -85,7 +85,7 @@ impl ResponsesClient {
     ///   （function_call_output 的 output 是纯字符串，塞不进图）
     fn convert_messages(
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         vision: bool,
         no_vision: &str,
     ) -> Vec<Value> {
@@ -189,7 +189,7 @@ impl ResponsesClient {
     fn convert_tools(tools: &[ToolDef]) -> Vec<Value> {
         tools
             .iter()
-            .map(crate::provider::tool_def::responses_tool_schema)
+            .map(crate::model_api::tool_def::responses_tool_schema)
             .collect()
     }
 
@@ -201,9 +201,9 @@ impl ResponsesClient {
     async fn stream_responses(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationEventStream, ProviderError> {
+    ) -> Result<GenerationEventStream, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
 
@@ -227,7 +227,7 @@ impl ResponsesClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::provider::http::send(
+        let resp = crate::model_api::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -238,7 +238,7 @@ impl ResponsesClient {
         .await?;
 
         let mut parser = ResponseStreamState::default();
-        Ok(crate::provider::http::sse_stream(resp, move |data| {
+        Ok(crate::model_api::http::sse_stream(resp, move |data| {
             parser.parse(data)
         }))
     }
@@ -272,13 +272,13 @@ fn responses_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
 }
 
 #[async_trait]
-impl Provider for ResponsesClient {
+impl ModelApi for OpenaiResponses {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationStream, ProviderError> {
+    ) -> Result<GenerationStream, ModelApiError> {
         Ok(GenerationStream::new(
             self.stream_responses(system, messages, tools).await?,
         ))
@@ -287,9 +287,9 @@ impl Provider for ResponsesClient {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<String, ProviderError> {
+    ) -> Result<String, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
         let mut body = json!({
@@ -303,7 +303,7 @@ impl Provider for ResponsesClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::provider::http::send(
+        let resp = crate::model_api::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -315,7 +315,7 @@ impl Provider for ResponsesClient {
         let json: Value = resp
             .json()
             .await
-            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
+            .map_err(|e| ModelApiError::Serialization(e.to_string()))?;
         Ok(json["output"]
             .as_array()
             .map(|items| {
@@ -345,8 +345,8 @@ struct ResponseStreamState {
 }
 
 impl ResponseStreamState {
-    fn parse(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
-        let mut events: Vec<Result<GenerationEvent, ProviderError>> = Vec::new();
+    fn parse(&mut self, data: &str) -> Vec<Result<GenerationEvent, ModelApiError>> {
+        let mut events: Vec<Result<GenerationEvent, ModelApiError>> = Vec::new();
 
         // [DONE] 尾巴：deepseek 的 Responses 流末尾会补一个（官方参考明说；OpenAI 官方没有）。
         // 它不携带信息，终端事件（completed/incomplete/failed）才是权威收尾——忽略即可
@@ -357,7 +357,7 @@ impl ResponseStreamState {
         let json: Value = match serde_json::from_str(data) {
             Ok(v) => v,
             Err(e) => {
-                events.push(Err(ProviderError::StreamParse(format!(
+                events.push(Err(ModelApiError::StreamParse(format!(
                     "chunk parse failed: {e}"
                 ))));
                 return events;
@@ -424,7 +424,7 @@ impl ResponseStreamState {
                 let message = json["response"]["error"]["message"]
                     .as_str()
                     .unwrap_or("response.failed");
-                events.push(Err(crate::provider::api_error(0, message.to_string())));
+                events.push(Err(crate::model_api::api_error(0, message.to_string())));
                 self.clear_calls();
             }
             _ => {} // 忽略创建/进行中/内容块等事件
@@ -433,23 +433,23 @@ impl ResponseStreamState {
         events
     }
 
-    fn begin_tool_call(&mut self, item: &Value) -> Option<Result<GenerationEvent, ProviderError>> {
+    fn begin_tool_call(&mut self, item: &Value) -> Option<Result<GenerationEvent, ModelApiError>> {
         if item["type"].as_str() != Some("function_call") {
             return None;
         }
 
         let Some(item_id) = item["id"].as_str() else {
-            return Some(Err(ProviderError::StreamParse(
+            return Some(Err(ModelApiError::StreamParse(
                 "output_item.added missing function_call item id".to_string(),
             )));
         };
         let Some(call_id) = item["call_id"].as_str() else {
-            return Some(Err(ProviderError::StreamParse(
+            return Some(Err(ModelApiError::StreamParse(
                 "output_item.added missing function_call call_id".to_string(),
             )));
         };
         let Some(name) = item["name"].as_str() else {
-            return Some(Err(ProviderError::StreamParse(
+            return Some(Err(ModelApiError::StreamParse(
                 "output_item.added missing function_call name".to_string(),
             )));
         };
@@ -466,12 +466,12 @@ impl ResponseStreamState {
         &self,
         event: &Value,
         delta: &str,
-    ) -> Result<GenerationEvent, ProviderError> {
+    ) -> Result<GenerationEvent, ModelApiError> {
         let item_id = event["item_id"].as_str().ok_or_else(|| {
-            ProviderError::StreamParse("function_call_arguments.delta missing item_id".to_string())
+            ModelApiError::StreamParse("function_call_arguments.delta missing item_id".to_string())
         })?;
         let call_id = self.call_id_by_item.get(item_id).ok_or_else(|| {
-            ProviderError::StreamParse(format!(
+            ModelApiError::StreamParse(format!(
                 "function_call_arguments.delta arrived before output_item.added for item {item_id}"
             ))
         })?;
@@ -482,13 +482,13 @@ impl ResponseStreamState {
         })
     }
 
-    fn finish_tool_call(&mut self, item: &Value) -> Option<Result<GenerationEvent, ProviderError>> {
+    fn finish_tool_call(&mut self, item: &Value) -> Option<Result<GenerationEvent, ModelApiError>> {
         if item["type"].as_str() != Some("function_call") {
             return None;
         }
 
         let Some(item_id) = item["id"].as_str() else {
-            return Some(Err(ProviderError::StreamParse(
+            return Some(Err(ModelApiError::StreamParse(
                 "output_item.done missing function_call item id".to_string(),
             )));
         };
@@ -498,7 +498,7 @@ impl ResponseStreamState {
             .map(str::to_string)
             .or(mapped_call_id)
         else {
-            return Some(Err(ProviderError::StreamParse(format!(
+            return Some(Err(ModelApiError::StreamParse(format!(
                 "output_item.done has no call_id for item {item_id}"
             ))));
         };
@@ -527,15 +527,15 @@ fn response_usage(event: &Value) -> Usage {
 mod tests {
     use super::*;
 
-    fn parse(data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
+    fn parse(data: &str) -> Vec<Result<GenerationEvent, ModelApiError>> {
         ResponseStreamState::default().parse(data)
     }
 
     #[test]
     fn convert_user_and_system() {
         let system = "sys";
-        let msgs = vec![ProviderMessage::user("你好")];
-        let input = ResponsesClient::convert_messages(system, &msgs, false, "<no-vision>");
+        let msgs = vec![ProtocolMessage::user("你好")];
+        let input = OpenaiResponses::convert_messages(system, &msgs, false, "<no-vision>");
         assert_eq!(input[0], json!({ "role": "system", "content": "sys" }));
         assert_eq!(
             input[1],
@@ -547,7 +547,7 @@ mod tests {
     fn convert_tool_call_and_result() {
         // assistant 的工具调用 + 下一条 user 的工具结果
         let msgs = vec![
-            ProviderMessage {
+            ProtocolMessage {
                 role: Role::Assistant,
                 content: vec![ContentBlock::ToolUse {
                     id: "call_01".into(),
@@ -555,9 +555,9 @@ mod tests {
                     input: json!({ "city": "Beijing" }),
                 }],
             },
-            ProviderMessage::tool_result("call_01", "sunny", false),
+            ProtocolMessage::tool_result("call_01", "sunny", false),
         ];
-        let input = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
+        let input = OpenaiResponses::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(
             input[1],
             json!({
@@ -575,8 +575,8 @@ mod tests {
 
     #[test]
     fn convert_error_result_prefixes_error() {
-        let msgs = vec![ProviderMessage::tool_result("call_02", "boom", true)];
-        let input = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
+        let msgs = vec![ProtocolMessage::tool_result("call_02", "boom", true)];
+        let input = OpenaiResponses::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(
             input[1]["output"],
             Value::String("Error: boom".into()),
@@ -700,7 +700,7 @@ mod tests {
         );
         assert!(matches!(
             events.as_slice(),
-            [Err(ProviderError::StreamParse(message))]
+            [Err(ModelApiError::StreamParse(message))]
                 if message.contains("arrived before output_item.added")
         ));
     }
@@ -718,14 +718,14 @@ mod tests {
         );
         assert!(matches!(
             events.as_slice(),
-            [Err(ProviderError::StreamParse(message))] if message.contains("arrived before")
+            [Err(ModelApiError::StreamParse(message))] if message.contains("arrived before")
         ));
     }
 
     #[test]
     fn convert_thinking_to_reasoning_item() {
         // 思考链 → 独立 reasoning item 明文回传（deepseek 支持，Codex 同款格式）
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -739,7 +739,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
+        let out = OpenaiResponses::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(out[1]["type"], "reasoning");
         assert_eq!(out[1]["content"][0]["type"], "reasoning_text");
         assert_eq!(out[1]["content"][0]["text"], "需要先读文件");
@@ -750,7 +750,7 @@ mod tests {
     fn parse_failed() {
         let data = r#"{"type":"response.failed","response":{"error":{"message":"boom"}}}"#;
         let events = parse(data);
-        assert!(matches!(events[0], Err(ProviderError::Api { .. })));
+        assert!(matches!(events[0], Err(ModelApiError::Api { .. })));
     }
 
     #[test]
@@ -774,12 +774,12 @@ mod tests {
     #[test]
     fn image_message_vision_on_off() {
         let (_dir, path) = crate::tests::write_test_png("wem_test_responses.png");
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
         // vision=true：input_image（data URL）
-        let on = ResponsesClient::convert_messages("sys", &msgs, true, "<no-vision>");
+        let on = OpenaiResponses::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(on[1]["content"][0]["type"], "input_image");
         assert!(
             on[1]["content"][0]["image_url"]
@@ -788,7 +788,7 @@ mod tests {
                 .starts_with("data:image/png;base64,")
         );
         // vision=false：降级 input_text
-        let off = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
+        let off = OpenaiResponses::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(off[1]["content"][0]["type"], "input_text");
         assert!(
             off[1]["content"][0]["text"]
@@ -802,7 +802,7 @@ mod tests {
     fn tool_result_image_split_to_user_message() {
         // 工具结果图片：output 只装文字，图拆相邻 user 消息（function_call_output 塞不进图）
         let (_dir, path) = crate::tests::write_test_png("wem_test_responses_tool.png");
-        let msgs = vec![ProviderMessage::tool_result_blocks(
+        let msgs = vec![ProtocolMessage::tool_result_blocks(
             "call_1",
             vec![
                 ContentBlock::Text {
@@ -812,7 +812,7 @@ mod tests {
             ],
             false,
         )];
-        let out = ResponsesClient::convert_messages("sys", &msgs, true, "<no-vision>");
+        let out = OpenaiResponses::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["type"], "function_call_output");
         assert_eq!(out[1]["output"].as_str().unwrap(), "shot ok");
         assert_eq!(out[2]["content"][0]["type"], "input_image");
@@ -823,7 +823,7 @@ mod tests {
         // 同一轮双工具结果，第一个带图：图片 user 消息必须在全部
         // function_call_output 之后（output 要紧跟对应的 function_call）
         let (_dir, path) = crate::tests::write_test_png("wem_test_resp_multi.png");
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::User,
             content: vec![
                 ContentBlock::ToolResult {
@@ -851,7 +851,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ResponsesClient::convert_messages("sys", &msgs, true, "<no-vision>");
+        let out = OpenaiResponses::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["type"], "function_call_output");
         assert_eq!(out[1]["call_id"], "call_a");
         assert_eq!(out[2]["type"], "function_call_output");

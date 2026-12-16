@@ -240,7 +240,7 @@ mod tests {
         let deps = RuntimeDeps {
             agent_id: None,
             router: Arc::new(crate::tests::TestRouter::empty()),
-            compact_provider: None,
+            compaction_protocol: None,
             working_dir: std::env::temp_dir(),
             budget_tokens: None,
             context_max_tokens: None,

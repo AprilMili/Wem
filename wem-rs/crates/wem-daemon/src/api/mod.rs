@@ -80,7 +80,7 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::AGENT_STATS => reply::answer(id, agent::stats(state)),
         m::AGENT_CONFIG_READ => reply::answer(id, agent::config_read()),
         m::AGENT_CONFIG_WRITE => reply::answer(id, agent::config_write(&params, state).await),
-        m::AGENT_PROVIDER_MODELS => reply::answer(id, agent::provider_models(&params).await),
+        m::AGENT_ENDPOINT_MODELS => reply::answer(id, agent::endpoint_models(&params).await),
         m::AGENT_MCP_STATUS => reply::answer(id, agent::mcp_status(state)),
         // ─── 知识库（workspaces.* / documents.* / blocks.* / assets.*）──
         m::WORKSPACES_OPEN => reply::answer(id, workspaces::open(&params, &state.knowledge)),

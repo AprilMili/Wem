@@ -1,10 +1,10 @@
 //! Agent 工具 — 子 agent 的模型侧界面（归属会话域）
 //!
-//! 七个工具：spawn_agent（创建）、agent_list（查询）、send_to_sub_agent（主→子）、
-//! send_to_main（子→主）、fork_current（fork 出生）、release_agent（释放池位）、
-//! source_set_enabled（可选来源渐进披露）。模型切换是人工操作（TUI 的 /model
-//! 按观察目标路由），不做成工具——换模型是人对运行现场的干预，不是 agent
-//! 之间的事
+//! 八个工具：spawn_agent（创建）、agent_list（查询）、send_to_sub_agent（主→子）、
+//! send_to_main（子→主）、fork_current（fork 出生）、stop_sub_agent（打断当前
+//! 一轮）、release_agent（释放池位）、source_set_enabled（可选来源渐进披露）。
+//! 模型切换是人工操作（TUI 的 /model 按观察目标路由），不做成工具——换模型是
+//! 人对运行现场的干预，不是 agent 之间的事
 //!
 //! 子 Agent 不在 task 域：task_list / task_output / task_terminate 只服务
 //! shell 域（后台命令）。子 Agent 是对话伙伴——发现用 agent_list，
@@ -45,6 +45,10 @@ pub trait AgentControl: Send + Sync {
         name: Option<String>,
         harness: Option<String>,
     ) -> Result<String, String>;
+
+    /// 打断子 agent 正在跑的那一轮（取消令牌、落回待机；上下文与成员都留着，
+    /// 之后照样能派活）。不是 release——那个完全删掉、腾池位
+    async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
 
     /// 释放（完全删除）——腾出池名额
     async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
@@ -359,6 +363,74 @@ impl Tool for ForkCurrent {
     }
 }
 
+// ─── stop_sub_agent（主 → 子的打断）────────────────────────────
+
+#[derive(Deserialize, JsonSchema)]
+struct StopSubAgentArgs {
+    /// 目标子 agent 的 id 或派发时给的名字
+    agent_id: String,
+}
+
+pub struct StopSubAgent {
+    control: std::sync::Arc<dyn AgentControl>,
+}
+
+#[async_trait]
+impl Tool for StopSubAgent {
+    fn name(&self) -> &str {
+        "stop_sub_agent"
+    }
+
+    fn description(&self) -> &str {
+        "Stop the turn a sub agent is running right now. The agent stays in the session with \
+         its context: give it new work with send_to_sub_agent, or delete it with release_agent. \
+         Fails if the agent is not running"
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<StopSubAgentArgs>()
+    }
+
+    fn prompt(&self) -> &str {
+        "Stop the turn a sub agent is running right now and put it back to idle.\n\
+         **When to use**: a sub agent went the wrong way, is stuck, or is taking too long, and \
+         you want to interrupt it without losing it. It stays in the pool with its context \
+         intact — dispatch new work with send_to_sub_agent, or use release_agent to delete it \
+         and free the slot. The interrupted turn sends you no result: a notice tells you the \
+         agent was stopped. An idle or hibernated agent has nothing to stop and the call fails \
+         saying so."
+    }
+
+    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
+        let id = args.get("agent_id").and_then(|v| v.as_str()).unwrap_or("?");
+        if result.is_error() {
+            format!("打断 agent {id} 失败")
+        } else {
+            format!("打断 agent {id}")
+        }
+    }
+
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let a = match parse_tool_args::<StopSubAgentArgs>(args) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
+        let ctrl = &self.control;
+        match ctrl
+            .cancel_sub_agent(&ctx.ident.scope_id, &a.agent_id)
+            .await
+        {
+            Ok(()) => ToolResult::ok(format!(
+                "Sub agent {} interrupted: its current turn is stopped and it is idle again \
+                 (context kept). Send it new work with send_to_sub_agent, or free its slot \
+                 with release_agent.",
+                a.agent_id
+            )),
+            Err(e) => ToolResult::error(e),
+        }
+    }
+}
+
 // ─── release_agent ───────────────────────────────────────────
 
 #[derive(Deserialize, JsonSchema)]
@@ -625,6 +697,9 @@ pub fn register_agent_tools(
     reg.register_runtime(std::sync::Arc::new(ReleaseAgent {
         control: control.clone(),
     }));
+    reg.register_runtime(std::sync::Arc::new(StopSubAgent {
+        control: control.clone(),
+    }));
     reg.register_runtime(std::sync::Arc::new(ForkCurrent {
         control: control.clone(),
     }));
@@ -651,9 +726,9 @@ pub fn register_agent_tools(
 /// 可选来源（渐进披露）。
 ///
 /// 为什么不含这些：spawn_agent / fork_current / release_agent /
-/// send_to_sub_agent / agent_list 是派发与池管理，只属于主 agent（子 agent
-/// 不能再派活，否则任务树失去边界）；ask_user 是用户通道，只属于主 agent
-///（子 agent 要问用户，就把问题带回主 agent）。
+/// stop_sub_agent / send_to_sub_agent / agent_list 是派发、打断与池管理，只属于
+/// 主 agent（子 agent 不能再派活，否则任务树失去边界）；ask_user 是用户通道，
+/// 只属于主 agent（子 agent 要问用户，就把问题带回主 agent）。
 pub(crate) const SUB_AGENT_TOOLS: &[&str] = &[
     "read_file",
     "write_file",

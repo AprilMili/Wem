@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use wem_agent::agent::endpoints::{ModelInfo, ModelRegistry, ProviderInfo};
+use wem_agent::agent::endpoints::{Catalog, EndpointInfo, ModelInfo};
 use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
-use wem_agent_core::provider::WireApi;
+use wem_agent_core::model_api::ModelApiKind;
 use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
 
@@ -99,8 +99,8 @@ pub(crate) async fn test_app_with_session_picker() -> App {
 async fn test_app_mode(start_in_session_picker: bool) -> App {
     init_test_data_root();
     let db = init_memory_db();
-    let provider = wem_agent_core::provider::ProviderConfig {
-        wire: WireApi::Chat,
+    let provider = wem_agent_core::model_api::EndpointConfig {
+        wire: ModelApiKind::Chat,
         api_key: "k".into(),
         base_url: "http://localhost".into(),
         model: "test".into(),
@@ -114,11 +114,11 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         allow_empty_signature: false,
         no_vision_text: Some("<no-vision>".into()),
     };
-    let info = ProviderInfo {
+    let info = EndpointInfo {
         id: "test".into(),
         name: "test".into(),
         base_url: "http://localhost".into(),
-        wire: WireApi::Chat,
+        protocol: ModelApiKind::Chat,
         api_key: None,
         env_key: None,
         reasoning_effort: None,
@@ -128,11 +128,24 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         temperature: None,
         http_headers: HashMap::new(),
         env_http_headers: HashMap::new(),
-        models: vec![ModelInfo::Id("test".into())],
+        models: vec![ModelInfo {
+            id: "test".into(),
+            capabilities: Some(wem_agent_core::agent::ModelCapabilities {
+                context_window: 200_000,
+                max_output: 8_192,
+                input: wem_agent_core::agent::ModelInput {
+                    text: true,
+                    image: false,
+                },
+                reasoning: false,
+                thinking_levels: Vec::new(),
+                cost: wem_agent_core::agent::ModelCost::default(),
+            }),
+        }],
         allow_empty_signature: false,
     };
-    let registry = ModelRegistry::from_providers(vec![(provider, info)], "test".into())
-        .expect("test registry");
+    let registry =
+        Catalog::from_providers(vec![(provider, info)], "test".into()).expect("test registry");
     let runtime = Arc::new(SessionRegistry::with_db(
         db,
         SessionRegistryConfig {

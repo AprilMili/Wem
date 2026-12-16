@@ -12,7 +12,7 @@ use crate::agent::context::projection;
 use crate::agent::context::{ContextEntry, ModelContext};
 use crate::agent::tools::AgentToolSet;
 use crate::agent::tools::sanitize_model_messages;
-use crate::vocabulary::ProviderMessage;
+use crate::vocabulary::ProtocolMessage;
 
 pub(crate) struct CompositionInput {
     pub(crate) messages: Vec<LedgerMessage>,
@@ -60,7 +60,7 @@ pub(crate) fn compose(
 /// 一次模型调用的两个入参：system 字段与按序的消息
 pub struct ProviderInput {
     pub system: String,
-    pub messages: Vec<ProviderMessage>,
+    pub messages: Vec<ProtocolMessage>,
 }
 
 /// 把这一步的有效视图翻成模型输入。业务自定义的角色（子 agent 汇报、系统提示、
@@ -99,7 +99,7 @@ impl ContextProject for ContextProjector {
                 ContextEntry::Runtime {
                     initial: false,
                     content,
-                } => Some(ProviderMessage::user(content)),
+                } => Some(ProtocolMessage::user(content)),
                 ContextEntry::Runtime { initial: true, .. } => None,
             })
             .collect();

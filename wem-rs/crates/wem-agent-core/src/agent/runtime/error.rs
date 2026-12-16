@@ -7,8 +7,8 @@ pub enum AgentError {
     #[error("Invalid loop phase transition: {0}")]
     InvalidPhaseTransition(String),
 
-    #[error("Provider request failed: {0}")]
-    ProviderError(String),
+    #[error("Model API request failed: {0}")]
+    ModelApiError(String),
 
     #[error("Event log write failed: {0}")]
     EventLog(String),
@@ -20,7 +20,7 @@ pub enum AgentError {
     #[error("Internal error: {0}")]
     Internal(String),
 
-    /// 上下文超长（provider 明确报告）——run 层做填账 + 就地压缩 + 重发一次
+    /// 上下文超长（服务商明确报告）——run 层做填账 + 就地压缩 + 重发一次
     #[error("Context too long: {0}")]
     ContextTooLong(String),
 

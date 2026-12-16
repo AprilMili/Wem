@@ -12,7 +12,7 @@ use crate::vocabulary::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::tools::{AgentToolSet, ToolRegistry};
-use crate::provider::Provider;
+use crate::model_api::ModelApi;
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};
@@ -40,9 +40,9 @@ pub struct AssembleRequest {
     pub tools: Arc<ToolRegistry>,
     /// 本 Step 的工具名单（业务装配的产物，见 ToolSurface）
     pub tool_names: Vec<String>,
-    /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：
-    /// 跳过压缩，其余照常组装——上下文组装本身不依赖 provider
-    pub provider: Option<Arc<dyn Provider>>,
+    /// 摘要压缩用的模型接口（按会话当前模型路由）。None = 模型未注册：
+    /// 跳过压缩，其余照常组装——上下文组装本身不依赖模型接口
+    pub api: Option<Arc<dyn ModelApi>>,
     /// 压缩策略（装配时按 agent 类型选好）：要不要压、压哪一段由它答
     pub compaction: Arc<dyn crate::agent::context::compaction::strategy::CompactionStrategy>,
     /// 会话事件写入回调（boundary 写日志走账本唯一写路径）
@@ -584,11 +584,11 @@ impl ContextManager {
     /// 压缩（compact 模块入口）：追加 boundary（账本）+ 折叠内存上下文
     pub async fn compact(
         &mut self,
-        provider: &dyn Provider,
+        api: &dyn ModelApi,
         persist: &PersistFn,
         prefix: Option<&compact::SummaryRequest>,
     ) -> Result<(), String> {
-        compact::compact(self, provider, persist, prefix).await
+        compact::compact(self, api, persist, prefix).await
     }
 
     pub(crate) fn preview_usage(

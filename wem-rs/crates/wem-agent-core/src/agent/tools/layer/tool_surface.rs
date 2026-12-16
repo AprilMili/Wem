@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::agent::context::estimate_tool;
 use crate::agent::tools::tool_source::ToolSource;
-use crate::provider::ToolDef;
+use crate::model_api::ToolDef;
 
 use super::registry::{ToolEntry, ToolRegistry};
 

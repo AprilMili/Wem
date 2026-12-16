@@ -21,15 +21,15 @@ use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::provider::config::normalize_model;
+use crate::model_api::config::normalize_model;
 use crate::vocabulary::content::ContentBlock;
 use crate::vocabulary::role::Role;
 
-use crate::provider::{
-    GenerationEvent, GenerationStream, Provider, ProviderConfig, ProviderError, ToolDef,
+use crate::model_api::{
+    EndpointConfig, GenerationEvent, GenerationStream, ModelApi, ModelApiError, ToolDef,
 };
 use crate::vocabulary::from_anthropic_parts;
-use crate::vocabulary::message::ProviderMessage;
+use crate::vocabulary::message::ProtocolMessage;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
 // 对应 POST /v1/messages 的请求体
@@ -56,14 +56,14 @@ struct MessagesRequest {
 
 // ─── AnthropicProvider ─────────────────────────────────────────
 
-pub struct AnthropicClient {
+pub struct AnthropicMessages {
     client: Client,
-    config: ProviderConfig,
+    config: EndpointConfig,
 }
 
-impl AnthropicClient {
-    pub fn new(cfg: ProviderConfig) -> Self {
-        let client = crate::provider::http::shared_client().clone();
+impl AnthropicMessages {
+    pub fn new(cfg: EndpointConfig) -> Self {
+        let client = crate::model_api::http::shared_client().clone();
         Self {
             client,
             config: cfg,
@@ -89,9 +89,9 @@ impl AnthropicClient {
         &self,
         url: &str,
         body: &MessagesRequest,
-    ) -> Result<reqwest::Response, ProviderError> {
+    ) -> Result<reqwest::Response, ModelApiError> {
         let request =
-            crate::provider::http::apply_headers(self.client.post(url), &self.config.http_headers);
+            crate::model_api::http::apply_headers(self.client.post(url), &self.config.http_headers);
         request
             .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", "2023-06-01")
@@ -99,7 +99,7 @@ impl AnthropicClient {
             .json(body)
             .send()
             .await
-            .map_err(crate::provider::network_error)
+            .map_err(crate::model_api::network_error)
     }
 
     /// 发送消息请求并读取完整响应体（非流式用）。非 2xx 报错；
@@ -108,20 +108,20 @@ impl AnthropicClient {
         &self,
         url: &str,
         body: &MessagesRequest,
-    ) -> Result<String, ProviderError> {
+    ) -> Result<String, ModelApiError> {
         let resp = self.post_messages(url, body).await?;
         let status = resp.status();
         if !status.is_success() {
-            let retry_after = crate::provider::response_retry_after(&resp);
+            let retry_after = crate::model_api::response_retry_after(&resp);
             // 错误体只是给排查的补充：读失败按空体继续，状态码与重试建议已拿到
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(crate::provider::http::status_error(
+            return Err(crate::model_api::http::status_error(
                 status.as_u16(),
                 retry_after.as_deref(),
                 body_text,
             ));
         }
-        resp.text().await.map_err(crate::provider::network_error)
+        resp.text().await.map_err(crate::model_api::network_error)
     }
 
     /// 将内部 Message 列表转换为 Anthropic API 要求的 JSON 格式
@@ -137,7 +137,7 @@ impl AnthropicClient {
     ///   replay_thinking=false 时全部不传（摘要等短途请求不需要思考延续）
     /// - 图片（含工具结果里的）：tool_result.content 原生支持 image 块，子块直投影
     fn convert_messages(
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         vision: bool,
         replay_thinking: bool,
         allow_empty_signature: bool,
@@ -247,7 +247,7 @@ impl AnthropicClient {
     fn build_body(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         vision: bool,
         sdk_tools: &[serde_json::Value],
         cache: bool,
@@ -359,13 +359,13 @@ fn anthropic_image_block(path: &str, vision: bool, no_vision: &str) -> serde_jso
 }
 
 #[async_trait]
-impl Provider for AnthropicClient {
+impl ModelApi for AnthropicMessages {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationStream, ProviderError> {
+    ) -> Result<GenerationStream, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
 
@@ -401,14 +401,14 @@ impl Provider for AnthropicClient {
         // 去断点重发一次——缓存是优化不是依赖，不接受优化时退回无缓存请求
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let retry_after = crate::provider::response_retry_after(&resp);
+            let retry_after = crate::model_api::response_retry_after(&resp);
             // 这里要用错误体判断「是不是 cache_control 被拒」：读失败按空体即「不是」
             let body_text = resp.text().await.unwrap_or_default();
             if status_code == 400 && body_text.contains("cache_control") {
                 let plain = self.build_body(system, messages, vision, &sdk_tools, false, true);
                 resp = self.post_messages(&endpoints[endpoint_idx], &plain).await?;
             } else {
-                return Err(crate::provider::http::status_error(
+                return Err(crate::model_api::http::status_error(
                     status_code,
                     retry_after.as_deref(),
                     body_text,
@@ -417,10 +417,10 @@ impl Provider for AnthropicClient {
         }
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let retry_after = crate::provider::response_retry_after(&resp);
+            let retry_after = crate::model_api::response_retry_after(&resp);
             // 错误体只是给排查的补充：读失败按空体上报
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(crate::provider::http::status_error(
+            return Err(crate::model_api::http::status_error(
                 status_code,
                 retry_after.as_deref(),
                 body_text,
@@ -431,7 +431,7 @@ impl Provider for AnthropicClient {
         // 共享 http::sse_stream：byte stream → SSE → 解析器（跨事件有状态：
         // content block index → tool_use id 映射，用 Mutex 持有）
         let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
-        Ok(GenerationStream::new(crate::provider::http::sse_stream(
+        Ok(GenerationStream::new(crate::model_api::http::sse_stream(
             resp,
             move |data| {
                 parser
@@ -447,9 +447,9 @@ impl Provider for AnthropicClient {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<String, ProviderError> {
+    ) -> Result<String, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
         let sdk_tools: Vec<serde_json::Value> = tools
@@ -468,7 +468,7 @@ impl Provider for AnthropicClient {
             body_text = self.send_and_read(&endpoints[1], &body).await?;
         }
         let json: serde_json::Value = serde_json::from_str(&body_text)
-            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
+            .map_err(|e| ModelApiError::Serialization(e.to_string()))?;
         Ok(json["content"]
             .as_array()
             .and_then(|arr| {
@@ -536,7 +536,7 @@ impl AnthropicStreamParser {
         }
     }
 
-    fn done_event(&mut self) -> Option<Result<GenerationEvent, ProviderError>> {
+    fn done_event(&mut self) -> Option<Result<GenerationEvent, ModelApiError>> {
         if self.done_emitted {
             return None;
         }
@@ -552,7 +552,7 @@ impl AnthropicStreamParser {
         }))
     }
 
-    fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
+    fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ModelApiError>> {
         let mut events = Vec::new();
         if data.trim() == "[DONE]" {
             if let Some(done) = self.done_event() {
@@ -622,7 +622,7 @@ impl AnthropicStreamParser {
                                     id: id.clone(),
                                     args_json: partial.to_string(),
                                 })),
-                                None => events.push(Err(ProviderError::StreamParse(format!(
+                                None => events.push(Err(ModelApiError::StreamParse(format!(
                                     "input_json_delta arrived before tool_use block {index}"
                                 )))),
                             }
@@ -679,7 +679,7 @@ impl AnthropicStreamParser {
                 let msg = json["error"]["message"]
                     .as_str()
                     .unwrap_or("Anthropic stream error");
-                events.push(Err(crate::provider::api_error(500, msg.to_string())));
+                events.push(Err(crate::model_api::api_error(500, msg.to_string())));
             }
             _ => {} // message_start / ping 等忽略
         }
@@ -696,12 +696,12 @@ mod tests {
     #[test]
     fn image_block_vision_on_off() {
         let (_dir, path) = crate::tests::write_test_png("wem_test_anthropic.png");
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
         // vision=true：image 块（base64 source，media_type 按扩展名推断）
-        let on = AnthropicClient::convert_messages(&msgs, true, true, false, "<no-vision>");
+        let on = AnthropicMessages::convert_messages(&msgs, true, true, false, "<no-vision>");
         assert_eq!(on[0]["content"][0]["type"], "image");
         assert_eq!(on[0]["content"][0]["source"]["media_type"], "image/png");
         assert!(
@@ -711,7 +711,7 @@ mod tests {
                 .is_empty()
         );
         // vision=false：降级 text 块 → 单 text 块简化为字符串
-        let off = AnthropicClient::convert_messages(&msgs, false, true, false, "<no-vision>");
+        let off = AnthropicMessages::convert_messages(&msgs, false, true, false, "<no-vision>");
         assert!(off[0]["content"].as_str().unwrap().contains("no-vision"));
     }
 
@@ -720,7 +720,7 @@ mod tests {
         // 工具结果子块：Text 直通 + Image 物化，全部留在同一条 user 消息的
         // tool_result.content 数组里（Anthropic 原生支持，无需拆消息）
         let (_dir, path) = crate::tests::write_test_png("wem_test_anthropic_tool.png");
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".into(),
@@ -736,7 +736,7 @@ mod tests {
                 task_id: None,
             }],
         }];
-        let out = AnthropicClient::convert_messages(&msgs, true, true, false, "<no-vision>");
+        let out = AnthropicMessages::convert_messages(&msgs, true, true, false, "<no-vision>");
         let tr = &out[0]["content"][0];
         assert_eq!(tr["type"], "tool_result");
         assert_eq!(tr["tool_use_id"], "t1");
@@ -809,7 +809,7 @@ mod tests {
     /// 按空签名形态保留；replay_thinking=false（摘要）全不传；空思考且无签名跳过
     #[test]
     fn thinking_replay_signed_verbatim_unsigned_to_text_or_empty_signature() {
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -829,7 +829,7 @@ mod tests {
         }];
 
         // 默认（未标记）：签名块原样、无签名块转文本、空思考块跳过
-        let out = AnthropicClient::convert_messages(&msgs, false, true, false, "<no-vision>");
+        let out = AnthropicMessages::convert_messages(&msgs, false, true, false, "<no-vision>");
         let blocks = out[0]["content"].as_array().expect("多块内容为数组形态");
         assert_eq!(blocks.len(), 3, "空思考无签名的块应跳过: {blocks:?}");
         assert_eq!(blocks[0]["type"], "thinking");
@@ -838,30 +838,31 @@ mod tests {
         assert_eq!(blocks[1]["text"], "没签名的思考");
 
         // 标记了 allow_empty_signature 的端点：无签名块按空签名形态保留
-        let marked = AnthropicClient::convert_messages(&msgs, false, true, true, "<no-vision>");
+        let marked = AnthropicMessages::convert_messages(&msgs, false, true, true, "<no-vision>");
         let blocks = marked[0]["content"].as_array().expect("多块内容为数组形态");
         assert_eq!(blocks[1]["type"], "thinking");
         assert_eq!(blocks[1]["signature"], "");
 
         // 短途请求（摘要）不回传思考：剥离后只剩单个文本块，按既有规则简化为字符串
-        let stripped = AnthropicClient::convert_messages(&msgs, false, false, false, "<no-vision>");
+        let stripped =
+            AnthropicMessages::convert_messages(&msgs, false, false, false, "<no-vision>");
         assert_eq!(stripped[0]["content"], "ok");
     }
 
     #[test]
     fn cache_breakpoints_marked_or_plain() {
-        let client = AnthropicClient::new(ProviderConfig {
+        let client = AnthropicMessages::new(EndpointConfig {
             model: "m".into(),
             temperature: Some(0.7),
             no_vision_text: Some("<no-vision>".into()),
-            ..ProviderConfig::default()
+            ..EndpointConfig::default()
         });
         let msgs = vec![
-            ProviderMessage {
+            ProtocolMessage {
                 role: Role::User,
                 content: vec![ContentBlock::Text { text: "hi".into() }],
             },
-            ProviderMessage {
+            ProtocolMessage {
                 role: Role::Assistant,
                 content: vec![ContentBlock::Text { text: "ok".into() }],
             },
@@ -913,19 +914,19 @@ mod tests {
     fn messages_endpoints_covers_plain_and_v1_forms() {
         // 官方形态（带 /v1）→ 单候选
         assert_eq!(
-            AnthropicClient::messages_endpoints("https://api.anthropic.com/v1"),
+            AnthropicMessages::messages_endpoints("https://api.anthropic.com/v1"),
             vec!["https://api.anthropic.com/v1/messages"]
         );
         // deepseek/智谱兼容形态（不带 /v1）→ 双候选，/v1 变体兜底
         assert_eq!(
-            AnthropicClient::messages_endpoints("https://open.bigmodel.cn/api/anthropic"),
+            AnthropicMessages::messages_endpoints("https://open.bigmodel.cn/api/anthropic"),
             vec![
                 "https://open.bigmodel.cn/api/anthropic/messages",
                 "https://open.bigmodel.cn/api/anthropic/v1/messages"
             ]
         );
         assert_eq!(
-            AnthropicClient::messages_endpoints("https://api.deepseek.com/anthropic/"),
+            AnthropicMessages::messages_endpoints("https://api.deepseek.com/anthropic/"),
             vec![
                 "https://api.deepseek.com/anthropic/messages",
                 "https://api.deepseek.com/anthropic/v1/messages"

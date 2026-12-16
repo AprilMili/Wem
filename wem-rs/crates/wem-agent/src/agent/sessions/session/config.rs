@@ -392,7 +392,7 @@ mod tests {
         let mgr = SessionRegistry::with_db(
             db.clone(),
             SessionRegistryConfig::default(),
-            crate::agent::endpoints::ModelRegistry::empty(),
+            crate::agent::endpoints::Catalog::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         );

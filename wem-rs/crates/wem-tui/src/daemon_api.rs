@@ -213,7 +213,7 @@ pub trait DaemonApi: Send + Sync {
         Err("write_agent_settings 不支持".to_string())
     }
 
-    /// 从服务商拉取模型列表（agent.provider.models；参数 = 表单当前值，
+    /// 从服务商拉取模型列表（agent.endpoint.models；参数 = 表单当前值，
     /// key 传打码值由 daemon 还原真值。拉取成功兼作连接测试）
     async fn list_provider_models(
         &self,

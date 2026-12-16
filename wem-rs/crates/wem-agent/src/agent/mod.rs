@@ -2,7 +2,7 @@
 //!
 //! 本层只放会话编排与产品化：Session（自足的会话对象：编排/池/审批）、
 //! SessionRegistry（集合 + 装配 + 全局资源）、SessionDeps（注入 Session 的
-//! 共享依赖）、端点装配（产品配置合流成 ModelRegistry）、消息分类索引。
+//! 共享依赖）、端点装配（产品配置合流成 Catalog）、消息分类索引。
 
 pub mod config;
 pub mod endpoints;

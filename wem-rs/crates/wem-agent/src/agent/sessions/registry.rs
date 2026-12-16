@@ -156,7 +156,7 @@ impl SessionRegistry {
         Self::assemble(
             None,
             SessionRegistryConfig::default(),
-            crate::agent::endpoints::ModelRegistry::empty(),
+            crate::agent::endpoints::Catalog::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         )
@@ -168,7 +168,7 @@ impl SessionRegistry {
     pub fn with_db(
         db: crate::repo::Db,
         config: SessionRegistryConfig,
-        registry: crate::agent::endpoints::ModelRegistry,
+        registry: crate::agent::endpoints::Catalog,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
@@ -178,7 +178,7 @@ impl SessionRegistry {
     fn assemble(
         db: Option<crate::repo::Db>,
         config: SessionRegistryConfig,
-        registry: crate::agent::endpoints::ModelRegistry,
+        registry: crate::agent::endpoints::Catalog,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
@@ -986,11 +986,13 @@ mod tests {
         assert!(main.contains("send_to_sub_agent"));
         assert!(!main.contains("send_to_main"));
         assert!(main.contains("release_agent"));
+        assert!(main.contains("stop_sub_agent"));
         for name in [
             "fork_current",
             "release_agent",
             "send_to_main",
             "send_to_sub_agent",
+            "stop_sub_agent",
             "spawn_agent",
         ] {
             assert!(mgr.deps.tools.get(name).is_some(), "{name} 应注册");
@@ -1020,6 +1022,10 @@ mod tests {
         assert!(sub.contains("send_to_main"));
         assert!(!sub.contains("send_to_sub_agent"));
         assert!(!sub.contains("release_agent"));
+        assert!(
+            !sub.contains("stop_sub_agent"),
+            "打断别的 agent 是主 agent 的事：子 agent 只在自己的活里干活"
+        );
     }
 
     /// 子 agent 继承的是一份改名前的旧白名单（会话配置持久化了当时的
@@ -1159,7 +1165,7 @@ mod tests {
         SessionRegistry::with_db(
             crate::repo::init_memory_db(),
             SessionRegistryConfig::default(),
-            crate::agent::endpoints::ModelRegistry::empty(),
+            crate::agent::endpoints::Catalog::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         )
@@ -1365,7 +1371,7 @@ mod tests {
         let mgr = SessionRegistry::with_db(
             db,
             SessionRegistryConfig::default(),
-            crate::agent::endpoints::ModelRegistry::empty(),
+            crate::agent::endpoints::Catalog::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         );

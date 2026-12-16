@@ -12,13 +12,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
-use wem_agent::agent::endpoints::ModelRegistry;
+use wem_agent::agent::endpoints::Catalog;
 
 use wem_agent::agent::sessions::session::RosterStatus;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
-use wem_agent_core::provider::{
-    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
-    ProviderError,
+use wem_agent_core::model_api::{
+    EndpointConfig, GenerationEvent, GenerationEventStream, GenerationStream, ModelApi,
+    ModelApiError,
 };
 use wem_agent_core::vocabulary::Usage;
 
@@ -63,20 +63,20 @@ enum Step {
     /// 一次工具调用，参数给原始串（模拟模型吐出的非法 JSON：尾巴脏 / 双编码）
     ToolCallRaw { name: String, args_json: String },
     /// 建立阶段失败
-    Fail(ProviderError),
+    Fail(ModelApiError),
     /// 流中途断（吐了一段文本后 Err）
     BrokenStream(String),
     /// 先等待再吐文本：给测试留出「轮次仍在跑」的窗口（排队 / 中断场景）
     Sleep(Duration, String),
 }
 
-struct MockProvider {
+struct MockProtocol {
     steps: Mutex<VecDeque<Step>>,
     /// 每次 stream 调用收到的消息数（断言重发次数与重发时的上下文变化）
     call_log: Mutex<Vec<usize>>,
 }
 
-impl MockProvider {
+impl MockProtocol {
     fn new(steps: Vec<Step>) -> Self {
         Self {
             steps: Mutex::new(steps.into()),
@@ -89,13 +89,13 @@ impl MockProvider {
 }
 
 #[async_trait]
-impl Provider for MockProvider {
+impl ModelApi for MockProtocol {
     async fn stream_generation(
         &self,
         _system: &str,
-        messages: &[wem_agent_core::vocabulary::ProviderMessage],
-        _tools: &[wem_agent_core::provider::ToolDef],
-    ) -> Result<GenerationStream, ProviderError> {
+        messages: &[wem_agent_core::vocabulary::ProtocolMessage],
+        _tools: &[wem_agent_core::model_api::ToolDef],
+    ) -> Result<GenerationStream, ModelApiError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
         let done = || {
@@ -139,7 +139,7 @@ impl Provider for MockProvider {
             ])),
             Some(Step::BrokenStream(t)) => Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::TextDelta { text: t }),
-                Err(ProviderError::StreamParse("connection reset".into())),
+                Err(ModelApiError::StreamParse("connection reset".into())),
             ])),
             Some(Step::Sleep(delay, t)) => Box::pin(
                 stream::once(async move {
@@ -159,9 +159,9 @@ impl Provider for MockProvider {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[wem_agent_core::vocabulary::ProviderMessage],
-        _tools: &[wem_agent_core::provider::ToolDef],
-    ) -> Result<String, ProviderError> {
+        _messages: &[wem_agent_core::vocabulary::ProtocolMessage],
+        _tools: &[wem_agent_core::model_api::ToolDef],
+    ) -> Result<String, ModelApiError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())
     }
@@ -169,16 +169,16 @@ impl Provider for MockProvider {
 
 // ─── 装配 ─────────────────────────────────────────────────────
 
-fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionRegistry> {
+fn build_hub(provider: Arc<MockProtocol>) -> Arc<SessionRegistry> {
     build_hub_with_ctx(provider, None)
 }
 
-fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<SessionRegistry> {
+fn build_hub_with_ctx(provider: Arc<MockProtocol>, ctx: Option<u32>) -> Arc<SessionRegistry> {
     build_hub_with_limits(provider, ctx, Default::default())
 }
 
 fn build_hub_with_limits(
-    provider: Arc<MockProvider>,
+    provider: Arc<MockProtocol>,
     ctx: Option<u32>,
     limits: wem_agent::agent::settings::ContextLimits,
 ) -> Arc<SessionRegistry> {
@@ -187,27 +187,36 @@ fn build_hub_with_limits(
 
 /// 自定义模型清单的装配：models[0] 是默认模型（ctx = 每个模型声明的窗口）
 fn build_hub_with_models(
-    provider: Arc<MockProvider>,
+    provider: Arc<MockProtocol>,
     models: &[&str],
     ctx: Option<u32>,
     limits: wem_agent::agent::settings::ContextLimits,
     harness: wem_agent::agent::harness::HarnessConfigTable,
 ) -> Arc<SessionRegistry> {
     isolate_data_root();
-    let mut info = wem_agent::agent::endpoints::ProviderInfo::blank("mock");
+    let mut info = wem_agent::agent::endpoints::EndpointInfo::blank("mock");
     info.models = models
         .iter()
-        .map(|id| wem_agent::agent::endpoints::ModelInfo::Detailed {
+        .map(|id| wem_agent::agent::endpoints::ModelInfo {
             id: (*id).to_string(),
-            vision: false,
-            ctx,
+            capabilities: Some(wem_agent_core::agent::ModelCapabilities {
+                context_window: ctx.unwrap_or(200_000),
+                max_output: 8_192,
+                input: wem_agent_core::agent::ModelInput {
+                    text: true,
+                    image: false,
+                },
+                reasoning: false,
+                thinking_levels: Vec::new(),
+                cost: wem_agent_core::agent::ModelCost::default(),
+            }),
         })
         .collect();
     let default_model = models.first().unwrap_or(&"mock-1").to_string();
-    let registry = ModelRegistry::from_providers_with(
-        vec![(ProviderConfig::default(), info)],
+    let registry = Catalog::from_providers_with(
+        vec![(EndpointConfig::default(), info)],
         default_model,
-        Arc::new(move |_: &ProviderConfig| provider.clone() as Arc<dyn Provider>),
+        Arc::new(move |_: &EndpointConfig| provider.clone() as Arc<dyn ModelApi>),
     )
     .expect("装配测试用的模型登记表");
     let db = wem_agent::repo::init_memory_db();
@@ -228,7 +237,7 @@ fn build_hub_with_models(
 
 /// 带 harness 配置的装配：默认模型清单 mock-1 / mock-2
 fn build_hub_with_harness(
-    provider: Arc<MockProvider>,
+    provider: Arc<MockProtocol>,
     harness: wem_agent::agent::harness::HarnessConfigTable,
 ) -> Arc<SessionRegistry> {
     build_hub_with_models(
@@ -238,6 +247,74 @@ fn build_hub_with_harness(
         Default::default(),
         harness,
     )
+}
+
+/// 两个 provider 各管一个模型：主 agent 走 mock-main、子 agent 走 mock-sub。
+/// 两边同时在跑的场景（打断）必须各有一份脚本——共用一条队列时谁先调模型谁
+/// 拿走下一步，「下一步该谁用」就不可判了
+fn build_hub_with_two_providers(
+    main_provider: Arc<MockProtocol>,
+    sub_provider: Arc<MockProtocol>,
+    harness: wem_agent::agent::harness::HarnessConfigTable,
+) -> Arc<SessionRegistry> {
+    isolate_data_root();
+    let models = |id: &str| {
+        vec![wem_agent::agent::endpoints::ModelInfo {
+            id: id.to_string(),
+            capabilities: Some(wem_agent_core::agent::ModelCapabilities {
+                context_window: 200_000,
+                max_output: 8_192,
+                input: wem_agent_core::agent::ModelInput {
+                    text: true,
+                    image: false,
+                },
+                reasoning: false,
+                thinking_levels: Vec::new(),
+                cost: wem_agent_core::agent::ModelCost::default(),
+            }),
+        }]
+    };
+    let main_info = wem_agent::agent::endpoints::EndpointInfo {
+        models: models("mock-main"),
+        ..wem_agent::agent::endpoints::EndpointInfo::blank("main")
+    };
+    let sub_info = wem_agent::agent::endpoints::EndpointInfo {
+        models: models("mock-sub"),
+        ..wem_agent::agent::endpoints::EndpointInfo::blank("sub")
+    };
+    // 两个端点各自一份配置：工厂按它分辨该交回哪个假模型
+    let sub_config = EndpointConfig {
+        base_url: "http://sub.invalid".to_string(),
+        ..Default::default()
+    };
+    let registry = Catalog::from_providers_with(
+        vec![
+            (EndpointConfig::default(), main_info),
+            (sub_config, sub_info),
+        ],
+        "mock-main".to_string(),
+        Arc::new(move |config: &EndpointConfig| {
+            if config.base_url.is_empty() {
+                main_provider.clone() as Arc<dyn ModelApi>
+            } else {
+                sub_provider.clone() as Arc<dyn ModelApi>
+            }
+        }),
+    )
+    .expect("装配测试用的模型登记表");
+    let db = wem_agent::repo::init_memory_db();
+    let tools = wem_agent::agent::tools::ToolRegistry::new();
+    let hooks = wem_agent::agent::hook::HookEngine::new(vec![]);
+    Arc::new(SessionRegistry::with_db(
+        db,
+        SessionRegistryConfig {
+            harness,
+            ..Default::default()
+        },
+        registry,
+        tools,
+        hooks,
+    ))
 }
 
 /// 一套测试用的 harness 配置：换模型、只读两个工具、加一句角色说明
@@ -267,7 +344,7 @@ fn harness_table(
 
 #[tokio::test]
 async fn context_snapshots_use_main_and_sub_agent_limits() {
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
     let hub = build_hub_with_limits(
         provider,
         Some(200_000),
@@ -300,7 +377,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
 /// 按 harness 配置派发的子 agent：模型、工具面、角色说明都来自那份配置
 #[tokio::test]
 async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
     let hub = build_hub_with_harness(provider, reviewer_harness());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
@@ -355,7 +432,7 @@ async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
 /// 名字写错不静默退回默认：错误里点名错的这个名字，并列出可用的那几份
 #[tokio::test]
 async fn spawn_with_an_unknown_harness_name_lists_the_available_ones() {
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
     let hub = build_hub_with_harness(provider, reviewer_harness());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
@@ -392,7 +469,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
     let (_dir, dir) = work_dir();
 
     // 回传通道只给子 agent（主 agent 的可用范围里没有它）
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
     let hub = build_hub_with_harness(provider, narrow(vec!["send_to_main"], None));
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
@@ -404,7 +481,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
     assert!(error.contains("超出主 agent 的可用范围"), "{error}");
 
     // 派发与管理只属于主 agent：主能用，子拿不到——写进配置也不会生效，直接拒
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
     let hub = build_hub_with_harness(provider, narrow(vec!["spawn_agent"], None));
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
@@ -416,7 +493,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
     assert!(error.contains("子 agent 拿不到"), "{error}");
 
     // 预算：主 agent 一万，配置写四万——只能更紧，不能更宽
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
     let hub = build_hub_with_harness(provider, narrow(vec!["read_file"], Some(40_000)));
     let id = hub
         .create_session(wem_agent::agent::config::AgentConfig {
@@ -444,7 +521,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
 /// 与不存在的 agent 都当场拒绝
 #[tokio::test]
 async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
     let hub = build_hub_with_models(
         provider,
         &["mock-1", "mock-2"],
@@ -503,7 +580,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
         "COMPLETE SUB REPORT\n{}",
         "all details remain intact ".repeat(1_000)
     );
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::Text(report.clone()),
         Step::ToolCall {
             name: "send_to_main".into(),
@@ -585,7 +662,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
 async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
     let (_dir, dir) = work_dir();
     std::fs::write(dir.join("probe.txt"), "PROBE-CONTENT\n").expect("probe file");
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::ToolCall {
             name: "read_file".into(),
             args: serde_json::json!({"files": [{"path": "probe.txt"}]}),
@@ -640,10 +717,10 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
 /// 到达」承诺在失败路径落空
 #[tokio::test]
 async fn failed_sub_agent_notifies_main() {
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::Text("干了一半".into()),
         // 400 不重试、不走超窗恢复：run 直接判死
-        Step::Fail(ProviderError::Api {
+        Step::Fail(ModelApiError::Api {
             status: 400,
             message: "bad request".into(),
             retry_after_ms: None,
@@ -685,6 +762,226 @@ async fn failed_sub_agent_notifies_main() {
     assert!(
         saw_failure_notice,
         "未汇报的失败应经通知路送达主 agent（含原因与后续动作提示）"
+    );
+}
+
+/// 主 agent 打断正在跑的子 agent（`stop_sub_agent`）：那一轮停下、它落回空闲、
+/// 上下文与人都在（`send_to_sub_agent` 照样能派活），主 agent 收到一条「已被打断」
+/// 的通知——被打断的那一轮不会再有结果交回，不通知它就会一直等
+#[tokio::test(flavor = "multi_thread")]
+async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
+    use wem_agent::agent::runtime::AgentRunState;
+    // 主、子各一份脚本（各走各的 model）
+    let main_provider = Arc::new(MockProtocol::new(vec![
+        // 主 agent 调 stop_sub_agent 打断它（按名字寻址）
+        Step::ToolCall {
+            name: "stop_sub_agent".into(),
+            args: serde_json::json!({ "agent_id": "worker" }),
+        },
+        Step::Text("已打断".into()),
+        // 通知把主 agent 再叫起来时的收尾（多给两步，别让脚本见底）
+        Step::Text("知道了".into()),
+        Step::Text("知道了".into()),
+    ]));
+    let sub_provider = Arc::new(MockProtocol::new(vec![
+        // 子 agent 的第一轮跑得久：留出「正在跑」的窗口（30 秒睡不完就只能是被打断）
+        Step::Sleep(Duration::from_secs(30), "不会跑完的回复".into()),
+        // 打断后再派活：这一轮正常回报
+        Step::ToolCall {
+            name: "send_to_main".into(),
+            args: serde_json::json!({ "message": "第二轮干完了" }),
+        },
+        Step::Text("收工".into()),
+    ]));
+    let harness = harness_table(
+        "slow-worker",
+        wem_agent::agent::harness::HarnessConfig {
+            model: Some("mock-sub".to_string()),
+            tools: None,
+            prompt: None,
+            budget_tokens: None,
+            compact_threshold: None,
+            compaction: None,
+        },
+    );
+    let hub = build_hub_with_two_providers(main_provider.clone(), sub_provider.clone(), harness);
+    let (_dir, dir) = work_dir();
+    // 主 agent 自己的模型也要落在这张登记表里（两个端点各一个模型）
+    let id = hub
+        .create_session(wem_agent::agent::config::AgentConfig {
+            model: "mock-main".to_string(),
+            working_dir: dir.clone(),
+            ..Default::default()
+        })
+        .expect("create session");
+    let mut events = session_events(&hub, &id);
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件很久的活",
+            None,
+            Some("worker".into()),
+            Some("slow-worker".into()),
+        )
+        .await
+        .expect("spawn sub agent");
+
+    // 等它真的跑起来：spawn 之后、run 起步之前也是 Running 的过渡态
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = session
+            .agent_snapshot(&sub_id, None, 1)
+            .await
+            .expect("子 agent 应在成员表")
+            .run_state;
+        if sub_provider.call_count() >= 1 && matches!(state, Some(AgentRunState::Running)) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "子 agent 的 run 没跑起来（模型调用 {} 次，状态 {state:?}）",
+            sub_provider.call_count()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    session
+        .start_chat("把这个子 agent 停掉".into(), None, None, Vec::new())
+        .await
+        .expect("主 agent 起轮");
+
+    // 两件事实都从主 agent 的事件流里看：工具执行成功 + 一条「已被打断」的通知
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let (mut stopped_tool_ok, mut stopped_notice) = (false, false);
+    while !(stopped_tool_ok && stopped_notice) {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        let event = event.expect("event channel open");
+        match event.update {
+            wem_agent::agent::events::AgentUpdate::ToolCallEnd {
+                id,
+                summary,
+                is_error,
+                ..
+            } if id == "call-1" && summary.contains("打断 agent worker") => {
+                assert!(!is_error, "stop_sub_agent 应执行成功: {summary}");
+                stopped_tool_ok = true;
+            }
+            wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
+                if source.kind() == "sub_agent" && text.contains("已被主 agent 打断") =>
+            {
+                stopped_notice = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(stopped_tool_ok, "主 agent 应能把在跑的子 agent 打断");
+    assert!(
+        stopped_notice,
+        "打断后主 agent 要收到通知（否则它会一直等回报）"
+    );
+
+    // 打断 ≠ 释放：成员还在、状态落回空闲（30 秒那一轮是被取消掉的）
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = session
+            .agent_snapshot(&sub_id, None, 1)
+            .await
+            .expect("打断不是释放：成员应还在")
+            .run_state;
+        if matches!(state, Some(AgentRunState::Idle)) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "打断后子 agent 应落回空闲（实际 {state:?}）"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 上下文保留：打断后照样能给它派活，它照常回报
+    session
+        .send_to_sub_agent(&sub_id, "接着说")
+        .await
+        .expect("打断后仍能给它派活");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut second_report = false;
+    while !second_report {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        let event = event.expect("event channel open");
+        if let wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. } =
+            event.update
+            && source.kind() == "sub_agent"
+            && text.contains("第二轮干完了")
+        {
+            second_report = true;
+        }
+    }
+    assert!(second_report, "打断后的子 agent 应还能继续干活并回报");
+}
+
+/// 没在跑的子 agent 上调用 `stop_sub_agent`：明确报「没在跑」，不是静默成功，
+/// 也不等于 release（成员还在）
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_an_idle_sub_agent_reports_that_it_is_not_running() {
+    use wem_agent::agent::runtime::AgentRunState;
+    let provider = Arc::new(MockProtocol::new(vec![
+        Step::ToolCall {
+            name: "send_to_main".into(),
+            args: serde_json::json!({ "message": "我先收工了" }),
+        },
+        Step::Text("收工".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let (_dir, dir) = work_dir();
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent("跑一轮就收工", None, Some("worker".into()), None)
+        .await
+        .expect("spawn sub agent");
+
+    // 等它跑完并落回空闲（先等两轮脚本都被取走，再看状态）
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = session
+            .agent_snapshot(&sub_id, None, 1)
+            .await
+            .expect("子 agent 应在成员表")
+            .run_state;
+        if provider.call_count() >= 2 && matches!(state, Some(AgentRunState::Idle)) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "子 agent 的一轮没有收工（模型调用 {} 次，状态 {state:?}）",
+            provider.call_count()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // 脚本的两步都被它取走（回报 + 收尾）；之后主 agent 被通知叫起来可能再调一次
+    assert!(
+        provider.call_count() >= 2,
+        "子 agent 应跑完脚本里的两步（实际 {} 次）",
+        provider.call_count()
+    );
+
+    let error = session
+        .stop_sub_agent(&sub_id)
+        .await
+        .expect_err("没在跑就该报错，不能静默成功");
+    assert!(error.contains("没在跑"), "错误要明说没在跑: {error}");
+    assert!(
+        session
+            .roster()
+            .await
+            .sub_agents
+            .iter()
+            .any(|e| e.id == sub_id),
+        "没在跑时调用不该删除成员（那是 release_agent 的事）"
     );
 }
 
@@ -752,7 +1049,7 @@ fn session_events(
 #[tokio::test]
 async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
+    let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));
     let hub = build_hub_with_ctx(provider, Some(123_456));
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).unwrap();
@@ -800,7 +1097,7 @@ async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
     use wem_agent::repo::session_repo::HistoryEntry;
 
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::Text("第一轮答复".into()),
         Step::Text("第二轮答复".into()),
     ]));
@@ -871,7 +1168,7 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
     use wem_agent::agent::ledger::MessageKind;
 
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::Text("第一轮答复".into()),
         Step::Text("第二轮答复".into()),
         Step::Text("第三轮答复".into()),
@@ -952,7 +1249,7 @@ async fn tool_call_roundtrip_end_to_end() {
     let (_dir, dir) = work_dir();
     std::fs::write(dir.join("a.txt"), "hello-e2e").unwrap();
 
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::ToolCall {
             name: "read_file".into(),
             args: serde_json::json!({"files": [{"path": "a.txt"}]}),
@@ -981,7 +1278,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
     let (_dir, dir) = work_dir();
     std::fs::write(dir.join("a.txt"), "hello-repair").unwrap();
 
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::ToolCallRaw {
             name: "read_file".into(),
             args_json: r#"{"files":[{"path":"a.txt"}]} 注意这是相对工作目录的路径"#.into(),
@@ -1030,7 +1327,7 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
     let (_dir, dir) = work_dir();
     std::fs::write(dir.join("a.txt"), "hello-alias").unwrap();
 
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::ToolCall {
             name: "read".into(),
             args: serde_json::json!({"path": "a.txt"}),
@@ -1078,7 +1375,7 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
 #[tokio::test(flavor = "multi_thread")]
 async fn queued_next_turn_input_is_delivered_after_abort() {
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         // 第一轮跑得久一点，留出「运行中排队 + 中断」的窗口
         Step::Sleep(Duration::from_millis(400), "第一轮".into()),
         Step::Text("第二轮".into()),
@@ -1128,11 +1425,11 @@ async fn queued_next_turn_input_is_delivered_after_abort() {
 #[tokio::test(flavor = "multi_thread")]
 async fn context_overflow_recovers_via_compaction() {
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::Text("第一轮".into()),
         Step::Text("第二轮".into()),
         Step::Text("第三轮".into()),
-        Step::Fail(ProviderError::ContextTooLong {
+        Step::Fail(ModelApiError::ContextTooLong {
             message: "prompt is too long: 210000 tokens".into(),
         }),
         Step::Text("恢复后的答复".into()),
@@ -1168,7 +1465,7 @@ async fn context_overflow_recovers_via_compaction() {
 #[tokio::test(flavor = "multi_thread")]
 async fn broken_stream_preserves_partial_output() {
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![Step::BrokenStream(
+    let provider = Arc::new(MockProtocol::new(vec![Step::BrokenStream(
         "部分内容".into(),
     )]));
     let hub = build_hub(provider.clone());
@@ -1194,11 +1491,12 @@ async fn broken_stream_preserves_partial_output() {
     );
 }
 
-/// 预算熔断：单次 Run token 预算超限 → 本轮暂停且提示可操作
+/// 到预算不再直接杀 run：先注入一条收尾提醒，模型照常结束这一轮；只有它
+/// 不理提醒、用量涨到上限的 1.5 倍才硬停
 #[tokio::test(flavor = "multi_thread")]
-async fn budget_stops_the_run() {
+async fn budget_nudges_the_model_to_wrap_up_instead_of_killing_the_run() {
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::Text("第一段".into()),
         Step::Text("第二段".into()),
     ]));
@@ -1207,7 +1505,7 @@ async fn budget_stops_the_run() {
         .create_session(wem_agent::agent::config::AgentConfig {
             model: "mock-1".to_string(),
             working_dir: dir.clone(),
-            budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超
+            budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即到线
             ..Default::default()
         })
         .expect("create session");
@@ -1216,9 +1514,27 @@ async fn budget_stops_the_run() {
         .await
         .unwrap();
 
-    let (_, _, error) = drain_until_settled(&mut events, 15).await;
-    let err = error.expect("超预算应暂停");
-    assert!(err.contains("预算"), "错误应说明预算: {err:?}");
+    let mut nudge = None;
+    let mut error = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        let event = event.expect("event channel open");
+        match event.update {
+            wem_agent::agent::events::AgentUpdate::SystemNotice { text } => nudge = Some(text),
+            wem_agent::agent::events::AgentUpdate::Error { message } => error = Some(message),
+            wem_agent::agent::events::AgentUpdate::RunSettled { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(
+        error.is_none(),
+        "到预算应请模型收尾，不该直接报错: {error:?}"
+    );
+    let nudge = nudge.expect("到预算应有一条收尾提醒");
+    assert!(nudge.contains("预算"), "提醒要说明是预算到顶: {nudge:?}");
 }
 
 /// 会话快照必须携带上下文占用：TUI 的 ctx% 在重订阅（断线恢复 / 事件滞后
@@ -1227,7 +1543,7 @@ async fn budget_stops_the_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn snapshot_carries_context_usage() {
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
+    let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
@@ -1259,7 +1575,7 @@ async fn duplicate_request_id_is_delivered_once() {
     use wem_agent::agent::ledger::MessageKind;
 
     let (_dir, dir) = work_dir();
-    let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
+    let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
@@ -1345,7 +1661,7 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
     } else {
         "for i in $(seq 1 5); do sleep 1; done"
     };
-    let provider = Arc::new(MockProvider::new(vec![
+    let provider = Arc::new(MockProtocol::new(vec![
         Step::ToolCall {
             name: "shell_exec".into(),
             args: serde_json::json!({

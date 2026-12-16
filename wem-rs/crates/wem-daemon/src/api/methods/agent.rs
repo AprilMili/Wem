@@ -20,28 +20,28 @@ use crate::api::wire::reply::{decode, to_value};
 #[derive(Deserialize)]
 struct ProbeProvider {
     id: String,
-    wire: wem_protocol::settings::WireApi,
+    protocol: wem_protocol::settings::ModelApiKind,
     base_url: String,
     #[serde(default)]
     api_key: Option<String>,
 }
 
-/// 表单值 + 已保存基底 → 实际探测用的 ProviderInfo。地址和协议用表单当前值
+/// 表单值 + 已保存基底 → 实际探测用的 EndpointInfo。地址和协议用表单当前值
 /// （所见即所测）；key 沿用打码还原语义：*** = 没改动（基底真 key 原样
 /// 保留，fetch 时 api_key() 再做环境变量兜底）、空串 = 清除明文、其他 =
 /// 新 key；自定义 headers 一律用基底的（表单不管 headers）。
 fn resolve_probe_provider(
     form: &ProbeProvider,
-    saved: &[wem_protocol::settings::ProviderInfo],
-) -> wem_agent::agent::endpoints::ProviderInfo {
+    saved: &[wem_protocol::settings::EndpointInfo],
+) -> wem_agent::agent::endpoints::EndpointInfo {
     let mut info = saved
         .iter()
         .find(|i| i.id == form.id)
-        .map(crate::config::kernel::provider)
-        .unwrap_or_else(|| wem_agent::agent::endpoints::ProviderInfo::blank(&form.id));
+        .map(crate::config::kernel::endpoint)
+        .unwrap_or_else(|| wem_agent::agent::endpoints::EndpointInfo::blank(&form.id));
     info.id = form.id.clone();
     info.base_url = form.base_url.clone();
-    info.wire = crate::config::kernel::wire_api(form.wire);
+    info.protocol = crate::config::kernel::wire_api(form.protocol);
     match form.api_key.as_deref() {
         Some(k) if crate::config::validate::is_masked_key(k) => {}
         Some(k) if !k.is_empty() => info.api_key = Some(k.to_string()),
@@ -130,7 +130,7 @@ pub(crate) fn config_read() -> Result<Value, AppError> {
     })
 }
 
-/// agent.config.write：表单语义，只覆盖 providers / default_model / max_tokens
+/// agent.config.write：表单语义，只覆盖 endpoints / default_model / max_tokens
 /// 与 mcp_servers 四个字段，文件里其余内容（hooks、手写注释等）原样保留。
 /// 打码值一律先还原成旧真值（provider 按 id、MCP 按 server 名 + 键名）；
 /// mcp_servers 再按接口形状校验（名字、形态、url、头名、env 名），非法输入在落盘
@@ -143,12 +143,12 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
     }
     let p: WriteParams = decode(params)?;
     let (_, summary) = crate::config::commit::edit_section(&state.daemon, "agent", |old, new| {
-        if let Some(providers) = p.agent.get("providers").cloned() {
-            let mut providers = providers;
-            if let Some(arr) = providers.as_array_mut() {
+        if let Some(endpoints) = p.agent.get("endpoints").cloned() {
+            let mut endpoints = endpoints;
+            if let Some(arr) = endpoints.as_array_mut() {
                 restore_api_keys(arr, old);
             }
-            new["providers"] = providers;
+            new["endpoints"] = endpoints;
         }
         if let Some(m) = p.agent.get("default_model") {
             new["default_model"] = m.clone();
@@ -186,16 +186,16 @@ pub(crate) fn mcp_status(state: &WsState) -> Result<Value, AppError> {
     to_value(McpStatus { failures })
 }
 
-/// agent.provider.models：从服务商拉取模型列表（配置界面的「拉取」按钮）。用表单
+/// agent.endpoint.models：从服务商拉取模型列表（配置界面的「拉取」按钮）。用表单
 /// 当前地址和协议探测（所见即所测），key 的打码值还原成已保存真值。拉取成功 =
 /// 地址和 key 都配对了（兼作连接测试），失败人话错误带回表单
-pub(crate) async fn provider_models(params: &Value) -> Result<Value, AppError> {
+pub(crate) async fn endpoint_models(params: &Value) -> Result<Value, AppError> {
     #[derive(Deserialize)]
     struct ProbeParams {
         provider: ProbeProvider,
     }
     let p: ProbeParams = decode(params)?;
-    let info = resolve_probe_provider(&p.provider, &crate::config::file::load().agent.providers);
+    let info = resolve_probe_provider(&p.provider, &crate::config::file::load().agent.endpoints);
     let models = wem_agent::agent::endpoints::discovery::fetch_model_list(&info)
         .await
         .map_err(AppError::BadRequest)?;
@@ -208,7 +208,7 @@ mod tests {
     use serde_json::json;
     fn probe(id: &str, key: &str) -> ProbeProvider {
         serde_json::from_value(json!({
-            "id": id, "wire": "responses",
+            "id": id, "protocol": "responses",
             "base_url": "https://form.example.com", "api_key": key
         }))
         .unwrap()
@@ -217,12 +217,12 @@ mod tests {
     #[test]
     fn resolve_probe_provider_merges_form_and_saved() {
         // 基底就是配置文件里的那条端点声明（形状归 wem-protocol）
-        use wem_protocol::settings::ProviderInfo;
-        let saved = vec![ProviderInfo {
+        use wem_protocol::settings::EndpointInfo;
+        let saved = vec![EndpointInfo {
             base_url: "https://saved.example.com".into(),
             api_key: Some("sk-real".into()),
             env_key: Some("SOME_KEY".into()),
-            ..ProviderInfo::blank("deepseek")
+            ..EndpointInfo::blank("deepseek")
         }];
 
         // 打码 key（未修改）→ 基底真 key；地址/协议用表单值

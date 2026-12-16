@@ -9,14 +9,14 @@
 use tokio::time::{Duration, timeout};
 
 use crate::agent::ledger::LedgerMessage;
-use crate::vocabulary::ProviderMessage;
+use crate::vocabulary::ProtocolMessage;
 
 use super::unit::select_compact_split;
 use crate::agent::context::ContextManager;
 use crate::agent::context::fold::MessageFold;
 use crate::agent::context::projection::project;
 use crate::agent::ledger::PersistFn;
-use crate::provider::Provider;
+use crate::model_api::ModelApi;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
@@ -29,7 +29,7 @@ const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub struct SummaryRequest {
     pub system: String,
-    pub tools: Vec<crate::provider::ToolDef>,
+    pub tools: Vec<crate::model_api::ToolDef>,
     /// 保留尾部的消息条数 = 消息总数 − 被压缩的条数（范围由热区定）。
     /// 单位写进名字：这个数是消息条数，不是工作单元数
     pub keep_tail_messages: usize,
@@ -42,7 +42,7 @@ pub struct SummaryRequest {
 pub(crate) async fn summarize(
     messages: &[LedgerMessage],
     prefix: Option<&SummaryRequest>,
-    provider: &dyn Provider,
+    api: &dyn ModelApi,
     keep_tail_messages: usize,
     prompt: &dyn crate::agent::prompt_text::PromptText,
 ) -> Result<MessageFold, String> {
@@ -59,11 +59,11 @@ pub(crate) async fn summarize(
     // 逐字节一致，缓存才命中（否则整份历史按全价重算）。这条指令是唯一的新输入
     let instruction = prompt.summary_request();
 
-    let mut prefix: Vec<ProviderMessage> = old_messages.iter().map(project).collect();
-    prefix.push(ProviderMessage::user(instruction));
+    let mut prefix: Vec<ProtocolMessage> = old_messages.iter().map(project).collect();
+    prefix.push(ProtocolMessage::user(instruction));
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
-        provider.complete_generation(system, &prefix, tools),
+        api.complete_generation(system, &prefix, tools),
     )
     .await
     .map_err(|_| format!("摘要生成超时（{}s）", COMPACT_SUMMARIZE_TIMEOUT.as_secs()))?
@@ -91,7 +91,7 @@ pub(crate) async fn summarize(
 /// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(
     cm: &mut ContextManager,
-    provider: &dyn Provider,
+    api: &dyn ModelApi,
     persist: &PersistFn,
     prefix: Option<&SummaryRequest>,
 ) -> Result<(), String> {
@@ -105,7 +105,7 @@ pub(crate) async fn compact(
     let fold = summarize(
         &messages,
         prefix,
-        provider,
+        api,
         keep_tail_messages,
         cm.prompt().as_ref(),
     )
@@ -174,16 +174,16 @@ mod tests {
     /// 摘要请求的形状：system 原样、范围是热区之前的那一段、末尾一条指令；尾部不进摘要
     #[tokio::test]
     async fn summary_request_carries_prefix_and_range() {
-        struct Capturing(std::sync::Mutex<Vec<(String, Vec<ProviderMessage>)>>);
+        struct Capturing(std::sync::Mutex<Vec<(String, Vec<ProtocolMessage>)>>);
 
         #[async_trait::async_trait]
-        impl Provider for Capturing {
+        impl ModelApi for Capturing {
             async fn stream_generation(
                 &self,
                 _system: &str,
-                _messages: &[ProviderMessage],
-                _tools: &[crate::provider::ToolDef],
-            ) -> Result<crate::provider::GenerationStream, crate::provider::ProviderError>
+                _messages: &[ProtocolMessage],
+                _tools: &[crate::model_api::ToolDef],
+            ) -> Result<crate::model_api::GenerationStream, crate::model_api::ModelApiError>
             {
                 unreachable!("压缩不走流式生成");
             }
@@ -191,9 +191,9 @@ mod tests {
             async fn complete_generation(
                 &self,
                 system: &str,
-                messages: &[ProviderMessage],
-                _tools: &[crate::provider::ToolDef],
-            ) -> Result<String, crate::provider::ProviderError> {
+                messages: &[ProtocolMessage],
+                _tools: &[crate::model_api::ToolDef],
+            ) -> Result<String, crate::model_api::ModelApiError> {
                 self.0
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -202,7 +202,7 @@ mod tests {
             }
         }
 
-        let provider = Capturing(std::sync::Mutex::new(Vec::new()));
+        let api = Capturing(std::sync::Mutex::new(Vec::new()));
         let mut cm = crate::agent::context::ContextManager::with_max(
             crate::agent::context::ContextPolicy::default(),
             1_000_000,
@@ -234,7 +234,7 @@ mod tests {
         ]);
         let persist: PersistFn = std::sync::Arc::new(|_| Ok(()));
         cm.compact(
-            &provider,
+            &api,
             &persist,
             Some(&SummaryRequest {
                 system: "SYS".into(),
@@ -245,7 +245,7 @@ mod tests {
         .await
         .expect("摘要成功");
 
-        let seen = provider.0.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = api.0.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(seen.len(), 1, "一次压缩一次摘要调用");
         let (system, messages) = &seen[0];
         assert_eq!(system, "SYS", "system 原样传给摘要模型");

@@ -1122,7 +1122,7 @@ impl DaemonApi for AgentClient {
         }
         let r: R = self
             .rpc::<R>(
-                wem_protocol::wire::rpc::methods::AGENT_PROVIDER_MODELS,
+                wem_protocol::wire::rpc::methods::AGENT_ENDPOINT_MODELS,
                 json!({ "provider": provider }),
             )
             .await?;

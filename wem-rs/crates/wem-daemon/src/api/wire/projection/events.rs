@@ -140,12 +140,16 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
             phase: phase_view(*phase),
         },
         AgentUpdate::Usage {
+            model,
+            endpoint,
             context_used,
             context_max,
             compact,
             by_kind,
             report,
         } => AgentEvent::Usage {
+            model: model.clone(),
+            endpoint: endpoint.clone(),
             context_used: *context_used,
             context_max: *context_max,
             compact: compact_view(*compact),
@@ -298,6 +302,8 @@ mod tests {
     #[test]
     fn usage_event_projects_kinds_and_omits_a_missing_report() {
         let event = agent_event(&AgentUpdate::Usage {
+            model: "deepseek-v4".into(),
+            endpoint: Some("auto".into()),
             context_used: 1_000,
             context_max: 2_000,
             compact: Default::default(),
@@ -307,6 +313,8 @@ mod tests {
 
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "usage");
+        assert_eq!(json["model"], "deepseek-v4");
+        assert_eq!(json["endpoint"], "auto");
         assert_eq!(json["context_used"], 1_000);
         assert_eq!(
             json["by_kind"],

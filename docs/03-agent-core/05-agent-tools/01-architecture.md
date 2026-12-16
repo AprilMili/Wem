@@ -504,7 +504,7 @@ pub trait TaskStop: Send + Sync {
 
 `task_list` 只列仍在运行的任务。终态行留在表里，`task_output` 用完成通知里的 id 继续读，超过 20 条时淘汰最旧的。
 
-子 agent 不在这个域里。`task_list`、`task_output`、`task_terminate` 只服务后台命令。子 agent 的发现、续聊、释放分别走 `agent_list`、`send_to_sub_agent`、`release_agent`，结果由 `send_to_main` 交回。界面上的执行单元条把两类对象显示在一起，那是呈现层，不是控制入口。
+子 agent 不在这个域里。`task_list`、`task_output`、`task_terminate` 只服务后台命令。子 agent 的发现、续聊、打断、释放分别走 `agent_list`、`send_to_sub_agent`、`stop_sub_agent`、`release_agent`，结果由 `send_to_main` 交回。界面上的执行单元条把两类对象显示在一起，那是呈现层，不是控制入口。
 
 ## 六、每个调用都必须有一个结果
 

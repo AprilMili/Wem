@@ -8,36 +8,36 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::provider::config::normalize_model;
+use crate::model_api::config::normalize_model;
 use crate::vocabulary::content::ContentBlock;
 use crate::vocabulary::role::Role;
 
-use crate::vocabulary::message::ProviderMessage;
+use crate::vocabulary::message::ProtocolMessage;
 use crate::vocabulary::usage::Usage;
 
-use crate::provider::{
-    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
-    ProviderError, ToolDef,
+use crate::model_api::{
+    EndpointConfig, GenerationEvent, GenerationEventStream, GenerationStream, ModelApi,
+    ModelApiError, ToolDef,
 };
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
 /// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
 const CHAT_THINKING_FIELD: &str = "reasoning_content";
 
-pub struct ChatClient {
+pub struct OpenaiCompletions {
     http: Client,
-    config: ProviderConfig,
+    config: EndpointConfig,
     /// HTTP headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
     has_authorization_header: bool,
 }
 
-impl ChatClient {
-    pub fn new(cfg: ProviderConfig) -> Self {
+impl OpenaiCompletions {
+    pub fn new(cfg: EndpointConfig) -> Self {
         let has_authorization_header = cfg
             .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = crate::provider::http::shared_client().clone();
+        let http = crate::model_api::http::shared_client().clone();
         Self {
             http,
             config: cfg,
@@ -49,7 +49,7 @@ impl ChatClient {
     /// - api_key 为空（ollama/vLLM 等本地 provider 不需要 key，发空 Bearer 会被严格网关 401）
     /// - http_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = crate::provider::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::model_api::http::apply_headers(req, &self.config.http_headers);
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
@@ -64,7 +64,7 @@ impl ChatClient {
     /// assistant 消息顶层字段（工具轮不回传会被 400，见 content 模块头注释）。
     fn convert_messages(
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         vision: bool,
         no_vision: &str,
     ) -> Vec<Value> {
@@ -187,7 +187,7 @@ impl ChatClient {
     fn convert_tools(tools: &[ToolDef]) -> Vec<Value> {
         tools
             .iter()
-            .map(crate::provider::tool_def::chat_tool_schema)
+            .map(crate::model_api::tool_def::chat_tool_schema)
             .collect()
     }
 
@@ -199,9 +199,9 @@ impl ChatClient {
     async fn stream_chat(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationEventStream, ProviderError> {
+    ) -> Result<GenerationEventStream, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
 
@@ -237,7 +237,7 @@ impl ChatClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::provider::http::send(
+        let resp = crate::model_api::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -249,24 +249,24 @@ impl ChatClient {
 
         // 解析器跨 chunk 有状态（tool_calls 的 index→id 映射），用 Mutex 持有
         let parser = std::sync::Mutex::new(ChatStreamParser::new());
-        Ok(crate::provider::http::sse_stream(
+        Ok(crate::model_api::http::sse_stream(
             resp,
             move |data| match parser.lock() {
                 Ok(mut parser) => parser.parse_event(data),
-                Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
+                Err(_) => vec![Err(ModelApiError::StreamParse("parser poisoned".into()))],
             },
         ))
     }
 }
 
 #[async_trait]
-impl Provider for ChatClient {
+impl ModelApi for OpenaiCompletions {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationStream, ProviderError> {
+    ) -> Result<GenerationStream, ModelApiError> {
         Ok(GenerationStream::new(
             self.stream_chat(system, messages, tools).await?,
         ))
@@ -275,9 +275,9 @@ impl Provider for ChatClient {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProviderMessage],
+        messages: &[ProtocolMessage],
         tools: &[ToolDef],
-    ) -> Result<String, ProviderError> {
+    ) -> Result<String, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
         let mut body = json!({
@@ -293,7 +293,7 @@ impl Provider for ChatClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::provider::http::send(
+        let resp = crate::model_api::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -305,7 +305,7 @@ impl Provider for ChatClient {
         let json: Value = resp
             .json()
             .await
-            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
+            .map_err(|e| ModelApiError::Serialization(e.to_string()))?;
         Ok(json["choices"]
             .get(0)
             .and_then(|c| c["message"]["content"].as_str())
@@ -356,8 +356,8 @@ impl ChatStreamParser {
         }
     }
 
-    fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
-        let mut events: Vec<Result<GenerationEvent, ProviderError>> = Vec::new();
+    fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ModelApiError>> {
+        let mut events: Vec<Result<GenerationEvent, ModelApiError>> = Vec::new();
 
         // [DONE] 标记：usage 应已在前一个 chunk 发出；若无则补空 Done
         if data.trim() == "[DONE]" {
@@ -374,7 +374,7 @@ impl ChatStreamParser {
         let json: Value = match serde_json::from_str(data) {
             Ok(v) => v,
             Err(e) => {
-                events.push(Err(ProviderError::StreamParse(format!(
+                events.push(Err(ModelApiError::StreamParse(format!(
                     "chunk parse failed: {e}"
                 ))));
                 return events;
@@ -541,7 +541,7 @@ mod tests {
         let d3 = p.parse_event(
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a.rs\"}"}}]}}]}"#,
         );
-        let delta_id = |e: &Result<GenerationEvent, ProviderError>| match e {
+        let delta_id = |e: &Result<GenerationEvent, ModelApiError>| match e {
             Ok(GenerationEvent::ToolCallDelta { id, .. }) => id.clone(),
             _ => String::new(),
         };
@@ -553,7 +553,7 @@ mod tests {
     #[test]
     fn convert_thinking_roundtrip() {
         // 工具轮 assistant（含思考）→ 回传 reasoning_content 顶层字段（deepseek 官方规矩）
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -567,7 +567,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ChatClient::convert_messages("sys", &msgs, false, "<no-vision>");
+        let out = OpenaiCompletions::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(out[1]["reasoning_content"], "需要先读文件");
         assert_eq!(out[1]["tool_calls"][0]["id"], "call_1");
     }
@@ -575,11 +575,11 @@ mod tests {
     #[test]
     fn image_projection_vision_on_off() {
         let (_dir, path) = crate::tests::write_test_png("wem_test_chat.png");
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
-        let on = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
+        let on = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(on[1]["content"][0]["type"], "image_url");
         assert!(
             on[1]["content"][0]["image_url"]["url"]
@@ -588,7 +588,7 @@ mod tests {
                 .starts_with("data:image/png;base64,")
         );
         // vision=false：降级文字占位（纯文本模型收图会 400）
-        let off = ChatClient::convert_messages("sys", &msgs, false, "<no-vision>");
+        let off = OpenaiCompletions::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(off[1]["content"].as_str().unwrap(), "<no-vision>");
     }
 
@@ -596,7 +596,7 @@ mod tests {
     fn tool_result_image_split_to_user_message() {
         // 工具结果里的图片：文字进 role:tool（字符串），图拆相邻 user 消息发
         let (_dir, path) = crate::tests::write_test_png("wem_test_chat_tool.png");
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
@@ -612,7 +612,7 @@ mod tests {
                 task_id: None,
             }],
         }];
-        let out = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
+        let out = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_1");
         assert_eq!(
@@ -628,7 +628,7 @@ mod tests {
         // 图片消息必须排在全部 tool 消息之后——OpenAI 严格校验 assistant(tool_calls)
         // 后紧跟 tool 消息，中间插 user 会 400
         let (_dir, path) = crate::tests::write_test_png("wem_test_chat_multi.png");
-        let msgs = vec![ProviderMessage {
+        let msgs = vec![ProtocolMessage {
             role: Role::User,
             content: vec![
                 ContentBlock::ToolResult {
@@ -656,7 +656,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
+        let out = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_a");
         assert_eq!(out[2]["role"], "tool");

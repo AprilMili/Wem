@@ -535,7 +535,9 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 ### `agent.config.write` — 写模型配置
 
-写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`providers`、`default_model`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
+写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`providers`、`default_model`、`provider`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
+
+`[agent].provider` 选走哪个供应商：`"auto"` = 在各家之间自动选（一家失败换下一家）；某个端点 id（如 `"openai"`）= 固定那一家；缺省 = 由 `default_model` 找到声明它的端点。它改的是下一轮交出去的 provider 对象，不改变线形状。
 
 `mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 
@@ -791,12 +793,12 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 { "type": "permission_required", "approval_id": "…", "tool_name": "…", … } // 等审批；回执必须带同一 id
 { "type": "tool_call_end",   "id": "…", … }    // 工具调完了
 { "type": "phase_changed", "…" }               // 阶段变化（准备中 / 执行工具 / …）
-{ "type": "usage", "context_used": 9000, "context_max": 200000 }    // 上下文占用：请求发出前先来一条估算
-{ "type": "usage", "context_used": 9300, "context_max": 200000, "request": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
+{ "type": "usage", "model": "deepseek-chat", "provider": "auto", "context_used": 9000, "context_max": 200000 }    // 上下文占用：请求发出前先来一条估算
+{ "type": "usage", "model": "deepseek-chat", "provider": "deepseek", "context_used": 9300, "context_max": 200000, "request": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
 { "type": "run_settled" }                       // 这一轮彻底结束，界面这时恢复可输入
 ```
 
-`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `request`；本步完成后那条才带 `request`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `request`：「没有」不写成 0。
+`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `request`；本步完成后那条才带 `request`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `request`：「没有」不写成 0。`model` 与 `provider` 是这一轮**实际**用的模型与供应商（自动路由换了一家之后 `provider` 报的是真正服务的那一家；还没发请求时是 `auto` 本身），界面按它们显示，不按配置猜。
 
 完整变体与字段以 `wem-protocol/src/wire/agent/event.rs` 为准。**关键的一点**：客户端遇到没见过的 `type` 不要报错。TUI 的读循环按 `AgentStreamEvent` 解析整条通知，解析失败就整条丢掉，界面不会崩，代价是这条事件看不见。新增事件因此不会让老客户端出错，只是老客户端看不到它。
 

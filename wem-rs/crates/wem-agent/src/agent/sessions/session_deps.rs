@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::context::{ContextCompactor, ContextPolicy, ContextProjector};
 
-use crate::agent::endpoints::{AgentConfigTable, ModelRegistry, RegisteredRouter};
+use crate::agent::endpoints::{AgentConfigTable, Catalog, RegisteredRouter};
 use crate::agent::sessions::runtime_config::ConfigSnapshot;
 
 use crate::agent::ledger::{InputPersistFn, PersistFn};
@@ -231,7 +231,7 @@ impl SessionDeps {
             .clone()
             .unwrap_or_else(|| global_policy.clone());
         let current = crate::agent::sessions::runtime_config::load(&self.config);
-        let compact_provider = compact_provider_of(&current.models, &policy, agent_config);
+        let compact_api = compaction_api_of(&current.models, &policy, agent_config);
         // 两档额度在这里定档：内核只收算好的一个数
         let context_max_tokens = current.context_limits.max_tokens_for(kind);
         RuntimeDeps {
@@ -242,7 +242,7 @@ impl SessionDeps {
                 configs.clone(),
                 main_config_key.to_string(),
             )),
-            compact_provider,
+            compaction_protocol: compact_api,
             compaction: compaction_strategy_of(agent_config),
             working_dir: agent_config.working_dir.clone(),
             budget_tokens: agent_config.budget_tokens,
@@ -278,13 +278,13 @@ impl SessionDeps {
     }
 }
 
-/// 压缩模型用的 provider：配了 compact_model 就按它路由（provider 必须与模型
-/// 成对——沿用本轮的 provider 调别家模型只会反复 400）；选不到 = None，沿用本轮
-fn compact_provider_of(
-    models: &ModelRegistry,
+/// 压缩这一路用的模型接口：配了 compact_model 就按它路由（模型接口必须与模型
+/// 成对——沿用本轮的接口调别家模型只会反复 400）；选不到 = None，沿用本轮
+fn compaction_api_of(
+    models: &Catalog,
     policy: &ContextPolicy,
     agent_config: &crate::agent::config::AgentConfig,
-) -> Option<Arc<dyn wem_agent_core::provider::Provider>> {
+) -> Option<Arc<dyn wem_agent_core::model_api::ModelApi>> {
     let model = policy.compact_model.as_deref()?;
     models
         .resolve_route(
@@ -293,7 +293,7 @@ fn compact_provider_of(
             agent_config.thinking.as_deref(),
         )
         .ok()
-        .map(|(_, provider)| provider)
+        .map(|(_, api)| api)
 }
 
 /// 压缩策略按 agent 自己那份配置选：harness 配置在装配时把名字落在这里，
@@ -318,22 +318,24 @@ mod tests {
     /// 配了 compact_model 就按它路由（provider 与模型成对）；没配 = None
     #[test]
     fn compact_model_switches_the_compaction_provider() {
-        use wem_agent_core::provider::{Provider, ProviderConfig};
+        use wem_agent_core::model_api::{EndpointConfig, ModelApi};
 
-        let compact_provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(
-            wem_agent_core::provider::api::chat::ChatClient::new(ProviderConfig::default()),
+        let compact_provider: std::sync::Arc<dyn ModelApi> = std::sync::Arc::new(
+            wem_agent_core::model_api::api::chat::OpenaiCompletions::new(EndpointConfig::default()),
         );
         let routed = compact_provider.clone();
-        let registry = ModelRegistry::from_providers_with(
+        let registry = Catalog::from_providers_with(
             vec![(
-                ProviderConfig::default(),
-                crate::agent::endpoints::ProviderInfo {
-                    models: vec![crate::agent::endpoints::ModelInfo::Id("cheap-1".into())],
-                    ..crate::agent::endpoints::ProviderInfo::blank("mock")
+                EndpointConfig::default(),
+                crate::agent::endpoints::EndpointInfo {
+                    models: vec![crate::agent::endpoints::declaration::test_model(
+                        "cheap-1", None,
+                    )],
+                    ..crate::agent::endpoints::EndpointInfo::blank("mock")
                 },
             )],
             "cheap-1".into(),
-            std::sync::Arc::new(move |_: &ProviderConfig| routed.clone()),
+            std::sync::Arc::new(move |_: &EndpointConfig| routed.clone()),
         )
         .expect("测试注册表");
 
@@ -342,7 +344,7 @@ mod tests {
         policy.compact_model = Some("cheap-1".into());
         config.context_policy = Some(policy.clone());
 
-        let chosen = compact_provider_of(&registry, &policy, &config).expect("配了就有 provider");
+        let chosen = compaction_api_of(&registry, &policy, &config).expect("配了就有模型接口");
         assert!(
             std::sync::Arc::ptr_eq(&chosen, &compact_provider),
             "压缩用的必须是 compact_model 自己的 provider，而非本轮 provider"
@@ -350,8 +352,36 @@ mod tests {
 
         let none = ContextPolicy::default();
         assert!(
-            compact_provider_of(&registry, &none, &config).is_none(),
+            compaction_api_of(&registry, &none, &config).is_none(),
             "没配 compact_model 就不另造 provider（沿用本轮）"
+        );
+    }
+
+    /// 没配压缩模型 = 压缩这一路用会话模型（不另造接口，None 让内核沿用本轮）
+    #[test]
+    fn compaction_api_defaults_to_the_session_model() {
+        let registry = Catalog::from_providers(
+            vec![(
+                wem_agent_core::model_api::EndpointConfig::default(),
+                crate::agent::endpoints::EndpointInfo {
+                    models: vec![crate::agent::endpoints::declaration::test_model(
+                        "session-model",
+                        None,
+                    )],
+                    ..crate::agent::endpoints::EndpointInfo::blank("mock")
+                },
+            )],
+            "session-model".into(),
+        )
+        .expect("测试注册表");
+
+        let config = crate::agent::config::AgentConfig {
+            model: "session-model".into(),
+            ..Default::default()
+        };
+        assert!(
+            compaction_api_of(&registry, &ContextPolicy::default(), &config).is_none(),
+            "缺省用会话模型：不另造接口，None 让压缩沿用本轮"
         );
     }
 

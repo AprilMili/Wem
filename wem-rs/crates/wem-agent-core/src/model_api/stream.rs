@@ -11,8 +11,8 @@ use std::task::{Context, Poll};
 
 use futures::{Stream, StreamExt};
 
-use crate::provider::error::ProviderError;
-use crate::provider::event::{GenerationEvent, GenerationEventStream};
+use crate::model_api::error::ModelApiError;
+use crate::model_api::event::{GenerationEvent, GenerationEventStream};
 use crate::vocabulary::usage::Usage;
 
 /// 一次模型调用的完整回复：流事件聚合后的成品
@@ -131,7 +131,7 @@ impl GenerationStream {
 
     /// 把剩下的流读完，返回拼好的完整回复；错误照旧透传。
     /// 流已经读到头（next 已给出 None）就不再 poll，直接交回复
-    pub async fn finish(mut self) -> Result<AssistantReply, ProviderError> {
+    pub async fn finish(mut self) -> Result<AssistantReply, ModelApiError> {
         while !self.exhausted {
             match self.next().await {
                 Some(Ok(_)) => {}
@@ -149,7 +149,7 @@ impl GenerationStream {
 }
 
 impl Stream for GenerationStream {
-    type Item = Result<GenerationEvent, ProviderError>;
+    type Item = Result<GenerationEvent, ModelApiError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -265,7 +265,7 @@ mod tests {
             Ok(GenerationEvent::TextDelta {
                 text: "半截".into(),
             }),
-            Err(ProviderError::StreamParse("连接被重置".into())),
+            Err(ModelApiError::StreamParse("连接被重置".into())),
             Ok(GenerationEvent::TextDelta {
                 text: "不该被读到".into(),
             }),
@@ -274,7 +274,7 @@ mod tests {
             .finish()
             .await;
         assert!(
-            matches!(result.as_ref(), Err(ProviderError::StreamParse(message)) if message == "连接被重置"),
+            matches!(result.as_ref(), Err(ModelApiError::StreamParse(message)) if message == "连接被重置"),
             "错误要原样透传：{result:?}"
         );
     }

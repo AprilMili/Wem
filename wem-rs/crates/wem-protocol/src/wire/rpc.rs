@@ -53,7 +53,7 @@ pub mod methods {
     pub const AGENT_STATS: &str = "agent.stats";
     pub const AGENT_CONFIG_READ: &str = "agent.config.read";
     pub const AGENT_CONFIG_WRITE: &str = "agent.config.write";
-    pub const AGENT_PROVIDER_MODELS: &str = "agent.provider.models";
+    pub const AGENT_ENDPOINT_MODELS: &str = "agent.endpoint.models";
     /// MCP 来源最近一次没连上的原因（设置界面用它显示「这个源为什么不可用」）
     pub const AGENT_MCP_STATUS: &str = "agent.mcp.status";
 
@@ -143,7 +143,7 @@ pub mod methods {
         AGENT_STATS,
         AGENT_CONFIG_READ,
         AGENT_CONFIG_WRITE,
-        AGENT_PROVIDER_MODELS,
+        AGENT_ENDPOINT_MODELS,
         AGENT_MCP_STATUS,
         WORKSPACES_OPEN,
         WORKSPACES_LIST,

@@ -61,7 +61,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::agent::config::AgentConfig;
-    use crate::agent::endpoints::ModelRegistry;
+    use crate::agent::endpoints::Catalog;
     use crate::agent::hook::HookEngine;
     use crate::agent::runtime::AgentRunState;
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
@@ -74,7 +74,7 @@ mod tests {
                 idle_timeout_secs,
                 ..Default::default()
             },
-            ModelRegistry::empty(),
+            Catalog::empty(),
             ToolRegistry::new(),
             HookEngine::new(Vec::new()),
         ))

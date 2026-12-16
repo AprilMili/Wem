@@ -195,7 +195,7 @@ pub(crate) async fn assemble(
         context_policy,
         tools,
         tool_names,
-        provider,
+        api,
         compaction,
         persist,
     } = req;
@@ -256,7 +256,7 @@ pub(crate) async fn assemble(
             messages: cm.messages(),
             progress,
             summary_gate: cm.summary_gate(),
-            provider: provider.is_some(),
+            has_api: api.is_some(),
             prompt: cm.prompt().as_ref(),
             strategy: compaction.as_ref(),
         });
@@ -294,17 +294,14 @@ pub(crate) async fn assemble(
                 keep_tail_messages,
                 mode: SummaryMode::Blocking,
             } => {
-                let Some(provider) = provider.as_ref() else {
-                    // 决策只在有 provider 时才给同步压缩；走到这里说明状态在两次
+                let Some(api) = api.as_ref() else {
+                    // 决策只在有模型接口时才给同步压缩；走到这里说明状态在两次
                     // 判断之间变了，退回后台，不拿旧视图蛮干
                     cm.request_summary(summary_request(&system, keep_tail_messages));
                     break composition;
                 };
                 let request = summary_request(&system, keep_tail_messages);
-                if let Err(error) = cm
-                    .compact(provider.as_ref(), &persist, Some(&request))
-                    .await
-                {
+                if let Err(error) = cm.compact(api.as_ref(), &persist, Some(&request)).await {
                     // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则
                     // 反复失败时上游只报「超窗」，看不出压缩一直没成功
                     tracing::warn!(%error, "上下文压缩失败，本次组装放弃压缩");
@@ -371,13 +368,13 @@ mod tests {
     use crate::agent::context::UserContext;
     use crate::agent::ledger::MessageSender;
     use crate::vocabulary::ContentBlock;
-    use crate::vocabulary::ProviderMessage;
+    use crate::vocabulary::ProtocolMessage;
     use async_trait::async_trait;
 
     use super::*;
     use crate::agent::ledger::{HistoryWrite, MessageKind, PersistFn};
     use crate::agent::tools::ToolRegistry;
-    use crate::provider::{GenerationStream, Provider, ProviderError, ToolDef};
+    use crate::model_api::{GenerationStream, ModelApi, ModelApiError, ToolDef};
 
     /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k、
     /// 摘要目标 50k。写死在这里是有意的：阈值只在 compaction 内可见，管线这边
@@ -388,7 +385,7 @@ mod tests {
 
     /// 摘要用的 provider 替身：返回固定正文，记下被调用几次。
     /// 同步压缩每多转一圈就多一次模型调用，次数就是「循环了几圈」的证据
-    struct MockProvider {
+    struct MockProtocol {
         calls: AtomicUsize,
         summary: String,
     }
@@ -401,22 +398,22 @@ mod tests {
     }
 
     #[async_trait]
-    impl Provider for RecordingProvider {
+    impl ModelApi for RecordingProvider {
         async fn stream_generation(
             &self,
             _system: &str,
-            _messages: &[ProviderMessage],
+            _messages: &[ProtocolMessage],
             _tools: &[ToolDef],
-        ) -> Result<GenerationStream, ProviderError> {
+        ) -> Result<GenerationStream, ModelApiError> {
             unreachable!("组装测试不走流式生成")
         }
 
         async fn complete_generation(
             &self,
             _system: &str,
-            messages: &[ProviderMessage],
+            messages: &[ProtocolMessage],
             _tools: &[ToolDef],
-        ) -> Result<String, ProviderError> {
+        ) -> Result<String, ModelApiError> {
             self.seen
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -426,13 +423,13 @@ mod tests {
     }
 
     #[async_trait]
-    impl Provider for MockProvider {
+    impl ModelApi for MockProtocol {
         async fn stream_generation(
             &self,
             _system: &str,
-            _messages: &[ProviderMessage],
+            _messages: &[ProtocolMessage],
             _tools: &[ToolDef],
-        ) -> Result<GenerationStream, ProviderError> {
+        ) -> Result<GenerationStream, ModelApiError> {
             // 组装测试不产生模型流：这条路径只在真跑 loop 时用到
             unreachable!("组装测试不走流式生成")
         }
@@ -440,13 +437,13 @@ mod tests {
         async fn complete_generation(
             &self,
             _system: &str,
-            _messages: &[ProviderMessage],
+            _messages: &[ProtocolMessage],
             _tools: &[ToolDef],
-        ) -> Result<String, ProviderError> {
+        ) -> Result<String, ModelApiError> {
             let calls = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             // 上限只是刹车：没有闸门时循环会一直压下去，让它尽快失败，而不是跑几分钟
             if calls > 5 {
-                return Err(ProviderError::StreamParse(
+                return Err(ModelApiError::StreamParse(
                     "摘要调用次数超出预期：压缩循环没有停".into(),
                 ));
             }
@@ -511,11 +508,11 @@ mod tests {
     /// 下一步，而不是继续在本步里蛮干
     async fn assemble_step(
         cm: &mut ContextManager,
-        provider: Option<Arc<dyn Provider>>,
+        api: Option<Arc<dyn ModelApi>>,
     ) -> (usize, bool) {
         assemble_step_with(
             cm,
-            provider,
+            api,
             Arc::new(crate::agent::context::compaction::ThresholdStrategy),
         )
         .await
@@ -524,7 +521,7 @@ mod tests {
     /// 同上，但换一份压缩策略（可拔插的入口）
     async fn assemble_step_with(
         cm: &mut ContextManager,
-        provider: Option<Arc<dyn Provider>>,
+        api: Option<Arc<dyn ModelApi>>,
         compaction: Arc<dyn crate::agent::context::compaction::CompactionStrategy>,
     ) -> (usize, bool) {
         let compacts = Arc::new(Mutex::new(0usize));
@@ -550,7 +547,7 @@ mod tests {
                 context_policy: None,
                 tools: Arc::new(ToolRegistry::new()),
                 tool_names: Vec::new(),
-                provider,
+                api,
                 compaction,
                 persist,
             }),
@@ -717,13 +714,13 @@ mod tests {
             tools: Vec::new(),
             keep_tail_messages: 1,
         };
-        let provider = Arc::new(RecordingProvider::default());
+        let api = Arc::new(RecordingProvider::default());
         let fold = tokio::time::timeout(
             Duration::from_secs(20),
             crate::agent::context::compaction::compact::summarize(
                 &cm.messages().to_vec(),
                 Some(&request),
-                provider.as_ref(),
+                api.as_ref(),
                 request.keep_tail_messages,
                 cm.prompt().as_ref(),
             ),
@@ -732,7 +729,7 @@ mod tests {
         .expect("摘要不超时")
         .expect("摘要成功");
 
-        let seen = provider
+        let seen = api
             .seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -772,7 +769,7 @@ mod tests {
             messages: &messages,
             progress: Progress::default(),
             summary_gate: SummaryGate::Allowed,
-            provider: false,
+            has_api: false,
             prompt: &prompt,
             strategy: &crate::agent::context::compaction::strategy::ThresholdStrategy,
         });
@@ -811,16 +808,16 @@ mod tests {
         messages.push(LedgerMessage::assistant(cjk(8_000)));
         cm.set_messages(messages);
         assert!(cm.snapshot().used > cm.context_budget(), "前提：窗口装不下");
-        let provider = Arc::new(MockProvider {
+        let api = Arc::new(MockProtocol {
             calls: AtomicUsize::new(0),
             // 摘要比原文还长：压完体积反而变大，第二圈必须收手
             summary: cjk(200_000),
         });
 
-        let (compacts, summary_requested) = assemble_step(&mut cm, Some(provider.clone())).await;
+        let (compacts, summary_requested) = assemble_step(&mut cm, Some(api.clone())).await;
 
         assert_eq!(
-            provider.calls.load(Ordering::SeqCst),
+            api.calls.load(Ordering::SeqCst),
             1,
             "估算没下降时不该再压第二次"
         );
@@ -953,7 +950,7 @@ mod tests {
                 context_policy: None,
                 tools,
                 tool_names,
-                provider: None,
+                api: None,
                 compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
                 persist,
             })

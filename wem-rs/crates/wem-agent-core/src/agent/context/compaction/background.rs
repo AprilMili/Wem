@@ -17,12 +17,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::compact::summarize;
 use crate::agent::context::ContextManager;
-use crate::provider::Provider;
+use crate::model_api::ModelApi;
 
 /// 后台压缩任务的全部依赖（触发点打包，spawn 带走）。
 /// cm 不在这里——schedule_compact 的参数是唯一来源（单通道传依赖）
 pub(crate) struct BackgroundCompactJob {
-    pub(crate) provider: Arc<dyn Provider>,
+    pub(crate) api: Arc<dyn ModelApi>,
     /// 会话级取消令牌（destroy 时 cancel；轮级 abort 不碰）
     pub(crate) cancel: CancellationToken,
 }
@@ -62,7 +62,7 @@ async fn run(
         r = summarize(
             &messages,
             Some(&request),
-            job.provider.as_ref(),
+            job.api.as_ref(),
             request.keep_tail_messages,
             prompt.as_ref(),
         ) => Some(r),

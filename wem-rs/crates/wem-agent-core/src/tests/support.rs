@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use crate::provider::{
-    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderError, ToolDef,
+use crate::model_api::{
+    GenerationEvent, GenerationEventStream, GenerationStream, ModelApi, ModelApiError, ToolDef,
 };
-use crate::vocabulary::{ProviderMessage, Usage};
+use crate::vocabulary::{ProtocolMessage, Usage};
 use futures::stream;
 use tokio::sync::Mutex;
 
@@ -154,11 +154,11 @@ pub(crate) fn install_optional_source(
 /// 安静收尾（模型不再说话、不再调工具）
 pub(crate) struct ScriptedProvider {
     streams:
-        std::sync::Mutex<std::collections::VecDeque<Result<GenerationEventStream, ProviderError>>>,
+        std::sync::Mutex<std::collections::VecDeque<Result<GenerationEventStream, ModelApiError>>>,
 }
 
 impl ScriptedProvider {
-    pub(crate) fn new(script: Vec<Result<GenerationEventStream, ProviderError>>) -> Self {
+    pub(crate) fn new(script: Vec<Result<GenerationEventStream, ModelApiError>>) -> Self {
         Self {
             streams: std::sync::Mutex::new(script.into()),
         }
@@ -166,13 +166,13 @@ impl ScriptedProvider {
 }
 
 #[async_trait::async_trait]
-impl Provider for ScriptedProvider {
+impl ModelApi for ScriptedProvider {
     async fn stream_generation(
         &self,
         _system: &str,
-        _messages: &[ProviderMessage],
+        _messages: &[ProtocolMessage],
         _tools: &[ToolDef],
-    ) -> Result<GenerationStream, ProviderError> {
+    ) -> Result<GenerationStream, ModelApiError> {
         self.streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -184,10 +184,10 @@ impl Provider for ScriptedProvider {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[ProviderMessage],
+        _messages: &[ProtocolMessage],
         _tools: &[ToolDef],
-    ) -> Result<String, ProviderError> {
-        Err(ProviderError::StreamParse(
+    ) -> Result<String, ModelApiError> {
+        Err(ModelApiError::StreamParse(
             "脚本化假模型不产出摘要".to_string(),
         ))
     }
@@ -197,7 +197,7 @@ impl Provider for ScriptedProvider {
 pub(crate) fn reply_stream(
     thinking: &str,
     text: &str,
-) -> Result<GenerationEventStream, ProviderError> {
+) -> Result<GenerationEventStream, ModelApiError> {
     Ok(Box::pin(stream::iter(vec![
         Ok(GenerationEvent::ThinkingDelta {
             text: thinking.to_string(),
@@ -213,7 +213,7 @@ pub(crate) fn reply_stream(
 pub(crate) fn call_stream(
     name: &str,
     args_json: &str,
-) -> Result<GenerationEventStream, ProviderError> {
+) -> Result<GenerationEventStream, ModelApiError> {
     Ok(Box::pin(stream::iter(vec![
         Ok(GenerationEvent::ToolCallBegin {
             id: "call-1".to_string(),
@@ -252,8 +252,8 @@ impl ContextTransform for NoCompaction {
     async fn schedule(
         &self,
         _context: &Arc<Mutex<ContextManager>>,
-        _run_provider: &Option<Arc<dyn Provider>>,
-        _compact_provider: Option<&Arc<dyn Provider>>,
+        _run_api: &Option<Arc<dyn ModelApi>>,
+        _compact_api: Option<&Arc<dyn ModelApi>>,
     ) {
     }
 
@@ -264,7 +264,7 @@ impl ContextTransform for NoCompaction {
     async fn recover_overflow(
         &self,
         _context: &Arc<Mutex<ContextManager>>,
-        _provider: &Arc<dyn Provider>,
+        _api: &Arc<dyn ModelApi>,
     ) -> bool {
         false
     }
@@ -818,11 +818,29 @@ impl crate::agent::context::EnvironmentProbe for TestProbe {
     }
 }
 
-/// 模型路由替身：按名字给预先造好的 provider；窗口按需给。
+/// 测试里的模型能力：窗口按用例给的来，没给就用内核默认窗口（与
+/// effective_context_budget 的 None 同口径）；其余能力测试不区分，给一份常见值
+pub(crate) fn test_capabilities(
+    context_window: Option<u32>,
+) -> crate::agent::model::ModelCapabilities {
+    crate::agent::model::ModelCapabilities {
+        context_window: context_window.unwrap_or(crate::agent::context::DEFAULT_MAX_CONTEXT_TOKENS),
+        max_output: 16_384,
+        input: crate::agent::model::ModelInput {
+            text: true,
+            image: false,
+        },
+        reasoning: false,
+        thinking_levels: Vec::new(),
+        cost: crate::agent::model::ModelCost::default(),
+    }
+}
+
+/// 模型路由替身：按名字给预先造好的协议适配器；窗口按需给。
 /// 空表 = 任何路由都报「未注册」（与空注册表同义）
 #[derive(Default)]
 pub(crate) struct TestRouter {
-    routes: std::collections::HashMap<String, Arc<dyn crate::provider::Provider>>,
+    routes: std::collections::HashMap<String, Arc<dyn crate::model_api::ModelApi>>,
     default_model: String,
     window: Option<u32>,
 }
@@ -832,7 +850,7 @@ impl TestRouter {
         Self::default()
     }
 
-    pub(crate) fn with(model: &str, provider: Arc<dyn crate::provider::Provider>) -> Self {
+    pub(crate) fn with(model: &str, provider: Arc<dyn crate::model_api::ModelApi>) -> Self {
         let mut routes = std::collections::HashMap::new();
         routes.insert(model.to_string(), provider);
         Self {
@@ -850,13 +868,14 @@ impl crate::agent::runtime::ModelRouter for TestRouter {
     ) -> Result<crate::agent::runtime::TurnModel, crate::agent::runtime::RouteFailure> {
         match self.routes.iter().next() {
             Some((model, provider)) => Ok(crate::agent::runtime::TurnModel {
+                endpoint: "test-endpoint".to_string(),
                 model: model.clone(),
-                provider: provider.clone(),
-                window: self.window,
+                api: provider.clone(),
+                capabilities: test_capabilities(self.window),
             }),
             None => Err(crate::agent::runtime::RouteFailure {
                 requested: self.default_model.clone(),
-                window: self.window,
+                capabilities: self.window.map(|window| test_capabilities(Some(window))),
                 message: format!(
                     "模型 '{}' 未注册（无对应 provider 端点）",
                     self.default_model

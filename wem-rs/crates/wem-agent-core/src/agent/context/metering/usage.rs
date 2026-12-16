@@ -295,7 +295,7 @@ mod tests {
     use crate::agent::context::manager::ModelContext;
     use crate::agent::estimate::estimate_tools;
     use crate::agent::tools::{AgentToolSet, ToolRegistry};
-    use crate::provider::ToolDef;
+    use crate::model_api::ToolDef;
 
     /// 只关心条目的测试上下文：空 system、空工具面（两项估算都为 0）
     fn context_of(entries: Vec<ContextEntry>) -> ModelContext {

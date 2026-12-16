@@ -3,10 +3,10 @@
  *
  * 三个后端方法（wem-rs：ws/agent_rpc.rs + protocol/provider.rs）：
  * - agent.config.read：读 [agent] 段，api_key 打码成 ***尾4（原文不出 daemon）
- * - agent.config.write：只覆盖 providers / default_model / max_tokens，文件里
+ * - agent.config.write：只覆盖 endpoints / default_model / max_tokens，文件里
  *   其余内容（hooks、mcp_servers 等）daemon 原样保留；打码 key 原样传回 =
  *   还原已存真值，空串 = 清掉明文 key；写完 daemon 热重载
- * - agent.provider.models：用表单当前地址与协议探测模型列表（兼作连通测试）
+ * - agent.endpoint.models：用表单当前地址与协议探测模型列表（兼作连通测试）
  */
 import type { AgentSection } from '../generated/AgentSection'
 import type { ProviderModels } from '../generated/ProviderModels'
@@ -14,7 +14,7 @@ import { MASKED_KEY_PREFIX } from '../generated/protocolConstants'
 import { rpcMethods } from '../generated/rpcMethods'
 import { settingsRpc } from './settingsBridge'
 
-/** wire 合法值 = wem-protocol 的 WireApi::ALL（serde snake_case 名） */
+/** 合法值 = wem-protocol 的 ModelApiKind::ALL（serde snake_case 名） */
 export const WIRE_OPTIONS = [
   { value: 'chat', label: 'Chat Completions' },
   { value: 'responses', label: 'Responses' },
@@ -39,7 +39,7 @@ export interface ProviderForm {
   id: string
   name: string
   baseUrl: string
-  wire: Wire
+  protocol: Wire
   /** 用户新输入的 key；空 = 没动过 */
   apiKey: string
   /** 用户按了清除：保存时回传空串（daemon 语义 = 清掉明文 key） */
@@ -57,7 +57,7 @@ export interface ProviderForm {
 export interface SettingsForm {
   defaultModel: string
   maxTokens: string
-  providers: ProviderForm[]
+  endpoints: ProviderForm[]
 }
 
 export function blankProvider(): ProviderForm {
@@ -65,7 +65,7 @@ export function blankProvider(): ProviderForm {
     id: '',
     name: '',
     baseUrl: '',
-    wire: 'chat',
+    protocol: 'chat',
     apiKey: '',
     clearKey: false,
     savedMask: null,
@@ -83,7 +83,7 @@ export function wireLabel(wire: Wire): string {
 /** 所有 provider 的模型 id（去重保序；默认模型下拉用） */
 export function allModelIds(form: SettingsForm): string[] {
   const seen = new Set<string>()
-  for (const provider of form.providers) {
+  for (const provider of form.endpoints) {
     for (const model of provider.models) {
       const id = model.id.trim()
       if (id) seen.add(id)
@@ -125,7 +125,7 @@ function parseProvider(value: unknown): ProviderForm {
     id,
     name: str(obj.name),
     baseUrl: str(obj.base_url),
-    wire: parseWire(str(obj.wire)),
+    protocol: parseWire(str(obj.protocol)),
     apiKey: '',
     clearKey: false,
     savedMask: apiKey.startsWith(MASKED_KEY_PREFIX) ? apiKey : null,
@@ -138,8 +138,8 @@ function parseProvider(value: unknown): ProviderForm {
 
 export function parseAgentConfig(agent: unknown): SettingsForm {
   const section = (agent ?? {}) as Record<string, unknown>
-  const providers = Array.isArray(section.providers)
-    ? section.providers.map(parseProvider)
+  const endpoints = Array.isArray(section.endpoints)
+    ? section.endpoints.map(parseProvider)
     : []
   return {
     defaultModel: str(section.default_model),
@@ -148,7 +148,7 @@ export function parseAgentConfig(agent: unknown): SettingsForm {
       typeof section.max_tokens === 'number'
         ? String(section.max_tokens)
         : String(DEFAULT_MAX_TOKENS),
-    providers: providers.length ? providers : [blankProvider()],
+    endpoints: endpoints.length ? endpoints : [blankProvider()],
   }
 }
 
@@ -176,7 +176,7 @@ function providerToJson(provider: ProviderForm): Record<string, unknown> {
     id: provider.id.trim(),
     name: provider.name.trim(),
     base_url: provider.baseUrl.trim(),
-    wire: provider.wire,
+    protocol: provider.protocol,
     api_key: wireApiKey(provider),
     env_key: provider.envKey.trim(),
     models: provider.models
@@ -188,7 +188,7 @@ function providerToJson(provider: ProviderForm): Record<string, unknown> {
 export function toWritePayload(form: SettingsForm): { agent: Record<string, unknown> } {
   return {
     agent: {
-      providers: form.providers.map(providerToJson),
+      endpoints: form.endpoints.map(providerToJson),
       default_model: form.defaultModel,
       max_tokens: Number(form.maxTokens.trim()),
     },
@@ -197,9 +197,9 @@ export function toWritePayload(form: SettingsForm): { agent: Record<string, unkn
 
 /** 保存前的人话校验（返回 null = 通过） */
 export function validateSettings(form: SettingsForm): string | null {
-  if (form.providers.length === 0) return '至少保留一个供应商'
+  if (form.endpoints.length === 0) return '至少保留一个端点'
   const ids = new Set<string>()
-  for (const provider of form.providers) {
+  for (const provider of form.endpoints) {
     const id = provider.id.trim()
     if (!id) return '供应商 id 不能为空（它是路由键）'
     if (ids.has(id)) return `供应商 id 重复：${id}`
@@ -238,10 +238,10 @@ export async function saveSettings(form: SettingsForm): Promise<SettingsForm> {
 }
 
 export async function probeModels(provider: ProviderForm): Promise<string[]> {
-  const result = await settingsRpc<ProviderModels>(rpcMethods.agent_provider_models, {
+  const result = await settingsRpc<ProviderModels>(rpcMethods.agent_endpoint_models, {
     provider: {
       id: provider.id.trim(),
-      wire: provider.wire,
+      protocol: provider.protocol,
       base_url: provider.baseUrl.trim(),
       api_key: wireApiKey(provider),
     },

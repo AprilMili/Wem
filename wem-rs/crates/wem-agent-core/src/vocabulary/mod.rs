@@ -7,6 +7,6 @@ pub mod role;
 pub mod usage;
 
 pub use content::{ContentBlock, ToolArtifactRef};
-pub use message::ProviderMessage;
+pub use message::ProtocolMessage;
 pub use role::Role;
 pub use usage::{Usage, from_anthropic_parts, has_any};

@@ -16,7 +16,7 @@ pub enum AudioBackend {
     Local,
 }
 
-/// 单个 ASR provider 配置。与 LLM 的 ProviderInfo 平级但字段独立
+/// 单个 ASR provider 配置。与 LLM 的 EndpointInfo 平级但字段独立
 /// （ASR 没有模型列表/思考参数，多了 wire 的 local 形态）
 #[derive(Debug, Clone, Deserialize)]
 pub struct AudioProvider {
@@ -32,7 +32,7 @@ pub struct AudioProvider {
     /// 明文 API key（优先级高于 env_key，个人本地用方便）
     #[serde(default)]
     pub api_key: Option<String>,
-    /// API key 的环境变量名（敏感信息不进 config，学 ProviderInfo.env_key）
+    /// API key 的环境变量名（敏感信息不进 config，学 EndpointInfo.env_key）
     #[serde(default)]
     pub env_key: Option<String>,
     /// 模型名（如 whisper-1；SenseVoice 等）

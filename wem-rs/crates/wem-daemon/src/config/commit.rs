@@ -97,7 +97,7 @@ mod tests {
     fn set_mcp_servers_replaces_only_that_section() {
         let mut section = serde_json::json!({
             "default_model": "m",
-            "providers": [{ "id": "p" }],
+            "endpoints": [{ "id": "p" }],
             "hooks": [{ "event": "x" }],
         });
         let servers = serde_json::json!([
@@ -115,7 +115,7 @@ mod tests {
             section,
             serde_json::json!({
                 "default_model": "m",
-                "providers": [{ "id": "p" }],
+                "endpoints": [{ "id": "p" }],
                 "hooks": [{ "event": "x" }],
                 "mcp_servers": servers,
             })
@@ -125,7 +125,7 @@ mod tests {
     /// 非法输入退回，段内容一个字都不改
     #[test]
     fn set_mcp_servers_rejects_illegal_input_without_touching_the_section() {
-        let mut section = serde_json::json!({ "providers": [] });
+        let mut section = serde_json::json!({ "endpoints": [] });
         let before = section.clone();
 
         let error = super::set_mcp_servers(

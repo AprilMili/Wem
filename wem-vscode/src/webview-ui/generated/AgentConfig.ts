@@ -16,7 +16,7 @@ context_policy: ContextPolicy | null,
 is_global: boolean,
 /**
  * 会话级思考档位（三级配置最细一级：会话 > provider > 全局）。
- * "off"/"low"/"medium"/"high"；None = 沿用 ProviderConfig 的端点默认值。
+ * "off"/"low"/"medium"/"high"；None = 沿用 EndpointConfig 的端点默认值。
  * 随 agent_joined 事件持久化（会话恢复不掉档）。
  */
 thinking: string | null,

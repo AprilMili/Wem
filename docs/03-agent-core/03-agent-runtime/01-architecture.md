@@ -63,7 +63,7 @@ pub struct AgentRuntime {
 
 `permission` 和 `context_manager` 是每个 Agent 独立的执行服务。ContextManager 跨 Run 保留有效消息视图、压缩状态和 token 计量，新 AgentLoop 直接复用。`state` 描述当前 Run；`pending_interaction` 只放一个审批或提问，因为客户端同一时刻只处理一个用户交互；`pending` 保存忙碌期间到达的消息。`cancel` 是轮级令牌，只取消当前 Run；`scope_cancel` 是作用域级令牌，整段 Session 销毁时取消所有后代工作（后台压缩这类维护任务挂在它上面，轮级 abort 不带走它们）。`run_generation` 防止上一轮迟到的收尾覆盖新一轮状态。
 
-`deps` 是 `RuntimeDeps`：一半是注入的接口，一半是逐 agent 的参数（清单见「可装配 harness」一篇）。几个关键的：`agent_id` 说这是哪个 agent（None = 主），`context_max_tokens` 是业务算好的上下文上限，`router` 回答这一轮用哪个模型、配哪个 provider，`globals` 给钩子集合，`prompt` 给模型可见的每一句话，`surface` 给这一步的工具名单，`compaction` 给压缩判据，`transform` 给压缩的三个触点，`projector` 把内部条目翻成模型输入，`sink` 收事件，`probe` 采环境事实，`artifact_store` 与 `edit_snapshots` 决定产物和编辑快照存哪，`persist_fn` 与 `input_persist_fn` 把消息事实和输入队列写进账本。Runtime 用这些依赖创建 AgentLoop；Loop 只需要作用域关联键和 agent id 寻址，不需要反向持有 Session。
+`deps` 是 `RuntimeDeps`：一半是注入的接口，一半是逐 agent 的参数（全表见 `01-harness` 一篇）。几个关键的：`agent_id` 说这是哪个 agent（None = 主），`context_max_tokens` 是业务算好的上下文上限，`router` 回答这一轮用哪个模型、配哪个 provider，`globals` 给钩子集合，`prompt` 给模型可见的每一句话，`surface` 给这一步的工具名单，`compaction` 给压缩判据，`transform` 给压缩的三个触点，`projector` 把内部条目翻成模型输入，`sink` 收事件，`probe` 采环境事实，`artifact_store` 与 `edit_snapshots` 决定产物和编辑快照存哪，`persist_fn` 与 `input_persist_fn` 把消息事实和输入队列写进账本。Runtime 用这些依赖创建 AgentLoop；Loop 只需要作用域关联键和 agent id 寻址，不需要反向持有 Session。
 
 两条出路的性质不同：`persist_fn` 把消息事实写入 `AgentMessageLog`，`sink` 只发当前过程的增量事件。客户端从事件流看到正在生成的文本，下一次 Step 从 ContextManager 读取已经持久化的消息。两条路径分开后，逐字输出不会写成一串历史记录，恢复时也有完整事实可读。事件出口的实现要把账本落盘办完才返回——返回得早了断电会少一条。
 
@@ -412,7 +412,7 @@ flowchart TB
 
 `shell_exec` 交给 `ProcessExecutor` 起进程：前台等到窗口内退出就返回完整结果，等不到就把同一个任务转后台并登记进 `BackgroundRegistry`。输出写进会话数据目录，登记行记创建它的 agent。作业落定时框架产出通知事实（完成、失败、进度、静默），经业务的 `BackgroundNotify` 折成收件箱条目回到发起它的 Agent；Runtime 通过统一 `deliver` 入口接收，需要唤醒时启动新 Run。`task_list / task_output / task_terminate` 三个工具经 `ToolContext` 的能力包读同一张登记表，不另立一份任务注册表。
 
-子 Agent 是 Session 的正式成员，拥有独立 agent id、消息历史、事件流和 Runtime。主 Agent 通过 `spawn_agent` 创建成员，通过 `send_to_sub_agent` 派遣；子 Agent 的报告作为一条待投递消息回到主 Agent。界面上的执行单元条把子 Agent 与后台命令显示在一起，那是成员表与作业表两份投影的并置，不是同一个注册表。
+子 Agent 是 Session 的正式成员，拥有独立 agent id、消息历史、事件流和 Runtime。主 Agent 通过 `spawn_agent` 创建成员，通过 `send_to_sub_agent` 派遣，通过 `stop_sub_agent` 打断它正在跑的那一轮；子 Agent 的报告作为一条待投递消息回到主 Agent。界面上的执行单元条把子 Agent 与后台命令显示在一起，那是成员表与作业表两份投影的并置，不是同一个注册表。
 
 `fork_current` 用于长任务阻塞当前对话的场景。主 Agent 把正在执行的工作转成后台子 Agent，前台主 Agent 回到空闲并继续接收用户输入。队列按投递时机分家：`NextStep` 输入跟随原执行，`NextTurn` 输入留给前台主 Agent。
 

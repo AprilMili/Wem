@@ -38,6 +38,11 @@ impl super::agent_tools::AgentControl for SessionControl {
         s.release_sub_agent(agent_id).await
     }
 
+    async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
+        let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
+        s.stop_sub_agent(agent_id).await
+    }
+
     async fn spawn_copy_agent(
         &self,
         session_id: &str,

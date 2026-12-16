@@ -38,8 +38,8 @@ pub(crate) struct View<'a> {
     pub(crate) messages: &'a [LedgerMessage],
     pub(crate) progress: Progress,
     pub(crate) summary_gate: SummaryGate,
-    /// 有没有 provider：没有就只能挂后台，不能同步等
-    pub(crate) provider: bool,
+    /// 有没有模型接口：没有就只能挂后台，不能同步等
+    pub(crate) has_api: bool,
     pub(crate) prompt: &'a dyn crate::agent::prompt_text::PromptText,
     /// 可拔插的压缩策略：要不要压、压哪一段由它说，机制（够不够小、闸门、provider）留在这里
     pub(crate) strategy: &'a dyn CompactionStrategy,
@@ -174,7 +174,7 @@ pub(crate) fn decide(view: View<'_>) -> CompactStep {
         .progress
         .previous_used
         .is_none_or(|previous| view.used < previous);
-    let mode = if view.used > view.budget && view.provider && shrinks {
+    let mode = if view.used > view.budget && view.has_api && shrinks {
         SummaryMode::Blocking
     } else {
         SummaryMode::Background

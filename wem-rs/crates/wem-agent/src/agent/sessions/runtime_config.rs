@@ -9,14 +9,14 @@ use std::sync::{Arc, RwLock};
 use wem_agent_core::agent::hook::HookEngine;
 use wem_agent_core::agent::runtime::RuntimeGlobals;
 
-use crate::agent::endpoints::ModelRegistry;
+use crate::agent::endpoints::Catalog;
 use crate::agent::harness::HarnessConfigTable;
 use crate::agent::settings::ContextLimits;
 
 /// 一次替换的全部内容：改配置就是换这一整份
 #[derive(Clone)]
 pub struct RuntimeConfig {
-    pub models: ModelRegistry,
+    pub models: Catalog,
     pub hooks: HookEngine,
     pub max_sub_agents: usize,
     pub idle_timeout_secs: u64,
@@ -55,7 +55,7 @@ mod tests {
 
     fn config(version: usize) -> RuntimeConfig {
         RuntimeConfig {
-            models: ModelRegistry::from_providers(Vec::new(), String::new())
+            models: Catalog::from_providers(Vec::new(), String::new())
                 .expect("空端点表也应是合法注册表"),
             hooks: HookEngine::new(vec![]),
             max_sub_agents: version,

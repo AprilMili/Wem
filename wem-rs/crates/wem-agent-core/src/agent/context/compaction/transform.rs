@@ -2,12 +2,12 @@
 //!
 //! 判据（压缩线、压不动上限）、手段（后台摘要、就地压缩）、压缩模型路由都在这里；
 //! 循环只在三个固定的点叫它：用量校准后与装配出口估算后的触发、装配出口取
-//! 压不动警告、provider 报超长后的就地恢复。装配期应用待应用的压缩结果仍归
+//! 压不动警告、模型接口报超长后的就地恢复。装配期应用待应用的压缩结果仍归
 //! pipeline（assemble 开头），不经过这里。
 
 use std::sync::Arc;
 
-use crate::provider::Provider;
+use crate::model_api::ModelApi;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -24,8 +24,8 @@ pub trait ContextTransform: Send + Sync {
     async fn schedule(
         &self,
         context: &Arc<Mutex<ContextManager>>,
-        run_provider: &Option<Arc<dyn Provider>>,
-        compact_provider: Option<&Arc<dyn Provider>>,
+        run_api: &Option<Arc<dyn ModelApi>>,
+        compact_api: Option<&Arc<dyn ModelApi>>,
     );
 
     /// 装配出口：压不动的警告取一次（取走即清）
@@ -35,7 +35,7 @@ pub trait ContextTransform: Send + Sync {
     async fn recover_overflow(
         &self,
         context: &Arc<Mutex<ContextManager>>,
-        provider: &Arc<dyn Provider>,
+        api: &Arc<dyn ModelApi>,
     ) -> bool;
 }
 
@@ -63,18 +63,18 @@ impl ContextTransform for ContextCompactor {
     async fn schedule(
         &self,
         context: &Arc<Mutex<ContextManager>>,
-        run_provider: &Option<Arc<dyn Provider>>,
-        compact_provider: Option<&Arc<dyn Provider>>,
+        run_api: &Option<Arc<dyn ModelApi>>,
+        compact_api: Option<&Arc<dyn ModelApi>>,
     ) {
-        let Some(run_provider) = run_provider.clone() else {
+        let Some(run_api) = run_api.clone() else {
             return;
         };
-        // 压缩模型由业务在装配时选好（compact_provider 与模型成对）；没配 = 沿用本轮
-        let provider = compact_provider.cloned().unwrap_or(run_provider);
+        // 压缩模型由业务在装配时选好（compact_api 与模型成对）；没配 = 沿用本轮
+        let api = compact_api.cloned().unwrap_or(run_api);
         schedule_compact(
             context,
             BackgroundCompactJob {
-                provider,
+                api,
                 cancel: self.scope_cancel.clone(),
             },
         )
@@ -89,20 +89,20 @@ impl ContextTransform for ContextCompactor {
             .then(|| cm.prompt().compact_stalled())
     }
 
-    /// 填账：provider 报告超长说明真实用量已到边际，把账填满到窗口上限——
+    /// 填账：模型接口报告超长说明真实用量已到边际，把账填满到窗口上限——
     /// 重新组装时的触线判据（占用 = max(估算, 已用)）跟着顶到线上：这次压缩
     /// 压得不够的话，下一次组装会再触线，而不是盲目重发
     async fn recover_overflow(
         &self,
         context: &Arc<Mutex<ContextManager>>,
-        provider: &Arc<dyn Provider>,
+        api: &Arc<dyn ModelApi>,
     ) -> bool {
         context.lock().await.usage_fill_to_max();
         let persist = self.persist.clone();
         match context
             .lock()
             .await
-            .compact(provider.as_ref(), &persist, None)
+            .compact(api.as_ref(), &persist, None)
             .await
         {
             Ok(()) => true,
@@ -119,8 +119,8 @@ mod tests {
     use super::*;
     use crate::agent::context::{ContextManager, ContextPolicy, ContextTransform};
     use crate::agent::ledger::{HistoryWrite, LedgerMessage, MessageKind};
-    use crate::provider::{GenerationStream, ProviderError, ToolDef};
-    use crate::vocabulary::ProviderMessage;
+    use crate::model_api::{GenerationStream, ModelApiError, ToolDef};
+    use crate::vocabulary::ProtocolMessage;
 
     /// 摘要替身：要么给一段短摘要，要么失败
     struct SummaryProvider {
@@ -128,24 +128,24 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Provider for SummaryProvider {
+    impl ModelApi for SummaryProvider {
         async fn stream_generation(
             &self,
             _system: &str,
-            _messages: &[ProviderMessage],
+            _messages: &[ProtocolMessage],
             _tools: &[ToolDef],
-        ) -> Result<GenerationStream, ProviderError> {
+        ) -> Result<GenerationStream, ModelApiError> {
             unreachable!("压缩不走流式生成");
         }
 
         async fn complete_generation(
             &self,
             _system: &str,
-            _messages: &[ProviderMessage],
+            _messages: &[ProtocolMessage],
             _tools: &[ToolDef],
-        ) -> Result<String, ProviderError> {
+        ) -> Result<String, ModelApiError> {
             if self.fail {
-                Err(ProviderError::StreamParse("摘要失败".into()))
+                Err(ModelApiError::StreamParse("摘要失败".into()))
             } else {
                 Ok("摘要".into())
             }
@@ -189,7 +189,7 @@ mod tests {
         let (compactor, compacts) = compactor_with_ledger();
 
         let cm = Arc::new(Mutex::new(overflowed_context()));
-        let failing: Arc<dyn Provider> = Arc::new(SummaryProvider { fail: true });
+        let failing: Arc<dyn ModelApi> = Arc::new(SummaryProvider { fail: true });
         assert!(
             !compactor.recover_overflow(&cm, &failing).await,
             "压缩失败就放弃重发"
@@ -201,7 +201,7 @@ mod tests {
         );
         assert_eq!(compacts.load(std::sync::atomic::Ordering::SeqCst), 0);
 
-        let ok: Arc<dyn Provider> = Arc::new(SummaryProvider { fail: false });
+        let ok: Arc<dyn ModelApi> = Arc::new(SummaryProvider { fail: false });
         assert!(compactor.recover_overflow(&cm, &ok).await, "压缩成功才重发");
         assert_eq!(
             compacts.load(std::sync::atomic::Ordering::SeqCst),

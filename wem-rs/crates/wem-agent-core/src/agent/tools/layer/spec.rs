@@ -1,7 +1,7 @@
 //! 工具的模型可见规格与所属应用。
 
 use crate::agent::tools::tool_source::ToolSource;
-use crate::provider::ToolDef;
+use crate::model_api::ToolDef;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

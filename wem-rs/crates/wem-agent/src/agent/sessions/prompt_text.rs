@@ -47,6 +47,10 @@ impl PromptText for DefaultPrompt {
              - Call send_to_main with the complete message for a blocking question, an interim \
              progress report, or the final result. The run cannot finish normally until this \
              call succeeds.\n\
+             - Finish the whole task before handing back. Do not return partial work as if it \
+               were done: if something is unfinished, say exactly what remains and why you \
+               stopped. Never stop because the task is large, and never cite context, budget \
+               or capacity as a reason to stop.\n\
              - The final report has three parts: what you concluded, which files you touched \
              (path:line), and what still needs a decision. {origin} will not re-read your transcript.
 "
@@ -217,7 +221,7 @@ impl PromptText for DefaultPrompt {
 
     fn budget_exceeded(&self, cap: u64) -> String {
         format!(
-            "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
+            "已到单次 Run token 预算上限（{cap}）。请立刻收尾：把手上的结论整理好，用 send_to_main 交回（没有这个工具就正常结束本轮），不要再开新动作"
         )
     }
 
@@ -386,6 +390,10 @@ impl DefaultPrompt {
             - Call send_to_main with the complete message for a blocking question, an interim \
               progress report, or the final result. The run cannot finish normally until this \
               call succeeds; put the complete result report in message.\n\
+             - Finish the whole task before handing back. Do not return partial work as if it \
+               were done: if something is unfinished, say exactly what remains and why you \
+               stopped. Never stop because the task is large, and never cite context, budget \
+               or capacity as a reason to stop.\n\
             - Final reports must be direct and structured — no greetings, no user-facing pleasantries."
         )
     }

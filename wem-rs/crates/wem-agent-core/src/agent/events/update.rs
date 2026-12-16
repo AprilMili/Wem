@@ -87,6 +87,10 @@ pub enum AgentUpdate {
     /// 上下文占用与本次模型调用的用量回报。请求发出前发一次（估算，让占用
     /// 立刻跟上），本步完成后再发一次（带服务商回报）
     Usage {
+        /// 这一轮实际用的模型名
+        model: String,
+        /// 这一路端点的名号（None = 它不报名号或请求还没发出）
+        endpoint: Option<String>,
         context_used: u32,
         context_max: u32,
         compact: CompactStatus,
