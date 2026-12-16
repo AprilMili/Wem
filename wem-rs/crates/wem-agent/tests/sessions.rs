@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
 use wem_agent::agent::endpoints::ModelRegistry;
+
 use wem_agent::agent::sessions::session::RosterStatus;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent_core::provider::{
@@ -539,10 +540,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
                 );
             }
             wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
-                if matches!(
-                    source,
-                    wem_agent::agent::inbox::InboundSource::Agent { .. }
-                ) && text.contains(&report) =>
+                if source.kind() == "sub_agent" && text.contains(&report) =>
             {
                 saw_complete_report = true;
                 break;
@@ -676,10 +674,7 @@ async fn failed_sub_agent_notifies_main() {
         let event = event.expect("event channel open");
         match event.update {
             wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
-                if matches!(
-                    source,
-                    wem_agent::agent::inbox::InboundSource::Agent { .. }
-                ) && text.contains("run 失败，任务未完成") =>
+                if source.kind() == "sub_agent" && text.contains("run 失败，任务未完成") =>
             {
                 saw_failure_notice = true;
                 break;
@@ -900,7 +895,7 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                ContextEntry::Message(message) if message.kind() != MessageKind::Environment => {
+                ContextEntry::Message(message) if message.kind() != &MessageKind::Environment => {
                     Some(format!("{message:?}"))
                 }
                 _ => None,
@@ -1309,7 +1304,7 @@ async fn duplicate_request_id_is_delivered_once() {
         .iter()
         .filter(|entry| match entry {
             wem_agent::repo::session_repo::HistoryEntry::Message { message, .. } => {
-                message.kind() == MessageKind::User && message.text_content() == Some("只处理一次")
+                message.kind() == &MessageKind::User && message.text_content() == Some("只处理一次")
             }
             _ => false,
         })

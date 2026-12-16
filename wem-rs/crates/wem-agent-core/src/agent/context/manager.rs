@@ -894,7 +894,11 @@ mod tests {
         // 压缩期间又落了 2 条
         cm.append_message(LedgerMessage::user("after-1"));
         // 差量条目用另一种种类落进来（压缩期间的内容原样保留，种类也不动）
-        cm.append_message(LedgerMessage::hook("after-2"));
+        cm.append_message(LedgerMessage::custom(
+            crate::agent::ledger::MessageSender::new("probe"),
+            "probe_kind",
+            "after-2",
+        ));
         let (persist, ledger) = compact_ledger();
 
         assert!(
@@ -908,9 +912,12 @@ mod tests {
             .collect();
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
         // 摘要种类 Compact；尾条原样找回；差量条目保原种类
-        assert_eq!(cm.messages()[0].kind(), MessageKind::Compact);
-        assert_eq!(cm.messages()[2].kind(), MessageKind::User);
-        assert_eq!(cm.messages()[4].kind(), MessageKind::Hook);
+        assert_eq!(cm.messages()[0].kind(), &MessageKind::Compact);
+        assert_eq!(cm.messages()[2].kind(), &MessageKind::User);
+        assert_eq!(
+            cm.messages()[4].kind(),
+            &MessageKind::Custom("probe_kind".into())
+        );
         assert_eq!(
             *ledger.lock().unwrap_or_else(|e| e.into_inner()),
             vec![4],

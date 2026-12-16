@@ -472,7 +472,7 @@ impl Session {
             cm.messages()
                 .iter()
                 .rev()
-                .find(|m| m.kind() == MessageKind::Assistant)
+                .find(|m| m.kind() == &MessageKind::Assistant)
                 .and_then(|m| m.text_content().map(str::to_string))
                 .map(|t| crate::text::truncate_chars(t.trim(), 400))
                 .unwrap_or_else(|| "(无文本输出)".into())
@@ -881,7 +881,7 @@ impl Session {
         let wake = notice.wakes();
         let on_done = Some(self.sub_done_callback(&agent_id));
         // 注入消息统一由 Notice::to_message 构造（与主 agent 投递路径同一份拼写）
-        let msg = notice.to_message(self.deps.prompt.as_ref());
+        let msg = notice.to_message();
         // 摘要取注入文本的头部（带来源标签）——msg 随投递按值移走，先取出
         let summary_text = msg.text_content().unwrap_or_default().to_string();
 
@@ -900,7 +900,7 @@ impl Session {
                 &self.id,
                 Delivery {
                     message: msg,
-                    source: notice.source.clone(),
+                    source: Arc::new(notice.source.clone()),
                     mode,
                     request_id: None,
                     on_done,
@@ -933,7 +933,7 @@ impl Session {
                 &self.id,
                 Delivery {
                     message: msg,
-                    source: notice.source.clone(),
+                    source: Arc::new(notice.source.clone()),
                     mode: DeliveryTiming::NextTurn,
                     request_id: None,
                     on_done,

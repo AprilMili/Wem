@@ -32,7 +32,7 @@ impl LedgerMessage {
     //
     // 每个种类一个入口，种类与内容形状在入口处配好。发送者在构造时定下：
     // 单一声部的种类（用户 / 助手 / 工具 / 环境 / hook）不暴露它，带来源的
-    // 种类（notice / agent / compact）与块式入口按参数收。
+    // 种类（notice / custom / compact）与块式入口按参数收。
 
     pub fn user(text: impl Into<String>) -> Self {
         Self::build(
@@ -96,14 +96,6 @@ impl LedgerMessage {
         )
     }
 
-    pub fn hook(text: impl Into<String>) -> Self {
-        Self::build(
-            MessageSender::new(MessageSender::HOOK),
-            MessageKind::Hook,
-            vec![ContentBlock::Text { text: text.into() }],
-        )
-    }
-
     /// 压缩摘要（折叠历史的替身）。发送者随来源：内存里的检查点挂 user
     /// （与折叠前的形态一致），账本重放与测试里也有 system 形态
     pub fn compact(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
@@ -114,11 +106,15 @@ impl LedgerMessage {
         )
     }
 
-    /// 发送者是发来这条消息的那个 agent 的 id
-    pub fn agent(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
+    /// 业务自己的种类：标签由业务给（落库与出线都写它），内核只当一条文本消息
+    pub fn custom(
+        sender: impl Into<MessageSender>,
+        label: impl Into<std::sync::Arc<str>>,
+        text: impl Into<String>,
+    ) -> Self {
         Self::build(
             sender,
-            MessageKind::Agent,
+            MessageKind::Custom(label.into()),
             vec![ContentBlock::Text { text: text.into() }],
         )
     }
@@ -159,8 +155,8 @@ impl LedgerMessage {
         &self.sender
     }
 
-    pub fn kind(&self) -> MessageKind {
-        self.kind
+    pub fn kind(&self) -> &MessageKind {
+        &self.kind
     }
 
     pub fn content(&self) -> &[ContentBlock] {
@@ -182,13 +178,13 @@ impl LedgerMessage {
 
     /// 三个部件一次取齐（出线投影用）。刻意写成穷尽解构而不是逐个调访问器：
     /// 账本消息将来加字段时，这一行先编译不过，投影不会静默漏掉一段事实
-    pub fn parts(&self) -> (&MessageSender, MessageKind, &[ContentBlock]) {
+    pub fn parts(&self) -> (&MessageSender, &MessageKind, &[ContentBlock]) {
         let Self {
             sender,
             kind,
             content,
         } = self;
-        (sender, *kind, content)
+        (sender, kind, content)
     }
 }
 
@@ -234,7 +230,7 @@ mod tests {
             "created_at_ms": 42,
         });
         let message: LedgerMessage = serde_json::from_value(payload).unwrap();
-        assert_eq!(message.kind(), MessageKind::User);
+        assert_eq!(message.kind(), &MessageKind::User);
         assert_eq!(message.text_content(), Some("old row"));
     }
 }

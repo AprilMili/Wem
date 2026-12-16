@@ -37,7 +37,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### 消息体里的 `Message` 长什么样
 
-会话里存的一条消息（`Message`）由四样组成：`sender`（谁发的，开放字符串，来源、工具、子 agent 各用带命名空间的名字）、`kind`（语义类别，封闭枚举：user / assistant / tool_result / environment / hook / compact / sub_agent / notice）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ProviderMessage`，角色只有 `system`、`user`、`assistant` 三种。
+会话里存的一条消息（`Message`）由四样组成：`sender`（谁发的，开放字符串，来源、工具、子 agent 各用带命名空间的名字）、`kind`（语义类别，封闭枚举：user / assistant / tool_result / environment / compact / sub_agent / notice）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ProviderMessage`，角色只有 `system`、`user`、`assistant` 三种。
 
 内容块有五种：
 
@@ -284,7 +284,6 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
     "system": 1200,
     "tools": 8400,
     "runtime": 300,
-    "hooks": 0,
     "messages": 32000,
     "total": 41900,
     "budget": 200000
@@ -293,7 +292,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 }
 ```
 
-`entries` 是按实际装配顺序排列的完整输入。顶层只有 `environment` 和 `message` 两类：System、ToolSet、Runtime、Hook 属于环境；用户、助手和工具结果属于消息。System 和 ToolSet 是固定前缀，运行期变化只能追加为 Runtime 或 Hook。`stats` 只统计环境项和消息，`tokens` 按全部输入分项计量。休眠中的子 Agent 没有运行时，因此无法生成下一次 Step 的上下文预览。
+`entries` 是按实际装配顺序排列的完整输入。顶层只有 `environment` 和 `message` 两类：System、ToolSet、Runtime 属于环境；用户、助手和工具结果属于消息。System 和 ToolSet 是固定前缀，运行期变化只能追加为 Runtime。`stats` 只统计环境项和消息，`tokens` 按全部输入分项计量。休眠中的子 Agent 没有运行时，因此无法生成下一次 Step 的上下文预览。
 
 ---
 

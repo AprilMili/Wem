@@ -8,7 +8,7 @@ use crate::agent::ledger::MessageKind;
 use super::unit::{compact_line_tokens, hot_window_tokens, summary_target_tokens};
 
 /// 一条消息给策略看的最小事实：不把 ContextEntry 整个掏出去
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EntryInfo {
     pub kind: MessageKind,
     pub tokens: u32,

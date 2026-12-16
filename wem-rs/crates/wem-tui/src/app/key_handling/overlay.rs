@@ -262,7 +262,6 @@ mod tests {
                 system: 2,
                 tools: 0,
                 runtime: 0,
-                hooks: 0,
                 messages: 8,
                 total: 10,
                 budget: 100,

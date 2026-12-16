@@ -566,7 +566,7 @@ mod tests {
                 let notice = notices.recv().await.expect("通知通道应保持打开");
                 if matches!(
                     notice.source,
-                    crate::agent::inbox::InboundSource::TaskProgress { .. }
+                    crate::agent::sessions::InboundSource::TaskProgress { .. }
                 ) {
                     return notice;
                 }

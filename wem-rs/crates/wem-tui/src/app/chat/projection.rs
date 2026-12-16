@@ -61,10 +61,7 @@ pub fn project_message(msg: &Message) -> Option<ChatEntry> {
             text: format!("ℹ {}", strip_system_label(&text)),
         }),
         MessageKind::Assistant => assistant_entry(msg),
-        MessageKind::ToolResult
-        | MessageKind::Environment
-        | MessageKind::Hook
-        | MessageKind::Compact => None,
+        MessageKind::ToolResult | MessageKind::Environment | MessageKind::Compact => None,
     }
 }
 
@@ -317,11 +314,10 @@ mod tests {
         );
     }
 
-    /// 注入类：Environment / Hook / Compact 不是对话内容
+    /// 注入类：Environment / Compact 不是对话内容
     #[test]
     fn injection_kinds_stay_out() {
         assert!(project_message(&Message::environment("cwd 变了")).is_none());
-        assert!(project_message(&Message::hook("hook 输出")).is_none());
         assert!(
             project_message(&Message::compact(
                 MessageSender::new(MessageSender::USER),

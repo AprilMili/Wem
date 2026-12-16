@@ -88,13 +88,13 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
         } => AgentEvent::InputQueued {
             id: id.clone(),
             text: text.clone(),
-            source: inbound_source_view(source),
+            source: inbound_source_view(source.as_ref()),
             delivery: delivery_mode_view(*delivery),
         },
         AgentUpdate::InputClaimed { id, text, source } => AgentEvent::InputClaimed {
             id: id.clone(),
             text: text.clone(),
-            source: inbound_source_view(source),
+            source: inbound_source_view(source.as_ref()),
         },
         AgentUpdate::ToolCallBegin { id, name, args } => AgentEvent::ToolCallBegin {
             id: id.clone(),
@@ -151,7 +151,7 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
             compact: compact_view(*compact),
             by_kind: by_kind
                 .iter()
-                .map(|(kind, tokens)| (kind_view(*kind), *tokens))
+                .map(|(kind, tokens)| (kind_view(kind), *tokens))
                 .collect(),
             report: report.as_ref().map(usage_report),
         },

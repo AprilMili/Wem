@@ -14,7 +14,6 @@ pub enum ContextType {
 #[derive(Clone, Debug)]
 pub enum ContextEntry {
     Runtime { initial: bool, content: String },
-    Hook(LedgerMessage),
     Message(LedgerMessage),
 }
 
@@ -22,7 +21,7 @@ impl ContextEntry {
     pub fn context_type(&self) -> ContextType {
         match self {
             Self::Message(_) => ContextType::Message,
-            Self::Runtime { .. } | Self::Hook(_) => ContextType::Environment,
+            Self::Runtime { .. } => ContextType::Environment,
         }
     }
 }

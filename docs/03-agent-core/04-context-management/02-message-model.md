@@ -15,7 +15,7 @@ pub struct Message {
 }
 ```
 
-`sender` 回答“谁发的”。它是开放字符串，来源、工具、子 Agent 和插件可以定义自己的命名空间。`kind` 回答“这条消息在上下文里是什么”，它保持封闭，因为 Provider 投影和恢复逻辑只理解有限几种语义。`User`、`Assistant` 和 `ToolResult` 是模型与工具之间的问答；`SubAgent` 是子 Agent 交回的汇报，`Notice` 是运行时注入的提醒，这两类进对话流给用户看；`Environment`、`Hook` 和 `Compact` 只在装配和恢复时使用。
+`sender` 回答“谁发的”。它是开放字符串，来源、工具、子 Agent 和插件可以定义自己的命名空间。`kind` 回答“这条消息在上下文里是什么”：内核只写死它机制上要辨的那几档——`User`、`Assistant` 和 `ToolResult` 是模型与工具之间的问答，`Environment`、`Compact` 只在装配和恢复时使用，`Notice` 是内核塞给模型的机器提示；其余种类是业务自己的，走 `Custom(label)` 开放档（标签由业务给，比如子 Agent 汇报那一档），内核只把它当一条进对话流的文本消息，不对标签做判断。
 
 ```rust
 pub enum MessageKind {
@@ -23,10 +23,9 @@ pub enum MessageKind {
     Assistant,
     ToolResult,
     Environment,
-    Hook,
     Compact,
-    SubAgent,
     Notice,
+    Custom(Arc<str>),
 }
 ```
 
@@ -85,11 +84,11 @@ flowchart TB
     msg --> tool["ToolResult"]
 ```
 
-`ContextType::Environment` 只包含 `Runtime` 和 `Hook`；`ContextType::Message` 只包含对话消息。这个分类由 `ContextEntry` 的变体决定，不额外存一份类型字段。
+`ContextType::Environment` 只包含 `Runtime`；`ContextType::Message` 只包含对话消息。这个分类由 `ContextEntry` 的变体决定，不额外存一份类型字段。
 
 system 与工具声明不做成条目：它们恒在、结构上必然唯一，位置不是条目顺序的事。把它们做成条目，就得在运行期逐条校验「第一个是 System、第二个是 ToolSet」——那是类型能保证的事，写成了校验。
 
-`MessageKind::Environment` 和 `MessageKind::Hook` 是装配过程中的来源标记。Composer 分别把它们转成 `ContextEntry::Runtime` 与 `ContextEntry::Hook`；环境更新不写历史。普通用户、助手和工具结果留在 `ContextEntry::Message`。
+`MessageKind::Environment` 是装配过程中的来源标记。Composer 把它转成 `ContextEntry::Runtime`；环境更新不写历史。普通用户、助手、工具结果与业务种类留在 `ContextEntry::Message`。
 
 工具定义以 `tool_set` 字段整体进入上下文，不在事件流中展开成普通消息。每一步都从当前 ToolRegistry 重新解析工具集（名单由业务的 `ToolSurface` 给），所以运行期安装、刷新或卸载工具从下一步生效。
 

@@ -255,7 +255,7 @@ pub(super) fn fold_entries(
 ) -> Vec<(i64, LedgerMessage)> {
     let summaries = rows
         .iter()
-        .filter(|row| row.message.kind() == MessageKind::Compact)
+        .filter(|row| row.message.kind() == &MessageKind::Compact)
         .map(|row| (row.seq, row.message.clone()))
         .collect::<std::collections::HashMap<_, _>>();
     let mut out: Vec<(i64, LedgerMessage)> = Vec::new();
@@ -266,8 +266,8 @@ pub(super) fn fold_entries(
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind() != MessageKind::Environment
-            && row.message.kind() != MessageKind::Compact
+        if row.message.kind() != &MessageKind::Environment
+            && row.message.kind() != &MessageKind::Compact
         {
             out.push((row.seq, row.message.clone()));
         }
@@ -303,7 +303,7 @@ fn apply_action_to_view(
             // 整段换掉时会复活），取代范围按视图位置解释：旧压缩消息随
             // 下一次压缩一律消隐
             out.retain(|(seq, message)| {
-                message.kind() != MessageKind::Compact && seq > replaced_through_seq
+                message.kind() != &MessageKind::Compact && seq > replaced_through_seq
             });
             out.insert(0, (*summary_seq, summary.clone()));
         }
@@ -356,8 +356,8 @@ fn display_rows<'a>(
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind() != MessageKind::Environment
-            && row.message.kind() != MessageKind::Compact
+        if row.message.kind() != &MessageKind::Environment
+            && row.message.kind() != &MessageKind::Compact
         {
             out.push(row);
         }
@@ -434,7 +434,7 @@ pub fn history_page(
     let actions = load_actions(store, agent_id)?;
     let summary_seqs = rows
         .iter()
-        .filter(|row| row.message.kind() == MessageKind::Compact)
+        .filter(|row| row.message.kind() == &MessageKind::Compact)
         .map(|row| row.seq)
         .collect::<std::collections::HashSet<_>>();
     let mut entries = Vec::new();
@@ -445,8 +445,8 @@ pub fn history_page(
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind() != MessageKind::Environment
-            && row.message.kind() != MessageKind::Compact
+        if row.message.kind() != &MessageKind::Environment
+            && row.message.kind() != &MessageKind::Compact
         {
             entries.push(HistoryEntry::Message {
                 seq: row.seq,
@@ -501,7 +501,7 @@ fn is_tool_result_entry(entry: &HistoryEntry) -> bool {
     let HistoryEntry::Message { message, .. } = entry else {
         return false;
     };
-    message.kind() == MessageKind::ToolResult
+    message.kind() == &MessageKind::ToolResult
 }
 
 fn apply_action_to_entries(
@@ -656,7 +656,7 @@ pub fn rewind_candidates(
         if !pairs.complete() {
             continue;
         }
-        let prefix = if message.kind() == MessageKind::User {
+        let prefix = if message.kind() == &MessageKind::User {
             "用户"
         } else {
             "助手"
@@ -665,7 +665,7 @@ pub fn rewind_candidates(
         let target_seq = row.seq;
         let point = RewindPoint {
             id: format!("seq-{target_seq}"),
-            kind: if message.kind() == MessageKind::User {
+            kind: if message.kind() == &MessageKind::User {
                 RewindPointKind::UserMessage
             } else {
                 RewindPointKind::AssistantMessage

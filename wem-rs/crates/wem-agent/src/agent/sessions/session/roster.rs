@@ -746,7 +746,7 @@ mod tests {
             crate::agent::inbox::DeliveryTiming::NextTurn,
             "q1".into(),
             crate::agent::ledger::LedgerMessage::user("queued"),
-            crate::agent::inbox::InboundSource::User,
+            std::sync::Arc::new(crate::agent::sessions::InboundSource::User),
         );
 
         let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");

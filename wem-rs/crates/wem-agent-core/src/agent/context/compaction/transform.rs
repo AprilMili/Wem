@@ -209,7 +209,7 @@ mod tests {
             "就地压缩落一次账"
         );
         let guard = cm.lock().await;
-        assert_eq!(guard.messages()[0].kind(), MessageKind::Compact);
+        assert_eq!(guard.messages()[0].kind(), &MessageKind::Compact);
         assert_eq!(guard.messages().len(), 5, "摘要 + 保留的尾部 4 条");
     }
 

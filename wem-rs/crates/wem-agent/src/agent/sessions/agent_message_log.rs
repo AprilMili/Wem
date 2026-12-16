@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].hit.seq, 0);
         assert_eq!(hits[0].after.len(), 1);
-        assert_eq!(hits[0].after[0].message.kind(), MessageKind::Compact);
+        assert_eq!(hits[0].after[0].message.kind(), &MessageKind::Compact);
     }
 
     #[test]

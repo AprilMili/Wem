@@ -48,7 +48,6 @@ pub(crate) fn compose(
             // 环境条目没有文本块时正文为空：空环境段就是它本来的样子
             content: message.text_content().unwrap_or_default().to_string(),
         },
-        MessageKind::Hook => ContextEntry::Hook(message),
         _ => ContextEntry::Message(message),
     }));
     ModelContext {
@@ -96,9 +95,7 @@ impl ContextProject for ContextProjector {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                ContextEntry::Message(message) | ContextEntry::Hook(message) => {
-                    Some(projection::project(message))
-                }
+                ContextEntry::Message(message) => Some(projection::project(message)),
                 ContextEntry::Runtime {
                     initial: false,
                     content,
@@ -158,7 +155,6 @@ mod tests {
             .map(|entry| match entry {
                 ContextEntry::Runtime { initial: true, .. } => "baseline",
                 ContextEntry::Runtime { initial: false, .. } => "runtime-update",
-                ContextEntry::Hook(_) => "hook",
                 ContextEntry::Message(_) => "message",
             })
             .collect();

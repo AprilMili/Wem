@@ -48,7 +48,6 @@ pub enum MessageKind {
     Assistant,
     ToolResult,
     Environment,
-    Hook,
     Compact,
     SubAgent,
     Notice,
@@ -82,7 +81,7 @@ impl MessageKind {
             // 工具结果：一条消息装的就是结果块本身
             Self::ToolResult => matches!(block, ContentBlock::ToolResult { .. }),
             // 注入类与系统提示：只有正文（模型据此区分「谁在说」靠 sender）
-            Self::Environment | Self::Hook | Self::Compact | Self::SubAgent | Self::Notice => {
+            Self::Environment | Self::Compact | Self::SubAgent | Self::Notice => {
                 matches!(block, ContentBlock::Text { .. })
             }
         }
@@ -96,7 +95,6 @@ impl std::fmt::Display for MessageKind {
             Self::Assistant => "assistant",
             Self::ToolResult => "tool_result",
             Self::Environment => "environment",
-            Self::Hook => "hook",
             Self::Compact => "compact",
             Self::SubAgent => "sub_agent",
             Self::Notice => "notice",
@@ -123,7 +121,7 @@ impl Message {
     // ─── 构造 ─────────────────────────────────────────────
     //
     // 每个种类一个入口，种类与内容形状在入口处配好。发送者在构造时定下：
-    // 单一声部的种类（用户 / 助手 / 工具 / 环境 / hook）不暴露它，带来源的
+    // 单一声部的种类（用户 / 助手 / 工具 / 环境）不暴露它，带来源的
     // 种类（notice / sub_agent / compact）与块式入口按参数收。
 
     /// 用户输入的正文
@@ -186,15 +184,6 @@ impl Message {
         Self::build(
             MessageSender::new(MessageSender::ENVIRONMENT),
             MessageKind::Environment,
-            vec![ContentBlock::Text { text: text.into() }],
-        )
-    }
-
-    /// hook 注入（生命周期钩子的附加说明）
-    pub fn hook(text: impl Into<String>) -> Self {
-        Self::build(
-            MessageSender::new(MessageSender::HOOK),
-            MessageKind::Hook,
             vec![ContentBlock::Text { text: text.into() }],
         )
     }

@@ -4,6 +4,7 @@
 
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::ledger::LedgerMessage;
+use wem_agent::agent::sessions::message_label;
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
@@ -62,14 +63,15 @@ pub(crate) fn message_view(message: &LedgerMessage) -> Message {
         wem_agent::agent::ledger::MessageKind::Environment => {
             Message::environment(text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Hook => Message::hook(text_of(&blocks)),
         wem_agent::agent::ledger::MessageKind::Compact => {
             Message::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Agent => {
-            Message::sub_agent(sender, text_of(&blocks))
-        }
         wem_agent::agent::ledger::MessageKind::Notice => Message::notice(sender, text_of(&blocks)),
+        // 业务自己的种类：查表出线，线上仍是产品的那几档；不认识的落 notice 并留痕
+        wem_agent::agent::ledger::MessageKind::Custom(label) => match business_kind_view(label) {
+            MessageKind::SubAgent => Message::sub_agent(sender, text_of(&blocks)),
+            _ => Message::notice(sender, text_of(&blocks)),
+        },
     }
 }
 
@@ -79,16 +81,27 @@ fn sender_view(sender: &wem_agent::agent::ledger::MessageSender) -> MessageSende
 
 /// 种类级投影：八档一一对应。消息本体按档分支构造（见 message_view），
 /// 分类统计与用量事件的分账走这里
-pub(crate) fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageKind {
+pub(crate) fn kind_view(kind: &wem_agent::agent::ledger::MessageKind) -> MessageKind {
     match kind {
         wem_agent::agent::ledger::MessageKind::User => MessageKind::User,
         wem_agent::agent::ledger::MessageKind::Assistant => MessageKind::Assistant,
         wem_agent::agent::ledger::MessageKind::ToolResult => MessageKind::ToolResult,
         wem_agent::agent::ledger::MessageKind::Environment => MessageKind::Environment,
-        wem_agent::agent::ledger::MessageKind::Hook => MessageKind::Hook,
         wem_agent::agent::ledger::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::ledger::MessageKind::Agent => MessageKind::SubAgent,
         wem_agent::agent::ledger::MessageKind::Notice => MessageKind::Notice,
+        wem_agent::agent::ledger::MessageKind::Custom(label) => business_kind_view(label),
+    }
+}
+
+/// 业务自己的账本消息标签 → 线上那一档。查表覆盖业务现有的全部标签；不认识的
+/// 落 notice（线上没有「未知」档，取最接近的机器消息）并留一条 warn
+fn business_kind_view(label: &str) -> MessageKind {
+    match label {
+        message_label::SUB_AGENT_REPORT => MessageKind::SubAgent,
+        other => {
+            tracing::warn!(kind = other, "未知的业务消息种类，出线按 notice 投影");
+            MessageKind::Notice
+        }
     }
 }
 
@@ -411,7 +424,6 @@ pub(crate) fn context_view(
         system_tokens,
         tools_tokens,
         runtime_tokens,
-        hooks_tokens,
         messages_tokens,
         // 分账只出线在 Usage 事件里：ContextSnapshot 的 tokens 是按项的占用
         by_kind: _,
@@ -436,7 +448,7 @@ pub(crate) fn context_view(
             message_by_kind: stats
                 .by_kind
                 .iter()
-                .map(|(kind, count)| (kind_view(*kind), *count))
+                .map(|(kind, count)| (kind_view(kind), *count))
                 .collect(),
             message_by_sender: stats.by_sender.clone(),
         },
@@ -445,7 +457,6 @@ pub(crate) fn context_view(
             system: *system_tokens,
             tools: *tools_tokens,
             runtime: *runtime_tokens,
-            hooks: *hooks_tokens,
             messages: *messages_tokens,
             total: *used,
             budget: *max,
@@ -478,7 +489,6 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         system_tokens,
         tools_tokens,
         runtime_tokens,
-        hooks_tokens,
         messages_tokens,
     } = sample;
     ContextUsageSample {
@@ -491,7 +501,6 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         system_tokens: *system_tokens,
         tools_tokens: *tools_tokens,
         runtime_tokens: *runtime_tokens,
-        hooks_tokens: *hooks_tokens,
         messages_tokens: *messages_tokens,
     }
 }
@@ -503,9 +512,6 @@ fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> Contex
                 initial: *initial,
                 content: content.clone(),
             })
-        }
-        wem_agent::agent::context::ContextEntry::Hook(message) => {
-            ContextEntry::Hook(message_view(message))
         }
         wem_agent::agent::context::ContextEntry::Message(message) => {
             ContextEntry::Message(message_view(message))
@@ -706,25 +712,41 @@ pub(crate) fn delivery_mode_view(timing: wem_agent::agent::inbox::DeliveryTiming
     }
 }
 
-/// 入站来源六档一一对应
+/// 入站来源六档一一对应：内核只给种类名（业务词汇）与搬过来的身份，按种类名
+/// 查表出线。不认识的、或缺身份的，落 system 并留一条 warn
 pub(crate) fn inbound_source_view(
-    source: &wem_agent::agent::inbox::InboundSource,
+    source: &dyn wem_agent::agent::inbox::InboundSource,
 ) -> InboundSource {
-    match source {
-        wem_agent::agent::inbox::InboundSource::User => InboundSource::User,
-        wem_agent::agent::inbox::InboundSource::Task { id } => {
-            InboundSource::Task { id: id.clone() }
-        }
-        wem_agent::agent::inbox::InboundSource::TaskProgress { id } => {
-            InboundSource::TaskProgress { id: id.clone() }
-        }
-        wem_agent::agent::inbox::InboundSource::Agent { id, name } => InboundSource::SubAgent {
-            id: id.clone(),
-            name: name.clone(),
+    match source.kind() {
+        "user" => InboundSource::User,
+        "task" => match source.id() {
+            Some(id) => InboundSource::Task { id: id.to_string() },
+            None => missing_identity("task"),
         },
-        wem_agent::agent::inbox::InboundSource::Timer => InboundSource::Timer,
-        wem_agent::agent::inbox::InboundSource::System => InboundSource::System,
+        "task_progress" => match source.id() {
+            Some(id) => InboundSource::TaskProgress { id: id.to_string() },
+            None => missing_identity("task_progress"),
+        },
+        "sub_agent" => match source.id() {
+            Some(id) => InboundSource::SubAgent {
+                id: id.to_string(),
+                name: source.display_name().unwrap_or_default().to_string(),
+            },
+            None => missing_identity("sub_agent"),
+        },
+        "timer" => InboundSource::Timer,
+        "system" => InboundSource::System,
+        other => {
+            tracing::warn!(kind = other, "未知的入站来源种类，出线按 system 投影");
+            InboundSource::System
+        }
     }
+}
+
+/// 有身份的那几档缺 id：线上没有「缺身份」的形状，落 system 并留痕
+fn missing_identity(kind: &str) -> InboundSource {
+    tracing::warn!(kind, "入站来源缺身份（id），出线按 system 投影");
+    InboundSource::System
 }
 
 /// 用量观测 → 线上快照：只出六个数。分账与采样历史在 ContextSnapshot 与
@@ -1180,14 +1202,6 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::hook("钩子的说明"),
-                json!({
-                    "sender": "hook",
-                    "kind": "hook",
-                    "content": [{ "type": "text", "text": "钩子的说明" }],
-                }),
-            ),
-            (
                 LedgerMessage::compact(MessageSender::new(MessageSender::SYSTEM), "摘要"),
                 json!({
                     "sender": "system",
@@ -1196,7 +1210,11 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::agent(MessageSender::agent("sub-1"), "干完了"),
+                LedgerMessage::custom(
+                    MessageSender::agent("sub-1"),
+                    wem_agent::agent::sessions::message_label::SUB_AGENT_REPORT,
+                    "干完了",
+                ),
                 json!({
                     "sender": "agent:sub-1",
                     "kind": "sub_agent",
@@ -1226,6 +1244,41 @@ mod tests {
                 "时间戳应为毫秒整数: {created_at}"
             );
             assert_eq!(value, expected, "投影结果与线上形状不一致: {message:?}");
+        }
+    }
+
+    /// 入站来源：种类名查表出线，身份（任务 id / 另一个 agent 的 id 与名字）
+    /// 原样带到线上——不是空串
+    #[test]
+    fn inbound_sources_reach_the_wire_with_their_identity() {
+        use wem_agent::agent::sessions::InboundSource as SessionSource;
+        use wem_protocol::wire::agent::run::InboundSource;
+
+        let cases = [
+            (
+                SessionSource::Task { id: "bg-1".into() },
+                InboundSource::Task { id: "bg-1".into() },
+            ),
+            (
+                SessionSource::TaskProgress { id: "bg-1".into() },
+                InboundSource::TaskProgress { id: "bg-1".into() },
+            ),
+            (
+                SessionSource::SubAgent {
+                    id: "sub-1".into(),
+                    name: "worker".into(),
+                },
+                InboundSource::SubAgent {
+                    id: "sub-1".into(),
+                    name: "worker".into(),
+                },
+            ),
+            (SessionSource::User, InboundSource::User),
+            (SessionSource::Timer, InboundSource::Timer),
+            (SessionSource::System, InboundSource::System),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(super::inbound_source_view(&source), expected);
         }
     }
 }

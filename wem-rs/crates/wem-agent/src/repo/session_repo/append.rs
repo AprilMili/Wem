@@ -138,7 +138,7 @@ fn write_history_in_transaction(
             replaced_messages,
         } => {
             debug_assert!(
-                summary.kind() == MessageKind::Compact,
+                summary.kind() == &MessageKind::Compact,
                 "压缩摘要必须是 Compact 消息：重放靠种类认出压缩边界"
             );
             let summary_seq = append_in_transaction(store, agent_id, session_id, summary, now)?;

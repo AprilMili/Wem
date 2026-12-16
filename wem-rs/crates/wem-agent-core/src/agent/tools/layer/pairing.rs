@@ -30,7 +30,7 @@ use crate::agent::tools::result::tool_message_budget;
 fn constrain_tool_results(messages: &mut [LedgerMessage], context_budget: u32) {
     for message in messages
         .iter_mut()
-        .filter(|message| message.kind() == MessageKind::ToolResult)
+        .filter(|message| message.kind() == &MessageKind::ToolResult)
     {
         let lengths: Vec<usize> = message
             .content()
@@ -204,7 +204,7 @@ fn ensure_tool_pairing(
     // 方向一：孤儿 tool_use
     let mut i = 0;
     while i < messages.len() {
-        if messages[i].kind() != MessageKind::Assistant {
+        if messages[i].kind() != &MessageKind::Assistant {
             i += 1;
             continue;
         }
@@ -231,7 +231,7 @@ fn ensure_tool_pairing(
 
     // 方向二：孤儿 tool_result（上一条消息里没有对应 tool_use）
     for i in 0..messages.len() {
-        if messages[i].kind() != MessageKind::ToolResult {
+        if messages[i].kind() != &MessageKind::ToolResult {
             continue;
         }
         let available: HashSet<String> = if i == 0 {

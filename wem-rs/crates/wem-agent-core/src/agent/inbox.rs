@@ -3,59 +3,28 @@
 //! 队列本身与投递点（step 边界）在 runtime/agent.rs；这里只有「来源」与「档位」
 //! 这两个所有投递方都要说的词，以及排队区的读模型 QueuedInput。出线的那一份在
 //! wem-protocol 的 wire/agent/run，由 daemon 投影。
+//!
+//! 来源的种类词汇归业务：有哪几档、标签怎么拼、线上什么形状都由业务定。内核只
+//! 认两件机制上要的事——排在队列哪一档（priority）与日志里怎么称呼（kind）。
+
+use std::fmt::Debug;
 
 use serde::Serialize;
 
-/// 入站消息的来源。
-///
-/// 队列里混着用户输入、另一个 agent 的汇报、任务完成通知、定时唤醒与系统提示。
-/// 来源是结构化属性，不靠文本前缀猜：模型侧据此打来源标记，客户端据此选渲染
-/// 样式，队列据此排优先级。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InboundSource {
-    /// 用户输入（唯一可撤回、可编辑的来源）
-    User,
-    Task {
-        id: String,
-    },
-    /// 后台任务的周期进度（只在有新增输出时报；不唤醒空闲 agent）
-    TaskProgress {
-        id: String,
-    },
-    /// 会话里另一个 agent 发来的消息（汇报、追问、派活）
-    Agent {
-        id: String,
-        name: String,
-    },
-    /// 定时唤醒（agent 自己设的提醒）
-    Timer,
-    /// 系统提示（hook、错误、环境变化）
-    System,
-}
-
-impl InboundSource {
-    /// 队列内排序权重：越小越先被消费。
-    ///
-    /// 任务完成与定时唤醒排最前——它们是模型正在等的「答案」，越早进上下文
-    /// 越好；用户输入其次（同一边界内才比先后，抢占不存在）；子 agent 汇报
-    /// 再次，系统提示最后。
-    pub fn priority(&self) -> u8 {
-        match self {
-            Self::Task { .. } | Self::Timer => 0,
-            Self::User => 1,
-            // 进度是过程信息：排在用户输入之后——它不该把人的话挤到后面
-            Self::TaskProgress { .. } => 2,
-            Self::Agent { .. } => 3,
-            Self::System => 4,
-        }
+/// 入站消息的来源。实现留在业务：内核只按它排队、按它记日志，并把它的身份
+/// 原样搬进出线事件（含义是业务的事）
+pub trait InboundSource: Send + Sync + Debug {
+    /// 队列内排序权重：越小越先被消费
+    fn priority(&self) -> u8;
+    /// 种类名（业务词汇）：日志与出线投影按它认，内核不解释
+    fn kind(&self) -> &str;
+    /// 业务身份（任务 id、另一个 agent 的 id 这类）：内核只搬运，不认识它
+    fn id(&self) -> Option<&str> {
+        None
     }
-
-    /// 该来源能否唤醒空闲 agent。
-    ///
-    /// 完成通知、子 agent 汇报、定时器都是「有人在等的答案」，可以叫醒；
-    /// 进度报告只是过程——每次都叫醒等于把自激循环重新装回去
-    pub fn wakes(&self) -> bool {
-        !matches!(self, Self::TaskProgress { .. })
+    /// 显示名（可缺）：内核只搬运，不认识它
+    fn display_name(&self) -> Option<&str> {
+        None
     }
 }
 

@@ -54,7 +54,7 @@ impl Session {
             &self.id,
             Delivery {
                 message,
-                source: crate::agent::inbox::InboundSource::User,
+                source: Arc::new(crate::agent::sessions::inbound_source::InboundSource::User),
                 mode,
                 request_id: normalized_request_id,
                 on_done: None,
@@ -218,20 +218,20 @@ impl Session {
         // 任务时结束本轮
         let wake = notice.wakes();
         if !wake {
-            let label = self.deps.prompt.inbound_source_label(&notice.source);
+            let label = notice.source.label();
             tracing::info!(source = %label, "通知只入队、不唤醒");
         }
 
         // 注入消息统一由 Notice::to_message 构造（来源标签打头 + identity 定
         // 消息身份，模型据此区分「用户说的」与「机器报的」）——与子 agent
         // 投递路径共用同一份拼写
-        let msg = notice.to_message(self.deps.prompt.as_ref());
+        let msg = notice.to_message();
         AgentRuntime::deliver(
             &runtime,
             &self.id,
             Delivery {
                 message: msg,
-                source: notice.source,
+                source: Arc::new(notice.source),
                 mode: DeliveryTiming::NextStep,
                 request_id: None,
                 on_done: None,

@@ -49,14 +49,14 @@ pub(crate) fn message_view(message: &LedgerMessage) -> Message {
         wem_agent::agent::ledger::MessageKind::Environment => {
             Message::environment(text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Hook => Message::hook(text_of(&blocks)),
         wem_agent::agent::ledger::MessageKind::Compact => {
             Message::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Agent => {
-            Message::sub_agent(sender, text_of(&blocks))
-        }
         wem_agent::agent::ledger::MessageKind::Notice => Message::notice(sender, text_of(&blocks)),
+        wem_agent::agent::ledger::MessageKind::Custom(label) => match business_kind_view(label) {
+            MessageKind::SubAgent => Message::sub_agent(sender, text_of(&blocks)),
+            _ => Message::notice(sender, text_of(&blocks)),
+        },
     }
 }
 
@@ -107,16 +107,23 @@ fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock 
     }
 }
 
-fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageKind {
+fn kind_view(kind: &wem_agent::agent::ledger::MessageKind) -> MessageKind {
     match kind {
         wem_agent::agent::ledger::MessageKind::User => MessageKind::User,
         wem_agent::agent::ledger::MessageKind::Assistant => MessageKind::Assistant,
         wem_agent::agent::ledger::MessageKind::ToolResult => MessageKind::ToolResult,
         wem_agent::agent::ledger::MessageKind::Environment => MessageKind::Environment,
-        wem_agent::agent::ledger::MessageKind::Hook => MessageKind::Hook,
         wem_agent::agent::ledger::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::ledger::MessageKind::Agent => MessageKind::SubAgent,
         wem_agent::agent::ledger::MessageKind::Notice => MessageKind::Notice,
+        wem_agent::agent::ledger::MessageKind::Custom(label) => business_kind_view(label),
+    }
+}
+
+/// 业务自己的账本消息标签 → 线上那一档（与 daemon 的投影同一张表）
+fn business_kind_view(label: &str) -> MessageKind {
+    match label {
+        wem_agent::agent::sessions::message_label::SUB_AGENT_REPORT => MessageKind::SubAgent,
+        _ => MessageKind::Notice,
     }
 }
 
@@ -359,7 +366,6 @@ pub(crate) fn context_view(
         system_tokens,
         tools_tokens,
         runtime_tokens,
-        hooks_tokens,
         messages_tokens,
         by_kind: _,
         tools_over_budget,
@@ -382,7 +388,7 @@ pub(crate) fn context_view(
             message_by_kind: stats
                 .by_kind
                 .iter()
-                .map(|(kind, count)| (kind_view(*kind), *count))
+                .map(|(kind, count)| (kind_view(kind), *count))
                 .collect(),
             message_by_sender: stats.by_sender.clone(),
         },
@@ -390,7 +396,6 @@ pub(crate) fn context_view(
             system: *system_tokens,
             tools: *tools_tokens,
             runtime: *runtime_tokens,
-            hooks: *hooks_tokens,
             messages: *messages_tokens,
             total: *used,
             budget: *max,
@@ -421,7 +426,6 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         system_tokens,
         tools_tokens,
         runtime_tokens,
-        hooks_tokens,
         messages_tokens,
     } = sample;
     ContextUsageSample {
@@ -434,7 +438,6 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         system_tokens: *system_tokens,
         tools_tokens: *tools_tokens,
         runtime_tokens: *runtime_tokens,
-        hooks_tokens: *hooks_tokens,
         messages_tokens: *messages_tokens,
     }
 }
@@ -809,9 +812,6 @@ fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> Contex
                 initial: *initial,
                 content: content.clone(),
             })
-        }
-        wem_agent::agent::context::ContextEntry::Hook(message) => {
-            ContextEntry::Hook(message_view(message))
         }
         wem_agent::agent::context::ContextEntry::Message(message) => {
             ContextEntry::Message(message_view(message))

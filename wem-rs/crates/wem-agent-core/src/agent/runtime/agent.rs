@@ -131,7 +131,7 @@ pub enum PendingInteraction {
 /// 待投递的消息：内容 + 投递时机 + 来源（三者并列的字段；来源不藏在
 /// LedgerMessage 里——盘上的 LedgerMessage 只有 sender / kind / content）。
 /// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）；
-/// 来源决定队列内优先级与是否进对话流（见 InboundSource）
+/// 来源只给两件事：队列内优先级（内核按它排）与日志里的称呼（见 InboundSource）
 #[derive(Debug, Clone)]
 pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
@@ -141,7 +141,7 @@ pub struct PendingMessage {
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
     /// 来源：排序权重与界面渲染都看它
-    pub source: crate::agent::inbox::InboundSource,
+    pub source: Arc<dyn crate::agent::inbox::InboundSource>,
 }
 
 /// 一次投递请求：要投的消息 + 它的投递参数
@@ -149,7 +149,7 @@ pub struct Delivery {
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
     pub message: crate::agent::ledger::LedgerMessage,
     /// 来源：谁发的（排序与渲染依据）
-    pub source: crate::agent::inbox::InboundSource,
+    pub source: Arc<dyn crate::agent::inbox::InboundSource>,
     /// 投递档位：并入当前轮 / 等本轮结束
     pub mode: crate::agent::inbox::DeliveryTiming,
     /// 用户请求的幂等键（仅用户消息带；起轮时记账用）
@@ -710,7 +710,7 @@ impl AgentRuntime {
         timing: DeliveryTiming,
         id: String,
         message: crate::agent::ledger::LedgerMessage,
-        source: crate::agent::inbox::InboundSource,
+        source: Arc<dyn crate::agent::inbox::InboundSource>,
     ) -> usize {
         // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
         // 甩到后面，也不必等它们先清空——同一边界内只是先后顺序
@@ -854,7 +854,7 @@ mod tests {
             timing,
             id.to_string(),
             LedgerMessage::user(id),
-            crate::agent::inbox::InboundSource::User,
+            crate::tests::test_source(1, "user"),
         );
     }
 
@@ -919,8 +919,11 @@ mod tests {
     ///（它们是模型正在等的答案），同类之间保持先来先到
     #[test]
     fn enqueue_orders_by_source_priority() {
-        use crate::agent::inbox::InboundSource;
-        fn put(rt: &mut AgentRuntime, id: &str, source: InboundSource) {
+        fn put(
+            rt: &mut AgentRuntime,
+            id: &str,
+            source: Arc<dyn crate::agent::inbox::InboundSource>,
+        ) {
             rt.enqueue(
                 DeliveryTiming::NextStep,
                 id.to_string(),
@@ -929,10 +932,10 @@ mod tests {
             );
         }
         let mut rt = test_runtime();
-        put(&mut rt, "user-1", InboundSource::User);
-        put(&mut rt, "task-1", InboundSource::Task { id: "t1".into() });
-        put(&mut rt, "user-2", InboundSource::User);
-        put(&mut rt, "timer-1", InboundSource::Timer);
+        put(&mut rt, "user-1", crate::tests::test_source(1, "user"));
+        put(&mut rt, "task-1", crate::tests::test_source(0, "task"));
+        put(&mut rt, "user-2", crate::tests::test_source(1, "user"));
+        put(&mut rt, "timer-1", crate::tests::test_source(0, "timer"));
 
         let order: Vec<String> = rt.claim_next_step().into_iter().map(|p| p.id).collect();
         assert_eq!(
@@ -946,11 +949,11 @@ mod tests {
     /// 忙态由测试直接置上——真起一轮要 provider 与工具执行，这里只验判定本身
     #[tokio::test]
     async fn deliver_dedups_the_same_request_id_in_the_enqueue_critical_section() {
-        use crate::agent::inbox::{DeliveryTiming, InboundSource};
+        use crate::agent::inbox::DeliveryTiming;
 
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
             message: LedgerMessage::user(text),
-            source: InboundSource::User,
+            source: crate::tests::test_source(1, "user"),
             mode: DeliveryTiming::NextTurn,
             request_id: request_id.map(str::to_string),
             on_done: None,

@@ -9,14 +9,13 @@ import type { MessageKind } from './generated/MessageKind'
 
 // ─── 常量与标签 ────────────────────────────────
 
-type TokenKey = 'system' | 'tools' | 'runtime' | 'hooks' | 'messages'
+type TokenKey = 'system' | 'tools' | 'runtime' | 'messages'
 
-/** 上下文 token 的六路构成（五路分项 + 总计对预算），顺序即堆叠顺序。 */
+/** 上下文 token 的五路构成（四路分项 + 总计对预算），顺序即堆叠顺序。 */
 const TOKEN_SEGMENTS: ReadonlyArray<{ key: TokenKey; label: string }> = [
   { key: 'system', label: 'System 提示' },
   { key: 'tools', label: '工具声明' },
   { key: 'runtime', label: '运行时注入' },
-  { key: 'hooks', label: 'Hook' },
   { key: 'messages', label: '消息' },
 ]
 
@@ -25,7 +24,6 @@ const MESSAGE_KIND_LABELS: Record<MessageKind, string> = {
   assistant: '助手',
   tool_result: '工具结果',
   environment: '环境',
-  hook: 'Hook',
   compact: '压缩摘要',
   sub_agent: '子 Agent',
   notice: '提示',
@@ -106,17 +104,11 @@ function environmentRow(
       text: `${tools.length} 个工具：${names}${deferredLine}`,
     }
   }
-  if (entry.type === 'runtime') {
-    return {
-      id: `runtime-${index}`,
-      kind: entry.payload.initial ? '运行时基线' : '运行时更新',
-      text: entry.payload.content,
-    }
-  }
+  // 环境条目只剩运行时注入这一种；协议多一档时这里先编译不过
   return {
-    id: `hook-${index}`,
-    kind: `Hook · ${MESSAGE_KIND_LABELS[entry.payload.kind]}`,
-    text: messageText(entry.payload),
+    id: `runtime-${index}`,
+    kind: entry.payload.initial ? '运行时基线' : '运行时更新',
+    text: entry.payload.content,
   }
 }
 

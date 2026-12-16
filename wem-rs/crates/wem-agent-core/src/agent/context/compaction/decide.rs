@@ -94,7 +94,7 @@ pub(crate) fn decide(view: View<'_>) -> CompactStep {
         .messages
         .iter()
         .map(|message| EntryInfo {
-            kind: message.kind(),
+            kind: message.kind().clone(),
             tokens: estimate_tokens(std::slice::from_ref(message)),
             folded: false,
             maskable_tokens: maskable_tokens(message),

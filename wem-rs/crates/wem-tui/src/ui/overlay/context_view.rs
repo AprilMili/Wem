@@ -167,7 +167,6 @@ fn render_environment(
     state: &mut ContextViewState,
 ) {
     let width = area.width.saturating_sub(2) as usize;
-    let tool_names = collect_tool_names(snapshot);
     let mut lines = Vec::new();
     for entry in &snapshot.entries {
         match entry {
@@ -214,12 +213,6 @@ fn render_environment(
                     }),
                 );
                 push_text(&mut lines, &runtime.content, width);
-                lines.push(Line::raw(""));
-            }
-            ContextEntry::Hook(message) => {
-                push_environment_heading(&mut lines, "HOOK", Some(&message.sender().to_string()));
-                let preview = content_summary(message, width.saturating_sub(4), &tool_names);
-                push_text(&mut lines, &preview, width.saturating_sub(4));
                 lines.push(Line::raw(""));
             }
             ContextEntry::Message(_) => {}
@@ -315,7 +308,6 @@ fn message_identity(message: &Message) -> (String, Option<&'static str>) {
         ("assistant", MessageKind::Assistant) => ("assistant".into(), None),
         ("tool", MessageKind::ToolResult) => ("tool result".into(), None),
         ("environment", MessageKind::Environment) => ("environment".into(), None),
-        ("hook", MessageKind::Hook) => ("hook".into(), None),
         ("system", MessageKind::Notice) => ("system".into(), None),
         ("system", MessageKind::Compact) => ("compact summary".into(), None),
         (sender, kind) => (sender.to_string(), Some(kind_label(kind))),
@@ -328,7 +320,6 @@ fn kind_label(kind: MessageKind) -> &'static str {
         MessageKind::Assistant => "assistant",
         MessageKind::ToolResult => "tool result",
         MessageKind::Environment => "environment",
-        MessageKind::Hook => "hook",
         MessageKind::Compact => "compact",
         MessageKind::SubAgent => "sub-agent",
         MessageKind::Notice => "notice",
@@ -405,7 +396,7 @@ fn content_summary(
 fn collect_tool_names(snapshot: &ContextSnapshot) -> HashMap<String, String> {
     let mut names = HashMap::new();
     for message in snapshot.entries.iter().filter_map(|entry| match entry {
-        ContextEntry::Message(message) | ContextEntry::Hook(message) => Some(message),
+        ContextEntry::Message(message) => Some(message),
         _ => None,
     }) {
         for block in message.content() {
@@ -504,11 +495,10 @@ fn render_narrow_summary(f: &mut Frame, area: Rect, snapshot: &ContextSnapshot) 
         Line::from(Span::styled(
             text::truncate_width(
                 &format!(
-                    " env sys {} · tools {} · runtime {} · hooks {} · msg {}",
+                    " env sys {} · tools {} · runtime {} · msg {}",
                     format_tokens(snapshot.tokens.system),
                     format_tokens(snapshot.tokens.tools),
                     format_tokens(snapshot.tokens.runtime),
-                    format_tokens(snapshot.tokens.hooks),
                     format_tokens(snapshot.tokens.messages)
                 ),
                 width,
@@ -695,11 +685,7 @@ fn token_component_lines(tokens: &ContextTokenUsage) -> [Line<'static>; 3] {
             },
         )),
         Line::from(Span::styled(
-            format!(
-                "       runtime {} · hooks {}",
-                format_tokens(tokens.runtime),
-                format_tokens(tokens.hooks)
-            ),
+            format!("       runtime {}", format_tokens(tokens.runtime)),
             style,
         )),
         Line::from(Span::styled(
@@ -754,7 +740,7 @@ fn kind_style(kind: MessageKind) -> Style {
         MessageKind::Assistant => theme::accent(),
         MessageKind::ToolResult => theme::warning(),
         MessageKind::SubAgent => theme::accent(),
-        MessageKind::Environment | MessageKind::Hook | MessageKind::Notice => theme::inactive(),
+        MessageKind::Environment | MessageKind::Notice => theme::inactive(),
         MessageKind::Compact => theme::warning(),
     })
 }
@@ -926,7 +912,6 @@ mod tests {
             }],
         );
         let result = Message::tool_result("call-1", "工具返回的正文", false);
-        let hook = Message::hook("hook note");
         app.context_view.open(ContextSnapshot {
             session_id: "session-1".into(),
             agent_id: "main".into(),
@@ -946,7 +931,6 @@ mod tests {
                     initial: true,
                     content: "folder main".into(),
                 }),
-                ContextEntry::Hook(hook),
                 ContextEntry::Message(user),
                 ContextEntry::Message(call),
                 ContextEntry::Runtime(ContextRuntime {
@@ -956,7 +940,7 @@ mod tests {
                 ContextEntry::Message(result),
             ],
             stats: ContextEntryStats {
-                environment_count: 5,
+                environment_count: 4,
                 message_count: 3,
                 message_by_kind: vec![
                     (MessageKind::User, 1),
@@ -973,9 +957,8 @@ mod tests {
                 system: 1_000,
                 tools: 500,
                 runtime: 400,
-                hooks: 50,
                 messages: 10_300,
-                total: 12_250,
+                total: 12_200,
                 budget: 200_000,
                 tools_over_budget: false,
             },
@@ -1024,7 +1007,6 @@ mod tests {
             environment.contains("folderchanged"),
             "Environment 未显示 Runtime 更新"
         );
-        assert!(environment.contains("hooknote"), "Environment 未显示 Hook");
         let narrow_environment = draw_screen_size(&mut app, 60, 20);
         for expected in ["Environment", "SYSTEM", "read_file"] {
             assert!(
@@ -1035,8 +1017,7 @@ mod tests {
 
         app.context_view
             .set_section(crate::app::ContextSection::Messages);
-        let messages = draw_screen(&mut app);
-        assert!(!messages.contains("hooknote"), "Hook 不应混入 Messages");
+        let _ = draw_screen(&mut app);
         for (width, height) in [(80, 24), (60, 20)] {
             let narrow = draw_screen_size(&mut app, width, height);
             for expected in ["检查上下文", "main.ts", "工具返回的正文"] {

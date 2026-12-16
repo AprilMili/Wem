@@ -6,4 +6,4 @@ import type { Message } from "./Message";
 /**
  * 下一次模型输入中的一项，顺序与实际组装顺序一致。
  */
-export type ContextEntry = { "type": "system", "payload": string } | { "type": "tool_set", "payload": ContextToolSet } | { "type": "runtime", "payload": ContextRuntime } | { "type": "hook", "payload": Message } | { "type": "message", "payload": Message };
+export type ContextEntry = { "type": "system", "payload": string } | { "type": "tool_set", "payload": ContextToolSet } | { "type": "runtime", "payload": ContextRuntime } | { "type": "message", "payload": Message };

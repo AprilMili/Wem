@@ -99,7 +99,7 @@ pub(crate) fn plan(
         let Some(text) = prose(message) else {
             continue;
         };
-        kept.push((message.kind(), text.trim().to_string()));
+        kept.push((message.kind().clone(), text.trim().to_string()));
     }
     // 尾部交代丢了什么、留了什么——措辞归 PromptText，这里只给数
     let digest = prompt.fold_digest(&crate::agent::prompt_text::FoldDigest {

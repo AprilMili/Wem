@@ -6,7 +6,6 @@
 use std::path::Path;
 
 use wem_agent_core::agent::context::EnvironmentSnapshot;
-use wem_agent_core::agent::inbox::InboundSource;
 use wem_agent_core::agent::ledger::MessageKind;
 use wem_agent_core::agent::prompt_text::{FoldDigest, PromptText, TaskLine};
 
@@ -240,7 +239,7 @@ impl PromptText for DefaultPrompt {
              原文可用 history_search 检索。\n",
         );
         for (kind, text) in &digest.kept {
-            out.push_str(&format!("\n[{}] {}\n", source_label(*kind), text));
+            out.push_str(&format!("\n[{}] {}\n", source_label(kind), text));
         }
         out.push_str(&format!(
             "\n— 已移除 {} 条工具输出（{} 字节）、{} 段推理草稿",
@@ -298,17 +297,6 @@ impl PromptText for DefaultPrompt {
 
     // ─── 名字 ────────────────────────────────────────────────────
 
-    fn inbound_source_label(&self, source: &InboundSource) -> String {
-        match source {
-            InboundSource::User => String::new(),
-            InboundSource::Task { id } => format!("[task {id}]"),
-            InboundSource::TaskProgress { id } => format!("[task {id} progress]"),
-            InboundSource::Agent { name, .. } => format!("[sub agent {name}]"),
-            InboundSource::Timer => "[timer]".to_string(),
-            InboundSource::System => "[system]".to_string(),
-        }
-    }
-
     fn report_channel_name(&self) -> &str {
         "send_to_main"
     }
@@ -365,16 +353,19 @@ impl PromptText for DefaultPrompt {
 }
 
 /// 来源标签：让模型知道那句话是谁说的（折叠摘要内部用，不是 trait 的面）
-fn source_label(kind: MessageKind) -> &'static str {
+fn source_label(kind: &MessageKind) -> &str {
     match kind {
         MessageKind::User => "user",
         MessageKind::Assistant => "assistant",
         MessageKind::Environment => "environment",
-        MessageKind::Hook => "hook",
         MessageKind::Compact => "summary",
-        MessageKind::Agent => "subagent",
         MessageKind::Notice => "notice",
         MessageKind::ToolResult => "tool",
+        MessageKind::Custom(label) if label.as_ref() == super::message_label::SUB_AGENT_REPORT => {
+            "subagent"
+        }
+        // 别的业务标签原样用它，业务自己认得
+        MessageKind::Custom(label) => label,
     }
 }
 

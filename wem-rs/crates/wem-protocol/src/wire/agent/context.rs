@@ -30,7 +30,6 @@ pub enum ContextEntry {
     System(String),
     ToolSet(ContextToolSet),
     Runtime(ContextRuntime),
-    Hook(Message),
     Message(Message),
 }
 
@@ -65,7 +64,6 @@ pub struct ContextTokenUsage {
     pub system: u32,
     pub tools: u32,
     pub runtime: u32,
-    pub hooks: u32,
     pub messages: u32,
     pub total: u32,
     pub budget: u32,
@@ -93,8 +91,6 @@ pub struct ContextUsageSample {
     pub tools_tokens: u32,
     #[ts(type = "number")]
     pub runtime_tokens: u32,
-    #[ts(type = "number")]
-    pub hooks_tokens: u32,
     #[ts(type = "number")]
     pub messages_tokens: u32,
 }

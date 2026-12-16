@@ -276,6 +276,6 @@ mod tests {
         );
         drop(seen);
         assert_eq!(cm.messages().len(), 2, "摘要 + 保留的尾部");
-        assert_eq!(cm.messages()[0].kind(), MessageKind::Compact);
+        assert_eq!(cm.messages()[0].kind(), &MessageKind::Compact);
     }
 }

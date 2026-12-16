@@ -9,6 +9,8 @@
 //!   → ToolCallBegin → [PermissionRequired]? → ToolCallEnd → PhaseChanged(准备) …
 //!   → Usage → RunSettled
 
+use std::sync::Arc;
+
 use crate::agent::inbox::{DeliveryTiming, InboundSource};
 use crate::agent::permission::{DecisionReason, RuleUpdate};
 
@@ -35,7 +37,7 @@ pub enum AgentUpdate {
         id: String,
         text: String,
         /// 来源：决定排队区的显示与「能不能撤回」
-        source: InboundSource,
+        source: Arc<dyn InboundSource>,
         /// 投递档位：说清「下一步生效」还是「本轮结束后」
         delivery: DeliveryTiming,
     },
@@ -45,7 +47,7 @@ pub enum AgentUpdate {
     InputClaimed {
         id: String,
         text: String,
-        source: InboundSource,
+        source: Arc<dyn InboundSource>,
     },
     ToolCallBegin {
         id: String,

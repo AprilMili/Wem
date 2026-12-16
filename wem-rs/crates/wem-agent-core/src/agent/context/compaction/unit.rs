@@ -26,7 +26,7 @@ fn segment_messages(messages: &[LedgerMessage]) -> Vec<ContextUnit> {
         let start = index;
         // 工具调用与其结果必须同进同出：以「带 ToolUse 的 assistant 消息」
         // 起头时，把紧随其后的工具结果一起吞进本单元
-        let is_tool_batch = messages[index].kind() == MessageKind::Assistant
+        let is_tool_batch = messages[index].kind() == &MessageKind::Assistant
             && messages[index]
                 .content()
                 .iter()
@@ -35,7 +35,7 @@ fn segment_messages(messages: &[LedgerMessage]) -> Vec<ContextUnit> {
 
         if is_tool_batch {
             while index < messages.len()
-                && messages[index].kind() == MessageKind::ToolResult
+                && messages[index].kind() == &MessageKind::ToolResult
                 && messages[index]
                     .content()
                     .iter()
@@ -116,7 +116,7 @@ pub(super) fn hot_boundary(messages: &[LedgerMessage], hot_tokens: u32) -> Optio
         0 if messages.len() > 1 => 1,
         index => index,
     };
-    while cutoff < messages.len() && messages[cutoff].kind() == MessageKind::ToolResult {
+    while cutoff < messages.len() && messages[cutoff].kind() == &MessageKind::ToolResult {
         cutoff += 1;
     }
     (cutoff > 0 && cutoff < messages.len()).then_some(cutoff)
@@ -259,7 +259,7 @@ mod tests {
 
         assert_eq!(old.len(), 4);
         assert_eq!(tail.len(), 2, "尾部必须是完整的一轮调用+结果");
-        assert_eq!(tail[0].kind(), MessageKind::Assistant);
+        assert_eq!(tail[0].kind(), &MessageKind::Assistant);
     }
 
     /// keep_tail 按消息条数算：数够条数再向前让位到单元起点。

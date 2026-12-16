@@ -20,7 +20,7 @@ impl MessageIndex {
         let mut index = Self::default();
         for message in messages {
             index.message_count += 1;
-            *index.by_kind.entry(message.kind()).or_default() += 1;
+            *index.by_kind.entry(message.kind().clone()).or_default() += 1;
             *index
                 .by_sender
                 .entry(message.sender().as_str().to_string())
@@ -35,6 +35,7 @@ mod tests {
     use super::MessageIndex;
     use crate::agent::ledger::MessageKind;
     use crate::agent::ledger::MessageSender;
+    use crate::agent::sessions::message_label;
 
     use crate::agent::ledger::LedgerMessage;
 
@@ -42,13 +43,20 @@ mod tests {
     fn classifies_custom_senders_and_kinds() {
         let messages = [
             LedgerMessage::notice(MessageSender::source("shell"), ""),
-            LedgerMessage::agent(MessageSender::source("shell"), ""),
+            LedgerMessage::custom(
+                MessageSender::source("shell"),
+                message_label::SUB_AGENT_REPORT,
+                "",
+            ),
         ];
         let index = MessageIndex::from_messages(&messages);
 
         assert_eq!(index.message_count, 2);
         assert_eq!(index.by_kind[&MessageKind::Notice], 1);
-        assert_eq!(index.by_kind[&MessageKind::Agent], 1);
+        assert_eq!(
+            index.by_kind[&MessageKind::Custom(message_label::SUB_AGENT_REPORT.into())],
+            1
+        );
         assert_eq!(index.by_sender["source:shell"], 2);
     }
 }

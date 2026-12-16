@@ -34,7 +34,6 @@ pub struct UsageSample {
     pub system_tokens: u32,
     pub tools_tokens: u32,
     pub runtime_tokens: u32,
-    pub hooks_tokens: u32,
     pub messages_tokens: u32,
 }
 
@@ -52,7 +51,6 @@ pub struct UsageSamples {
     pub system_tokens: u32,
     pub tools_tokens: u32,
     pub runtime_tokens: u32,
-    pub hooks_tokens: u32,
     pub messages_tokens: u32,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
     pub by_kind: Vec<(MessageKind, u32)>,
@@ -76,13 +74,12 @@ struct Estimate {
     system: u32,
     tools: u32,
     runtime: u32,
-    hooks: u32,
     messages: u32,
 }
 
 impl Estimate {
     fn total(&self) -> u32 {
-        self.system + self.tools + self.runtime + self.hooks + self.messages
+        self.system + self.tools + self.runtime + self.messages
     }
 }
 
@@ -145,7 +142,6 @@ impl ContextUsage {
             system_tokens: self.estimate.system,
             tools_tokens: self.estimate.tools,
             runtime_tokens: self.estimate.runtime,
-            hooks_tokens: self.estimate.hooks,
             messages_tokens: self.estimate.messages,
         };
         self.recent_samples.push_back(sample);
@@ -186,7 +182,6 @@ impl ContextUsage {
             system_tokens: self.estimate.system,
             tools_tokens: self.estimate.tools,
             runtime_tokens: self.estimate.runtime,
-            hooks_tokens: self.estimate.hooks,
             messages_tokens: self.estimate.messages,
             tools_over_budget,
             last_usage: self.recent_samples.back().copied(),
@@ -213,9 +208,6 @@ impl ContextUsage {
             match entry {
                 ContextEntry::Runtime { content, .. } => {
                     estimate.runtime += estimate_text_tokens(content);
-                }
-                ContextEntry::Hook(message) => {
-                    estimate.hooks += estimate_tokens(std::slice::from_ref(message));
                 }
                 // 消息单独分账（tally_messages）：条目里混着固定项，一起数会把
                 // 两种口径搅进一个循环
@@ -251,9 +243,9 @@ fn tally_messages<'a>(
     for message in messages {
         let tokens = estimate_tokens(std::slice::from_ref(message));
         total += tokens;
-        match by_kind.iter_mut().find(|(kind, _)| *kind == message.kind()) {
+        match by_kind.iter_mut().find(|(kind, _)| kind == message.kind()) {
             Some((_, value)) => *value += tokens,
-            None => by_kind.push((message.kind(), tokens)),
+            None => by_kind.push((message.kind().clone(), tokens)),
         }
     }
     by_kind.sort_by_key(|(_, value)| std::cmp::Reverse(*value));

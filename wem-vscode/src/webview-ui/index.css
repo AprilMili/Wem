@@ -935,8 +935,6 @@ button:disabled { opacity: 0.42; cursor: default; }
 .ctx-dot.tools { background: var(--vscode-charts-blue, #3794ff); }
 .ctx-bar-seg.runtime,
 .ctx-dot.runtime { background: var(--vscode-charts-green, #89d185); }
-.ctx-bar-seg.hooks,
-.ctx-dot.hooks { background: var(--vscode-charts-orange, #d18616); }
 .ctx-bar-seg.messages,
 .ctx-dot.messages { background: var(--vscode-charts-yellow, #cca700); }
 

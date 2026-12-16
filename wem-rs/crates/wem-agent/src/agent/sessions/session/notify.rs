@@ -65,7 +65,7 @@ impl Session {
     /// 这也让下一次 panic 第一次变得可诊断
     async fn deliver_one_notice(self: &Arc<Self>, notice: Notice) {
         // 投递失败要能看出是哪条通知没送到（来源标签带 task id）
-        let source = self.deps.prompt.inbound_source_label(&notice.source);
+        let source = notice.source.label();
         match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
             self.inject_notice(notice),
         ))

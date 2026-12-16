@@ -1224,7 +1224,7 @@ mod tests {
     use super::*;
 
     use crate::agent::context::{ContextPolicy, ContextProjector};
-    use crate::agent::inbox::{DeliveryTiming, InboundSource};
+    use crate::agent::inbox::DeliveryTiming;
     use crate::agent::ledger::LedgerMessage;
     use crate::agent::permission::PermissionEngine;
     use crate::agent::runtime::tool_gate::ToolGate;
@@ -1425,7 +1425,7 @@ mod tests {
                 DeliveryTiming::NextStep,
                 "input-1".to_string(),
                 LedgerMessage::user("你好"),
-                InboundSource::User,
+                crate::tests::test_source(1, "user"),
             );
         }
         let (cancel, context_manager, permission) = {

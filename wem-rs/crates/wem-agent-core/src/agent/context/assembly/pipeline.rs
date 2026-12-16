@@ -900,7 +900,7 @@ mod tests {
         );
         assert!(!summary, "压完已低于窗口一半，不挂摘要");
         let folded = &cm.messages()[0];
-        assert_eq!(folded.kind(), MessageKind::Compact);
+        assert_eq!(folded.kind(), &MessageKind::Compact);
         // 测试取正文：这条摘要本来就带文本块
         let text = folded.text_content().unwrap_or_default();
         assert!(

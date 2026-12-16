@@ -516,7 +516,7 @@ mod tests {
                 let notice = notices.recv().await.expect("通道应保持打开");
                 let is_terminal = matches!(
                     notice.source,
-                    crate::agent::inbox::InboundSource::Task { .. }
+                    crate::agent::sessions::InboundSource::Task { .. }
                 );
                 seen_notices.push(notice.text.clone());
                 assert!(
@@ -527,7 +527,7 @@ mod tests {
                 );
                 if matches!(
                     notice.source,
-                    crate::agent::inbox::InboundSource::TaskProgress { .. }
+                    crate::agent::sessions::InboundSource::TaskProgress { .. }
                 ) && notice.text.contains("done")
                 {
                     return notice;

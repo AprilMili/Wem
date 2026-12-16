@@ -15,17 +15,16 @@ use tokio_util::task::TaskTracker;
 use wem_agent_core::agent::background::{
     BackgroundNotice, BackgroundNoticeKind, BackgroundNotify, BackgroundTask,
 };
-use wem_agent_core::agent::inbox::InboundSource;
-use wem_agent_core::agent::ledger::{LedgerMessage, MessageSender};
+use wem_agent_core::agent::ledger::LedgerMessage;
 use wem_agent_core::agent::prompt_text::PromptText;
-use wem_agent_core::vocabulary::ContentBlock;
 
 use super::MAIN_AGENT_ID;
+use super::inbound_source::InboundSource;
 
 /// Session 内通知（tasks/tools/timer 的生产者 → Session 通知循环）。
 ///
 /// text 只放正文——模型侧的来源前缀（[task …] / [timer] / [sub agent …]）
-/// 由 PromptText::inbound_source_label 统一生成，生产者不各自拼写；
+/// 由来源自己拼（InboundSource::label），生产者不各自拼写；
 /// source 决定队列优先级与默认的唤醒行为；静默保底提醒显式覆盖唤醒位。
 pub struct Notice {
     /// 通知目标 agent；None 表示主 agent
@@ -64,7 +63,7 @@ impl Notice {
         Self {
             target_agent_id: Some(MAIN_AGENT_ID.to_string()),
             text,
-            source: InboundSource::Agent {
+            source: InboundSource::SubAgent {
                 id: agent_id.to_string(),
                 name,
             },
@@ -123,35 +122,17 @@ impl Notice {
         self.wakes
     }
 
-    /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份
-    ///（种类 + 发送者）由来源定。主 agent（inject_and_start）与子 agent
-    ///（deliver_to_sub_agent）两条投递路径共用——标签拼写与消息形态只此一份
-    pub fn to_message(&self, prompt: &dyn PromptText) -> LedgerMessage {
-        let label = prompt.inbound_source_label(&self.source);
+    /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份（种类 + 发送者）
+    /// 由来源定。主 agent（inject_and_start）与子 agent（deliver_to_sub_agent）两条
+    /// 投递路径共用——标签拼写与消息形态只此一份
+    pub fn to_message(&self) -> LedgerMessage {
+        let label = self.source.label();
         let text = if label.is_empty() {
             self.text.clone()
         } else {
             format!("{label} {}", self.text)
         };
-        // 来源 → 消息身份。客户端那份同名映射在 wem-protocol 的
-        // InboundSource::message（实时投影用）：两侧各一份，规则一致
-        match &self.source {
-            InboundSource::User => LedgerMessage::user_blocks(
-                MessageSender::agent(MAIN_AGENT_ID),
-                vec![ContentBlock::Text { text }],
-            ),
-            InboundSource::Task { id } => {
-                LedgerMessage::notice(MessageSender::new(format!("task:{id}")), text)
-            }
-            InboundSource::TaskProgress { id } => {
-                LedgerMessage::notice(MessageSender::new(format!("task-progress:{id}")), text)
-            }
-            InboundSource::Agent { id, .. } => {
-                LedgerMessage::agent(MessageSender::agent(id), text)
-            }
-            InboundSource::Timer => LedgerMessage::notice(MessageSender::new("timer"), text),
-            InboundSource::System => LedgerMessage::notice(MessageSender::new("system"), text),
-        }
+        self.source.message(text)
     }
 }
 
@@ -321,9 +302,12 @@ pub fn interruption_notice(
             id: &task.id,
         })
         .collect();
-    prompt
-        .task_interruption(&lines)
-        .map(|text| LedgerMessage::notice(MessageSender::new("system"), text))
+    prompt.task_interruption(&lines).map(|text| {
+        LedgerMessage::notice(
+            wem_agent_core::agent::ledger::MessageSender::new("system"),
+            text,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -424,7 +408,7 @@ mod tests {
         let text = message.text_content().unwrap_or_default();
         assert_eq!(
             message.kind(),
-            wem_agent_core::agent::ledger::MessageKind::Notice
+            &wem_agent_core::agent::ledger::MessageKind::Notice
         );
         assert!(text.contains("被中断"), "{text}");
         assert!(text.contains("cargo test"), "说明要指明是哪个任务: {text}");

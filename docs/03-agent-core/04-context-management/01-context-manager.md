@@ -143,7 +143,6 @@ pub struct ModelContext {
 
 pub enum ContextEntry {
     Runtime { initial: bool, content: String },
-    Hook(LedgerMessage),
     Message(LedgerMessage),
 }
 ```
@@ -155,7 +154,6 @@ system 与工具声明是字段，不是条目。它们恒在、结构上必然�
 | `ContextType` | `ContextEntry` | 内容 |
 |---|---|---|
 | `Environment` | `Runtime` | 首次工作区基线，或后续变化 |
-| `Environment` | `Hook` | 本 Step 的 Hook 注入 |
 | `Message` | `Message` | 用户、助手、工具结果等对话内容 |
 
 顺序由构造方式保证：system 恒在最前（providers 只有一个 system 字段），首次 `Runtime` 基线跟在它后面，消息按顺序追加，动态更新只在最末。`ModelContext` 只有组装器一个构造点，所以「基线在前、更新在尾」不需要再校验一遍。

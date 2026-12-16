@@ -36,6 +36,33 @@ impl crate::agent::runtime::RuntimeGlobals for TestGlobals {
     }
 }
 
+// ─── 入站来源替身 ──────────────────────────────────────────────
+
+/// 测试用来源：内核只认它两样——排队权重与标签
+#[derive(Debug)]
+pub(crate) struct TestSource {
+    priority: u8,
+    kind: String,
+}
+
+/// 一个来源替身：权重 + 标签（内核不解释标签）
+pub(crate) fn test_source(priority: u8, kind: &str) -> Arc<dyn crate::agent::inbox::InboundSource> {
+    Arc::new(TestSource {
+        priority,
+        kind: kind.to_string(),
+    })
+}
+
+impl crate::agent::inbox::InboundSource for TestSource {
+    fn priority(&self) -> u8 {
+        self.priority
+    }
+
+    fn kind(&self) -> &str {
+        &self.kind
+    }
+}
+
 // ─── 数据根隔离 ──────────────────────────────────────────────
 
 /// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
@@ -407,9 +434,6 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     }
     fn no_vision_support(&self) -> String {
         "<no-vision>".into()
-    }
-    fn inbound_source_label(&self, source: &crate::agent::inbox::InboundSource) -> String {
-        format!("<source:{source:?}>")
     }
     fn report_channel_name(&self) -> &str {
         "<report-channel>"

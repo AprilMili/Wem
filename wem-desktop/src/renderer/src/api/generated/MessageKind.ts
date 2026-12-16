@@ -3,4 +3,4 @@
 /**
  * 一条内容消息的类别。
  */
-export type MessageKind = "user" | "assistant" | "tool_result" | "environment" | "hook" | "compact" | "sub_agent" | "notice";
+export type MessageKind = "user" | "assistant" | "tool_result" | "environment" | "compact" | "sub_agent" | "notice";
