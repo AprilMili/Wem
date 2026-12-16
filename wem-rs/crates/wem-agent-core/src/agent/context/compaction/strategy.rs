@@ -9,7 +9,7 @@ use super::unit::{compact_line_tokens, hot_window_tokens, summary_target_tokens}
 
 /// 一条消息给策略看的最小事实：不把 ContextEntry 整个掏出去
 #[derive(Debug, Clone)]
-pub struct EntryInfo {
+pub struct CompactUnitFacts {
     pub kind: MessageKind,
     pub tokens: u32,
     /// 这一条已被折过（属于上一版摘要的一段）
@@ -25,7 +25,7 @@ pub struct CompactionInput {
     pub used: u32,
     pub budget: u32,
     pub compact_threshold: f32,
-    pub entries: Vec<EntryInfo>,
+    pub entries: Vec<CompactUnitFacts>,
     /// 本步已经机械折过一次（再折不划算）
     pub already_folded: bool,
 }
@@ -73,7 +73,7 @@ impl CompactionStrategy for ThresholdStrategy {
 
 /// 与 `unit::hot_boundary` 同一算法（从尾部累加 token，越过热区的那条进范围），
 /// 只是算在最小集上
-fn hot_boundary_entries(entries: &[EntryInfo], hot_tokens: u32) -> Option<usize> {
+fn hot_boundary_entries(entries: &[CompactUnitFacts], hot_tokens: u32) -> Option<usize> {
     let mut used = 0u32;
     let mut crossing = None;
     for index in (0..entries.len()).rev() {

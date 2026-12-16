@@ -485,7 +485,7 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         cached_input_tokens,
         cache_creation_input_tokens,
         context_used,
-        context_budget,
+        context_budget_tokens,
         system_tokens,
         tools_tokens,
         runtime_tokens,
@@ -497,7 +497,7 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         cached_input_tokens: *cached_input_tokens,
         cache_creation_input_tokens: *cache_creation_input_tokens,
         context_used: *context_used,
-        context_budget: *context_budget,
+        context_budget_tokens: *context_budget_tokens,
         system_tokens: *system_tokens,
         tools_tokens: *tools_tokens,
         runtime_tokens: *runtime_tokens,
@@ -657,7 +657,7 @@ pub(crate) fn context_policy_view(
         compact_max_retries,
         memory_auto_retrieve,
         include_environment,
-        tool_schema_budget,
+        tool_schema_budget_tokens,
     } = policy;
     ContextPolicy {
         compact_threshold: *compact_threshold,
@@ -665,7 +665,7 @@ pub(crate) fn context_policy_view(
         compact_max_retries: *compact_max_retries,
         memory_auto_retrieve: *memory_auto_retrieve,
         include_environment: *include_environment,
-        tool_schema_budget: *tool_schema_budget,
+        tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }
 }
 
@@ -877,7 +877,7 @@ pub(crate) fn audio_status_view(status: &wem_agent::audio::AudioStatus) -> Audio
                 }
             },
         }),
-        local_ready: status.local_ready,
+        is_local_ready: status.is_local_ready,
         local_model: status.local_model.clone(),
     }
 }
@@ -913,8 +913,8 @@ pub(crate) fn directory_listing_view(
 }
 
 /// fs.read 的返回：编码由「是不是二进制」翻成线上那一档，不做转码
-pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileView) -> FileContent {
-    let wem_agent::agent::sessions::FileView {
+pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileContent) -> FileContent {
+    let wem_agent::agent::sessions::FileContent {
         path,
         version,
         size_bytes,

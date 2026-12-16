@@ -21,6 +21,7 @@ pub mod control;
 pub mod edit_snapshot;
 pub mod fingerprint_store;
 pub mod inbound_source;
+pub mod maintenance;
 pub mod message_label;
 pub mod notice_bus;
 pub mod prompt_text;
@@ -29,7 +30,6 @@ pub mod runtime_config;
 pub mod session;
 pub mod session_deps;
 pub mod types;
-pub mod watchers;
 
 pub(crate) use args_normalizer::args_normalizer;
 
@@ -40,6 +40,6 @@ pub use inbound_source::InboundSource;
 pub use notice_bus::{Notice, NoticeBus, NoticeReceiver, interruption_notice};
 pub use registry::{SessionRegistry, SessionRegistryConfig};
 pub use types::{
-    DirectoryEntry, DirectoryListing, FileView, FileViewError, FileWriteConflict, FileWriteOutcome,
-    ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError,
+    DirectoryEntry, DirectoryListing, FileContent, FileContentError, FileWriteConflict,
+    FileWriteOutcome, ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError,
 };

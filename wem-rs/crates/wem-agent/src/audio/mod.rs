@@ -4,7 +4,7 @@
 pub mod config;
 pub mod dispatch;
 pub mod local;
-pub mod selection;
+pub mod transcriber_choice;
 
 pub use config::{AudioBackend, AudioConfig, AudioProvider};
 pub use dispatch::{ActiveBackend, AudioStatus, status};

@@ -20,7 +20,7 @@ pub(crate) fn apply(
     state: &DaemonState,
     cfg: Arc<Config>,
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
-    let settings = super::kernel::agent_settings(&cfg.agent);
+    let settings = super::translate::agent_settings(&cfg.agent);
     // harness 配置的合法性在换运行时之前判：越界/未知名不让它进任何新会话
     //（写盘路径与热重载共用这里，一次校验两条入口都覆盖）
     super::validate::validate_harness_configs(
@@ -30,7 +30,7 @@ pub(crate) fn apply(
     let summary = state.session_manager.reload_config(&settings)?;
     state
         .mcp_align
-        .request(&super::kernel::mcp_servers(&cfg.agent.mcp_servers));
+        .request(&super::translate::mcp_servers(&cfg.agent.mcp_servers));
     commit_config(cfg);
     Ok(summary)
 }
@@ -76,7 +76,7 @@ where
     Ok((cfg, summary))
 }
 
-/// 写入 agent.mcp_servers 这一节：只替换这一节的值，段里其它字段（providers、
+/// 写入 agent.mcp_servers 这一节：只替换这一节的值，段里其它字段（endpoints、
 /// hooks、手写注释…）原样保留。非法的 server 列表在这里退回并给出人话原因，
 /// 不走到落盘——写进文件后连接时才炸，用户只看得到「连不上」
 pub(crate) fn set_mcp_servers(

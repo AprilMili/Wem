@@ -15,7 +15,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
+pub struct ArchiveEntry {
     pub name: String,
     pub bytes: Vec<u8>,
     pub compressed: bool,
@@ -30,7 +30,7 @@ pub enum ArchiveError {
 }
 
 /// 把一组条目写成一个包。条目给的顺序就是它们在包里的顺序。
-pub(super) fn write(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
+pub(super) fn write(entries: &[ArchiveEntry]) -> Result<Vec<u8>, ArchiveError> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for entry in entries {
         let method = if entry.compressed {
@@ -51,7 +51,7 @@ pub(super) fn write(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
 /// 把一个包读成一组条目，顺序和包里一致。目录条目跳过。
 ///
 /// 包的目录在文件末尾。文件被截断时找不到目录，整包报错，不会读出半个条目当成完整的。
-pub(super) fn read(bytes: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
+pub(super) fn read(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, ArchiveError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let mut entries = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
@@ -61,7 +61,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
         }
         let mut buffer = Vec::with_capacity(file.size() as usize);
         file.read_to_end(&mut buffer)?;
-        entries.push(Entry {
+        entries.push(ArchiveEntry {
             name: file.name().to_string(),
             bytes: buffer,
             compressed: file.compression() != CompressionMethod::Stored,
@@ -74,19 +74,19 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
 mod tests {
     use super::*;
 
-    fn entries() -> Vec<Entry> {
+    fn entries() -> Vec<ArchiveEntry> {
         vec![
-            Entry {
+            ArchiveEntry {
                 name: "manifest.json".to_string(),
                 bytes: br#"{"format":1,"text":"doc.json"}"#.to_vec(),
                 compressed: true,
             },
-            Entry {
+            ArchiveEntry {
                 name: "doc.json".to_string(),
                 bytes: "{\"id\":\"d1\",\"type\":\"doc\"}\n".as_bytes().to_vec(),
                 compressed: true,
             },
-            Entry {
+            ArchiveEntry {
                 name: "assets/00.png".to_string(),
                 bytes: vec![0x89, 0x50, 0x4e, 0x47],
                 compressed: false,

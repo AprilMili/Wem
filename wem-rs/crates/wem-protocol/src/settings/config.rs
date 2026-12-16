@@ -128,7 +128,7 @@ pub struct CompactionConfig {
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
 /// 两级配置模型：全局（本 struct，wem.json 的 agent 段）给默认值，
 /// 局域（providers[] 的 EndpointInfo）同名字段优先覆盖，
-/// 合并点在 wem-agent 的 agent/endpoints（build_registry）
+/// 合并点在 wem-agent 的 agent/endpoints（build_router）
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {

@@ -282,7 +282,7 @@ fn compaction_api_of(
 ) -> Option<Arc<dyn wem_agent_core::model_api::ModelApi>> {
     let selection = current.compaction_selection.clone()?;
     current
-        .models
+        .catalog
         .resolve_selection(
             &selection,
             agent_config.temperature,
@@ -321,7 +321,7 @@ mod tests {
             wem_agent_core::model_api::api::chat::OpenaiCompletions::new(EndpointConfig::default()),
         );
         let routed = compact_provider.clone();
-        let registry = Catalog::from_providers_with(
+        let registry = Catalog::from_endpoints_with(
             vec![(
                 EndpointConfig::default(),
                 crate::agent::endpoints::EndpointInfo {
@@ -337,9 +337,9 @@ mod tests {
 
         let mut config = crate::agent::config::AgentConfig::default();
         config.temperature = 0.3;
-        let runtime = |selection: Option<crate::agent::endpoints::Selection>| {
+        let runtime = |selection: Option<crate::agent::endpoints::ModelSelection>| {
             crate::agent::sessions::runtime_config::RuntimeConfig {
-                models: registry.clone(),
+                catalog: registry.clone(),
                 hooks: crate::agent::hook::HookEngine::new(vec![]),
                 max_sub_agents: 10,
                 idle_timeout_secs: 300,
@@ -350,8 +350,8 @@ mod tests {
         };
 
         let chosen = compaction_api_of(
-            &runtime(Some(crate::agent::endpoints::Selection {
-                path: crate::agent::endpoints::SelectionPath::Endpoint("mock".to_string()),
+            &runtime(Some(crate::agent::endpoints::ModelSelection {
+                path: crate::agent::endpoints::ModelSelectionPath::Endpoint("mock".to_string()),
                 model: "cheap-1".to_string(),
             })),
             &config,
@@ -372,7 +372,7 @@ mod tests {
     /// 没配压缩模型 = 压缩这一路用会话模型（不另造接口，None 让内核沿用本轮）
     #[test]
     fn compaction_api_defaults_to_the_session_model() {
-        let registry = Catalog::from_providers(vec![(
+        let registry = Catalog::from_endpoints(vec![(
             wem_agent_core::model_api::EndpointConfig::default(),
             crate::agent::endpoints::EndpointInfo {
                 models: vec![crate::agent::endpoints::declaration::test_model(
@@ -389,7 +389,7 @@ mod tests {
             ..Default::default()
         };
         let runtime = crate::agent::sessions::runtime_config::RuntimeConfig {
-            models: registry,
+            catalog: registry,
             hooks: crate::agent::hook::HookEngine::new(vec![]),
             max_sub_agents: 10,
             idle_timeout_secs: 300,

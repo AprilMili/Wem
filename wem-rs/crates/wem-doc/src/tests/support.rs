@@ -2,7 +2,7 @@
 
 use serde_json::Map;
 
-use crate::archive::{self, Entry};
+use crate::archive::{self, ArchiveEntry};
 use crate::block::{Block, BlockType};
 use crate::document::Document;
 use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
@@ -22,13 +22,13 @@ pub(crate) const NESTED: &str = concat!(
 );
 
 /// 清单条目。
-pub(crate) fn manifest_entry() -> Entry {
+pub(crate) fn manifest_entry() -> ArchiveEntry {
     let manifest = Manifest {
         format: FORMAT,
         text: TEXT_ENTRY.to_string(),
         unknown: Map::new(),
     };
-    Entry {
+    ArchiveEntry {
         name: MANIFEST_ENTRY.to_string(),
         bytes: manifest.to_text().into_bytes(),
         compressed: true,
@@ -36,8 +36,8 @@ pub(crate) fn manifest_entry() -> Entry {
 }
 
 /// 正文条目。
-pub(crate) fn text_entry(body: &str) -> Entry {
-    Entry {
+pub(crate) fn text_entry(body: &str) -> ArchiveEntry {
+    ArchiveEntry {
         name: TEXT_ENTRY.to_string(),
         bytes: body.as_bytes().to_vec(),
         compressed: true,
@@ -45,7 +45,7 @@ pub(crate) fn text_entry(body: &str) -> Entry {
 }
 
 /// 用给定的条目打一个包。测试里的条目都在内存里，打包不会失败。
-pub(crate) fn pack(entries: &[Entry]) -> Vec<u8> {
+pub(crate) fn pack(entries: &[ArchiveEntry]) -> Vec<u8> {
     archive::write(entries).expect("打包到内存不会失败")
 }
 

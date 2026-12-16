@@ -43,7 +43,7 @@ pub(crate) async fn folder_info(params: &Value) -> Result<Value, AppError> {
     to_value(FolderInfo {
         name,
         git_branch: branch,
-        git_dirty: dirty,
+        git_dirty_files: dirty,
     })
 }
 

@@ -787,10 +787,8 @@ impl SessionToolSurface {
 impl crate::agent::tools::ToolSurface for SessionToolSurface {
     /// 未知工具名的说明：最近邻建议交给纠错模块出词（内核只带事实与清单）
     fn explain_unknown(&self, name: &str, available: &[String]) -> Option<String> {
-        crate::agent::tools::hint::tool_hint(
-            name,
-            &crate::agent::tools::hint::available_tools(available),
-        )
+        let names: Vec<&str> = available.iter().map(String::as_str).collect();
+        crate::agent::tools::suggestion::unknown_tool_suggestion(name, &names)
     }
 
     fn names(

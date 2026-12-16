@@ -112,7 +112,7 @@ fn render_frame(f: &mut Frame, app: &mut App) {
         if app.picker.open {
             picker::render(f, app);
         }
-        if app.agent.pending_permission_ctx.is_some() {
+        if app.agent.pending_permission.is_some() {
             approval::render_approval_modal(f, app, area);
         }
         return;
@@ -132,7 +132,7 @@ fn render_frame(f: &mut Frame, app: &mut App) {
 
     // 审批挂起时输入区固定 3 行（两条横线 + 等待提示）。判据是数据（审批
     // 上下文在不在）——与 App::modal 同一份事实，phase 不参与布局
-    let input_h = if app.agent.pending_permission_ctx.is_some() {
+    let input_h = if app.agent.pending_permission.is_some() {
         3
     } else {
         input_h
@@ -230,14 +230,14 @@ fn render_frame(f: &mut Frame, app: &mut App) {
 
     // 审批覆盖层：全屏卡片（覆盖在聊天区上方）。判据是审批上下文——
     // 与 App::modal / 输入框让位 / 面板提示同一份事实
-    if app.agent.pending_permission_ctx.is_some() {
+    if app.agent.pending_permission.is_some() {
         approval::render_approval_modal(f, app, area);
     }
 
     // 选区高亮：跟随当前视图的滚动状态（主对话 / 子 agent 各一份 ChatView；
     // 后台任务视图是纯文本流，滚动与选区在 units.task_scrolls）。审批卡片
     // 显示时跳过
-    if app.agent.pending_permission_ctx.is_none() {
+    if app.agent.pending_permission.is_none() {
         let scroll = match &app.units.observe {
             crate::app::ObserveTarget::Task(id) => app.units.task_scrolls.get(id),
             _ => app.active_view().map(|v| &v.scroll),
@@ -417,7 +417,7 @@ mod tests {
     async fn approval_hides_input_cursor() {
         let mut app = test_app().await;
         app.phase = AppPhase::WaitingPermission;
-        app.agent.pending_permission_ctx = Some(crate::app::PendingPermissionCtx::new(
+        app.agent.pending_permission = Some(crate::app::PendingPermission::new(
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),
@@ -467,14 +467,14 @@ mod tests {
     #[tokio::test]
     async fn question_panel_sits_below_history() {
         use crate::app::ChatEntry;
-        use crate::app::root::agent_comm::PendingQuestionCtx;
+        use crate::app::root::agent_comm::PendingQuestion;
         use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
         app.main.chat.push_entry(ChatEntry::UserMessage {
             text: "HISTORY-ROW-MARKER".into(),
         });
-        app.agent.pending_question = Some(PendingQuestionCtx {
+        app.agent.pending_question = Some(PendingQuestion {
             questions: vec![UserQuestion {
                 id: "scope".into(),
                 header: "范围".into(),
@@ -551,14 +551,14 @@ mod tests {
     /// 的锚点——不给光标输入法就浮错位），且长文本软折行不被截断（刚敲的字在屏上）
     #[tokio::test]
     async fn question_free_text_cursor_and_wrap() {
-        use crate::app::root::agent_comm::{FreeText, PendingQuestionCtx};
+        use crate::app::root::agent_comm::{FreeText, PendingQuestion};
         use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
         let mut free = FreeText::new();
         free.text = format!("{}END", "x".repeat(30));
         free.move_to_end();
-        app.agent.pending_question = Some(PendingQuestionCtx {
+        app.agent.pending_question = Some(PendingQuestion {
             questions: vec![UserQuestion {
                 id: "q".into(),
                 header: "范围".into(),

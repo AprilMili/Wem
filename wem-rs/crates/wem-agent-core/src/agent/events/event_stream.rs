@@ -18,7 +18,7 @@ use tokio::sync::broadcast;
 use crate::agent::events::{AgentUpdate, tool_call_end_summary};
 use crate::agent::tools::EventSink;
 
-const EVENT_CAPACITY: usize = 256;
+const EVENT_BUFFER_MAX_EVENTS: usize = 256;
 
 /// 给断线重连的订阅者补发时，最多往回记这么多条。隔得更久的补不齐，退回拿快照
 const REPLAY_CAPACITY: usize = 512;
@@ -131,7 +131,7 @@ impl ArgsShape {
 
 #[derive(Clone)]
 pub struct AgentEventStream {
-    inner: Arc<Inner>,
+    inner: Arc<EventStreamState>,
 }
 
 /// 最近发过的条目与最后一次发送的时刻。记在同一把锁里：补发以这份记录的
@@ -141,7 +141,7 @@ struct Recent {
     last_sent_at: Instant,
 }
 
-struct Inner {
+struct EventStreamState {
     scope_id: String,
     agent_id: String,
     epoch: String,
@@ -193,9 +193,9 @@ impl AgentEventStream {
         ledger: Option<ToolCallLedger>,
         normalize: ArgsNormalizer,
     ) -> Self {
-        let (tx, _) = broadcast::channel(EVENT_CAPACITY);
+        let (tx, _) = broadcast::channel(EVENT_BUFFER_MAX_EVENTS);
         Self {
-            inner: Arc::new(Inner {
+            inner: Arc::new(EventStreamState {
                 scope_id: scope_id.into(),
                 agent_id: agent_id.into(),
                 epoch: uuid::Uuid::new_v4().to_string(),
@@ -322,7 +322,7 @@ impl EventSink for AgentEventStream {
     }
 }
 
-impl Inner {
+impl EventStreamState {
     fn sequenced(&self, seq: u64, update: AgentUpdate) -> SequencedUpdate {
         SequencedUpdate {
             scope_id: self.scope_id.clone(),

@@ -25,7 +25,7 @@
 
 use crate::app::App;
 use crate::app::input::{visual_row_of, wrap_rows};
-use crate::app::root::agent_comm::PendingQuestionCtx;
+use crate::app::root::agent_comm::PendingQuestion;
 use crate::ui::base::text::{fill_bg, fmt_elapsed, split_width, truncate_width};
 use crate::ui::base::theme;
 use ratatui::{
@@ -300,7 +300,7 @@ fn option_layout(question: &UserQuestion, content_w: usize, opt: &QuestionOption
 }
 
 /// 当前题的行账：问句行 / detail / 清单项各占几行，光标在哪一项的哪一行
-fn panel_rows(q: &PendingQuestionCtx, question: &UserQuestion, area: Rect) -> PanelRows {
+fn panel_rows(q: &PendingQuestion, question: &UserQuestion, area: Rect) -> PanelRows {
     let content_w = content_width(area.width);
     let layouts: Vec<OptionLayout> = question
         .options
@@ -779,8 +779,8 @@ mod tests {
         question: &str,
         detail: Option<&str>,
         options: Vec<(&str, &str)>,
-    ) -> PendingQuestionCtx {
-        PendingQuestionCtx {
+    ) -> PendingQuestion {
+        PendingQuestion {
             questions: vec![UserQuestion {
                 id: "q1".into(),
                 header: "范围".into(),
@@ -1036,7 +1036,7 @@ mod tests {
     #[tokio::test]
     async fn option_rows_use_check_marks_and_quiet_numbers() {
         let mut app = crate::tests::test_app().await;
-        app.agent.pending_question = Some(PendingQuestionCtx {
+        app.agent.pending_question = Some(PendingQuestion {
             questions: vec![UserQuestion {
                 id: "q1".into(),
                 header: "发布".into(),

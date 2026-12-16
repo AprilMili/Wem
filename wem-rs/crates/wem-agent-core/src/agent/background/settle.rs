@@ -24,7 +24,7 @@ pub struct BackgroundFinalize<'a> {
     pub output: String,
     /// 完成通知文案（取消类终态为空 = 不通知）
     pub notice: String,
-    pub notify_after_waiter_drops: bool,
+    pub notifies_after_waiter_drops: bool,
 }
 
 /// 终态公共收尾的共享上下文。
@@ -88,7 +88,7 @@ impl BackgroundFinalizer {
             status,
             output,
             notice,
-            notify_after_waiter_drops,
+            notifies_after_waiter_drops,
         } = finalize;
         let handed_back = handoff
             .map(|handoff| handoff.complete(status.clone(), output))
@@ -100,7 +100,7 @@ impl BackgroundFinalizer {
             return true;
         }
 
-        if notify_after_waiter_drops {
+        if notifies_after_waiter_drops {
             guard.finish(status, notice);
         } else {
             guard.settle(status);

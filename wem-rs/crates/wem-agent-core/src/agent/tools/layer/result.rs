@@ -205,8 +205,8 @@ const SPILL_LIMIT_FLOOR_CHARS: usize = 20_000;
 /// 这是「一条结果能有多大」的唯一一把尺子：出口截断（metering/validate）也取
 /// 它。超过它才落盘，没超过它的结果就必须完整发出去——两处各拿一个数的话，
 /// 中间那一段会既落不了盘、又在出口被切掉。
-pub fn spill_limit_chars(context_budget: u32) -> usize {
-    (tokens_to_chars(context_budget) * SPILL_LIMIT_PERCENT_OF_WINDOW / 100)
+pub fn spill_limit_chars(context_budget_tokens: u32) -> usize {
+    (tokens_to_chars(context_budget_tokens) * SPILL_LIMIT_PERCENT_OF_WINDOW / 100)
         .max(SPILL_LIMIT_FLOOR_CHARS)
 }
 
@@ -219,8 +219,8 @@ pub fn spill_limit_chars(context_budget: u32) -> usize {
 ///
 /// 产出侧（批级落盘，按批宽 MAX_TOOL_CONCURRENCY 算）与出口侧（截断，按消息里
 /// 实际条数算）共用这一个式子，两处的尺子才是同一把。
-pub(crate) fn tool_message_budget(context_budget: u32, results: usize) -> usize {
-    spill_limit_chars(context_budget) * results
+pub(crate) fn tool_message_budget(context_budget_tokens: u32, results: usize) -> usize {
+    spill_limit_chars(context_budget_tokens) * results
 }
 
 fn truncate_preview(content: &str, max_chars: usize) -> String {

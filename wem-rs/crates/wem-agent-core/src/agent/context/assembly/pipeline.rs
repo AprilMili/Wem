@@ -66,7 +66,7 @@ async fn build_head(
             input.working_dir,
             input.user_context,
             cm.agent_roster(),
-            cm.global_assistant(),
+            cm.is_global_assistant(),
         )
         .await;
         let delta = if commit_environment {
@@ -90,7 +90,7 @@ async fn build_head(
         tools,
         input.tool_names,
         input.agent_id,
-        cm.policy().tool_schema_budget,
+        cm.policy().tool_schema_budget_tokens,
     );
     if refresh_guide_first {
         cm.refresh_guide_tools(&latest_tools);
@@ -131,7 +131,7 @@ async fn assemble_system(
         working_dir,
         system_prompt_override,
         &folder_doc,
-        cm.global_assistant(),
+        cm.is_global_assistant(),
         cm.prompt().as_ref(),
     )
 }
@@ -147,7 +147,7 @@ pub(crate) async fn preview(
         system_prompt_override,
         tools,
         tool_names,
-        context_budget,
+        context_budget_tokens,
     } = req;
 
     // 预览与组装共用同一首段；预览不提交环境基线、不冻结指南（只读）
@@ -173,12 +173,16 @@ pub(crate) async fn preview(
             system: head.system,
             runtime: head.environment_section,
             tool_set: head.latest_tools,
-            context_budget,
+            context_budget_tokens,
             // 预览是只读快照：不走压缩循环（机械折叠/摘要只在 assemble 触发）
         },
         cm.prompt().as_ref(),
     );
-    let usage = cm.preview_usage(&context, context_budget, policy.tool_schema_budget);
+    let usage = cm.preview_usage(
+        &context,
+        context_budget_tokens,
+        policy.tool_schema_budget_tokens,
+    );
     Ok(ContextPreview { context, usage })
 }
 
@@ -251,7 +255,7 @@ pub(crate) async fn assemble(
         let used = cm.reestimate(&composition);
         let step = decide::decide(decide::View {
             used,
-            budget: cm.context_budget(),
+            budget: cm.context_budget_tokens(),
             policy: cm.policy(),
             messages: cm.messages(),
             progress,
@@ -262,7 +266,7 @@ pub(crate) async fn assemble(
         });
         match step {
             CompactStep::Stop(reason) => {
-                reason.trace(used, cm.context_budget());
+                reason.trace(used, cm.context_budget_tokens());
                 break composition;
             }
             // 机械摘要够小就固化它：写一条压缩消息 + 边界，视图随之折叠
@@ -350,7 +354,7 @@ fn compose_current(
             system: system.to_string(),
             runtime: runtime.to_string(),
             tool_set: tool_set.clone(),
-            context_budget: cm.context_budget(),
+            context_budget_tokens: cm.context_budget_tokens(),
         },
         cm.prompt().as_ref(),
     )
@@ -600,7 +604,10 @@ mod tests {
             std::sync::Arc::new(crate::tests::TestProbe),
         );
         cm.set_messages(prose_total(BUDGET + 10_000));
-        assert!(cm.snapshot().used > cm.context_budget(), "前提：窗口装不下");
+        assert!(
+            cm.snapshot().used > cm.context_budget_tokens(),
+            "前提：窗口装不下"
+        );
 
         let (_, summary_requested) =
             assemble_step_with(&mut cm, None, Arc::new(KeepStrategy)).await;
@@ -631,7 +638,7 @@ mod tests {
         cm.set_messages(messages);
         // 前提：占用越过压缩线、又没到窗口上限
         assert!(cm.snapshot().used > COMPACT_LINE);
-        assert!(cm.snapshot().used <= cm.context_budget());
+        assert!(cm.snapshot().used <= cm.context_budget_tokens());
 
         let (compacts, summary_requested) = assemble_step(&mut cm, None).await;
 
@@ -807,7 +814,10 @@ mod tests {
         messages.push(LedgerMessage::user(cjk(8_000)));
         messages.push(LedgerMessage::assistant(cjk(8_000)));
         cm.set_messages(messages);
-        assert!(cm.snapshot().used > cm.context_budget(), "前提：窗口装不下");
+        assert!(
+            cm.snapshot().used > cm.context_budget_tokens(),
+            "前提：窗口装不下"
+        );
         let api = Arc::new(MockProtocol {
             calls: AtomicUsize::new(0),
             // 摘要比原文还长：压完体积反而变大，第二圈必须收手
@@ -936,7 +946,7 @@ mod tests {
                 system_prompt_override: None,
                 tools: tools.clone(),
                 tool_names: tool_names.clone(),
-                context_budget: BUDGET,
+                context_budget_tokens: BUDGET,
             })
             .await
             .expect("预览应成功");

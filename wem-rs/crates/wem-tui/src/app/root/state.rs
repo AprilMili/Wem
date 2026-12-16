@@ -136,13 +136,13 @@ impl App {
     /// 此刻占着输入的模态；None = 输入框拿着键盘。
     ///
     /// 判据是数据而不是 phase：待审批/待作答这两个状态的真相就是
-    /// pending_permission_ctx / pending_question 还在不在。phase 里的
+    /// pending_permission / pending_question 还在不在。phase 里的
     /// WaitingPermission/WaitingQuestion 只表达「回复被挂起」（状态词用），
     /// 不再参与路由——两份判据一旦漂移，就是「面板与输入框都空、按键被吞」的死态
     pub fn modal(&self) -> Option<Modal> {
         if self.picker.open {
             Some(Modal::Picker)
-        } else if self.agent.pending_permission_ctx.is_some() {
+        } else if self.agent.pending_permission.is_some() {
             Some(Modal::Approval)
         } else if self.agent.pending_question.is_some() {
             Some(Modal::Question)

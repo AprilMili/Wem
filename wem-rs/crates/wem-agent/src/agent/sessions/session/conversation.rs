@@ -283,7 +283,7 @@ impl Session {
         let generation = (agent_config.temperature, agent_config.thinking.clone());
         let route = {
             let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-            let registry = &current.models;
+            let registry = &current.catalog;
             match current.compaction_selection.clone() {
                 Some(selection) => registry
                     .resolve_selection(&selection, generation.0, generation.1.as_deref())

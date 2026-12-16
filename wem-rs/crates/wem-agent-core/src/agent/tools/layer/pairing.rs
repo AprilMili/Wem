@@ -27,7 +27,7 @@ use crate::agent::tools::result::tool_message_budget;
 /// 一条消息里多个结果按条公平分配（见 fair_result_limits）。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧：read_file 50MB 闸门 +
 /// 投影层缩放，见 read_file/image.rs 的 MAX_IMAGE_BYTES）。
-fn constrain_tool_results(messages: &mut [LedgerMessage], context_budget: u32) {
+fn constrain_tool_results(messages: &mut [LedgerMessage], context_budget_tokens: u32) {
     for message in messages
         .iter_mut()
         .filter(|message| message.kind() == &MessageKind::ToolResult)
@@ -46,7 +46,7 @@ fn constrain_tool_results(messages: &mut [LedgerMessage], context_budget: u32) {
                 _ => 0,
             })
             .collect();
-        let limit = tool_message_budget(context_budget, lengths.len());
+        let limit = tool_message_budget(context_budget_tokens, lengths.len());
         let limits = fair_result_limits(&lengths, limit);
         for (block, block_limit) in message.content_mut().iter_mut().zip(limits) {
             if let ContentBlock::ToolResult {
@@ -149,10 +149,10 @@ fn truncation_note(original: usize, kept: usize, artifact: Option<&ToolArtifactR
 /// 模型请求出口的统一清洗顺序：预算约束 → 工具配对 → 空消息清理。
 pub(crate) fn sanitize_model_messages(
     messages: &mut Vec<LedgerMessage>,
-    context_budget: u32,
+    context_budget_tokens: u32,
     prompt: &dyn crate::agent::prompt_text::PromptText,
 ) {
-    constrain_tool_results(messages, context_budget);
+    constrain_tool_results(messages, context_budget_tokens);
     normalize_tool_inputs(messages);
     ensure_tool_pairing(messages, prompt);
     messages.retain(|message| !message.content().is_empty());

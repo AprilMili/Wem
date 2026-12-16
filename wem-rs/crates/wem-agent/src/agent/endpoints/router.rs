@@ -6,11 +6,11 @@
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LockResult, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::agent::endpoints::catalog::Catalog;
 use crate::agent::endpoints::declaration::EndpointInfo;
-use crate::agent::endpoints::selection::parse_selection;
+use crate::agent::endpoints::selection::parse_model_selection;
 use crate::agent::settings::AgentSettings;
 
 use wem_agent_core::agent::prompt_text::PromptText;
@@ -32,12 +32,27 @@ pub struct RegisteredRouter {
 }
 
 /// 逐 agent 的活配置表：会话创建/派发时写入，`/model`、`/thinking` 与配置
-/// 更新处改写；路由与界面投影都读它
-pub type AgentConfigTable = Arc<RwLock<HashMap<String, crate::agent::config::AgentConfig>>>;
+/// 更新处改写；路由与界面投影都读它。会话与路由器共享同一份
+#[derive(Clone, Default)]
+pub struct AgentConfigTable(Arc<RwLock<HashMap<String, crate::agent::config::AgentConfig>>>);
 
-/// 空表（装配点建会话时调用一次，之后与 Session 共享同一份）
-pub fn new_configs() -> AgentConfigTable {
-    Arc::new(RwLock::new(HashMap::new()))
+impl AgentConfigTable {
+    /// 空表（装配点建会话时调用一次，之后与 Session 共享同一份）
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn read(
+        &self,
+    ) -> LockResult<RwLockReadGuard<'_, HashMap<String, crate::agent::config::AgentConfig>>> {
+        self.0.read()
+    }
+
+    pub fn write(
+        &self,
+    ) -> LockResult<RwLockWriteGuard<'_, HashMap<String, crate::agent::config::AgentConfig>>> {
+        self.0.write()
+    }
 }
 
 impl RegisteredRouter {
@@ -72,7 +87,7 @@ impl ModelRouter for RegisteredRouter {
         };
         let config = self.config_of(key).unwrap_or_default();
         let current = crate::agent::sessions::runtime_config::load(&self.config);
-        let registry = &current.models;
+        let registry = &current.catalog;
         // agent 自己点名的模型：非空按模型名走；空则交给这一版的默认选择（[agent].model）
         let named_model = if config.model.trim().is_empty() {
             registry
@@ -124,7 +139,7 @@ impl ModelRouter for RegisteredRouter {
         let config = self.config_of(key).unwrap_or_default();
         let fb_model = config.fallback_model.clone()?;
         let current = crate::agent::sessions::runtime_config::load(&self.config);
-        let registry = &current.models;
+        let registry = &current.catalog;
         let (fb_model, _) = registry.resolve_window(&fb_model);
         let (endpoint, model, api) = registry
             .resolve_turn(&fb_model, config.temperature, config.thinking.as_deref())
@@ -141,15 +156,15 @@ impl ModelRouter for RegisteredRouter {
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
-pub fn build_registry(cfg: &AgentSettings, prompt: &dyn PromptText) -> Result<Catalog, String> {
+pub fn build_router(cfg: &AgentSettings, prompt: &dyn PromptText) -> Result<Catalog, String> {
     let endpoints = build_endpoints(cfg, prompt)?;
     let ids: Vec<String> = endpoints.iter().map(|(_, info)| info.id.clone()).collect();
     let selection = if cfg.model.trim().is_empty() {
         None
     } else {
-        Some(parse_selection(&cfg.routes, &ids, cfg.model.trim())?)
+        Some(parse_model_selection(&cfg.routes, &ids, cfg.model.trim())?)
     };
-    Ok(Catalog::from_providers(endpoints)?
+    Ok(Catalog::from_endpoints(endpoints)?
         .with_routes(cfg.routes.clone())
         .with_default_selection(selection))
 }
@@ -276,7 +291,7 @@ mod tests {
     fn empty_providers_is_config_error() {
         // 无内置表：providers 空 → 报错（端点定义必须在 wem.json）
         assert!(
-            build_registry(
+            build_router(
                 &settings(),
                 &crate::agent::sessions::prompt_text::DefaultPrompt
             )
@@ -284,7 +299,7 @@ mod tests {
         );
         let mut cfg = settings();
         cfg.endpoints = vec![deepseek_like()];
-        assert!(build_registry(&cfg, &crate::agent::sessions::prompt_text::DefaultPrompt).is_ok());
+        assert!(build_router(&cfg, &crate::agent::sessions::prompt_text::DefaultPrompt).is_ok());
     }
 
     #[test]
@@ -348,12 +363,12 @@ mod tests {
                     ..deepseek_like()
                 },
             ];
-            build_registry(&cfg, &crate::agent::sessions::prompt_text::DefaultPrompt)
+            build_router(&cfg, &crate::agent::sessions::prompt_text::DefaultPrompt)
                 .expect("装配测试用的模型登记表")
         };
         let runtime_config = |provider: Option<&str>| -> RuntimeConfig {
             RuntimeConfig {
-                models: registry(provider),
+                catalog: registry(provider),
                 hooks: HookEngine::new(vec![]),
                 max_sub_agents: 10,
                 idle_timeout_secs: 300,
@@ -362,7 +377,7 @@ mod tests {
                 compaction_selection: None,
             }
         };
-        let configs = new_configs();
+        let configs = AgentConfigTable::empty();
         configs.write().unwrap_or_else(|e| e.into_inner()).insert(
             "main-s1".to_string(),
             AgentConfig {

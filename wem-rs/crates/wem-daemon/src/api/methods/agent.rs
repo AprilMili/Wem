@@ -37,11 +37,11 @@ fn resolve_probe_provider(
     let mut info = saved
         .iter()
         .find(|i| i.id == form.id)
-        .map(crate::config::kernel::endpoint)
+        .map(crate::config::translate::endpoint)
         .unwrap_or_else(|| wem_agent::agent::endpoints::EndpointInfo::blank(&form.id));
     info.id = form.id.clone();
     info.base_url = form.base_url.clone();
-    info.protocol = crate::config::kernel::wire_api(form.protocol);
+    info.protocol = crate::config::translate::wire_api(form.protocol);
     match form.api_key.as_deref() {
         Some(k) if crate::config::validate::is_masked_key(k) => {}
         Some(k) if !k.is_empty() => info.api_key = Some(k.to_string()),

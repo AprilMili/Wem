@@ -16,5 +16,6 @@ pub struct FolderInfo {
     /// 当前分支；非 git 目录为 None
     pub git_branch: Option<String>,
     /// 未提交变更数
-    pub git_dirty: u32,
+    #[serde(rename = "git_dirty")]
+    pub git_dirty_files: u32,
 }

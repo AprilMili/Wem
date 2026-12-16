@@ -306,7 +306,7 @@ mod tests {
                 system: String::new(),
                 runtime: String::new(),
                 tool_set,
-                context_budget: 100_000,
+                context_budget_tokens: 100_000,
             },
             &crate::tests::TestPrompt::default(),
         );

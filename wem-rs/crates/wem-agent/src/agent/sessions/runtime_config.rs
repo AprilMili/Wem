@@ -9,14 +9,14 @@ use std::sync::{Arc, RwLock};
 use wem_agent_core::agent::hook::HookEngine;
 use wem_agent_core::agent::runtime::RuntimeGlobals;
 
-use crate::agent::endpoints::{Catalog, Selection};
+use crate::agent::endpoints::{Catalog, ModelSelection};
 use crate::agent::harness::HarnessConfigTable;
 use crate::agent::settings::ContextLimits;
 
 /// 一次替换的全部内容：改配置就是换这一整份
 #[derive(Clone)]
 pub struct RuntimeConfig {
-    pub models: Catalog,
+    pub catalog: Catalog,
     pub hooks: HookEngine,
     pub max_sub_agents: usize,
     pub idle_timeout_secs: u64,
@@ -24,7 +24,7 @@ pub struct RuntimeConfig {
     /// harness 配置表：与其余事实同一批替换，读到的永远是同一版本
     pub harness: HarnessConfigTable,
     /// 压缩这一路的选择（`[agent].compaction.model` 解析出来的）；None = 沿用会话模型
-    pub compaction_selection: Option<Selection>,
+    pub compaction_selection: Option<ModelSelection>,
 }
 
 /// 快照的持有方式：读锁只护住「当前是哪个 Arc」，读到的内容永不原地改
@@ -57,7 +57,7 @@ mod tests {
 
     fn config(version: usize) -> RuntimeConfig {
         RuntimeConfig {
-            models: Catalog::from_providers(Vec::new()).expect("空端点表也应是合法注册表"),
+            catalog: Catalog::from_endpoints(Vec::new()).expect("空端点表也应是合法注册表"),
             hooks: HookEngine::new(vec![]),
             max_sub_agents: version,
             idle_timeout_secs: version as u64,

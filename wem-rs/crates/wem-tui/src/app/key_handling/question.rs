@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::App;
-use crate::app::root::agent_comm::{FreeText, PendingQuestionCtx, QuestionAnswer};
+use crate::app::root::agent_comm::{FreeText, PendingQuestion, QuestionAnswer};
 
 /// 切换某题的选中项（多选勾选/取消）
 fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
@@ -16,7 +16,7 @@ fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
 }
 
 /// 前进到下一题；已是最后一题则整批提交（None = 继续留浮层）
-fn advance(q: &mut PendingQuestionCtx) -> Option<QuestionAnswer> {
+fn advance(q: &mut PendingQuestion) -> Option<QuestionAnswer> {
     if q.current + 1 < q.questions.len() {
         q.current += 1;
         q.cursor = 0;
@@ -30,7 +30,7 @@ fn advance(q: &mut PendingQuestionCtx) -> Option<QuestionAnswer> {
 /// Enter 的提交语义：前面还有题就前进；最后一题要按第二次才真的发出去——
 /// 第一次只锁定答案（面板提示「再按 Enter 提交」）。误发一次整个提问就没了，
 /// 多按一键是便宜的保险
-fn commit_or_arm(q: &mut PendingQuestionCtx, submit: &mut Option<QuestionAnswer>) {
+fn commit_or_arm(q: &mut PendingQuestion, submit: &mut Option<QuestionAnswer>) {
     let last = q.current + 1 >= q.questions.len();
     if last && !q.confirm_armed {
         q.confirm_armed = true;
@@ -41,7 +41,7 @@ fn commit_or_arm(q: &mut PendingQuestionCtx, submit: &mut Option<QuestionAnswer>
 
 /// 切到相邻题：只动游标（答案本来就按题存在数组里，回看不丢任何一题）。
 /// 到边界无操作——不回绕，避免「一路回车到底再回车又回第一题」的意外
-fn switch_question(q: &mut crate::app::root::agent_comm::PendingQuestionCtx, next: bool) {
+fn switch_question(q: &mut crate::app::root::agent_comm::PendingQuestion, next: bool) {
     let target = if next {
         q.current + 1
     } else {
@@ -57,7 +57,7 @@ fn switch_question(q: &mut crate::app::root::agent_comm::PendingQuestionCtx, nex
 
 /// 进入「其它」自由文本输入态：建编辑位（没有则新建）、光标置尾（接着打字即
 /// 追加），并置 typing。空格 / Enter 落在「其它…」项时调用
-fn enter_free_text(q: &mut crate::app::root::agent_comm::PendingQuestionCtx, cur: usize) {
+fn enter_free_text(q: &mut crate::app::root::agent_comm::PendingQuestion, cur: usize) {
     let ft = q.custom[cur].get_or_insert_with(FreeText::new);
     ft.move_to_end();
     q.typing = true;

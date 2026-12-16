@@ -168,17 +168,17 @@ impl SessionRegistry {
     pub fn with_db(
         db: crate::repo::Db,
         config: SessionRegistryConfig,
-        registry: crate::agent::endpoints::Catalog,
+        endpoints: crate::agent::endpoints::Catalog,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
-        Self::assemble(Some(db), config, registry, tools, hooks)
+        Self::assemble(Some(db), config, endpoints, tools, hooks)
     }
 
     fn assemble(
         db: Option<crate::repo::Db>,
         config: SessionRegistryConfig,
-        registry: crate::agent::endpoints::Catalog,
+        endpoints: crate::agent::endpoints::Catalog,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
@@ -196,7 +196,7 @@ impl SessionRegistry {
             db,
             config: crate::agent::sessions::runtime_config::snapshot(
                 crate::agent::sessions::runtime_config::RuntimeConfig {
-                    models: registry,
+                    catalog: endpoints,
                     hooks,
                     max_sub_agents: config.max_sub_agents,
                     idle_timeout_secs: config.idle_timeout_secs,
@@ -304,7 +304,7 @@ impl SessionRegistry {
             Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&id));
         let snapshots = Arc::new(crate::agent::sessions::SnapshotStore::new(&id));
         // 逐 agent 的活配置表：本轮先写入主 agent 的配置，路由器与会话共享同一份
-        let configs = crate::agent::endpoints::assembly::new_configs();
+        let configs = crate::agent::endpoints::AgentConfigTable::empty();
         configs
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -328,7 +328,7 @@ impl SessionRegistry {
         );
         let window = {
             let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-            current.models.resolve_window(&config.model).1
+            current.catalog.resolve_window(&config.model).1
         };
         let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(AgentRuntimeInit {
             id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
@@ -838,29 +838,31 @@ impl SessionRegistry {
     ///（正在跑的不中断）。配置文件的读取是 daemon 的职责，core 不自己读。
     /// 经 SessionDeps 的共享句柄替换——全部 Session 立即可见
     pub fn reload_config(&self, cfg: &AgentSettings) -> Result<ReloadSummary, String> {
-        let registry = crate::agent::endpoints::build_registry(cfg, self.deps.prompt.as_ref())?;
+        let endpoints = crate::agent::endpoints::build_router(cfg, self.deps.prompt.as_ref())?;
         let summary = ReloadSummary {
             model: cfg.model.clone(),
-            default_provider: registry
+            default_provider: endpoints
                 .default_entry()
                 .map(|e| e.info.id.clone())
                 .unwrap_or_default(),
-            provider_count: registry.provider_count(),
+            provider_count: endpoints.provider_count(),
             max_tokens: cfg.max_tokens,
         };
         let hooks = crate::agent::hook::HookEngine::new(cfg.hooks.clone());
         // 压缩这一路的选择：与 models 同一批解析、同一批替换（解析失败即整份重载失败）
-        let ids: Vec<String> = registry.provider_ids();
+        let ids: Vec<String> = endpoints.provider_ids();
         let compaction_selection = cfg
             .compaction
             .model
             .as_deref()
-            .map(|raw| crate::agent::endpoints::parse_selection(&cfg.routes, &ids, raw.trim()))
+            .map(|raw| {
+                crate::agent::endpoints::parse_model_selection(&cfg.routes, &ids, raw.trim())
+            })
             .transpose()?;
         // 提交阶段：构建全成之后一次换掉整份快照——读的一方要么全旧、要么全新
         *self.deps.config.write().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(crate::agent::sessions::runtime_config::RuntimeConfig {
-                models: registry,
+                catalog: endpoints,
                 hooks,
                 compaction_selection,
                 max_sub_agents: cfg.max_sub_agents,
@@ -873,7 +875,7 @@ impl SessionRegistry {
 
     pub fn list_models(&self) -> Vec<String> {
         crate::agent::sessions::runtime_config::load(&self.deps.config)
-            .models
+            .catalog
             .list_models()
     }
 
@@ -881,16 +883,16 @@ impl SessionRegistry {
     /// 没配选择就回第一条已注册模型的名字
     pub fn model_selection(&self) -> String {
         let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-        match current.models.default_selection() {
+        match current.catalog.default_selection() {
             Some(selection) => {
                 let head = match &selection.path {
-                    crate::agent::endpoints::SelectionPath::Route(name) => name,
-                    crate::agent::endpoints::SelectionPath::Endpoint(id) => id,
+                    crate::agent::endpoints::ModelSelectionPath::Route(name) => name,
+                    crate::agent::endpoints::ModelSelectionPath::Endpoint(id) => id,
                 };
                 format!("{head}/{}", selection.model)
             }
             None => current
-                .models
+                .catalog
                 .default_entry()
                 .map(|entry| entry.model().to_string())
                 .unwrap_or_default(),
@@ -1450,7 +1452,7 @@ mod tests {
     /// 越界一律拒：`..` 与工作目录之外的绝对路径都进不去（与 read_file 同一条边界）
     #[tokio::test]
     async fn fs_paths_outside_the_working_dir_are_refused() {
-        use crate::agent::sessions::FileViewError;
+        use crate::agent::sessions::FileContentError;
 
         let dir = tempfile::tempdir().unwrap();
         let (mgr, id) = session_in(dir.path());
@@ -1461,7 +1463,7 @@ mod tests {
         for path in ["../wem-fs-outside.txt", outside.to_str().unwrap()] {
             let error = mgr.fs_read(&id, path).await.expect_err("越界必须拒");
             assert!(
-                matches!(error, FileViewError::Denied(_)),
+                matches!(error, FileContentError::Denied(_)),
                 "{path} 应被边界拒: {error}"
             );
         }

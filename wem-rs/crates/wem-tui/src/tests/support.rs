@@ -18,7 +18,7 @@ use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
 
 use crate::app::App;
-use crate::app::root::agent_comm::PendingQuestionCtx;
+use crate::app::root::agent_comm::PendingQuestion;
 use crate::daemon_api::DaemonApi;
 use crate::tests::MemoryDaemon;
 
@@ -144,7 +144,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         }],
         allow_empty_signature: false,
     };
-    let registry = Catalog::from_providers(vec![(provider, info)]).expect("test registry");
+    let registry = Catalog::from_endpoints(vec![(provider, info)]).expect("test registry");
     let runtime = Arc::new(SessionRegistry::with_db(
         db,
         SessionRegistryConfig {
@@ -191,7 +191,7 @@ pub(crate) fn ctrl(c: char) -> KeyEvent {
 
 /// 提问浮层样本：两题（题 0 单选 2 选项，题 1 多选 3 选项）——
 /// 单选 / 多选 / 「其它」三种形态在一份样本里都能测
-pub(crate) fn question_ctx() -> PendingQuestionCtx {
+pub(crate) fn question_ctx() -> PendingQuestion {
     let mkq = |id: &str, n: usize, multi: bool| UserQuestion {
         id: id.into(),
         header: id.into(),
@@ -206,7 +206,7 @@ pub(crate) fn question_ctx() -> PendingQuestionCtx {
         multi_select: multi,
     };
     let questions = vec![mkq("a", 2, false), mkq("b", 3, true)];
-    PendingQuestionCtx {
+    PendingQuestion {
         selected: vec![Vec::new(); questions.len()],
         custom: vec![None; questions.len()],
         questions,

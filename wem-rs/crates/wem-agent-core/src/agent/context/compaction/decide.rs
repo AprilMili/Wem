@@ -9,7 +9,7 @@ use crate::agent::context::ContextPolicy;
 use crate::agent::ledger::LedgerMessage;
 
 use super::masking::{self, FoldPlan};
-use super::strategy::{CompactionDecision, CompactionInput, CompactionStrategy, EntryInfo};
+use super::strategy::{CompactUnitFacts, CompactionDecision, CompactionInput, CompactionStrategy};
 use super::unit::{self, compact_line_tokens, hot_window_tokens, summary_target_tokens};
 use crate::agent::context::metering::usage::estimate_tokens;
 
@@ -90,10 +90,10 @@ pub(crate) fn decide(view: View<'_>) -> CompactStep {
     // 里，是「压到窗口一半」的地板——先把三个分量记下来，别在没数据时加阈值
     let messages_tokens = estimate_tokens(view.messages);
     let fixed = view.used.saturating_sub(messages_tokens);
-    let entries: Vec<EntryInfo> = view
+    let entries: Vec<CompactUnitFacts> = view
         .messages
         .iter()
-        .map(|message| EntryInfo {
+        .map(|message| CompactUnitFacts {
             kind: message.kind().clone(),
             tokens: estimate_tokens(std::slice::from_ref(message)),
             folded: false,

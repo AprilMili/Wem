@@ -30,12 +30,14 @@ pub struct SnapshotEntry {
     pub path: String,
     /// 存储文件名（f0/f1/…；序号规避非法字符与重名）
     pub stored: String,
-    pub size: u64,
-    #[serde(default = "default_existed")]
-    pub existed: bool,
+    #[serde(rename = "size")]
+    pub size_bytes: u64,
+    #[serde(rename = "existed")]
+    #[serde(default = "default_was_present")]
+    pub was_present: bool,
 }
 
-fn default_existed() -> bool {
+fn default_was_present() -> bool {
     true
 }
 
@@ -89,7 +91,7 @@ impl SnapshotStore {
 
     /// 保存文件当前状态；缺失也是一种状态，恢复中断时要删掉新创建的文件。
     fn save_file_state(&self, point: &str, path: &Path) -> Option<bool> {
-        let (content, existed) = match std::fs::read(path) {
+        let (content, was_present) = match std::fs::read(path) {
             Ok(content) => (content, true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
             Err(_) => return None,
@@ -105,11 +107,11 @@ impl SnapshotStore {
         manifest.files.push(SnapshotEntry {
             path: path.to_string_lossy().into_owned(),
             stored: stored.clone(),
-            size: content.len() as u64,
-            existed,
+            size_bytes: content.len() as u64,
+            was_present,
         });
         match self.write_manifest(point, &manifest) {
-            Ok(()) => Some(existed),
+            Ok(()) => Some(was_present),
             Err(error) => {
                 tracing::warn!(%point, %error, "快照 manifest 写入失败");
                 let _ = std::fs::remove_file(self.root.join(point).join(&stored));
@@ -148,7 +150,7 @@ impl SnapshotStore {
             .ok_or_else(|| format!("快照点不存在：{point}"))?;
         let mut restored = 0usize;
         for entry in &manifest.files {
-            if !entry.existed {
+            if !entry.was_present {
                 match std::fs::remove_file(&entry.path) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -333,7 +335,7 @@ mod tests {
             manifest
                 .files
                 .iter()
-                .any(|entry| entry.path.ends_with("missing.txt") && !entry.existed)
+                .any(|entry| entry.path.ends_with("missing.txt") && !entry.was_present)
         );
 
         // 改动后恢复 → 原文回来

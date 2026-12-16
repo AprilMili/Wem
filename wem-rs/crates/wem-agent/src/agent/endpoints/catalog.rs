@@ -14,7 +14,7 @@ use wem_agent_core::model_api::{WireFactory, normalize_model};
 
 use super::declaration::EndpointInfo;
 use super::route::{AutoRouteProvider, Credential, Endpoint, InOrder};
-use super::selection::{Selection, SelectionPath};
+use super::selection::{ModelSelection, ModelSelectionPath};
 use crate::agent::settings::RouteConfig;
 
 #[derive(Clone)]
@@ -40,7 +40,7 @@ pub struct Catalog {
     endpoints: Vec<(EndpointConfig, EndpointInfo)>,
     /// 这一版的默认选择（`[agent].model` 解析出来的）。它跟着路由表一起被热重载
     /// 整份换掉，所以改了配置下一轮交回的就是另一个对象
-    pub(crate) default_selection: Option<Selection>,
+    pub(crate) default_selection: Option<ModelSelection>,
     /// 具名路由：路由名 → 它包住的端点（按配置里的顺序）
     pub(crate) routes: BTreeMap<String, RouteConfig>,
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
@@ -60,22 +60,22 @@ impl Catalog {
         }
     }
 
-    pub fn from_providers(providers: Vec<(EndpointConfig, EndpointInfo)>) -> Result<Self, String> {
-        Self::from_providers_with(providers, Arc::new(WireFactory))
+    pub fn from_endpoints(endpoints: Vec<(EndpointConfig, EndpointInfo)>) -> Result<Self, String> {
+        Self::from_endpoints_with(endpoints, Arc::new(WireFactory))
     }
 
-    /// 同 from_providers，模型实现由调用方给的造法提供：测试可以给一个现成的
+    /// 同 from_endpoints，模型实现由调用方给的造法提供：测试可以给一个现成的
     /// 假实现（闭包直接当造法，见 ModelApiFactory）。
     ///
     /// 每个 EndpointInfo 的模型映射到同一份 EndpointConfig 模板；模型名按 API
     /// 使用的规范名去重；同名模型来自多个端点时拒绝构建，避免静默覆盖。
-    pub fn from_providers_with(
-        providers: Vec<(EndpointConfig, EndpointInfo)>,
+    pub fn from_endpoints_with(
+        endpoints: Vec<(EndpointConfig, EndpointInfo)>,
         factory: Arc<dyn ModelApiFactory>,
     ) -> Result<Self, String> {
         let mut entries: HashMap<String, ModelEntry> = HashMap::new();
         let mut fallback_key = None;
-        for (config, info) in &providers {
+        for (config, info) in &endpoints {
             for m in &info.models {
                 let model = m.id().to_string();
                 let key = normalize_model(&model);
@@ -114,7 +114,7 @@ impl Catalog {
         }
         Ok(Self {
             entries,
-            endpoints: providers,
+            endpoints,
             default_selection: None,
             routes: BTreeMap::new(),
             fallback_key,
@@ -123,7 +123,7 @@ impl Catalog {
     }
 
     /// 装上这一版的默认选择（`[agent].model` 解析出来的那一条）
-    pub fn with_default_selection(mut self, selection: Option<Selection>) -> Self {
+    pub fn with_default_selection(mut self, selection: Option<ModelSelection>) -> Self {
         self.default_selection = selection;
         self
     }
@@ -134,7 +134,7 @@ impl Catalog {
         self
     }
 
-    pub fn default_selection(&self) -> Option<&Selection> {
+    pub fn default_selection(&self) -> Option<&ModelSelection> {
         self.default_selection.as_ref()
     }
 
@@ -232,7 +232,7 @@ impl Catalog {
     /// `AutoRouteProvider`（候选 = 该路由列出的端点，顺序不变）
     pub(crate) fn resolve_selection(
         &self,
-        selection: &Selection,
+        selection: &ModelSelection,
         temperature: f32,
         thinking: Option<&str>,
     ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
@@ -241,7 +241,7 @@ impl Catalog {
             .ok_or_else(|| format!("模型 '{}' 未注册（无对应端点）", selection.model))?;
         let turn_model = entry.model.clone();
         match &selection.path {
-            SelectionPath::Endpoint(id) => {
+            ModelSelectionPath::Endpoint(id) => {
                 let (config, info) = self.endpoint_route(id)?;
                 if !info
                     .models
@@ -269,7 +269,7 @@ impl Catalog {
                 });
                 Ok((id.clone(), turn_model, api))
             }
-            SelectionPath::Route(name) => {
+            ModelSelectionPath::Route(name) => {
                 let route = self
                     .routes
                     .get(name)
@@ -349,7 +349,7 @@ impl Catalog {
         } else {
             config_model
         };
-        (model, self.context_budget(model))
+        (model, self.context_budget_tokens(model))
     }
 
     /// 全部可路由模型名（/model 命令列出）
@@ -364,7 +364,7 @@ impl Catalog {
     }
 
     /// 模型声明的上下文窗口（未注册返回 None）。
-    pub fn context_budget(&self, model: &str) -> Option<u32> {
+    pub fn context_budget_tokens(&self, model: &str) -> Option<u32> {
         self.resolve(model)
             .map(|entry| entry.capabilities.context_window)
     }
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_models_across_providers() {
-        let error = registry_error(Catalog::from_providers(vec![
+        let error = registry_error(Catalog::from_endpoints(vec![
             (
                 config(),
                 info("official", vec![test_model("deepseek-v4", None)]),
@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn missing_default_uses_first_registered_model() {
-        let registry = Catalog::from_providers(vec![(
+        let registry = Catalog::from_endpoints(vec![(
             config(),
             info(
                 "test",
@@ -462,8 +462,8 @@ mod tests {
     }
 
     #[test]
-    fn normalized_name_finds_model_and_context_budget() {
-        let registry = Catalog::from_providers(vec![(
+    fn normalized_name_finds_model_and_context_budget_tokens() {
+        let registry = Catalog::from_endpoints(vec![(
             config(),
             info("test", vec![test_model("deepseek-v4[1M]", Some(1_000_000))]),
         )])
@@ -472,7 +472,10 @@ mod tests {
             .resolve_route("deepseek-v4", 0.3, None)
             .expect("route");
         assert_eq!(model, "deepseek-v4[1M]");
-        assert_eq!(registry.context_budget("deepseek-v4"), Some(1_000_000));
+        assert_eq!(
+            registry.context_budget_tokens("deepseek-v4"),
+            Some(1_000_000)
+        );
         // 能力只读声明：窗口就是声明的那一份，没有「没写就 200k」的兜底
         let capabilities = registry.capabilities("deepseek-v4").expect("能力");
         assert_eq!(capabilities.context_window, 1_000_000);
@@ -486,7 +489,7 @@ mod tests {
             id: "bare-model".into(),
             capabilities: None,
         };
-        let error = registry_error(Catalog::from_providers(vec![(
+        let error = registry_error(Catalog::from_endpoints(vec![(
             config(),
             info("test", vec![bare]),
         )]));
@@ -507,7 +510,7 @@ mod tests {
                 cost: wem_agent_core::agent::ModelCost::default(),
             }),
         };
-        let error = registry_error(Catalog::from_providers(vec![(
+        let error = registry_error(Catalog::from_endpoints(vec![(
             config(),
             info("test", vec![zero_window]),
         )]));
@@ -573,7 +576,7 @@ mod tests {
                 info,
             )
         };
-        let registry = Catalog::from_providers_with(
+        let registry = Catalog::from_endpoints_with(
             vec![
                 endpoint("broken-one", "https://broken.invalid", "m-a"),
                 endpoint("healthy-one", "https://healthy.invalid", "m-b"),
@@ -592,8 +595,8 @@ mod tests {
         let routed = registry
             .clone()
             .with_routes(routes)
-            .with_default_selection(Some(Selection {
-                path: SelectionPath::Route("auto".to_string()),
+            .with_default_selection(Some(ModelSelection {
+                path: ModelSelectionPath::Route("auto".to_string()),
                 model: "m-a".to_string(),
             }));
         let (endpoint, model, api) = routed.resolve_turn("", 0.3, None).expect("路由选择");
@@ -654,13 +657,13 @@ mod tests {
                 info(id, vec![test_model(model, None)]),
             )
         };
-        let registry = Catalog::from_providers_with(
+        let registry = Catalog::from_endpoints_with(
             vec![endpoint("openai", "gpt-x"), endpoint("gateway", "gw-model")],
             Arc::new(Fixed),
         )
         .expect("registry");
-        let pinned = registry.with_default_selection(Some(Selection {
-            path: SelectionPath::Endpoint("gateway".to_string()),
+        let pinned = registry.with_default_selection(Some(ModelSelection {
+            path: ModelSelectionPath::Endpoint("gateway".to_string()),
             model: "gw-model".to_string(),
         }));
         let (endpoint, model, api) = pinned.resolve_turn("", 0.3, None).expect("端点选择");

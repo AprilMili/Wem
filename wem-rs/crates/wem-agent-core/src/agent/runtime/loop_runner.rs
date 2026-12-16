@@ -44,7 +44,7 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::{
-    AssembleRequest, ContextManager, ProviderInput, effective_context_budget,
+    AssembleRequest, ContextManager, ProviderInput, effective_context_budget_tokens,
 };
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::ledger::{MessageSender, RunEnded, RunOutcome};
@@ -97,7 +97,7 @@ struct StepInput {
 struct Turn {
     model: String,
     api: Option<Arc<dyn crate::model_api::ModelApi>>,
-    context_budget: u32,
+    context_budget_tokens: u32,
 }
 
 /// LLM 单次响应的解析结果
@@ -258,11 +258,12 @@ impl AgentLoop {
                 )
             }
         };
-        let context_budget = effective_context_budget(model_window, self.deps.context_max_tokens);
+        let context_budget_tokens =
+            effective_context_budget_tokens(model_window, self.deps.context_max_tokens);
         Turn {
             model,
             api,
-            context_budget,
+            context_budget_tokens,
         }
     }
 
@@ -734,13 +735,13 @@ impl AgentLoop {
         // 正文已经是本会话落盘产物的结果不能再落盘（见 ToolResult::from_artifact），
         // 其余结果加起来超出预算时落盘
         let spillable: Vec<bool> = results.iter().map(|o| !o.result.from_artifact).collect();
-        let context_budget = self.context_manager.lock().await.context_budget();
+        let context_budget_tokens = self.context_manager.lock().await.context_budget_tokens();
         let names = call_names(&results, &output.tool_calls);
         let results = enforce_batch_budget(
             results,
             self.deps.artifact_store.as_ref(),
             &spillable,
-            context_budget,
+            context_budget_tokens,
         )
         .await;
         let stats: Vec<(&str, bool)> = results
@@ -783,7 +784,7 @@ impl AgentLoop {
         self.context_manager
             .lock()
             .await
-            .set_context_budget(turn_model.context_budget);
+            .set_context_budget_tokens(turn_model.context_budget_tokens);
 
         // 工具面由业务装配：每步按最新注册表重算（MCP 来源在线增减、来源开关
         // 都只在下一次解析生效），内核只认这份名单

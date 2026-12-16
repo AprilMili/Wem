@@ -99,14 +99,14 @@ pub(crate) fn read_config_value() -> Result<serde_json::Value, String> {
 /// 写回配置文件：先按 Config 校验，临时文件 + rename 原子落盘
 pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
     build_config(v)?;
-    let providers_empty = v
+    let endpoints_empty = v
         .get("agent")
         .and_then(|a| a.get("endpoints"))
         .and_then(|p| p.as_array())
         .map(|a| a.is_empty())
         .unwrap_or(false);
-    if providers_empty {
-        return Err("providers 不能为空（至少配置一个模型端点）".to_string());
+    if endpoints_empty {
+        return Err("endpoints 不能为空（至少配置一个模型端点）".to_string());
     }
     let path = wem_layout::config_path();
     if let Some(parent) = path.parent()
@@ -148,12 +148,14 @@ fn load_initial() -> Config {
         },
         Err(_) => {
             // 首次运行（或配置被删）：落一份空模板——用户至少知道配置该放
-            // 哪、长什么样；供应商由设置界面补上（空 providers 不阻止内核启动）
-            let template = serde_json::json!({ "agent": { "providers": [] } });
+            // 哪、长什么样；供应商由设置界面补上（空 endpoints 不阻止内核启动）。
+            // 键名必须是 endpoints：reject_old_keys 拒收 providers，模板若写旧名，
+            // 生成的文件连一次热重载都过不了
+            let template = serde_json::json!({ "agent": { "endpoints": [] } });
             if write_json_atomic(&config_path, &template).is_ok() {
                 tracing::info!(
                     path = %config_path.display(),
-                    "首次运行：已生成配置模板（providers 为空，进设置添加供应商）"
+                    "首次运行：已生成配置模板（endpoints 为空，进设置添加供应商）"
                 );
             }
             Config::default()

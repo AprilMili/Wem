@@ -37,7 +37,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
                 .bg(theme::accent())
                 .add_modifier(Modifier::BOLD),
         )
-    } else if app.agent.pending_permission_ctx.is_some() {
+    } else if app.agent.pending_permission.is_some() {
         (
             // 分隔符用 ·：与 header 的运行态「working · 12s · …」同一节奏
             " 🔑 审批中 · y 允许 / a 始终 / n 拒绝 ".to_string(),
@@ -53,7 +53,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     };
     // 边框只表达两件事：焦点（accent）、危险（warning）。其余一律细线——
     // 状态词在标题里已经带色，边框再跟着变色就是一句话喊两遍
-    let border_color = if app.agent.pending_permission_ctx.is_some() {
+    let border_color = if app.agent.pending_permission.is_some() {
         theme::warning()
     } else if editable && app.input_focused {
         theme::accent()
@@ -69,7 +69,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         .title(Line::from(Span::styled(title, title_style)));
 
     // 空输入 / 审批等待：一条引导行，与视口无关，渲完即返回
-    let placeholder = if app.agent.pending_permission_ctx.is_some() {
+    let placeholder = if app.agent.pending_permission.is_some() {
         Some(" 等待审批回应…".to_string())
     } else if observing_task && app.input.text.is_empty() {
         // 任务视图只读：任务不是可对话实体，打字无处可去（静默转给主 agent

@@ -14,7 +14,7 @@ use crate::agent::permission::ApprovalDecision;
 use super::registry::SessionRegistry;
 use super::session::Session;
 use super::types::{
-    DirectoryListing, FileView, FileViewError, ResolvePermissionError, SnapshotError,
+    DirectoryListing, FileContent, FileContentError, ResolvePermissionError, SnapshotError,
     StartChatError, UpdateContextError,
 };
 
@@ -167,20 +167,20 @@ impl SessionRegistry {
         path: &str,
         offset: usize,
         limit: Option<usize>,
-    ) -> Result<DirectoryListing, FileViewError> {
+    ) -> Result<DirectoryListing, FileContentError> {
         self.loaded(id).await?.fs_list(path, offset, limit).await
     }
 
-    pub async fn fs_read(&self, id: &str, path: &str) -> Result<FileView, FileViewError> {
+    pub async fn fs_read(&self, id: &str, path: &str) -> Result<FileContent, FileContentError> {
         self.loaded(id).await?.fs_read(path).await
     }
 
     /// 会话不在（内存与库都没有）就是找不到
-    async fn loaded(&self, id: &str) -> Result<Arc<Session>, FileViewError> {
+    async fn loaded(&self, id: &str) -> Result<Arc<Session>, FileContentError> {
         self.commands()
             .load(id)
             .await
-            .ok_or_else(|| FileViewError::NotFound(format!("会话 {id}")))
+            .ok_or_else(|| FileContentError::NotFound(format!("会话 {id}")))
     }
 
     /// 读长任务输出（session.task_output RPC；offset = 增量起点）

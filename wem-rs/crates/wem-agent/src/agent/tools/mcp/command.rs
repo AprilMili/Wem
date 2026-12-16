@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::agent::tools::mcp::McpServerConfig;
 use rmcp::transport::child_process::TokioChildProcess;
 
-use super::transport::{expand_env, process_env};
+use super::transport::{expand_env, read_env_var};
 
 // ─── 起进程 ────────────────────────────────────────────────────────
 
@@ -88,7 +88,7 @@ fn resolve_env(cfg: &McpServerConfig) -> Result<Vec<(String, String)>, String> {
         .iter()
         .map(|(key, value)| {
             let value =
-                expand_env(value, process_env).map_err(|error| format!("env[{key}]: {error}"))?;
+                expand_env(value, read_env_var).map_err(|error| format!("env[{key}]: {error}"))?;
             Ok((key.clone(), value))
         })
         .collect()

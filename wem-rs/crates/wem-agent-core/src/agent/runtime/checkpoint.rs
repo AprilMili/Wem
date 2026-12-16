@@ -26,7 +26,7 @@ use crate::agent::context::UserContext;
 use crate::agent::ledger::LedgerMessage;
 
 use super::agent::{AgentRuntime, RuntimeDeps};
-use crate::agent::context::{ContextManager, effective_context_budget};
+use crate::agent::context::{ContextManager, effective_context_budget_tokens};
 use crate::agent::permission::PermissionEngine;
 
 /// agent 的持久状态快照（fork 克隆的载荷）
@@ -70,11 +70,12 @@ impl AgentRuntime {
             .resolve(&cp.id)
             .ok()
             .map(|route| route.capabilities.context_window);
-        let context_budget = effective_context_budget(model_window, deps.context_max_tokens);
+        let context_budget_tokens =
+            effective_context_budget_tokens(model_window, deps.context_max_tokens);
         let inherited_policy = cp.policy.clone();
         let mut cm = ContextManager::with_max(
             cp.policy,
-            context_budget,
+            context_budget_tokens,
             deps.prompt.clone(),
             deps.probe.clone(),
         );

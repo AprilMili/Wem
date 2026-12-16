@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use crate::archive::{self, ArchiveError, Entry};
+use crate::archive::{self, ArchiveEntry, ArchiveError};
 use crate::body::{self, BodyError};
 use crate::document::{ASSET_DIR, Asset, Document, Unrecognized, asset_of_entry_name};
 use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest};
@@ -98,7 +98,7 @@ impl Document {
     }
 }
 
-fn lookup<'a>(entries: &'a [Entry], name: &str) -> Option<&'a [u8]> {
+fn lookup<'a>(entries: &'a [ArchiveEntry], name: &str) -> Option<&'a [u8]> {
     entries
         .iter()
         .find(|entry| entry.name == name)

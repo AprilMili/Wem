@@ -213,7 +213,7 @@ impl Session {
                 tools.as_deref(),
                 &surface_main.names(&main_config.allowed_tools, &self.deps.tools),
                 &surface_sub.names(&[], &self.deps.tools),
-                &current.models.list_models(),
+                &current.catalog.list_models(),
                 &self.deps.global_policy,
             )?;
         }
@@ -421,7 +421,7 @@ impl Session {
             context_policy: config.context_policy.clone(),
             window: {
                 crate::agent::sessions::runtime_config::load(&self.deps.config)
-                    .models
+                    .catalog
                     .resolve_window(&config.model)
                     .1
             },

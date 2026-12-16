@@ -9,29 +9,29 @@ use crate::agent::settings::RouteConfig;
 
 /// 解析后的选择：走哪一路 + 用哪个模型
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Selection {
-    pub path: SelectionPath,
+pub struct ModelSelection {
+    pub path: ModelSelectionPath,
     pub model: String,
 }
 
 /// 左边那一半指的是什么
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SelectionPath {
+pub enum ModelSelectionPath {
     /// `[routes.<name>]`：包住一串端点，按顺序试
     Route(String),
     /// 端点 id：固定那一家
     Endpoint(String),
 }
 
-/// 把 `<endpoint>/<model-id>` 读成 [`Selection`]。
+/// 把 `<endpoint>/<model-id>` 读成 [`ModelSelection`]。
 ///
 /// 按第一个 `/` 切开；左边先查路由名、再查端点 id。查不到、缺 `/`、模型为空都点名
 /// 报错——配置错不该静默退成「没配」
-pub fn parse_selection(
+pub fn parse_model_selection(
     routes: &BTreeMap<String, RouteConfig>,
     endpoint_ids: &[String],
     raw: &str,
-) -> Result<Selection, String> {
+) -> Result<ModelSelection, String> {
     let Some((head, model)) = raw.split_once('/') else {
         return Err(format!(
             "模型选择 '{raw}' 缺 \"/\"：要写成 \"<端点或路由>/<模型>\"（例：\"openai/gpt-4o\" 或 \"auto/gpt-4o\"）"
@@ -50,14 +50,14 @@ pub fn parse_selection(
         ));
     }
     if let Some((name, _)) = routes.get_key_value(head) {
-        return Ok(Selection {
-            path: SelectionPath::Route(name.clone()),
+        return Ok(ModelSelection {
+            path: ModelSelectionPath::Route(name.clone()),
             model: model.to_string(),
         });
     }
     if endpoint_ids.iter().any(|id| id == head) {
-        return Ok(Selection {
-            path: SelectionPath::Endpoint(head.to_string()),
+        return Ok(ModelSelection {
+            path: ModelSelectionPath::Endpoint(head.to_string()),
             model: model.to_string(),
         });
     }
@@ -99,16 +99,19 @@ mod tests {
         let routes = routes(&[("auto", &["openai"])]);
         let ids = endpoint_ids(&["openai", "gateway"]);
 
-        let error = parse_selection(&routes, &ids, "nope/gpt-x").expect_err("不认识的名字要报错");
+        let error =
+            parse_model_selection(&routes, &ids, "nope/gpt-x").expect_err("不认识的名字要报错");
         assert!(error.contains("nope"), "{error}");
         assert!(error.contains("auto"), "要点名可用的路由：{error}");
         assert!(error.contains("gateway"), "要点名可用的端点：{error}");
 
-        let missing_slash = parse_selection(&routes, &ids, "openai").expect_err("缺 / 要报错");
+        let missing_slash =
+            parse_model_selection(&routes, &ids, "openai").expect_err("缺 / 要报错");
         assert!(missing_slash.contains("openai"), "{missing_slash}");
         assert!(missing_slash.contains('/'), "{missing_slash}");
 
-        let empty_model = parse_selection(&routes, &ids, "openai/").expect_err("模型为空要报错");
+        let empty_model =
+            parse_model_selection(&routes, &ids, "openai/").expect_err("模型为空要报错");
         assert!(empty_model.contains("openai/"), "{empty_model}");
     }
 
@@ -117,11 +120,11 @@ mod tests {
     fn a_route_selection_yields_its_route_name() {
         let routes = routes(&[("auto", &["openai", "gateway"])]);
         let ids = endpoint_ids(&["openai", "gateway"]);
-        let selection = parse_selection(&routes, &ids, "auto/gpt-x").expect("路由名应能解析");
+        let selection = parse_model_selection(&routes, &ids, "auto/gpt-x").expect("路由名应能解析");
         assert_eq!(
             selection,
-            Selection {
-                path: SelectionPath::Route("auto".to_string()),
+            ModelSelection {
+                path: ModelSelectionPath::Route("auto".to_string()),
                 model: "gpt-x".to_string(),
             }
         );
@@ -133,11 +136,11 @@ mod tests {
         let routes = routes(&[("auto", &["openai", "gateway"])]);
         let ids = endpoint_ids(&["openai", "gateway"]);
         let selection =
-            parse_selection(&routes, &ids, "gateway/gw-model").expect("端点 id 应能解析");
+            parse_model_selection(&routes, &ids, "gateway/gw-model").expect("端点 id 应能解析");
         assert_eq!(
             selection,
-            Selection {
-                path: SelectionPath::Endpoint("gateway".to_string()),
+            ModelSelection {
+                path: ModelSelectionPath::Endpoint("gateway".to_string()),
                 model: "gw-model".to_string(),
             }
         );

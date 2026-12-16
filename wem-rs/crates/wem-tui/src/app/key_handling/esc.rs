@@ -30,7 +30,7 @@ impl App {
         // 服务端把这条审批按拒绝收敛），不留半悬状态。判据用数据（modal）而
         // 非 phase——数据才是「此刻卡在等用户」的真相
         if matches!(self.modal(), Some(Modal::Approval | Modal::Question)) {
-            self.agent.pending_permission_ctx = None;
+            self.agent.pending_permission = None;
             self.agent.pending_question = None;
             self.request_abort();
             return;

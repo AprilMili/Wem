@@ -94,7 +94,7 @@ pub(super) async fn enforce_batch_budget(
     mut results: Vec<ToolCallOutcome>,
     artifacts: &dyn crate::agent::tools::ArtifactStore,
     spillable: &[bool],
-    context_budget: u32,
+    context_budget_tokens: u32,
 ) -> Vec<ToolCallOutcome> {
     let lengths = results
         .iter()
@@ -102,7 +102,7 @@ pub(super) async fn enforce_batch_budget(
         .collect::<Vec<_>>();
     // 额度按批宽（并发上限）算：出口侧按消息里实际条数算同一个式子，批宽是
     // 一封消息里可能出现的条数上限，两者不会互相切对方的正文
-    let budget = tool_message_budget(context_budget, MAX_TOOL_CONCURRENCY);
+    let budget = tool_message_budget(context_budget_tokens, MAX_TOOL_CONCURRENCY);
     let plan = batch_spill_plan(&lengths, spillable, budget);
     for (outcome, preview) in results.iter_mut().zip(plan) {
         if let Some(preview_chars) = preview {

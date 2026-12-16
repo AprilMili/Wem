@@ -10,7 +10,10 @@ pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 ///
 /// 模型窗口是硬上限，装配方给的额度只能在上限内收紧。None 或 0 表示不额外
 /// 限制；配置错误不应制造一个无法工作的零窗口。
-pub fn effective_context_budget(model_window: Option<u32>, configured_max: Option<u32>) -> u32 {
+pub fn effective_context_budget_tokens(
+    model_window: Option<u32>,
+    configured_max: Option<u32>,
+) -> u32 {
     let model_window = model_window.unwrap_or(DEFAULT_MAX_CONTEXT_TOKENS);
     configured_max
         .filter(|value| *value > 0)
@@ -19,16 +22,16 @@ pub fn effective_context_budget(model_window: Option<u32>, configured_max: Optio
 
 #[cfg(test)]
 mod tests {
-    use super::effective_context_budget;
+    use super::effective_context_budget_tokens;
 
     #[test]
     fn a_configured_cap_only_tightens_the_model_window() {
         assert_eq!(
-            effective_context_budget(Some(120_000), Some(80_000)),
+            effective_context_budget_tokens(Some(120_000), Some(80_000)),
             80_000
         );
         assert_eq!(
-            effective_context_budget(Some(120_000), Some(140_000)),
+            effective_context_budget_tokens(Some(120_000), Some(140_000)),
             120_000
         );
     }
@@ -37,7 +40,7 @@ mod tests {
     fn unset_or_zero_caps_follow_the_model_window() {
         for configured_max in [None, Some(0)] {
             assert_eq!(
-                effective_context_budget(Some(64_000), configured_max),
+                effective_context_budget_tokens(Some(64_000), configured_max),
                 64_000
             );
         }
@@ -46,7 +49,7 @@ mod tests {
     #[test]
     fn missing_model_window_uses_the_protocol_default() {
         assert_eq!(
-            effective_context_budget(None, None),
+            effective_context_budget_tokens(None, None),
             crate::agent::context::DEFAULT_MAX_CONTEXT_TOKENS
         );
     }

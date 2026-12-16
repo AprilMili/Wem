@@ -212,7 +212,7 @@ fn build_hub_with_models(
             }),
         })
         .collect();
-    let registry = Catalog::from_providers_with(
+    let registry = Catalog::from_endpoints_with(
         vec![(EndpointConfig::default(), info)],
         Arc::new(move |_: &EndpointConfig| provider.clone() as Arc<dyn ModelApi>),
     )
@@ -285,7 +285,7 @@ fn build_hub_with_two_providers(
         base_url: "http://sub.invalid".to_string(),
         ..Default::default()
     };
-    let registry = Catalog::from_providers_with(
+    let registry = Catalog::from_endpoints_with(
         vec![
             (EndpointConfig::default(), main_info),
             (sub_config, sub_info),

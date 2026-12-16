@@ -15,7 +15,7 @@ pub struct EnvironmentSnapshot {
     /// git 分支（None = 非 git 目录）
     pub git_branch: Option<String>,
     /// git 未提交变更数
-    pub git_dirty: u32,
+    pub git_dirty_files: u32,
     /// 权限模式（恒 bypass；高敏项——变化必须即时注入）
     pub permission_mode: &'static str,
     /// IDE 集成上下文（客户端经 update_context 传入）
@@ -26,7 +26,7 @@ pub struct EnvironmentSnapshot {
     pub agents: String,
     /// 全局助手会话（桌面端 ✦ 入口）：界面概念，业务翻译成一条环境事实传进来，
     /// 具体说什么话由 PromptText 决定
-    pub global_assistant: bool,
+    pub is_global_assistant: bool,
 }
 
 /// 采集环境快照（git 状态 + 工作目录；IDE 部分由调用方从 UserContext 填充）
@@ -35,24 +35,24 @@ pub(crate) async fn collect_environment(
     working_dir: &std::path::Path,
     user_context: &UserContext,
     agents: String,
-    global_assistant: bool,
+    is_global_assistant: bool,
 ) -> EnvironmentSnapshot {
     // 采集与缓存策略都在探针实现里（业务）；这里只做异步包装
     //（探针可能跑子进程，不占 runtime 线程）
     let dir = working_dir.to_path_buf();
     let probe = probe.clone();
-    let (git_branch, git_dirty) = tokio::task::spawn_blocking(move || probe.git_status(&dir))
+    let (git_branch, git_dirty_files) = tokio::task::spawn_blocking(move || probe.git_status(&dir))
         .await
         .unwrap_or((None, 0));
     EnvironmentSnapshot {
         working_dir: working_dir.to_string_lossy().into_owned(),
         git_branch,
-        git_dirty,
+        git_dirty_files,
         permission_mode: "bypass",
 
         ide_context: user_context.ide_context.clone(),
         agents,
-        global_assistant,
+        is_global_assistant,
     }
 }
 

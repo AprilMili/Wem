@@ -28,7 +28,7 @@ pub use manager::EnvironmentDelta;
 pub use manager::UserContext;
 pub use manager::{AssembleRequest, ContextManager, ContextPreview, ModelContext, PreviewRequest};
 pub use metering::limits::DEFAULT_MAX_CONTEXT_TOKENS;
-pub use metering::limits::effective_context_budget;
+pub use metering::limits::effective_context_budget_tokens;
 pub use metering::usage::{UsageSample, UsageSamples};
 pub use policy::ContextPolicy;
 pub use view::{ContextStats, ContextView};

@@ -17,7 +17,9 @@ use crate::agent::runtime::AgentRunState;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
-use crate::agent::context::{ContextStats, ContextView, UsageSamples, effective_context_budget};
+use crate::agent::context::{
+    ContextStats, ContextView, UsageSamples, effective_context_budget_tokens,
+};
 use crate::agent::runtime::{AgentRuntime, ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::sessions::types::SnapshotError;
 use crate::repo::session_repo::{HistoryEntry, HistoryPage};
@@ -365,11 +367,13 @@ impl Session {
         };
         let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
         let (model, model_window) = {
-            let (model, model_window) = current.models.resolve_window(&agent_config.model);
+            let (model, model_window) = current.catalog.resolve_window(&agent_config.model);
             (model.to_string(), model_window)
         };
-        let context_budget =
-            effective_context_budget(model_window, current.context_limits.max_tokens_for(kind));
+        let context_budget_tokens = effective_context_budget_tokens(
+            model_window,
+            current.context_limits.max_tokens_for(kind),
+        );
         let mut cm = context_manager.lock().await;
         let user_context = cm.user_context().clone();
         let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
@@ -385,7 +389,7 @@ impl Session {
                 system_prompt_override: agent_config.system_prompt_override.clone(),
                 tools: self.deps.tools.clone(),
                 tool_names,
-                context_budget,
+                context_budget_tokens,
             })
             .await?;
         // 统计口径与条目同源：环境项按条目分类数，消息按索引数（kind / sender 两轴）
@@ -638,7 +642,7 @@ impl Session {
     /// 不是可能为空的原始配置值
     fn effective_model(&self, config_model: &str) -> String {
         crate::agent::sessions::runtime_config::load(&self.deps.config)
-            .models
+            .catalog
             .resolve_window(config_model)
             .0
             .to_string()

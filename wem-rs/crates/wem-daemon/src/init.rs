@@ -50,7 +50,7 @@ pub(crate) async fn init() -> DaemonContext {
     let mcp = Arc::new(McpRegistry::new());
     crate::mcp_align::align_once(
         &mcp,
-        &crate::config::kernel::mcp_servers(&cfg.agent.mcp_servers),
+        &crate::config::translate::mcp_servers(&cfg.agent.mcp_servers),
         &hub.tool_registry(),
     )
     .await;
@@ -58,7 +58,7 @@ pub(crate) async fn init() -> DaemonContext {
     // 热重载引起的对齐交给后台的一条循环：保存配置的人不等连接
     let mcp_align = crate::mcp_align::McpAligner::spawn(mcp, hub.tool_registry());
     // 闲置回收循环（子 agent 空闲休眠 + 会话闲置卸载）
-    wem_agent::agent::sessions::watchers::MaintenanceScheduler::new(hub.clone()).spawn();
+    wem_agent::agent::sessions::maintenance::MaintenanceScheduler::new(hub.clone()).spawn();
     let daemon_state = build_daemon_state(hub, &cfg, mcp_align);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);
@@ -78,8 +78,8 @@ fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
 }
 
 fn build_model_registry(cfg: &Config) -> Catalog {
-    let settings = crate::config::kernel::agent_settings(&cfg.agent);
-    match wem_agent::agent::endpoints::build_registry(
+    let settings = crate::config::translate::agent_settings(&cfg.agent);
+    match wem_agent::agent::endpoints::build_router(
         &settings,
         &wem_agent::agent::sessions::prompt_text::DefaultPrompt,
     ) {
@@ -115,7 +115,7 @@ fn build_runtime(
     model_registry: Catalog,
     tools: ToolRegistry,
 ) -> Arc<SessionRegistry> {
-    let settings = crate::config::kernel::agent_settings(&cfg.agent);
+    let settings = crate::config::translate::agent_settings(&cfg.agent);
     let hooks = HookEngine::new(settings.hooks.clone());
     Arc::new(SessionRegistry::with_db(
         db,

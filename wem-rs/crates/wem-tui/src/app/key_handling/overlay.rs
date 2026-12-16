@@ -171,14 +171,14 @@ impl App {
     pub(super) fn handle_approval_key(&mut self, key: KeyEvent) {
         // 防误触窗口：卡片刚弹出的一小段时间忽略按键——用户打字途中的回车
         // 若与弹卡同帧到达，会被当成「允许高危操作」。人的按键间隔 50-150ms
-        if let Some(ctx) = self.agent.pending_permission_ctx.as_ref()
+        if let Some(ctx) = self.agent.pending_permission.as_ref()
             && ctx.shown_at.elapsed() < APPROVAL_GRACE
         {
             return;
         }
         // Ctrl+O：展开/收起完整参数（安全审查要能看全待批的命令原文）
         if key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            if let Some(ctx) = self.agent.pending_permission_ctx.as_mut() {
+            if let Some(ctx) = self.agent.pending_permission.as_mut() {
                 ctx.expanded = !ctx.expanded;
             }
             self.needs_redraw = true;
@@ -194,7 +194,7 @@ impl App {
                 // 等于让用户按了个不存在的键却批准了高危操作
                 let Some(rule) = self
                     .agent
-                    .pending_permission_ctx
+                    .pending_permission
                     .as_ref()
                     .and_then(|c| c.suggested_rule())
                 else {
@@ -211,7 +211,7 @@ impl App {
             KeyCode::Char('d') => {
                 let Some(rule) = self
                     .agent
-                    .pending_permission_ctx
+                    .pending_permission
                     .as_ref()
                     .and_then(|c| c.suggested_rule())
                 else {
@@ -351,7 +351,7 @@ mod tests {
     #[tokio::test]
     async fn approval_ignores_keys_during_grace_window() {
         let mut app = test_app().await;
-        app.agent.pending_permission_ctx = Some(crate::app::PendingPermissionCtx::new(
+        app.agent.pending_permission = Some(crate::app::PendingPermission::new(
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),
@@ -369,7 +369,7 @@ mod tests {
     #[tokio::test]
     async fn approval_ctrl_o_toggles_full_params() {
         let mut app = test_app().await;
-        let mut ctx = crate::app::PendingPermissionCtx::new(
+        let mut ctx = crate::app::PendingPermission::new(
             "shell_exec".into(),
             serde_json::json!({"command": "rm -rf /tmp/x"}),
             "需要确认".into(),
@@ -377,15 +377,15 @@ mod tests {
             vec![],
         );
         ctx.shown_at = Instant::now() - std::time::Duration::from_secs(1);
-        app.agent.pending_permission_ctx = Some(ctx);
+        app.agent.pending_permission = Some(ctx);
         app.handle_approval_key(ctrl('o'));
         assert!(
-            app.agent.pending_permission_ctx.as_ref().unwrap().expanded,
+            app.agent.pending_permission.as_ref().unwrap().expanded,
             "Ctrl+O 应展开完整参数"
         );
         app.handle_approval_key(ctrl('o'));
         assert!(
-            !app.agent.pending_permission_ctx.as_ref().unwrap().expanded,
+            !app.agent.pending_permission.as_ref().unwrap().expanded,
             "再按收起"
         );
     }

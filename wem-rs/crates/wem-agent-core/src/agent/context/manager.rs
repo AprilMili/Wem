@@ -58,7 +58,7 @@ pub struct PreviewRequest {
     pub system_prompt_override: Option<String>,
     pub tools: Arc<ToolRegistry>,
     pub tool_names: Vec<String>,
-    pub context_budget: u32,
+    pub context_budget_tokens: u32,
 }
 
 pub struct ContextPreview {
@@ -123,10 +123,10 @@ pub struct ContextManager {
     /// 全局默认策略。会话移除 override 后必须回到这份基线。
     default_policy: ContextPolicy,
     /// 全局助手会话这条环境事实（由装配方把界面概念翻译进来；身份文案在 PromptText）
-    global_assistant: bool,
+    is_global_assistant: bool,
     /// 当前生效策略（会话 override 或全局默认）。
     policy: ContextPolicy,
-    context_budget: u32,
+    context_budget_tokens: u32,
     usage: ContextUsage,
     compact_state: CompactState,
     /// 内存工作视图：由事件流恢复，后续接收追加与压缩折叠。
@@ -183,15 +183,15 @@ impl ContextManager {
     /// 预算由调用方显式给出（AgentRuntime 按当前模型声明与角色额度取最小值）
     pub fn with_max(
         policy: ContextPolicy,
-        context_budget: u32,
+        context_budget_tokens: u32,
         prompt: std::sync::Arc<dyn crate::agent::prompt_text::PromptText>,
         probe: std::sync::Arc<dyn crate::agent::context::assembly::EnvironmentProbe>,
     ) -> Self {
         Self {
             default_policy: policy.clone(),
-            global_assistant: false,
+            is_global_assistant: false,
             policy,
-            context_budget,
+            context_budget_tokens,
             usage: ContextUsage::default(),
             compact_state: CompactState::default(),
             message_view: MessageView::new(),
@@ -322,14 +322,14 @@ impl ContextManager {
             usage.output_tokens,
             usage.cached_input_tokens,
             usage.cache_creation_input_tokens,
-            self.context_budget,
+            self.context_budget_tokens,
         );
     }
 
     /// 快照：TUI ctx% 与 AgentUpdate::Usage 的单一来源（含后台压缩状态）
     pub fn snapshot(&self) -> UsageSamples {
         self.usage.snapshot(
-            self.context_budget,
+            self.context_budget_tokens,
             self.compact_status(),
             self.usage_tools_over_budget(),
         )
@@ -337,7 +337,7 @@ impl ContextManager {
 
     /// 记账填满（超窗兜底：provider 报告超长后由 loop 调用，见 usage.rs 的同名方法）
     pub(crate) fn usage_fill_to_max(&mut self) {
-        self.usage.fill_to_max(self.context_budget);
+        self.usage.fill_to_max(self.context_budget_tokens);
     }
 
     /// 把一份组装产物记进计量，返回「占了多少」——压缩决策、状态栏、/status
@@ -423,7 +423,7 @@ impl ContextManager {
     pub(crate) fn record_compact_effect(&mut self) {
         // 占用从唯一出口读：这里判的是「压完还超线吗」，与 decide 用同一个数
         let used = self.usage.used();
-        if decide::over_line(used, self.context_budget, &self.policy) {
+        if decide::over_line(used, self.context_budget_tokens, &self.policy) {
             self.compact_state.no_progress += 1;
             if self.compact_state.no_progress >= self.policy.compact_max_retries {
                 self.compact_state.stalled = true;
@@ -442,8 +442,8 @@ impl ContextManager {
         &self.policy
     }
 
-    pub(crate) fn context_budget(&self) -> u32 {
-        self.context_budget
+    pub(crate) fn context_budget_tokens(&self) -> u32 {
+        self.context_budget_tokens
     }
 
     /// system 里工具指南所依据的工具集：首次组装时冻结，此后一直用它生成
@@ -467,9 +467,9 @@ impl ContextManager {
 
     /// 设置当前 Agent 的有效上下文额度。模型窗口与角色额度已由调用方取最小值；
     /// 额度变化会作废旧代际的待应用压缩结果。
-    pub(crate) fn set_context_budget(&mut self, next: u32) {
-        if next != self.context_budget {
-            self.context_budget = next;
+    pub(crate) fn set_context_budget_tokens(&mut self, next: u32) {
+        if next != self.context_budget_tokens {
+            self.context_budget_tokens = next;
             self.invalidate_compact();
         }
     }
@@ -594,22 +594,23 @@ impl ContextManager {
     pub(crate) fn preview_usage(
         &self,
         context: &ModelContext,
-        context_budget: u32,
-        tool_schema_budget: u32,
+        context_budget_tokens: u32,
+        tool_schema_budget_tokens: u32,
     ) -> UsageSamples {
         // 同一出口的克隆：预览问的是「下一步会占多少」，不能改真实状态
         let mut state = self.usage.clone();
         state.reset_anchor();
         state.reestimate_entries(context);
         state.snapshot(
-            context_budget,
+            context_budget_tokens,
             self.compact_status(),
-            state.tools_over_budget(tool_schema_budget),
+            state.tools_over_budget(tool_schema_budget_tokens),
         )
     }
 
     fn usage_tools_over_budget(&self) -> bool {
-        self.usage.tools_over_budget(self.policy.tool_schema_budget)
+        self.usage
+            .tools_over_budget(self.policy.tool_schema_budget_tokens)
     }
 
     pub(crate) fn environment_delta_for_preview(
@@ -631,12 +632,12 @@ impl ContextManager {
 
     /// 全局助手会话这条事实（界面概念，由装配方翻译进来）：system 的身份段
     /// 据此选角色，具体说什么话仍由 PromptText 决定
-    pub fn global_assistant(&self) -> bool {
-        self.global_assistant
+    pub fn is_global_assistant(&self) -> bool {
+        self.is_global_assistant
     }
 
-    pub fn set_global_assistant(&mut self, global_assistant: bool) {
-        self.global_assistant = global_assistant;
+    pub fn set_global_assistant(&mut self, is_global_assistant: bool) {
+        self.is_global_assistant = is_global_assistant;
     }
 }
 
@@ -650,15 +651,15 @@ mod tests {
     /// IDE 上下文）走尾部增量，前缀保持不动，prompt cache 才命中得了
     #[test]
     fn environment_baseline_rebuilds_only_on_demand() {
-        fn env(git_dirty: u32) -> EnvironmentSnapshot {
+        fn env(git_dirty_files: u32) -> EnvironmentSnapshot {
             EnvironmentSnapshot {
                 working_dir: "L:/CCSpace/Wem".into(),
                 git_branch: Some("master".into()),
-                git_dirty,
+                git_dirty_files,
                 permission_mode: "bypass",
                 ide_context: Some("active_file=session.rs".into()),
                 agents: String::new(),
-                global_assistant: false,
+                is_global_assistant: false,
             }
         }
         let mut cm = cm_with(ContextPolicy::default());
@@ -847,7 +848,7 @@ mod tests {
                 system_prompt_override: None,
                 tools: Arc::new(tools),
                 tool_names,
-                context_budget: 1_000,
+                context_budget_tokens: 1_000,
             })
             .await
             .unwrap();

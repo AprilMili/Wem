@@ -13,7 +13,7 @@ use wem_protocol::wire::knowledge::WorkspaceInfo;
 use super::events::KnowledgeEvent;
 
 /// 事件通道能攒多少条。没有人在收的时候，攒满了就丢最旧的。
-const EVENT_CAPACITY: usize = 64;
+const EVENT_BUFFER_MAX_EVENTS: usize = 64;
 
 /// 句柄的前缀，后面跟序号：s1、s2。每打开一个新的工作空间，序号加一。
 const HANDLE_PREFIX: &str = "s";
@@ -38,7 +38,7 @@ pub(crate) enum OpenError {
 
 /// 打开过的工作空间的清单，落在数据目录的 workspaces.json。
 #[derive(Serialize, Deserialize)]
-struct Registry {
+struct WorkspaceManifest {
     workspaces: Vec<PathBuf>,
 }
 
@@ -70,7 +70,7 @@ impl Knowledge {
     pub(crate) fn load(registry_path: &Path) -> Arc<Self> {
         let roots = read_registry(registry_path);
         // 通道不依赖运行时，建在这里；后面的监听要起任务，得在运行时里调
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let (events, _) = broadcast::channel(EVENT_BUFFER_MAX_EVENTS);
         let knowledge = Arc::new(Self {
             workspaces: Mutex::new(BTreeMap::new()),
             next: AtomicU64::new(1),
@@ -187,7 +187,7 @@ impl Knowledge {
             .values()
             .map(|opened| opened.workspace.root().to_path_buf())
             .collect();
-        let written = serde_json::to_value(Registry { workspaces })
+        let written = serde_json::to_value(WorkspaceManifest { workspaces })
             .map_err(|error| error.to_string())
             .and_then(|value| crate::config::file::write_json_atomic(&self.registry_path, &value));
         if let Err(error) = written {
@@ -225,7 +225,7 @@ fn read_registry(path: &Path) -> Vec<PathBuf> {
             return Vec::new();
         }
     };
-    match serde_json::from_str::<Registry>(&text) {
+    match serde_json::from_str::<WorkspaceManifest>(&text) {
         Ok(registry) => registry.workspaces,
         Err(error) => {
             tracing::warn!(%error, "工作空间的清单不是它该有的样子，先当一个工作空间都没打开过");

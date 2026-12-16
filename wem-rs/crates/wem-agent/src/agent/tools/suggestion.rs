@@ -3,12 +3,8 @@
 //! read/read_file 这类近似名是模型的常见失误；让模型下一步就能自纠，
 //! 而不是接着猜。纠正只影响「拒绝时回给模型的那句话」，不放宽名单。
 
-pub fn available_tools(names: &[String]) -> Vec<&str> {
-    names.iter().map(String::as_str).collect()
-}
-
 /// 有最近邻就给一句建议，没有就是 None
-pub fn tool_hint(name: &str, available: &[&str]) -> Option<String> {
+pub fn unknown_tool_suggestion(name: &str, available: &[&str]) -> Option<String> {
     if let Some(suggestion) = suggest_tool(name, available) {
         return Some(format!(
             "不认识工具 '{name}'。你是不是想用 '{suggestion}'？"
@@ -119,9 +115,9 @@ mod tests {
     #[test]
     fn unknown_tool_names_get_a_suggestion_or_nothing() {
         let available = ["read_file", "grep"];
-        let hint = tool_hint("read", &available).expect("有建议");
+        let hint = unknown_tool_suggestion("read", &available).expect("有建议");
         assert!(hint.contains("read_file"), "{hint}");
-        assert!(tool_hint("zzzzzz", &available).is_none());
+        assert!(unknown_tool_suggestion("zzzzzz", &available).is_none());
     }
 
     #[test]

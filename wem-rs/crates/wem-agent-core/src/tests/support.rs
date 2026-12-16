@@ -819,7 +819,7 @@ impl crate::agent::context::EnvironmentProbe for TestProbe {
 }
 
 /// 测试里的模型能力：窗口按用例给的来，没给就用内核默认窗口（与
-/// effective_context_budget 的 None 同口径）；其余能力测试不区分，给一份常见值
+/// effective_context_budget_tokens 的 None 同口径）；其余能力测试不区分，给一份常见值
 pub(crate) fn test_capabilities(
     context_window: Option<u32>,
 ) -> crate::agent::model::ModelCapabilities {

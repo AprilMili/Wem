@@ -4,15 +4,15 @@
 //! 与内核的分工：本目录回答「用哪个端点、这一轮用哪个模型」，core 的 provider/
 //! 回答「协议怎么说话」——依赖方向 本目录 → provider。
 
-pub mod assembly;
 pub mod catalog;
 pub mod declaration;
 pub mod discovery;
 pub mod route;
+pub mod router;
 mod selection;
 
-pub use assembly::{AgentConfigTable, RegisteredRouter, build_registry, new_configs};
 pub use catalog::{Catalog, ModelEntry};
 pub use declaration::{EndpointInfo, ModelInfo};
 pub use route::{Credential, Endpoint, RoutePolicy};
-pub use selection::{Selection, SelectionPath, parse_selection};
+pub use router::{AgentConfigTable, RegisteredRouter, build_router};
+pub use selection::{ModelSelection, ModelSelectionPath, parse_model_selection};

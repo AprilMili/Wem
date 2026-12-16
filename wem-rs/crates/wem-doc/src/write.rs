@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::archive::{self, ArchiveError, Entry};
+use crate::archive::{self, ArchiveEntry, ArchiveError};
 use crate::document::Document;
 use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
 
@@ -28,19 +28,19 @@ impl Document {
             unknown: self.unrecognized().manifest_keys.clone(),
         };
         let mut entries = vec![
-            Entry {
+            ArchiveEntry {
                 name: MANIFEST_ENTRY.to_string(),
                 bytes: manifest.to_text().into_bytes(),
                 compressed: true,
             },
-            Entry {
+            ArchiveEntry {
                 name: TEXT_ENTRY.to_string(),
                 bytes: self.text().into_bytes(),
                 compressed: true,
             },
         ];
         // 资源按 ID 排，只存不压：图片、音视频已经是压过的，再压一遍只费 CPU
-        entries.extend(self.assets().iter().map(|(id, asset)| Entry {
+        entries.extend(self.assets().iter().map(|(id, asset)| ArchiveEntry {
             name: id.entry_name(&asset.extension),
             bytes: asset.bytes.clone(),
             compressed: false,
@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn entries_written_by_other_tools_are_written_back_too() {
-        let extra = Entry {
+        let extra = ArchiveEntry {
             name: "notes/readme.txt".to_string(),
             bytes: "另一工具写的".as_bytes().to_vec(),
             compressed: true,

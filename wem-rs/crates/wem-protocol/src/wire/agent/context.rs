@@ -83,8 +83,9 @@ pub struct ContextUsageSample {
     pub cache_creation_input_tokens: u32,
     #[ts(type = "number")]
     pub context_used: u32,
-    #[ts(type = "number")]
-    pub context_budget: u32,
+    #[serde(rename = "context_budget")]
+    #[ts(type = "number", rename = "context_budget")]
+    pub context_budget_tokens: u32,
     #[ts(type = "number")]
     pub system_tokens: u32,
     #[ts(type = "number")]

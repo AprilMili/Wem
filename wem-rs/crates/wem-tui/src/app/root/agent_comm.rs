@@ -17,7 +17,7 @@ use crate::daemon_api::DaemonApi;
 
 /// 待审批的权限请求上下文（供 CLI 渲染 y/a/n 提示）
 #[derive(Debug, Clone)]
-pub struct PendingPermissionCtx {
+pub struct PendingPermission {
     /// PermissionRequired 事件里的全局唯一审批 id；回执必须原样带回
     pub approval_id: String,
     /// 工具名（事件字段直取，不再从说明文案里解析）
@@ -38,7 +38,7 @@ pub struct PendingPermissionCtx {
     pub expanded: bool,
 }
 
-impl PendingPermissionCtx {
+impl PendingPermission {
     pub fn new(
         tool_name: String,
         args: serde_json::Value,
@@ -203,7 +203,7 @@ impl FreeText {
 /// 另记一份（两份判据曾漂移出「phase 说在提问、面板与输入框却都是空的」的
 /// 死态：提交时先把 ctx 清掉、发送失败又只写回 phase）
 #[derive(Debug, Clone)]
-pub struct PendingQuestionCtx {
+pub struct PendingQuestion {
     pub questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
     /// 当前题号
     pub current: usize,
@@ -232,7 +232,7 @@ pub struct PendingQuestionCtx {
     pub confirm_armed: bool,
 }
 
-impl PendingQuestionCtx {
+impl PendingQuestion {
     /// 由会话快照恢复（断线 / 滞后 / TUI 重启后事件已经丢了，挂起的提问
     /// 只剩快照这一个来源）。快照只记「问了什么、自动解决窗口多长」——
     /// 现场一律回到题目起点：用户尚未作答的部分本来就没有记录可言
@@ -337,7 +337,7 @@ pub enum QuestionAnswer {
     Dismissed,
 }
 
-impl PendingPermissionCtx {
+impl PendingPermission {
     /// 提取建议规则（引擎为所有 Ask 生成）：a 键落为 allow、d 键落为 deny——
     /// 同一规则值，用户按键决定方向
     pub fn suggested_rule(&self) -> Option<wem_protocol::wire::agent::permission::RuleValue> {
@@ -377,12 +377,12 @@ pub struct QueuedInput {
 
 impl Outgoing {
     /// 发给主 agent
-    pub fn to_main(text: String) -> Self {
+    pub fn for_main(text: String) -> Self {
         Self { agent: None, text }
     }
 
     /// 发给指定子 agent
-    pub fn to_sub(agent: String, text: String) -> Self {
+    pub fn for_sub(agent: String, text: String) -> Self {
         Self {
             agent: Some(agent),
             text,
@@ -404,11 +404,11 @@ pub struct AgentComm {
         Option<broadcast::Receiver<(String, wem_protocol::wire::agent::session::SessionRoster)>>,
 
     /// 审批事件留下的界面上下文；回执本身由异步总线立即提交。
-    pub pending_permission_ctx: Option<PendingPermissionCtx>,
+    pub pending_permission: Option<PendingPermission>,
     /// 待回答的提问（浮层状态；key_handling 推进，最后一题确认后整批提交）。
     /// 已作答待发送的状态在它自己的 submitted 字段里——同一份数据承载
     /// 「答题中 / 已答待发」两个阶段，面板的存续不另设判据
-    pub pending_question: Option<PendingQuestionCtx>,
+    pub pending_question: Option<PendingQuestion>,
     pub cancel_started: Option<Instant>,
     /// 排队中的输入（InputQueued/InputClaimed 事件维护）——
     /// Alt+↑ 逐条撤回编辑；只有用户输入可撤回（机器事件没有「取回」语义）
@@ -436,7 +436,7 @@ impl AgentComm {
             rx: Some(rx),
             sub_rx: Some(sub_rx),
             roster_rx: Some(roster_rx),
-            pending_permission_ctx: None,
+            pending_permission: None,
             pending_question: None,
             cancel_started: None,
             queued_inputs: Vec::new(),
@@ -468,8 +468,8 @@ mod tests {
         }
     }
 
-    fn ctx() -> PendingQuestionCtx {
-        PendingQuestionCtx {
+    fn ctx() -> PendingQuestion {
+        PendingQuestion {
             questions: vec![q("a", 2, false), q("b", 3, true)],
             current: 0,
             cursor: 0,

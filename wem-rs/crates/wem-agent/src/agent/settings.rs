@@ -27,7 +27,7 @@ pub struct CompactionConfig {
 
 /// Agent 子系统配置（模型路由 + 工具 + hooks）——全局层。
 /// 两级配置模型：全局（本 struct）给默认值，局域（providers[] 的 EndpointInfo）
-/// 同名字段优先覆盖，合并点在 agent/endpoints 的 build_registry
+/// 同名字段优先覆盖，合并点在 agent/endpoints 的 build_router
 #[derive(Debug, Clone)]
 pub struct AgentSettings {
     /// 默认走哪一路：`<endpoint>/<model-id>`（`<endpoint>` 位可写端点 id 或路由名）

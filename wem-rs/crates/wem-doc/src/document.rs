@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde_json::{Map, Value};
 
-use crate::archive::Entry;
+use crate::archive::ArchiveEntry;
 use crate::block::{Block, Blocks};
 use crate::edit::Step;
 use crate::reserve::Reservation;
@@ -18,7 +18,7 @@ pub struct Unrecognized {
     /// 清单上多出来的键。
     pub manifest_keys: Map<String, Value>,
     /// 不是清单、正文、资源的 zip 条目。
-    pub entries: Vec<Entry>,
+    pub entries: Vec<ArchiveEntry>,
 }
 
 // ─── 附件 ─────────────────────────────────────────────────────────

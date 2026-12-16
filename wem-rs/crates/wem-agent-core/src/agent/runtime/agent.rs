@@ -22,7 +22,7 @@ use super::request_ledger::RequestLedger;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::context::{ContextManager, effective_context_budget};
+use crate::agent::context::{ContextManager, effective_context_budget_tokens};
 use crate::agent::context::{ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::events::AgentUpdate;
 use crate::agent::hook::HookEngine;
@@ -471,10 +471,11 @@ impl AgentRuntime {
             .clone()
             .unwrap_or_else(|| init.global_policy.clone());
         // 出生窗口由业务给（它知道这个 agent 选的是哪个模型），窗口只是额度输入
-        let context_budget = effective_context_budget(init.window, init.deps.context_max_tokens);
+        let context_budget_tokens =
+            effective_context_budget_tokens(init.window, init.deps.context_max_tokens);
         let mut cm = ContextManager::with_max(
             policy,
-            context_budget,
+            context_budget_tokens,
             init.deps.prompt.clone(),
             init.deps.probe.clone(),
         );
@@ -780,7 +781,7 @@ impl AgentRuntime {
     }
 
     pub fn is_request_processed(&self, request_id: &str) -> bool {
-        self.ledger.is_known(request_id)
+        self.ledger.has_display_entry(request_id)
     }
 
     pub fn finish_request(&mut self) {

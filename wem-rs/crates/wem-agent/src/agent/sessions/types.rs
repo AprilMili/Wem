@@ -95,7 +95,7 @@ pub struct DirectoryListing {
 
 /// 一个文件的内容视图。二进制只给标记，不给正文。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileView {
+pub struct FileContent {
     pub path: String,
     /// 磁盘完整字节的内容版本（blake3 十六进制）：编辑器的 baseVersion。
     /// 是整份文件的哈希，不是截断后那一段的——否则打开大文件保存必撞冲突
@@ -111,7 +111,7 @@ pub struct FileView {
 /// 只读视图的失败。分开「不存在」与「不许看」：前者客户端刷新列表，
 /// 后者它要说清是被权限门拒了（换个路径没用，得改规则）
 #[derive(Debug, thiserror::Error)]
-pub enum FileViewError {
+pub enum FileContentError {
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]

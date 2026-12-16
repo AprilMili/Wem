@@ -18,7 +18,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use archive::{ArchiveError, Entry};
+pub use archive::{ArchiveEntry, ArchiveError};
 pub use block::{Block, BlockType, Blocks};
 pub use body::BodyError;
 pub use document::{Asset, AssetId, Document, Unrecognized};

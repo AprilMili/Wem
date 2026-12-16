@@ -7,6 +7,6 @@ pub mod env;
 mod stall;
 mod state;
 
-pub use agent_comm::{AgentComm, PendingPermissionCtx};
+pub use agent_comm::{AgentComm, PendingPermission};
 pub use env::EnvInfo;
 pub use state::{App, AppPhase, Modal};

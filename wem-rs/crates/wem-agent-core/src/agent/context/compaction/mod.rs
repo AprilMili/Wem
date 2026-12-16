@@ -15,5 +15,5 @@ pub(super) mod unit;
 pub use compact::SummaryRequest;
 pub use status::CompactStatus;
 pub use strategy::{
-    CompactionDecision, CompactionInput, CompactionStrategy, EntryInfo, ThresholdStrategy,
+    CompactUnitFacts, CompactionDecision, CompactionInput, CompactionStrategy, ThresholdStrategy,
 };

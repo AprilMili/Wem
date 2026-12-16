@@ -15,14 +15,15 @@ use tokio::io::AsyncReadExt as _;
 use wem_agent_core::agent::permission::{Decision, PermissionEngine, ToolFacts};
 
 use crate::agent::sessions::{
-    DirectoryEntry, DirectoryListing, FileView, FileViewError, FileWriteConflict, FileWriteOutcome,
+    DirectoryEntry, DirectoryListing, FileContent, FileContentError, FileWriteConflict,
+    FileWriteOutcome,
 };
 use crate::repo::agent_repo::main_agent_key;
 
 use super::state::Session;
 
 /// fs.list 一页最多回这么多条
-const LIST_LIMIT: usize = 500;
+const LIST_MAX_ENTRIES: usize = 500;
 /// fs.read 单次最多给的字节数（代码预览够看几屏）
 const READ_MAX_BYTES: usize = 256 * 1024;
 /// fs.read 单次最多给的行数（单行超长的文件靠它兜底）
@@ -30,25 +31,18 @@ const READ_MAX_LINES: usize = 4000;
 /// 二进制嗅探窗口：只看开头这么多字节里有没有 NUL
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
-/// 目录里的一项的原始事实：排序与两个调用面都从它取
-struct DirItem {
-    name: String,
-    path: PathBuf,
-    meta: std::fs::Metadata,
-}
-
 impl Session {
     // ─── 边界与权限（两套调用面共用）─────────────────
 
     /// 工作目录（canonicalize 过的绝对路径）：越界判定的基准
-    async fn working_root(&self) -> Result<PathBuf, FileViewError> {
+    async fn working_root(&self) -> Result<PathBuf, FileContentError> {
         let working_dir = self
             .config_of(&main_agent_key(&self.id))
             .map(|config| config.working_dir)
             .unwrap_or_default();
         tokio::fs::canonicalize(&working_dir)
             .await
-            .map_err(|e| FileViewError::BadRequest(format!("读取工作目录失败：{e}")))
+            .map_err(|e| FileContentError::BadRequest(format!("读取工作目录失败：{e}")))
     }
 
     // ─── fs.list / fs.read：文件树与代码预览 ────────────────────
@@ -61,13 +55,13 @@ impl Session {
         path: &str,
         offset: usize,
         limit: Option<usize>,
-    ) -> Result<DirectoryListing, FileViewError> {
+    ) -> Result<DirectoryListing, FileContentError> {
         let root = self.working_root().await?;
         let permission = self.runtime().lock().await.permission.clone();
         fs_list_in(&root, permission.as_ref(), path, offset, limit).await
     }
 
-    pub async fn fs_read(&self, path: &str) -> Result<FileView, FileViewError> {
+    pub async fn fs_read(&self, path: &str) -> Result<FileContent, FileContentError> {
         let root = self.working_root().await?;
         let permission = self.runtime().lock().await.permission.clone();
         fs_read_in(&root, permission.as_ref(), path).await
@@ -100,21 +94,21 @@ pub async fn fs_list_in(
     path: &str,
     offset: usize,
     limit: Option<usize>,
-) -> Result<DirectoryListing, FileViewError> {
+) -> Result<DirectoryListing, FileContentError> {
     // 诊断用（越界报错查清后删）：原样记下客户端送来的两个字符串，不格式化
     tracing::warn!(folder = ?root, path = ?path, "fs.list 请求参数");
     let base = resolve_within(root, path).await?;
     authorize(engine, &base, "read_file").await?;
     if !tokio::fs::metadata(&base)
         .await
-        .map_err(|e| FileViewError::BadRequest(format!("读取失败：{e}")))?
+        .map_err(|e| FileContentError::BadRequest(format!("读取失败：{e}")))?
         .is_dir()
     {
-        return Err(FileViewError::BadRequest(
+        return Err(FileContentError::BadRequest(
             "不是一个目录：文件用 fs.read".to_string(),
         ));
     }
-    let limit = limit.unwrap_or(LIST_LIMIT).min(LIST_LIMIT);
+    let limit = limit.unwrap_or(LIST_MAX_ENTRIES).min(LIST_MAX_ENTRIES);
     let mut names = read_dir_names(&base).await?;
     // 名字排序是分页稳定的全部依据：两次调用拿到同一个顺序，切片才不重不漏
     names.sort_by(|a, b| {
@@ -130,15 +124,8 @@ pub async fn fs_list_in(
         .collect();
     let mut entries = Vec::with_capacity(page.len());
     for (name, path) in page {
-        if let Some(item) = dir_item(name, path).await {
-            entries.push(DirectoryEntry {
-                name: item.name,
-                path: display_path(&item.path),
-                is_directory: item.meta.is_dir(),
-                // 各文件系统的「目录大小」没有可比含义：不报就写 None
-                size_bytes: (!item.meta.is_dir()).then(|| item.meta.len()),
-                modified_at: rfc3339(item.meta.modified().ok()),
-            });
+        if let Some(entry) = dir_entry(name, path).await {
+            entries.push(entry);
         }
     }
     let has_more = offset.saturating_add(entries.len()) < total;
@@ -146,17 +133,19 @@ pub async fn fs_list_in(
 }
 
 /// 读一层目录的条目（名字 + 绝对路径），不排序也不截断
-async fn read_dir_names(base: &Path) -> Result<Vec<(String, PathBuf)>, FileViewError> {
+async fn read_dir_names(base: &Path) -> Result<Vec<(String, PathBuf)>, FileContentError> {
     let mut entries = tokio::fs::read_dir(base)
         .await
-        .map_err(|e| FileViewError::BadRequest(format!("读取目录失败：{e}")))?;
+        .map_err(|e| FileContentError::BadRequest(format!("读取目录失败：{e}")))?;
     let mut names = Vec::new();
     loop {
         let entry = match entries.next_entry().await {
             Ok(entry) => entry,
             // 读目录中途出错要报出来：当成「读完了」会返回半份列表
             Err(error) => {
-                return Err(FileViewError::BadRequest(format!("读取目录失败：{error}")));
+                return Err(FileContentError::BadRequest(format!(
+                    "读取目录失败：{error}"
+                )));
             }
         };
         let Some(entry) = entry else { break };
@@ -168,11 +157,18 @@ async fn read_dir_names(base: &Path) -> Result<Vec<(String, PathBuf)>, FileViewE
     Ok(names)
 }
 
-/// 一条目录项的元信息。类型用 metadata（跟随符号链接）：链接指向目录就该显示成
-/// 目录。单条读不到（刚被删、没权限）就跳过——一个坏项不该拖垮整层
-async fn dir_item(name: String, path: PathBuf) -> Option<DirItem> {
+/// 一条目录项。类型用 metadata（跟随符号链接）：链接指向目录就该显示成目录。
+/// 单条读不到（刚被删、没权限）就跳过——一个坏项不该拖垮整层
+async fn dir_entry(name: String, path: PathBuf) -> Option<DirectoryEntry> {
     let meta = tokio::fs::metadata(&path).await.ok()?;
-    Some(DirItem { name, path, meta })
+    Some(DirectoryEntry {
+        name,
+        path: display_path(&path),
+        is_directory: meta.is_dir(),
+        // 各文件系统的「目录大小」没有可比含义：不报就写 None
+        size_bytes: (!meta.is_dir()).then(|| meta.len()),
+        modified_at: rfc3339(meta.modified().ok()),
+    })
 }
 
 /// fs.read：文件内容视图。二进制只给标记，超上限给截断标记 + 真实大小
@@ -180,16 +176,16 @@ pub async fn fs_read_in(
     root: &Path,
     engine: &tokio::sync::Mutex<PermissionEngine>,
     path: &str,
-) -> Result<FileView, FileViewError> {
+) -> Result<FileContent, FileContentError> {
     // 诊断用（越界报错查清后删）：原样记下客户端送来的两个字符串，不格式化
     tracing::warn!(folder = ?root, path = ?path, "fs.read 请求参数");
     let target = resolve_within(root, path).await?;
     authorize(engine, &target, "read_file").await?;
     let meta = tokio::fs::metadata(&target)
         .await
-        .map_err(|e| FileViewError::BadRequest(format!("读取失败：{e}")))?;
+        .map_err(|e| FileContentError::BadRequest(format!("读取失败：{e}")))?;
     if meta.is_dir() {
-        return Err(FileViewError::BadRequest(
+        return Err(FileContentError::BadRequest(
             "这是一个目录：目录用 fs.list".to_string(),
         ));
     }
@@ -203,13 +199,13 @@ pub async fn fs_read_in(
     {
         let mut file = tokio::fs::File::open(&target)
             .await
-            .map_err(|e| FileViewError::BadRequest(format!("读取失败：{e}")))?;
+            .map_err(|e| FileContentError::BadRequest(format!("读取失败：{e}")))?;
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let read = file
                 .read(&mut buf)
                 .await
-                .map_err(|e| FileViewError::BadRequest(format!("读取失败：{e}")))?;
+                .map_err(|e| FileContentError::BadRequest(format!("读取失败：{e}")))?;
             if read == 0 {
                 break;
             }
@@ -253,7 +249,7 @@ pub async fn fs_read_in(
         content.truncate(lines[READ_MAX_LINES - 1] + 1);
     }
     let returned_bytes = content.len() as u64;
-    Ok(FileView {
+    Ok(FileContent {
         path,
         version,
         size_bytes,
@@ -265,12 +261,12 @@ pub async fn fs_read_in(
 }
 
 /// 把请求路径收进根目录并展开成真实路径。空串 = 根本身
-async fn resolve_within(root: &Path, path: &str) -> Result<PathBuf, FileViewError> {
+async fn resolve_within(root: &Path, path: &str) -> Result<PathBuf, FileContentError> {
     // 根先展开：Windows 的 canonicalize 会给结果加 `\\?\` 前缀，根不展开的话
     // 下面拿它做前缀比对必然失败（调用方给的是普通路径）
     let canonical_root = tokio::fs::canonicalize(root)
         .await
-        .map_err(|error| FileViewError::BadRequest(format!("文件夹不存在：{error}")))?;
+        .map_err(|error| FileContentError::BadRequest(format!("文件夹不存在：{error}")))?;
     let root = canonical_root.as_path();
     let requested = if path.is_empty() {
         root.to_path_buf()
@@ -284,7 +280,7 @@ async fn resolve_within(root: &Path, path: &str) -> Result<PathBuf, FileViewErro
                 %error,
                 "fs 路径越界被拒"
             );
-            FileViewError::Denied(error)
+            FileContentError::Denied(error)
         })?
     };
     let resolved =
@@ -292,9 +288,9 @@ async fn resolve_within(root: &Path, path: &str) -> Result<PathBuf, FileViewErro
             .await
             .map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound => {
-                    FileViewError::NotFound(requested.display().to_string())
+                    FileContentError::NotFound(requested.display().to_string())
                 }
-                _ => FileViewError::BadRequest(format!(
+                _ => FileContentError::BadRequest(format!(
                     "读取失败（{}）：{error}",
                     requested.display()
                 )),
@@ -307,39 +303,39 @@ async fn resolve_within(root: &Path, path: &str) -> Result<PathBuf, FileViewErro
             %error,
             "fs 路径展开后越界被拒"
         );
-        FileViewError::Denied(error)
+        FileContentError::Denied(error)
     })?;
     Ok(resolved)
 }
 
 /// 写目标：可能还不存在（新建），所以只展开**父目录**、文件名照拼；
 /// 已存在的照常整条展开再判一次越界。两条路都必须落在根之内
-async fn resolve_write_target(root: &Path, path: &str) -> Result<PathBuf, FileViewError> {
+async fn resolve_write_target(root: &Path, path: &str) -> Result<PathBuf, FileContentError> {
     let canonical_root = tokio::fs::canonicalize(root)
         .await
-        .map_err(|error| FileViewError::BadRequest(format!("文件夹不存在：{error}")))?;
+        .map_err(|error| FileContentError::BadRequest(format!("文件夹不存在：{error}")))?;
     let root = canonical_root.as_path();
     if path.is_empty() {
-        return Err(FileViewError::BadRequest("不是一个文件".to_string()));
+        return Err(FileContentError::BadRequest("不是一个文件".to_string()));
     }
     let requested =
-        wem_layout::contained_path(root, Path::new(path)).map_err(FileViewError::Denied)?;
+        wem_layout::contained_path(root, Path::new(path)).map_err(FileContentError::Denied)?;
     // 已存在：整条展开，链接也要判
     if let Ok(resolved) = tokio::fs::canonicalize(&requested).await {
-        wem_layout::contained_path(root, &resolved).map_err(FileViewError::Denied)?;
+        wem_layout::contained_path(root, &resolved).map_err(FileContentError::Denied)?;
         return Ok(resolved);
     }
     // 还不存在：父目录必须真实存在且在根内，文件名原样拼回去
     let parent = requested
         .parent()
-        .ok_or_else(|| FileViewError::BadRequest("路径没有父目录".to_string()))?;
+        .ok_or_else(|| FileContentError::BadRequest("路径没有父目录".to_string()))?;
     let name = requested
         .file_name()
-        .ok_or_else(|| FileViewError::BadRequest("路径没有文件名".to_string()))?;
+        .ok_or_else(|| FileContentError::BadRequest("路径没有文件名".to_string()))?;
     let parent = tokio::fs::canonicalize(parent)
         .await
-        .map_err(|error| FileViewError::BadRequest(format!("文件夹不存在：{error}")))?;
-    wem_layout::contained_path(root, &parent).map_err(FileViewError::Denied)?;
+        .map_err(|error| FileContentError::BadRequest(format!("文件夹不存在：{error}")))?;
+    wem_layout::contained_path(root, &parent).map_err(FileContentError::Denied)?;
     Ok(parent.join(name))
 }
 
@@ -349,7 +345,7 @@ async fn authorize(
     engine: &tokio::sync::Mutex<PermissionEngine>,
     path: &Path,
     tool: &str,
-) -> Result<(), FileViewError> {
+) -> Result<(), FileContentError> {
     let paths = [PathBuf::from(display_path(path))];
     let decision = engine.lock().await.check(&ToolFacts {
         name: tool,
@@ -360,7 +356,7 @@ async fn authorize(
     match decision {
         Decision::Allow { .. } => Ok(()),
         Decision::Ask { message, .. } | Decision::Deny { message, .. } => {
-            Err(FileViewError::Denied(message))
+            Err(FileContentError::Denied(message))
         }
     }
 }
@@ -374,7 +370,7 @@ pub async fn fs_write_in(
     path: &str,
     content: &str,
     expected_version: Option<&str>,
-) -> Result<FileWriteOutcome, FileViewError> {
+) -> Result<FileWriteOutcome, FileContentError> {
     let target = resolve_write_target(root, path).await?;
     authorize(engine, &target, "write_file").await?;
     let current = tokio::fs::read(&target).await.ok();
@@ -412,25 +408,25 @@ pub async fn fs_write_in(
 
 /// 原子写：同目录临时文件 + rename。落盘要么整份新的、要么整份旧的——半截文件
 /// 不会出现；写失败时临时文件随 drop 删掉。fs.write 与 write_file 共用这一份
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileViewError> {
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileContentError> {
     use std::io::Write as _;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)
-        .map_err(|e| FileViewError::BadRequest(format!("写入失败：{e}")))?;
+        .map_err(|e| FileContentError::BadRequest(format!("写入失败：{e}")))?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|e| FileViewError::BadRequest(format!("写入失败：{e}")))?;
+        .map_err(|e| FileContentError::BadRequest(format!("写入失败：{e}")))?;
     temp.write_all(bytes)
-        .map_err(|e| FileViewError::BadRequest(format!("写入失败：{e}")))?;
+        .map_err(|e| FileContentError::BadRequest(format!("写入失败：{e}")))?;
     temp.flush()
-        .map_err(|e| FileViewError::BadRequest(format!("写入失败：{e}")))?;
+        .map_err(|e| FileContentError::BadRequest(format!("写入失败：{e}")))?;
     temp.persist(path)
-        .map_err(|e| FileViewError::BadRequest(format!("写入失败：{}", e.error)))?;
+        .map_err(|e| FileContentError::BadRequest(format!("写入失败：{}", e.error)))?;
     Ok(())
 }
 
 /// 二进制文件的内容视图：只给标记与真实大小，正文空
-fn binary_view(path: String, version: String, size_bytes: u64) -> FileView {
-    FileView {
+fn binary_view(path: String, version: String, size_bytes: u64) -> FileContent {
+    FileContent {
         path,
         version,
         size_bytes,
@@ -505,7 +501,7 @@ mod tests {
                 .await
                 .expect_err("越界必须拒");
             assert!(
-                matches!(error, FileViewError::Denied(_)),
+                matches!(error, FileContentError::Denied(_)),
                 "{path} 应被边界拒: {error}"
             );
         }

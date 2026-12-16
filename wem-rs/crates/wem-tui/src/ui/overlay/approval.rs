@@ -100,7 +100,7 @@ fn risk_of(
 }
 
 pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
-    let Some(ctx) = app.agent.pending_permission_ctx.as_ref() else {
+    let Some(ctx) = app.agent.pending_permission.as_ref() else {
         return;
     };
 
@@ -113,9 +113,9 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     // 关键参数（命令 / 路径 / 补丁头）：用户盲批的最小信息——
     // 审计的「弹窗只显示一句说明、看不到要跑什么」缺口的补齐。
     // 键序与标签来自工具展示表（与卡片摘要同一份），补丁额外取「*** 」行作头
-    let key_arg: Option<(&'static str, String)> = {
-        use crate::app::tool_display::{key_arg, key_arg_label};
-        key_arg(&ctx.tool_name, &ctx.args).map(|(key, value)| {
+    let primary_argument: Option<(&'static str, String)> = {
+        use crate::app::tool_display::{key_arg_label, primary_argument};
+        primary_argument(&ctx.tool_name, &ctx.args).map(|(key, value)| {
             let value = if key == "patch" {
                 value
                     .lines()
@@ -162,7 +162,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     // 关键参数（命令/路径/补丁头）：先于说明——盲批时最需要看到的东西。
     // 默认截到卡片宽；Ctrl+O 展开后不截断，交给 Paragraph 的 wrap 按卡宽折行铺开。
     // 预算按显示宽度扣标签（label.len() 是字节数，中文标签会多扣两列）
-    if let Some((label, value)) = &key_arg {
+    if let Some((label, value)) = &primary_argument {
         let budget = content_width.saturating_sub(UnicodeWidthStr::width(*label) + 4);
         let shown = if ctx.expanded {
             value.clone()

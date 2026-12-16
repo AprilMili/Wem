@@ -422,7 +422,7 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         cached_input_tokens,
         cache_creation_input_tokens,
         context_used,
-        context_budget,
+        context_budget_tokens,
         system_tokens,
         tools_tokens,
         runtime_tokens,
@@ -434,7 +434,7 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         cached_input_tokens: *cached_input_tokens,
         cache_creation_input_tokens: *cache_creation_input_tokens,
         context_used: *context_used,
-        context_budget: *context_budget,
+        context_budget_tokens: *context_budget_tokens,
         system_tokens: *system_tokens,
         tools_tokens: *tools_tokens,
         runtime_tokens: *runtime_tokens,
@@ -550,7 +550,7 @@ fn context_policy_view(policy: &wem_agent::agent::context::ContextPolicy) -> Con
         compact_max_retries,
         memory_auto_retrieve,
         include_environment,
-        tool_schema_budget,
+        tool_schema_budget_tokens,
     } = policy;
     ContextPolicy {
         compact_threshold: *compact_threshold,
@@ -558,7 +558,7 @@ fn context_policy_view(policy: &wem_agent::agent::context::ContextPolicy) -> Con
         compact_max_retries: *compact_max_retries,
         memory_auto_retrieve: *memory_auto_retrieve,
         include_environment: *include_environment,
-        tool_schema_budget: *tool_schema_budget,
+        tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }
 }
 

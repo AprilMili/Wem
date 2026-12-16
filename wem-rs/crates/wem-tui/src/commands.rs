@@ -414,7 +414,7 @@ entries  {}{}{}",
                         self.env.total_output_tokens,
                         cache,
                         branch,
-                        self.env.git_dirty,
+                        self.env.git_dirty_files,
                         self.main.chat.entries.len(),
                         breakdown,
                         last_usage_report,
@@ -444,7 +444,7 @@ entries  {}{}{}",
             "/init" => {
                 // 学 Claude Code /init：让 agent 分析文件夹生成 AGENTS.md（走普通消息链路，
                 // 工具/权限/上下文全套享受；已存在则先读再改进）
-                self.request_outgoing(Outgoing::to_main(
+                self.request_outgoing(Outgoing::for_main(
                     "Analyze this codebase and create an AGENTS.md file at the working directory root. \
                      It should briefly cover: (1) build and test commands, (2) architecture overview \
                      (key modules and how they connect), (3) code conventions worth following. \
@@ -465,7 +465,7 @@ entries  {}{}{}",
                     self.main.chat.streaming_text.clear();
                     self.main.chat.streaming_thinking.clear();
                     self.main.scroll.auto_follow = true;
-                    self.request_outgoing(Outgoing::to_main(text));
+                    self.request_outgoing(Outgoing::for_main(text));
                 } else {
                     self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("未知命令：{cmd}"),

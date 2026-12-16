@@ -45,7 +45,7 @@ pub(super) struct Body {
 
 /// 文件里根块的形状。根上的 title 和属性与别的块不同，所以单独一个形状。
 #[derive(Deserialize)]
-struct WireDoc {
+struct RawDocument {
     id: String,
     #[serde(default)]
     title: String,
@@ -79,7 +79,7 @@ pub(super) fn read(text: &str) -> Result<Body, BodyError> {
     let mut value: Value =
         serde_json::from_str(text).map_err(|error| BodyError::Json(error.to_string()))?;
     take_root_kind(&mut value)?;
-    let root: WireDoc =
+    let root: RawDocument =
         serde_json::from_value(value).map_err(|error| BodyError::Json(error.to_string()))?;
     check_ids(&root)?;
     Ok(Body {
@@ -109,7 +109,7 @@ fn take_root_kind(value: &mut Value) -> Result<(), BodyError> {
 }
 
 /// 结构校验：根块和每个块的 id 非空，块的类型名非空，id 在一篇里唯一。
-fn check_ids(root: &WireDoc) -> Result<(), BodyError> {
+fn check_ids(root: &RawDocument) -> Result<(), BodyError> {
     if root.id.trim().is_empty() {
         return Err(BodyError::EmptyId);
     }

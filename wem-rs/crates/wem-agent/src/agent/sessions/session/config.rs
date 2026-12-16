@@ -49,7 +49,7 @@ impl Session {
     /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）
     fn registered_model(&self, model: String) -> Result<String, String> {
         let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-        let registry = &current.models;
+        let registry = &current.catalog;
         let model = registry.resolve_window(&model).0.to_string();
         if registry.resolve(&model).is_none() {
             return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
@@ -193,9 +193,9 @@ impl Session {
             let cm = context_manager.lock().await;
             (
                 cm.policy_for(old_config.context_policy.as_ref())
-                    .tool_schema_budget,
+                    .tool_schema_budget_tokens,
                 cm.policy_for(new_config.context_policy.as_ref())
-                    .tool_schema_budget,
+                    .tool_schema_budget_tokens,
             )
         };
 
@@ -362,7 +362,7 @@ mod tests {
         let mgr = SessionRegistry::new();
         crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
         let policy = crate::agent::context::ContextPolicy {
-            tool_schema_budget: 1,
+            tool_schema_budget_tokens: 1,
             ..Default::default()
         };
         let id = mgr

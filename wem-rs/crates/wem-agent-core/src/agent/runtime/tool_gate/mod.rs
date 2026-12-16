@@ -24,7 +24,7 @@
 //! 连调 execute 的名字都没有；crate 内靠 Clearance 兜。行为面由 tests 的
 //! denied_calls_never_reach_the_tool_body 钉住。
 //!
-//! 名字纠错（别名、编辑距离、最近邻建议）在业务侧（wem-agent 的 tools::hint）：
+//! 名字纠错（别名、编辑距离、最近邻建议）在业务侧（wem-agent 的 tools::suggestion）：
 //! 内核只报「工具名不存在」，不猜模型想写什么。
 
 mod ask;
@@ -128,7 +128,7 @@ pub(super) fn usage_hint_for(tool_set: &AgentToolSet, name: &str) -> Option<Stri
 }
 
 /// 被拒绝、工具不存在、参数无效的调用各回一条结果。名字写错时只说「不存在」——
-/// 纠正与建议是业务的事（wem-agent 的 tools::hint），内核不猜
+/// 纠正与建议是业务的事（wem-agent 的 tools::suggestion），内核不猜
 fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutcome> {
     scheduled
         .iter()

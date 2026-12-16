@@ -222,7 +222,7 @@ fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
         compact_max_retries,
         memory_auto_retrieve,
         include_environment,
-        tool_schema_budget,
+        tool_schema_budget_tokens,
     } = policy;
     ContextPolicy {
         compact_threshold: *compact_threshold,
@@ -230,7 +230,7 @@ fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
         compact_max_retries: *compact_max_retries,
         memory_auto_retrieve: *memory_auto_retrieve,
         include_environment: *include_environment,
-        tool_schema_budget: *tool_schema_budget,
+        tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }
 }
 

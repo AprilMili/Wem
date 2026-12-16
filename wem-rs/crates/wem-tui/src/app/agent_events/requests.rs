@@ -60,7 +60,7 @@ impl App {
         }
         let Some(approval_id) = self
             .agent
-            .pending_permission_ctx
+            .pending_permission
             .as_ref()
             .map(|ctx| ctx.approval_id.clone())
             .filter(|id| !id.is_empty())
@@ -93,15 +93,14 @@ impl App {
     ) {
         self.picker.close();
         self.phase = AppPhase::WaitingPermission;
-        self.agent.pending_permission_ctx =
-            Some(crate::app::PendingPermissionCtx::with_approval_id(
-                approval_id,
-                tool_name,
-                args,
-                message.clone(),
-                reason,
-                suggestions,
-            ));
+        self.agent.pending_permission = Some(crate::app::PendingPermission::with_approval_id(
+            approval_id,
+            tool_name,
+            args,
+            message.clone(),
+            reason,
+            suggestions,
+        ));
         self.main.chat.push_entry(ChatEntry::SystemInfo {
             text: format!("🔑 {}", message),
         });
@@ -265,11 +264,11 @@ mod tests {
     #[tokio::test]
     async fn question_send_failure_returns_to_answering() {
         use crate::app::async_ops::{BackendCommand, CommandBus};
-        use crate::app::root::agent_comm::{PendingQuestionCtx, QuestionAnswer};
+        use crate::app::root::agent_comm::{PendingQuestion, QuestionAnswer};
         use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
-        let ctx = PendingQuestionCtx {
+        let ctx = PendingQuestion {
             questions: vec![UserQuestion {
                 id: "a".into(),
                 header: "a".into(),

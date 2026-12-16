@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::ui::markdown::ParsedMarkdown;
 
-use crate::app::tool_display::{is_edit_tool, key_arg};
+use crate::app::tool_display::{is_edit_tool, primary_argument};
 
 /// 对话条目（对齐 TUI 的 ChatEntry）
 #[derive(Debug, Clone)]
@@ -161,7 +161,7 @@ pub fn summarize_args(name: &str, args: &serde_json::Value) -> String {
         return crate::ui::base::text::truncate_width(&patch_digest(patch), 60);
     }
     // 关键参数键来自工具展示表（与审批卡同一份，键序只有一处定义）
-    if let Some((_, v)) = key_arg(name, args) {
+    if let Some((_, v)) = primary_argument(name, args) {
         return crate::ui::base::text::truncate_width(v, 60);
     }
     crate::ui::base::text::truncate_width(&args.to_string(), 60)

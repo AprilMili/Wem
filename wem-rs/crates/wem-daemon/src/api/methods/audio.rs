@@ -17,7 +17,7 @@ use crate::api::wire::reply::{decode, to_value};
 
 pub(crate) fn status() -> Result<Value, AppError> {
     let cfg = crate::config::file::load();
-    let audio = crate::config::kernel::audio_config(&cfg.audio);
+    let audio = crate::config::translate::audio_config(&cfg.audio);
     to_value(audio_status_view(&wem_agent::audio::status(&audio)))
 }
 

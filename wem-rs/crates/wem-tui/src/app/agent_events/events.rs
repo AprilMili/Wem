@@ -468,21 +468,20 @@ impl App {
                 self.phase = AppPhase::WaitingQuestion;
                 self.context_view.close();
                 let n = questions.len();
-                self.agent.pending_question =
-                    Some(crate::app::root::agent_comm::PendingQuestionCtx {
-                        questions,
-                        current: 0,
-                        cursor: 0,
-                        selected: vec![Vec::new(); n],
-                        custom: vec![None; n],
-                        typing: false,
-                        auto_resolution_ms,
-                        auto_resolve_at: auto_resolution_ms
-                            .map(|ms| Instant::now() + Duration::from_millis(ms)),
-                        interacted: false,
-                        submitted: None,
-                        confirm_armed: false,
-                    });
+                self.agent.pending_question = Some(crate::app::root::agent_comm::PendingQuestion {
+                    questions,
+                    current: 0,
+                    cursor: 0,
+                    selected: vec![Vec::new(); n],
+                    custom: vec![None; n],
+                    typing: false,
+                    auto_resolution_ms,
+                    auto_resolve_at: auto_resolution_ms
+                        .map(|ms| Instant::now() + Duration::from_millis(ms)),
+                    interacted: false,
+                    submitted: None,
+                    confirm_armed: false,
+                });
                 self.main.scroll.auto_follow = true;
             }
             AgentEvent::RunSettled { .. } => {

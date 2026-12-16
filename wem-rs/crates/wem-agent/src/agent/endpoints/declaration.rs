@@ -17,7 +17,7 @@ use wem_agent_core::model_api::{ModelApiKind, normalize_model};
 
 /// 端点可用模型的声明：id + 能力。
 ///
-/// 能力必填：写配置时没写（None）到注册（Catalog::from_providers）就按模型点名
+/// 能力必填：写配置时没写（None）到注册（Catalog::from_endpoints）就按模型点名
 /// 报错，不给默认值——「没声明」不许冒充成某档能力。发现接口拉回来的名单只带
 /// 名字、不带能力，只是候选，保存前必须在表单里补齐能力
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

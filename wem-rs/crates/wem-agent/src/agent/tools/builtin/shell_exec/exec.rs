@@ -30,12 +30,12 @@ pub(crate) async fn execute_invocation(
             // 建不起来就退到普通路径，并在结果里明写降级过——不许静默
             Err(super::pty::PtyUnavailable(reason)) => {
                 tracing::warn!(reason = %reason, "PTY 建不起来，改走普通路径");
-                let result = run_pipes(invocation, ctx, note.as_deref()).await;
+                let result = run_command_capturing_output(invocation, ctx, note.as_deref()).await;
                 return append_marker(result, "[pty unavailable; ran without]");
             }
         }
     }
-    run_pipes(invocation, ctx, note.as_deref()).await
+    run_command_capturing_output(invocation, ctx, note.as_deref()).await
 }
 
 /// 前台等待窗口：基线由执行器给（产品 5s、测试放宽），模型给的 timeout_secs
@@ -93,7 +93,7 @@ fn pty_result(
 }
 
 /// 普通路径：管道 + 后台执行体（PTY 不可用时的回退也是它）
-async fn run_pipes(
+async fn run_command_capturing_output(
     invocation: ShellInvocation,
     ctx: &ToolContext,
     note: Option<&str>,

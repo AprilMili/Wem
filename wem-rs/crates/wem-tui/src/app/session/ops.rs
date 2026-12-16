@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use wem_protocol::ContentBlock;
@@ -82,7 +82,7 @@ impl App {
     /// 的分层处理，这里守住同一条边界
     pub(crate) fn session_has_unsettled_work(&self) -> bool {
         self.phase.is_busy()
-            || self.agent.pending_permission_ctx.is_some()
+            || self.agent.pending_permission.is_some()
             || self.agent.pending_question.is_some()
             || !self.agent.queued_inputs.is_empty()
     }
@@ -121,7 +121,7 @@ impl App {
         self.main.scroll.copied_text = None;
         self.units = UnitsState::new();
         self.agent.queued_inputs.clear();
-        self.agent.pending_permission_ctx = None;
+        self.agent.pending_permission = None;
         self.agent.pending_question = None;
         self.agent.cancel_started = None;
         self.phase = AppPhase::Idle;
@@ -243,7 +243,7 @@ impl App {
         self.main.chat.clear();
         self.history_window.clear();
         self.agent.queued_inputs.clear();
-        self.agent.pending_permission_ctx = None;
+        self.agent.pending_permission = None;
         self.agent.pending_question = None;
         self.units = crate::app::UnitsState::new();
         self.context_view.close();

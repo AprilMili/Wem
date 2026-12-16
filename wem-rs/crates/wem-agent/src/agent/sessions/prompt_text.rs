@@ -160,8 +160,8 @@ impl PromptText for DefaultPrompt {
         let mut s = String::from("<environment>\n");
         s.push_str(&format!("  working_dir: {}\n", snapshot.working_dir));
         if let Some(branch) = &snapshot.git_branch {
-            let dirty = if snapshot.git_dirty > 0 {
-                format!(" ({} uncommitted)", snapshot.git_dirty)
+            let dirty = if snapshot.git_dirty_files > 0 {
+                format!(" ({} uncommitted)", snapshot.git_dirty_files)
             } else {
                 String::new()
             };
@@ -440,7 +440,7 @@ mod tests {
                 system_prompt_override: None,
                 tools: Arc::clone(registry),
                 tool_names: registry.all_names(),
-                context_budget: 1_000_000,
+                context_budget_tokens: 1_000_000,
             }))
             .expect("preview assembles");
         wem_agent_core::agent::context::ContextProjector
@@ -476,11 +476,11 @@ mod tests {
         let snapshot = EnvironmentSnapshot {
             working_dir: "/p".into(),
             git_branch: Some("main".into()),
-            git_dirty: 3,
+            git_dirty_files: 3,
             permission_mode: "bypass",
             ide_context: Some("<wem_context source=\"ide\">active_file: a.rs</wem_context>".into()),
             agents: "1/10（1 idle 2m）".into(),
-            global_assistant: false,
+            is_global_assistant: false,
         };
         let block = DefaultPrompt.environment_block(&snapshot);
         assert!(

@@ -32,12 +32,15 @@ pub struct ContextPolicy {
     /// 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
     pub include_environment: bool,
     /// Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露。
-    #[serde(default = "default_tool_schema_budget")]
-    #[ts(type = "number")]
-    pub tool_schema_budget: u32,
+    #[serde(
+        default = "default_tool_schema_budget_tokens",
+        rename = "tool_schema_budget"
+    )]
+    #[ts(type = "number", rename = "tool_schema_budget")]
+    pub tool_schema_budget_tokens: u32,
 }
 
-fn default_tool_schema_budget() -> u32 {
+fn default_tool_schema_budget_tokens() -> u32 {
     16_384
 }
 
@@ -50,7 +53,7 @@ impl Default for ContextPolicy {
             compact_max_retries: 2,
             memory_auto_retrieve: 0,
             include_environment: true,
-            tool_schema_budget: default_tool_schema_budget(),
+            tool_schema_budget_tokens: default_tool_schema_budget_tokens(),
         }
     }
 }

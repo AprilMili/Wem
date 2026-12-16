@@ -1,11 +1,11 @@
 //! audio 的统一入口 — 按配置选后端
 //!
-//! 选型在 selection.rs，本地模型的就绪查询在 local.rs。
+//! 选型在 transcriber_choice.rs，本地模型的就绪查询在 local.rs。
 
 use super::config::{AudioBackend, AudioConfig};
 
 use super::local;
-use super::selection;
+use super::transcriber_choice;
 
 // ─── 出线的形状 ────────────────────────────────────────────────
 
@@ -15,7 +15,7 @@ pub struct AudioStatus {
     /// 当前生效后端（None = 无配置且本地模型不在位）
     pub active: Option<ActiveBackend>,
     /// 本地模型文件是否就绪（只查文件不加载）
-    pub local_ready: bool,
+    pub is_local_ready: bool,
     pub local_model: String,
 }
 
@@ -29,11 +29,11 @@ pub struct ActiveBackend {
 /// 能力状态（设置界面展示）：当前生效后端 + 本地模型就绪
 pub fn status(cfg: &AudioConfig) -> AudioStatus {
     AudioStatus {
-        active: selection::select(cfg).map(|p| ActiveBackend {
+        active: transcriber_choice::choose_transcriber(cfg).map(|p| ActiveBackend {
             id: p.id,
             wire: p.wire,
         }),
-        local_ready: local::is_model_ready(cfg.local_model_name()),
+        is_local_ready: local::is_model_ready(cfg.local_model_name()),
         local_model: cfg.local_model_name().to_string(),
     }
 }

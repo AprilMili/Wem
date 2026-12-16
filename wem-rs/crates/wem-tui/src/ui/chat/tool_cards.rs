@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use super::view::LineTarget;
-use crate::app::tool_display::{is_edit_tool, is_known, is_shell_tool};
+use crate::app::tool_display::{has_display_entry, is_edit_tool, is_shell_tool};
 use crate::app::{ChatEntry, ChatState, ToolCallStatus};
 use crate::ui::base::text;
 use crate::ui::base::theme;
@@ -361,7 +361,7 @@ impl LineSink<'_> {
         ];
         // 表外工具：动词是通用值（Running/Ran），题头补工具名——
         // 否则整行看不出是哪个工具（task_* / document_* 曾如此）
-        if !is_known(name) {
+        if !has_display_entry(name) {
             title_spans.push(Span::styled(
                 format!(" {name}"),
                 Style::default().fg(name_color),

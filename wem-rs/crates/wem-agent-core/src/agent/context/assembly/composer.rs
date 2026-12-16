@@ -19,7 +19,7 @@ pub(crate) struct CompositionInput {
     pub(crate) system: String,
     pub(crate) runtime: String,
     pub(crate) tool_set: AgentToolSet,
-    pub(crate) context_budget: u32,
+    pub(crate) context_budget_tokens: u32,
 }
 
 /// 只产出条目，不算占用：占多少由计量那一处按这份条目重算（ContextUsage），
@@ -33,7 +33,7 @@ pub(crate) fn compose(
     // 相同不代表内容相同），且折掉长结果后剩下的那条能拿满本消息的预算
     super::repeat_results::collapse_repeat_results(&mut messages, prompt, &input.tool_set);
 
-    sanitize_model_messages(&mut messages, input.context_budget, prompt);
+    sanitize_model_messages(&mut messages, input.context_budget_tokens, prompt);
 
     let mut entries: Vec<ContextEntry> = Vec::new();
     if !input.runtime.is_empty() {
@@ -144,7 +144,7 @@ mod tests {
                 system: "STATIC".into(),
                 runtime: "<environment>base</environment>".into(),
                 tool_set: tool_set_with_optional_source(&registry),
-                context_budget: 100_000,
+                context_budget_tokens: 100_000,
             },
             &crate::tests::TestPrompt::default(),
         );
@@ -240,7 +240,7 @@ mod tests {
                     system: "STATIC".into(),
                     runtime: "<environment>base</environment>".into(),
                     tool_set: set.clone(),
-                    context_budget: 100_000,
+                    context_budget_tokens: 100_000,
                 },
                 &crate::tests::TestPrompt::default(),
             )
@@ -296,7 +296,7 @@ mod tests {
                 system: text.clone(),
                 runtime: String::new(),
                 tool_set,
-                context_budget: 100_000,
+                context_budget_tokens: 100_000,
             },
             &crate::tests::TestPrompt::default(),
         );
@@ -343,7 +343,7 @@ mod tests {
                 system: String::new(),
                 runtime: String::new(),
                 tool_set,
-                context_budget: 100_000,
+                context_budget_tokens: 100_000,
             },
             &crate::tests::TestPrompt::default(),
         );

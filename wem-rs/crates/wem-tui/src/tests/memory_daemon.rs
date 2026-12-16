@@ -265,7 +265,7 @@ impl DaemonApi for MemoryDaemon {
     ) -> Result<wem_protocol::wire::folder_info::FolderInfo, String> {
         // 内存替身直接调内核采集（与 daemon 同一份实现，不 mock）
         let path = std::path::PathBuf::from(dir);
-        let (name, (git_branch, git_dirty)) = tokio::task::spawn_blocking(move || {
+        let (name, (git_branch, git_dirty_files)) = tokio::task::spawn_blocking(move || {
             (
                 wem_agent::folder::folder_name(&path),
                 wem_agent::folder::git_status(&path),
@@ -276,7 +276,7 @@ impl DaemonApi for MemoryDaemon {
         Ok(wem_protocol::wire::folder_info::FolderInfo {
             name,
             git_branch,
-            git_dirty,
+            git_dirty_files,
         })
     }
 

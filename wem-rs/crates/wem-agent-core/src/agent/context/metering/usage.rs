@@ -30,7 +30,7 @@ pub struct UsageSample {
     pub cached_input_tokens: u32,
     pub cache_creation_input_tokens: u32,
     pub context_used: u32,
-    pub context_budget: u32,
+    pub context_budget_tokens: u32,
     pub system_tokens: u32,
     pub tools_tokens: u32,
     pub runtime_tokens: u32,
@@ -125,7 +125,7 @@ impl ContextUsage {
         output_tokens: u32,
         cached_input_tokens: u32,
         cache_creation_input_tokens: u32,
-        context_budget: u32,
+        context_budget_tokens: u32,
     ) {
         let estimated_at = self.estimate.total();
         self.calibration = Some(Calibration {
@@ -138,7 +138,7 @@ impl ContextUsage {
             cached_input_tokens,
             cache_creation_input_tokens,
             context_used: input_tokens,
-            context_budget,
+            context_budget_tokens,
             system_tokens: self.estimate.system,
             tools_tokens: self.estimate.tools,
             runtime_tokens: self.estimate.runtime,

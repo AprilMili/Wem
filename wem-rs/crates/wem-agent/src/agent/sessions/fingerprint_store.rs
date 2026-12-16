@@ -48,13 +48,19 @@ impl FingerprintStore for FileFingerprintStore {
             .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
             // 没有标记、或标记不是当前算法的，一律当「没有存过」
             .filter(|file| file.hash == HASH_ALGORITHM)
-            .map(|file| file.entries.into_iter().map(Entry::into_tracked).collect())
+            .map(|file| {
+                file.entries
+                    .into_iter()
+                    .map(FingerprintEntry::into_tracked)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     /// 整份替换写穿。失败只留痕：持久化失败不能反过来挡编辑
     fn save(&self, files: &[TrackedFile]) {
-        let entries: Vec<Entry> = files.iter().map(Entry::from_tracked).collect();
+        let entries: Vec<FingerprintEntry> =
+            files.iter().map(FingerprintEntry::from_tracked).collect();
         let file = StoreFile {
             hash: HASH_ALGORITHM.to_string(),
             entries,
@@ -75,18 +81,18 @@ impl FingerprintStore for FileFingerprintStore {
 struct StoreFile {
     /// 算这些指纹用的算法（见 HASH_ALGORITHM）
     hash: String,
-    entries: Vec<Entry>,
+    entries: Vec<FingerprintEntry>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Entry {
+struct FingerprintEntry {
     agent: String,
     path: PathBuf,
     hash: u64,
     size: u64,
 }
 
-impl Entry {
+impl FingerprintEntry {
     fn from_tracked(file: &TrackedFile) -> Self {
         Self {
             agent: file.agent.clone(),

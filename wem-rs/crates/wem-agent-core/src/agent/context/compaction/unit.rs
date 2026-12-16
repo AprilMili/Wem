@@ -125,8 +125,8 @@ pub(super) fn hot_boundary(messages: &[LedgerMessage], hot_tokens: u32) -> Optio
 /// 压缩线：用量越过它就开始压缩（窗口 × 阈值）。唯一定义处——热区由它
 /// 相减得到，两处各写一遍公式迟早漂移（浮点截断就已经让 200k 算出 29999）。
 /// 只给 decide 用：阈值不出 compaction，管线就写不出第二个判据
-pub(super) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
-    (context_budget as f32 * compact_threshold) as u32
+pub(super) fn compact_line_tokens(context_budget_tokens: u32, compact_threshold: f32) -> u32 {
+    (context_budget_tokens as f32 * compact_threshold) as u32
 }
 
 /// 摘要目标：压完要落到的用量（窗口的一半）。
@@ -136,8 +136,8 @@ pub(super) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -
 /// 压完仍高于这里就该把正文交给摘要去压。
 /// 留一半的道理：热区就是压完剩下的那一段，它还要接着长。
 /// 压完仍占着半个窗口以上，下一步很快就会又贴到线上，等于每步压一次、缓存每步失效。
-pub(super) fn summary_target_tokens(context_budget: u32) -> u32 {
-    context_budget / 2
+pub(super) fn summary_target_tokens(context_budget_tokens: u32) -> u32 {
+    context_budget_tokens / 2
 }
 
 /// 热区的下限：低于它一个并行工具批就能把热区占满（单条工具结果的上限是窗口的
@@ -155,9 +155,12 @@ const HOT_WINDOW_FLOOR_TOKENS: u32 = 8_000;
 /// 只夹下限，不设上限：绝对上限与窗口无关，1M 窗口上热区会只剩 3.2%，落点上限
 /// 被抬到 81.8%，等于根本没留余量。下限只为小窗口兜底：32k 窗口的 15% 只有
 /// 4.8k，细到一个并行工具批就占满
-pub(super) fn hot_window_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
-    context_budget
-        .saturating_sub(compact_line_tokens(context_budget, compact_threshold))
+pub(super) fn hot_window_tokens(context_budget_tokens: u32, compact_threshold: f32) -> u32 {
+    context_budget_tokens
+        .saturating_sub(compact_line_tokens(
+            context_budget_tokens,
+            compact_threshold,
+        ))
         .max(HOT_WINDOW_FLOOR_TOKENS)
 }
 

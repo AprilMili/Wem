@@ -10,9 +10,9 @@
 
 pub mod builtin;
 pub(crate) mod capabilities;
-pub mod hint;
 pub mod mcp;
 pub(crate) mod shared;
+pub mod suggestion;
 
 pub(crate) use capabilities::{ToolCapabilities, ToolContextCapabilities};
 pub(crate) use shared::{paths, source_disclosure};
@@ -106,7 +106,7 @@ mod tests {
             &registry,
             &names,
             "",
-            crate::agent::context::ContextPolicy::default().tool_schema_budget,
+            crate::agent::context::ContextPolicy::default().tool_schema_budget_tokens,
         );
 
         assert!(set.contains("read_file"));

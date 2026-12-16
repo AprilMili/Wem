@@ -24,7 +24,7 @@ impl RequestLedger {
         self.active.as_deref()
     }
 
-    pub fn is_known(&self, request_id: &str) -> bool {
+    pub fn has_display_entry(&self, request_id: &str) -> bool {
         self.recent.iter().any(|id| id == request_id)
     }
 

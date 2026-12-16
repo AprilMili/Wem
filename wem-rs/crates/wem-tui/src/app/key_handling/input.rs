@@ -152,8 +152,8 @@ impl App {
         // ——运行中追加指令 / 待机派活 / 休眠唤醒），否则发给主 agent。斜杠命令
         // 不受影响（上面已返回）
         let outgoing = match &self.units.observe {
-            ObserveTarget::Sub(id) => Outgoing::to_sub(id.clone(), text),
-            _ => Outgoing::to_main(text),
+            ObserveTarget::Sub(id) => Outgoing::for_sub(id.clone(), text),
+            _ => Outgoing::for_main(text),
         };
         // 主 agent 输入不本地回显：InputQueued / InputClaimed 是输入显示的
         // 唯一来源。这里只进入等待态；用户消息由 agent_events 在 InputClaimed
@@ -475,7 +475,7 @@ mod tests {
     #[tokio::test]
     async fn paste_during_approval_is_refused_with_toast() {
         let mut app = test_app().await;
-        app.agent.pending_permission_ctx = Some(crate::app::PendingPermissionCtx::new(
+        app.agent.pending_permission = Some(crate::app::PendingPermission::new(
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),

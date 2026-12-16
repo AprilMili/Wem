@@ -57,12 +57,12 @@ impl App {
                 if self.phase != AppPhase::Cancelling {
                     let current = self
                         .agent
-                        .pending_permission_ctx
+                        .pending_permission
                         .as_ref()
                         .is_some_and(|ctx| ctx.approval_id == approval_id);
                     match result {
                         Ok(()) if current => {
-                            self.agent.pending_permission_ctx = None;
+                            self.agent.pending_permission = None;
                             self.main
                                 .chat
                                 .push_entry(ChatEntry::SystemInfo { text: label });
@@ -528,8 +528,8 @@ impl App {
     ) {
         use wem_protocol::wire::agent::event::AgentRunState;
 
-        self.agent.pending_permission_ctx = agent.pending_approval.as_ref().map(|pending| {
-            crate::app::PendingPermissionCtx::with_approval_id(
+        self.agent.pending_permission = agent.pending_approval.as_ref().map(|pending| {
+            crate::app::PendingPermission::with_approval_id(
                 pending.approval_id.clone(),
                 pending.tool_name.clone(),
                 pending.args.clone(),
@@ -539,7 +539,7 @@ impl App {
             )
         });
         self.agent.pending_question = agent.pending_question.as_ref().map(|pending| {
-            crate::app::root::agent_comm::PendingQuestionCtx::from_snapshot(
+            crate::app::root::agent_comm::PendingQuestion::from_snapshot(
                 pending.questions.clone(),
                 pending.auto_resolution_ms,
             )
@@ -551,7 +551,7 @@ impl App {
             return;
         }
         // 挂起交互本身就是「回复被卡住」的真相（modal 也读它们），阶段跟着它们走
-        if self.agent.pending_permission_ctx.is_some() {
+        if self.agent.pending_permission.is_some() {
             self.phase = AppPhase::WaitingPermission;
             return;
         }
@@ -779,7 +779,7 @@ mod tests {
         app.apply_loaded_session(session_id.clone(), Ok(Box::new(waiting)));
         assert!(
             app.agent
-                .pending_permission_ctx
+                .pending_permission
                 .as_ref()
                 .is_some_and(|ctx| ctx.approval_id == "ap1"),
             "待审批从快照重建（面板的判据就是它）"
@@ -796,7 +796,7 @@ mod tests {
             ))),
         );
         assert!(
-            app.agent.pending_permission_ctx.is_none(),
+            app.agent.pending_permission.is_none(),
             "快照里没有的挂起交互要清掉"
         );
         assert_eq!(app.phase, AppPhase::Idle);

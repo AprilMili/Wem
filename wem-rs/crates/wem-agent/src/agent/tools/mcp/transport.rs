@@ -125,7 +125,7 @@ pub(super) fn expand_env(
     Ok(out)
 }
 
-pub(super) fn process_env(name: &str) -> Option<String> {
+pub(super) fn read_env_var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
@@ -143,7 +143,7 @@ fn http_client(headers: &HashMap<String, String>) -> Result<reqwest::Client, Str
         let header = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| format!("headers 的键不是合法头名: {name}"))?;
         let value =
-            expand_env(value, process_env).map_err(|error| format!("headers[{name}]: {error}"))?;
+            expand_env(value, read_env_var).map_err(|error| format!("headers[{name}]: {error}"))?;
         let value = HeaderValue::from_str(&value)
             .map_err(|_| format!("headers[{name}] 的值不能出现在请求头里（含换行等控制字符？）"))?;
         map.insert(header, value);

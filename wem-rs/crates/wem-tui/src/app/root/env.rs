@@ -43,7 +43,7 @@ pub struct EnvInfo {
     /// 渲染只读它——不在渲染热路径上做文件系统遍历
     pub folder_name: String,
     pub git_branch: Option<String>,
-    pub git_dirty: u32,
+    pub git_dirty_files: u32,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
     /// 累计命中缓存的输入 token（Usage 事件携带；input_tokens 的子集）
@@ -74,7 +74,7 @@ impl EnvInfo {
             working_dir,
             folder_name: ws.name,
             git_branch: ws.git_branch,
-            git_dirty: ws.git_dirty,
+            git_dirty_files: ws.git_dirty_files,
             total_input_tokens: 0,
             total_output_tokens: 0,
             total_cached_input_tokens: 0,
@@ -155,7 +155,7 @@ mod tests {
             working_dir: std::path::PathBuf::new(),
             folder_name: String::new(),
             git_branch: None,
-            git_dirty: 0,
+            git_dirty_files: 0,
             total_input_tokens: 0,
             total_output_tokens: 0,
             total_cached_input_tokens: 0,
