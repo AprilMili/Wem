@@ -60,11 +60,7 @@ pub async fn run_tui(
         .read_agent_settings()
         .await
         .ok()
-        .and_then(|v| {
-            v.get("default_model")
-                .and_then(|m| m.as_str())
-                .map(str::to_string)
-        })
+        .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
         .unwrap_or_default();
 
     // 进入终端 UI 主循环（阻塞直到用户退出）

@@ -23,7 +23,7 @@ pub struct AgentSection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConfigSummary {
     pub ok: bool,
-    pub default_model: String,
+    pub model: String,
     pub provider_count: usize,
 }
 

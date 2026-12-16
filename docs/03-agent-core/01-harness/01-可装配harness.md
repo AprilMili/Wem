@@ -63,7 +63,7 @@ graph LR
 
 core 走到需要外部决定的地方，就停下来把问题交出去：这一轮用哪个模型、给模型看什么、这批工具交给谁去跑；每个问题在 core 里都是一个接口，样子由 core 定，外面照着实现，建 `AgentRuntime` 时交进来——比如 `router` 回答用哪个模型，`prompt` 回答这句话怎么说，`surface` 回答这一步给哪些工具。
 
-`router` 每轮不只会回模型名，还回这一轮实际要用的那个 `Protocol` 对象与模型能力（`TurnModel{endpoint, model, protocol, capabilities}`）：供应商在业务那边选（`wem-agent/src/agent/endpoints/route.rs`——指定某家只有一个，`auto` 把配置注册的几家包成一个对象、调用时按策略挑一家、失败换下一家），怎么挑是业务的事。改配置（热重载）或换一家，只是让下一轮交回另一个 `Protocol` 对象，core 一行不动；它只知道「有个 Protocol 可以调」，而实际用的是哪一家由 protocol 自己报名号（`Protocol::name()`），随用量事件带出去。
+`router` 每轮不只会回模型名，还回这一轮实际要用的那个 `ModelApi` 对象（模型接口方言）与模型能力（`TurnModel{endpoint, model, api, capabilities}`）：走哪一路是业务那边定的（`wem-agent/src/agent/endpoints/`——`[agent].model = "<端点或路由>/<模型>"` 解析成选择：写端点 id 只有那一家，写路由名（`[routes.auto].endpoints`）则把该路由列出的几家包成 `AutoRouteProvider`、按顺序试、失败换下一家），怎么挑是业务的事。改配置（热重载）或换一家，只是让下一轮交回另一个 `ModelApi` 对象，core 一行不动；它只知道「有个 `ModelApi` 可以调」，而实际用的是哪一家由对象自己报名号（`ModelApi::name()`），随用量事件带出去（`Usage` 事件带 `endpoint` 与 `model`）。
 
 问题问完，外面交回来的就是每个接口的一份实现，再加上这个 agent 自己的参数（在哪干活、预算多少、能用哪些工具）——这些都装在 `RuntimeDeps` 里（`wem-agent-core/src/agent/runtime/agent.rs`）。
 
@@ -129,7 +129,7 @@ graph TB
 
 想换掉一样东西的时候先看清楚：有几样写死在 core 里，每条都有测试盯着。
 
-循环顺序不能动；账本写入也不能动，追加事实、压缩边界换算、崩溃恢复，数据不丢靠它；权限门是类型里的约束，放行必须拿到 `Clearance`；工具调用和结果也得配成对，乱序或孤儿结果会让 provider 报 400。
+循环顺序不能动；账本写入也不能动，追加事实、压缩边界换算、崩溃恢复，数据不丢靠它；权限门是类型里的约束，放行必须拿到 `Clearance`；工具调用和结果也得配成对，乱序或孤儿结果会让模型接口报 400。
 
 能换的今天只有压缩策略和 hook 命令：压缩策略已经做成 trait（`CompactionStrategy`），由配置里的名字来挑；hook 命令写在配置里，core 按时机去跑。
 

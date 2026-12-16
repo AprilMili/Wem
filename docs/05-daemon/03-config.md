@@ -18,7 +18,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 两个要知道的边界：
 
-- **文件缺失或写坏时 daemon 照旧启动，但没有模型可用。** 启动时读不到或解析失败会回落到全默认值（只记一条 warn）；默认配置里 `providers` 是空的，`init.rs` 的 `build_model_registry` 只记一条 warn、以空注册表启动（没有内置端点表，模型端点必须写在配置里）。所以首次使用需要一份手写的 `wem.json`，没有任何代码会替你生成它；真去调模型时才会拿到「未配置供应商」的错误。
+- **文件缺失或写坏时 daemon 照旧启动，但没有模型可用。** 启动时读不到或解析失败会回落到全默认值（只记一条 warn）；默认配置里 `endpoints` 是空的，`init.rs` 的 `build_model_registry` 只记一条 warn、以空注册表启动（没有内置端点表，模型端点必须写在配置里）。所以首次使用需要一份手写的 `wem.json`，没有任何代码会替你生成它；真去调模型时才会拿到「未配置 [agent].endpoints」的错误。
 - 相对路径（如 `database.path`）按 daemon 的启动目录解析。
 
 ## 文件长什么样
@@ -35,11 +35,13 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 | 字段 | 含义 | 默认 | 改完怎么生效 |
 |---|---|---|---|
-| `default_model` | 默认模型名（应存在于某 provider 的 `models` 里；不在则回退第一个已注册模型） | 空 | 热重载，下一步生效 |
-| `max_tokens` | 输出上限的全局默认（provider 同名字段可覆盖） | 16384 | 热重载 |
-| `providers` | 服务商列表（见下一节）。**空 = 没有可用模型**：daemon 照常启动，只是没有模型可调；界面保存空列表会被拒 | 空 | 热重载 |
-| `reasoning_effort` / `thinking_enabled` / `thinking_budget` | 思考参数的全局默认（provider 同名覆盖） | 无（用服务端默认） | 热重载 |
-| `custom_headers` | 全局静态 HTTP 头；provider 的 headers 先占位，同名时全局只补缺、不覆盖 | 空 | 热重载 |
+| `model` | 默认走哪一路：`"<端点或路由>/<模型>"`（`<端点>` 位可以写端点 id 或 `[routes.<名字>]` 里的路由名）。没写则用第一条已注册模型 | 空 | 热重载，下一步生效 |
+| `max_tokens` | 输出上限的全局默认（端点同名字段可覆盖） | 16384 | 热重载 |
+| `endpoints` | 端点列表（见下一节）。**空 = 没有可用模型**：daemon 照常启动，只是没有模型可调；界面保存空列表会被拒 | 空 | 热重载 |
+| `routes` | 具名路由：`[routes.auto] = { "endpoints": ["deepseek", "openai"] }`（数组顺序 = 试的顺序，一家失败换下一家） | 空 | 热重载 |
+| `compaction` | 压缩这一路：`compaction.model = "<端点或路由>/<模型>"`（与 `model` 同一种写法）；缺省沿用会话模型 | 空 | 热重载 |
+| `reasoning_effort` / `thinking_enabled` / `thinking_budget` | 思考参数的全局默认（端点同名覆盖） | 无（用服务端默认） | 热重载 |
+| `custom_headers` | 全局静态 HTTP 头；端点的 headers 先占位，同名时全局只补缺、不覆盖 | 空 | 热重载 |
 | `hooks` | 生命周期钩子（`event` / `command` / `matcher`） | 空 | 热重载（整个引擎替换） |
 | `max_sub_agents` | 子 agent 池上限 | 10 | 热重载 |
 | `idle_timeout_secs` | 空闲多久释放内存（秒）：子 agent 空闲休眠与会话闲置卸载共用 | 300 | 热重载 |
@@ -84,9 +86,9 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」。越权的组合（工具超出主 agent、预算比主宽、模型未注册、策略名不认识）在派发那一刻拒，不静默夹掉。设计与为什么这么切见 `docs/03-agent-core/01-harness/01-可装配harness.md`。
 
-### providers 列表
+### endpoints 列表
 
-每一项是一个服务商（端点）。必填四个：`id`（标识，配置引用与切换按它匹配）、`name`（显示名）、`base_url`、`wire`（协议）。可选：
+每一项是一个端点。必填四个：`id`（标识，配置引用与切换按它匹配）、`name`（显示名）、`base_url`、`protocol`（模型接口方言：`chat` / `responses` / `anthropic_messages`）。可选：
 
 | 字段 | 含义 |
 |---|---|
@@ -97,9 +99,31 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `http_headers` / `env_http_headers` | 额外 HTTP 头；后者写「header 名 → 环境变量名」，值运行时读，敏感头不进配置文件。其中带 `Authorization` 时视为用户接管鉴权，daemon 不再自动加 `Bearer` |
 | `allow_empty_signature` | Anthropic 系思考回传的兼容开关（默认 false）：无签名的思考块投影成普通文本块；置 true 则按空签名形态回传——给接受空签名的兼容端点用（对齐 Pi 的 `compat.allowEmptySignature`） |
 
-**models 的两种写法**：纯字符串（如 `"deepseek-v4-flash"`）不声明能力；或对象 `{"id": "...", "vision": true, "ctx": 1000000}` 声明能力。`vision` = 能看图（没声明的模型收到图片会降级成文字占位）；`ctx` = 上下文预算 token 数（压缩阈值与截断按它算，缺省用 200k）。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。
+**models 的写法**：每项是 `{ "id": "...", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "reasoning": false, "thinking_levels": [], "cost": { ... } } }`——**能力必填**，缺 `capabilities` 或 `context_window` / `max_output` 为 0 都在解析时按模型点名报错（没有默认值）；`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
 
-**两级怎么合流**：局域（provider 条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。合流在装配时做，见下文「装配链」。
+**两级怎么合流**：局域（端点条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。合流在装配时做，见下文「装配链」。
+
+### 模型与路由的选择串
+
+`[agent].model` 与 `[agent].compaction.model` 都是 `"<端点或路由>/<模型>"`：按第一个 `/` 切开，左边先查 `[routes]` 里的路由名、再查端点 id。写 `"openai/gpt-4o"` = 固定 `openai` 这一家（失败不换）；写 `"auto/gpt-4o"` = 按 `[routes.auto].endpoints` 的顺序逐家试；查不到就点名「不认识的路由/端点：x，可用的是 …」。
+
+```json
+{
+  "agent": {
+    "model": "auto/gpt-4o",
+    "endpoints": [
+      { "id": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "protocol": "responses", "env_key": "OPENAI_API_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": true }, "reasoning": false, "thinking_levels": [], "cost": {} } }] },
+      { "id": "gateway", "name": "Gateway", "base_url": "https://gw.example.com/v1", "protocol": "chat", "env_key": "GW_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": false }, "reasoning": false, "thinking_levels": [], "cost": {} } }] }
+    ],
+    "routes": { "auto": { "endpoints": ["openai", "gateway"] } },
+    "compaction": { "model": "gateway/gpt-4o" }
+  }
+}
+```
+
+### 报错与迁移（旧键不再被接受）
+
+`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`）都在读取时直接报错，错误里点名旧键与它的新写法。
 
 ### mcp_servers 列表
 

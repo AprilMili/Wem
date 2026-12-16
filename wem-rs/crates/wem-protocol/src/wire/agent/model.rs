@@ -8,8 +8,8 @@ use ts_rs::TS;
 pub struct ModelList {
     /// 可路由的模型名（所有供应商的能力声明里出现过的）
     pub models: Vec<String>,
-    /// 默认模型名
-    pub default_model: String,
+    /// 这一版的默认选择（`<端点或路由>/<模型>`；没配时是第一条已注册模型的名字）
+    pub model: String,
 }
 
 /// agent.endpoint.models 的返回：配置界面按表单当前值探测回来的名单

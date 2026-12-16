@@ -653,7 +653,6 @@ pub(crate) fn context_policy_view(
 ) -> ContextPolicy {
     let wem_agent::agent::context::ContextPolicy {
         compact_threshold,
-        compact_model,
         compact_keep_tail,
         compact_max_retries,
         memory_auto_retrieve,
@@ -662,7 +661,6 @@ pub(crate) fn context_policy_view(
     } = policy;
     ContextPolicy {
         compact_threshold: *compact_threshold,
-        compact_model: compact_model.clone(),
         compact_keep_tail: *compact_keep_tail,
         compact_max_retries: *compact_max_retries,
         memory_auto_retrieve: *memory_auto_retrieve,

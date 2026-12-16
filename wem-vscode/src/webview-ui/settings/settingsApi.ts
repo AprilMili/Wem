@@ -3,7 +3,7 @@
  *
  * 三个后端方法（wem-rs：ws/agent_rpc.rs + protocol/provider.rs）：
  * - agent.config.read：读 [agent] 段，api_key 打码成 ***尾4（原文不出 daemon）
- * - agent.config.write：只覆盖 endpoints / default_model / max_tokens，文件里
+ * - agent.config.write：只覆盖 endpoints / model / max_tokens，文件里
  *   其余内容（hooks、mcp_servers 等）daemon 原样保留；打码 key 原样传回 =
  *   还原已存真值，空串 = 清掉明文 key；写完 daemon 热重载
  * - agent.endpoint.models：用表单当前地址与协议探测模型列表（兼作连通测试）
@@ -55,7 +55,7 @@ export interface ProviderForm {
 }
 
 export interface SettingsForm {
-  defaultModel: string
+  model: string
   maxTokens: string
   endpoints: ProviderForm[]
 }
@@ -80,13 +80,14 @@ export function wireLabel(wire: Wire): string {
   return WIRE_OPTIONS.find((option) => option.value === wire)?.label ?? wire
 }
 
-/** 所有 provider 的模型 id（去重保序；默认模型下拉用） */
+/** 所有端点的模型选择串（`<端点>/<模型>`，去重保序；默认模型下拉用） */
 export function allModelIds(form: SettingsForm): string[] {
   const seen = new Set<string>()
   for (const provider of form.endpoints) {
     for (const model of provider.models) {
       const id = model.id.trim()
-      if (id) seen.add(id)
+      const endpoint = provider.id.trim()
+      if (id && endpoint) seen.add(`${endpoint}/${id}`)
     }
   }
   return [...seen]
@@ -142,7 +143,7 @@ export function parseAgentConfig(agent: unknown): SettingsForm {
     ? section.endpoints.map(parseProvider)
     : []
   return {
-    defaultModel: str(section.default_model),
+    model: str(section.model),
     // 文件里没写 = 内核用它自己的默认值；保存时落成显式值
     maxTokens:
       typeof section.max_tokens === 'number'
@@ -189,7 +190,7 @@ export function toWritePayload(form: SettingsForm): { agent: Record<string, unkn
   return {
     agent: {
       endpoints: form.endpoints.map(providerToJson),
-      default_model: form.defaultModel,
+      model: form.model,
       max_tokens: Number(form.maxTokens.trim()),
     },
   }
@@ -216,9 +217,15 @@ export function validateSettings(form: SettingsForm): string | null {
   if (!/^\d+$/.test(maxTokens) || Number(maxTokens) === 0) {
     return 'max_tokens 必须是正整数'
   }
+  // 选择串形状：`<端点或路由>/<模型>`；缺 `/` 或模型段为空不落盘
+  const selected = form.model.trim()
+  const slash = selected.indexOf('/')
+  if (slash <= 0 || slash === selected.length - 1) {
+    return '模型要写成 "<端点或路由>/<模型>"（例：openai/gpt-4o 或 auto/gpt-4o）'
+  }
   const models = allModelIds(form)
   if (models.length === 0) return '还没有模型：先添加（或从服务商拉取）至少一个模型'
-  if (!models.includes(form.defaultModel)) {
+  if (!models.includes(form.model)) {
     return '默认模型：从底栏下拉里选一个（当前值不在任何供应商的模型列表里）'
   }
   return null

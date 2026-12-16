@@ -1,7 +1,7 @@
 /**
  * ModelSettings — 模型配置表单（endpoints 增删改 + 默认模型 + 保存）
  *
- * 保存是合并语义：只写 endpoints / default_model / max_tokens 三个字段，
+ * 保存是合并语义：只写 endpoints / model / max_tokens 三个字段，
  * wem.json 里手写的其他内容（hooks、mcp_servers 等）不会被碰。
  * 保存即热重载：正在进行的回复不中断，下一轮对话用新配置。
  *
@@ -76,6 +76,16 @@ export function ModelSettings() {
   }
 
   const handleSave = async () => {
+    // 选择串形状：`<端点或路由>/<模型>`；缺 `/` 或模型段为空不落盘
+    const selected = (form.model ?? '').trim()
+    const slash = selected.indexOf('/')
+    if (slash <= 0 || slash === selected.length - 1) {
+      setMessage({
+        ok: false,
+        text: '模型要写成 "<端点或路由>/<模型>"（例：openai/gpt-4o 或 auto/gpt-4o）',
+      })
+      return
+    }
     setSaving(true)
     setMessage(null)
     try {
@@ -89,9 +99,9 @@ export function ModelSettings() {
     }
   }
 
-  /** 默认模型候选：所有 provider 的模型展平（带 provider 前缀区分） */
+  /** 模型候选：端点 id + 模型 id 拼成 `<端点>/<模型>`（选择串的形状） */
   const modelCandidates = form.endpoints.flatMap((p) =>
-    (p.models ?? []).map((m) => (typeof m === 'string' ? m : m.id)),
+    (p.models ?? []).map((m) => `${p.id}/${typeof m === 'string' ? m : m.id}`),
   )
 
   if (loading) {
@@ -128,8 +138,8 @@ export function ModelSettings() {
         <div className="space-y-2">
           <Label className="text-xs">默认模型</Label>
           <select
-            value={form.default_model ?? ''}
-            onChange={(e) => setForm((f) => ({ ...f, default_model: e.target.value }))}
+            value={form.model ?? ''}
+            onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
             className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring"
           >
             <option value="">（选择模型）</option>

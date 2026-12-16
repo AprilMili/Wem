@@ -202,6 +202,7 @@ impl SessionRegistry {
                     idle_timeout_secs: config.idle_timeout_secs,
                     context_limits: config.context_limits,
                     harness: config.harness.clone(),
+                    compaction_selection: None,
                 },
             ),
             tools: Arc::new(tools),
@@ -839,7 +840,7 @@ impl SessionRegistry {
     pub fn reload_config(&self, cfg: &AgentSettings) -> Result<ReloadSummary, String> {
         let registry = crate::agent::endpoints::build_registry(cfg, self.deps.prompt.as_ref())?;
         let summary = ReloadSummary {
-            default_model: registry.default_model().to_string(),
+            model: cfg.model.clone(),
             default_provider: registry
                 .default_entry()
                 .map(|e| e.info.id.clone())
@@ -848,11 +849,20 @@ impl SessionRegistry {
             max_tokens: cfg.max_tokens,
         };
         let hooks = crate::agent::hook::HookEngine::new(cfg.hooks.clone());
+        // 压缩这一路的选择：与 models 同一批解析、同一批替换（解析失败即整份重载失败）
+        let ids: Vec<String> = registry.provider_ids();
+        let compaction_selection = cfg
+            .compaction
+            .model
+            .as_deref()
+            .map(|raw| crate::agent::endpoints::parse_selection(&cfg.routes, &ids, raw.trim()))
+            .transpose()?;
         // 提交阶段：构建全成之后一次换掉整份快照——读的一方要么全旧、要么全新
         *self.deps.config.write().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(crate::agent::sessions::runtime_config::RuntimeConfig {
                 models: registry,
                 hooks,
+                compaction_selection,
                 max_sub_agents: cfg.max_sub_agents,
                 idle_timeout_secs: cfg.idle_timeout_secs,
                 context_limits: cfg.context_limits,
@@ -867,11 +877,24 @@ impl SessionRegistry {
             .list_models()
     }
 
-    pub fn default_model(&self) -> String {
-        crate::agent::sessions::runtime_config::load(&self.deps.config)
-            .models
-            .default_model()
-            .to_string()
+    /// 当前这一版的选择串（`[agent].model` 的形状：`<端点或路由>/<模型>`）；
+    /// 没配选择就回第一条已注册模型的名字
+    pub fn model_selection(&self) -> String {
+        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        match current.models.default_selection() {
+            Some(selection) => {
+                let head = match &selection.path {
+                    crate::agent::endpoints::SelectionPath::Route(name) => name,
+                    crate::agent::endpoints::SelectionPath::Endpoint(id) => id,
+                };
+                format!("{head}/{}", selection.model)
+            }
+            None => current
+                .models
+                .default_entry()
+                .map(|entry| entry.model().to_string())
+                .unwrap_or_default(),
+        }
     }
 
     pub fn stats(&self) -> crate::agent::tools::tool_stats::StatsSnapshot {

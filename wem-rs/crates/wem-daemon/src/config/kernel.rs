@@ -27,7 +27,7 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         model,
         routes,
         compaction,
-        default_model,
+
         max_tokens,
         max_sub_agents,
         idle_timeout_secs,
@@ -37,7 +37,7 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         custom_headers,
         hooks,
         endpoints,
-        provider: provider_choice,
+
         context_limits,
         context_policy,
         temperature: _,
@@ -63,7 +63,7 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         compaction: wem_agent::agent::settings::CompactionConfig {
             model: compaction.model.clone(),
         },
-        default_model: default_model.clone(),
+
         max_tokens: *max_tokens,
         max_sub_agents: *max_sub_agents,
         idle_timeout_secs: *idle_timeout_secs,
@@ -73,7 +73,7 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         custom_headers: custom_headers.clone(),
         hooks: hooks.iter().map(hook).collect(),
         endpoints: endpoints.iter().map(endpoint).collect(),
-        provider: provider_choice.clone(),
+
         context_limits: context_limits_view(context_limits),
         context_policy: context_policy_view(context_policy),
         harness: harness_configs(harness),
@@ -218,7 +218,6 @@ fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
 fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
     let settings::ContextPolicy {
         compact_threshold,
-        compact_model,
         compact_keep_tail,
         compact_max_retries,
         memory_auto_retrieve,
@@ -227,7 +226,6 @@ fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
     } = policy;
     ContextPolicy {
         compact_threshold: *compact_threshold,
-        compact_model: compact_model.clone(),
         compact_keep_tail: *compact_keep_tail,
         compact_max_retries: *compact_max_retries,
         memory_auto_retrieve: *memory_auto_retrieve,

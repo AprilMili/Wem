@@ -142,13 +142,7 @@ pub struct AgentSettings {
     /// 压缩这一路的配置（缺省 = 沿用会话模型）
     #[serde(default)]
     pub compaction: CompactionConfig,
-    /// 默认模型（必须存在于某 provider 的 models 中）
-    pub default_model: String,
-    /// 走哪个供应商：`"auto"` = 在各家之间自动选（一家失败换下一家，装配时交的是
-    /// 一个自动路由的 Provider 实现）；某个端点 id（如 `"openai"`）= 固定那一家；
-    /// 缺省 = 由 `default_model` 找到声明它的端点
-    #[serde(default)]
-    pub provider: Option<String>,
+
     /// 最大输出 token（全局默认；provider 可用 max_tokens 覆盖）
     pub max_tokens: u32,
     /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算；到顶新建需先释放；默认 10）
@@ -204,8 +198,7 @@ impl Default for AgentSettings {
             model: String::new(),
             routes: HashMap::new(),
             compaction: CompactionConfig::default(),
-            default_model: String::new(),
-            provider: None,
+
             max_tokens: 16384,
             max_sub_agents: 10,
             idle_timeout_secs: 300,

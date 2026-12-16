@@ -12,8 +12,7 @@ pub struct ContextPolicy {
     /// 压缩线：用量达到预算的这个比例就压缩——先机械压缩（瞬时），
     /// 仍超线再在后台起摘要，执行不停，下一个 step 边界接上
     pub compact_threshold: f32,
-    /// 摘要专用模型（缺省 None = 会话当前模型；想省钱指一个便宜模型）
-    pub compact_model: Option<String>,
+
     /// 压缩保留尾部消息数（保证当前任务上下文完整）
     pub compact_keep_tail: usize,
     /// 压不动上限：连续 N 次压缩后用量仍超压缩线 → 警告并停止自动压缩
@@ -34,7 +33,7 @@ impl Default for ContextPolicy {
     fn default() -> Self {
         Self {
             compact_threshold: 0.85,
-            compact_model: None,
+
             compact_keep_tail: 4,
             compact_max_retries: 2,
             memory_auto_retrieve: 0,

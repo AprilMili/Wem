@@ -36,8 +36,7 @@ pub struct AgentSettings {
     pub routes: std::collections::BTreeMap<String, RouteConfig>,
     /// 压缩这一路用哪一路（缺省 = 会话模型）
     pub compaction: CompactionConfig,
-    /// 默认模型（必须存在于某 provider 的 models 中）
-    pub default_model: String,
+
     /// 最大输出 token（全局默认；provider 可用 max_tokens 覆盖）
     pub max_tokens: u32,
     /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算）
@@ -52,9 +51,7 @@ pub struct AgentSettings {
     pub hooks: Vec<HookConfig>,
     /// 多端点配置（[agent].endpoints；空 = 装配报错）
     pub endpoints: Vec<EndpointInfo>,
-    /// 走哪个供应商：`"auto"` = 在各家之间自动选（一家失败换下一家）；某个端点 id
-    /// = 固定那一家；None = 由模型名找到声明它的端点
-    pub provider: Option<String>,
+
     /// 主/子 Agent 的上下文额度；未设置时跟随模型窗口
     pub context_limits: ContextLimits,
     /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
@@ -92,7 +89,7 @@ impl Default for AgentSettings {
             model: String::new(),
             routes: std::collections::BTreeMap::new(),
             compaction: CompactionConfig::default(),
-            default_model: String::new(),
+
             max_tokens: 16_384,
             max_sub_agents: 10,
             idle_timeout_secs: 300,
@@ -102,7 +99,7 @@ impl Default for AgentSettings {
             custom_headers: HashMap::new(),
             hooks: Vec::new(),
             endpoints: Vec::new(),
-            provider: None,
+
             context_limits: ContextLimits::default(),
             context_policy: ContextPolicy::default(),
             harness: HarnessConfigTable::default(),

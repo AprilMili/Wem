@@ -93,8 +93,8 @@ pub(crate) fn spawn(state: Arc<DaemonState>) {
             match reload_result {
                 Ok(summary) => {
                     tracing::info!(
-                        "配置热重载完成：default_model={} endpoints={}",
-                        summary.default_model,
+                        "配置热重载完成：model={} endpoints={}",
+                        summary.model,
                         summary.provider_count
                     );
                 }

@@ -55,6 +55,21 @@ fn reject_old_keys(value: &serde_json::Value) -> Result<(), String> {
                 .to_string(),
         );
     }
+    if agent.get("default_model").is_some() {
+        return Err(
+            "wem.json 的 [agent].default_model 已删除：改用 [agent].model，值写 \
+             \"<端点或路由>/<模型>\"（例：\"model\": \"openai/gpt-4o\" 或 \"auto/gpt-4o\"）"
+                .to_string(),
+        );
+    }
+    if agent.get("provider").is_some() {
+        return Err(
+            "wem.json 的 [agent].provider 已删除：改用 [routes.<名字>] + [agent].model = \
+             \"<路由>/<模型>\"（例：[routes.auto] = { \"endpoints\": [\"openai\", \"gateway\"] }，\
+             [agent].model = \"auto/gpt-4o\"）"
+                .to_string(),
+        );
+    }
     Ok(())
 }
 
@@ -171,7 +186,8 @@ fn apply_env_overrides(config: &mut Config) {
         config.database.path = path;
     }
     if let Ok(model) = std::env::var("WEM_DEFAULT_MODEL") {
-        config.agent.default_model = model;
+        // 值形状同 [agent].model：`<端点或路由>/<模型>`
+        config.agent.model = model;
     }
 }
 

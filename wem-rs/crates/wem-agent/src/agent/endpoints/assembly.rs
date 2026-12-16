@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 
 use crate::agent::endpoints::catalog::Catalog;
 use crate::agent::endpoints::declaration::EndpointInfo;
+use crate::agent::endpoints::selection::parse_selection;
 use crate::agent::settings::AgentSettings;
 
 use wem_agent_core::agent::prompt_text::PromptText;
@@ -72,10 +73,25 @@ impl ModelRouter for RegisteredRouter {
         let config = self.config_of(key).unwrap_or_default();
         let current = crate::agent::sessions::runtime_config::load(&self.config);
         let registry = &current.models;
-        // 空串落默认模型的判据在注册表；失败路径带着 requested 与窗口回去
-        let (requested, _) = registry.resolve_window(&config.model);
+        // agent 自己点名的模型：非空按模型名走；空则交给这一版的默认选择（[agent].model）
+        let named_model = if config.model.trim().is_empty() {
+            registry
+                .default_selection()
+                .map(|selection| selection.model.clone())
+                .unwrap_or_default()
+        } else {
+            config.model.clone()
+        };
+        // 窗口/名字都按这个模型查：空模型时它是默认选择的模型（再退默认模型）
+        let (requested, _) = registry.resolve_window(&named_model);
         let requested = requested.to_string();
-        match registry.resolve_turn(&requested, config.temperature, config.thinking.as_deref()) {
+        // 交给 route 的仍是「有没有点名」的原始事实：空 = 走默认选择
+        let lookup = if config.model.trim().is_empty() {
+            ""
+        } else {
+            named_model.as_str()
+        };
+        match registry.resolve_turn(lookup, config.temperature, config.thinking.as_deref()) {
             Ok((endpoint, model, api)) => {
                 let Some(capabilities) = registry.capabilities(&model) else {
                     return Err(RouteFailure {
@@ -109,6 +125,7 @@ impl ModelRouter for RegisteredRouter {
         let fb_model = config.fallback_model.clone()?;
         let current = crate::agent::sessions::runtime_config::load(&self.config);
         let registry = &current.models;
+        let (fb_model, _) = registry.resolve_window(&fb_model);
         let (endpoint, model, api) = registry
             .resolve_turn(&fb_model, config.temperature, config.thinking.as_deref())
             .ok()?;
@@ -126,10 +143,15 @@ impl ModelRouter for RegisteredRouter {
 /// daemon 启动装配与 core 热重载都走它）。
 pub fn build_registry(cfg: &AgentSettings, prompt: &dyn PromptText) -> Result<Catalog, String> {
     let endpoints = build_endpoints(cfg, prompt)?;
-    Ok(
-        Catalog::from_providers(endpoints, cfg.default_model.clone())?
-            .with_provider_choice(cfg.provider.clone()),
-    )
+    let ids: Vec<String> = endpoints.iter().map(|(_, info)| info.id.clone()).collect();
+    let selection = if cfg.model.trim().is_empty() {
+        None
+    } else {
+        Some(parse_selection(&cfg.routes, &ids, cfg.model.trim())?)
+    };
+    Ok(Catalog::from_providers(endpoints)?
+        .with_routes(cfg.routes.clone())
+        .with_default_selection(selection))
 }
 
 /// 端点条目：EndpointConfig 模板 + 它的端点描述
@@ -157,7 +179,7 @@ fn build_endpoints(
             .models
             .first()
             .map(|m| m.id().to_string())
-            .unwrap_or_else(|| cfg.default_model.clone());
+            .unwrap_or_default();
         // 两级配置合流成端点构造参数（局域优先，全局兜底）
         let mut provider_cfg = EndpointConfig {
             wire: info.protocol,
@@ -305,8 +327,14 @@ mod tests {
 
         let registry = |provider: Option<&str>| {
             let mut cfg = settings();
-            cfg.default_model = "gpt-x".to_string();
-            cfg.provider = provider.map(str::to_string);
+            cfg.model = provider.map(str::to_string).unwrap_or_default();
+            // 具名路由 auto：包住这两家（顺序 = 试的顺序）
+            cfg.routes.insert(
+                "auto".to_string(),
+                crate::agent::settings::RouteConfig {
+                    endpoints: vec!["openai".to_string(), "gateway".to_string()],
+                },
+            );
             cfg.endpoints = vec![
                 EndpointInfo {
                     id: "openai".into(),
@@ -331,36 +359,57 @@ mod tests {
                 idle_timeout_secs: 300,
                 context_limits: Default::default(),
                 harness: Default::default(),
+                compaction_selection: None,
             }
         };
         let configs = new_configs();
         configs.write().unwrap_or_else(|e| e.into_inner()).insert(
             "main-s1".to_string(),
             AgentConfig {
-                model: "gpt-x".to_string(),
+                // 空模型 = 用这一版的默认选择（热重载换的正是它）；点名了模型才会盖过它
+                model: String::new(),
                 ..Default::default()
             },
         );
-        let snap = snapshot(runtime_config(Some("auto")));
+        let snap = snapshot(runtime_config(Some("auto/gpt-x")));
         let router = RegisteredRouter::new(snap.clone(), configs, "main-s1".to_string());
         let name_of = |router: &RegisteredRouter| {
             router
                 .resolve("")
-                .ok()
-                .expect("路由应成功")
+                .unwrap_or_else(|failure| panic!("路由应成功：{}", failure.message))
                 .api
                 .name()
                 .expect("装配出来的 provider 要报名号")
         };
 
-        assert_eq!(name_of(&router), "auto");
+        // 路由选择：还没发过请求时报不出服务方（None），换完配置就是另一家
+        assert_eq!(
+            router
+                .resolve("")
+                .unwrap_or_else(|failure| panic!("路由应成功：{}", failure.message))
+                .api
+                .name(),
+            None,
+            "路由选择还没发过请求时报不出服务方"
+        );
         // 热重载 = 整份快照换掉：下一轮换成指定的那一家
         *snap.write().unwrap_or_else(|e| e.into_inner()) =
-            Arc::new(runtime_config(Some("gateway")));
-        assert_eq!(name_of(&router), "gateway");
-        // 指回 auto、或锚到另一家：每一轮都按当时的配置交对象
-        *snap.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(runtime_config(Some("openai")));
+            Arc::new(runtime_config(Some("openai/gpt-x")));
         assert_eq!(name_of(&router), "openai");
+        // 点名端点 + 它声明的模型：固定那一家
+        *snap.write().unwrap_or_else(|e| e.into_inner()) =
+            Arc::new(runtime_config(Some("gateway/gw-model")));
+        assert_eq!(name_of(&router), "gateway");
+        // 点名的端点没声明选中的模型：当场点名，不静默换别家
+        *snap.write().unwrap_or_else(|e| e.into_inner()) =
+            Arc::new(runtime_config(Some("gateway/gpt-x")));
+        let failure = router
+            .resolve("")
+            .err()
+            .expect("点名的端点没声明选中的模型应报错");
+        assert!(failure.message.contains("gateway"), "{}", failure.message);
+        assert!(failure.message.contains("gpt-x"), "{}", failure.message);
+        // 不点名端点时由模型名找到声明它的端点
         *snap.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(runtime_config(None));
         assert_eq!(
             name_of(&router),

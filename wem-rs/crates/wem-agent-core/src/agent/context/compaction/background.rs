@@ -7,7 +7,7 @@
 //!
 //! 生命周期挂会话级令牌（job.cancel）：轮级 abort 不取消——压缩是维护任务
 //! 不属执行，已发出的请求跑完不浪费；会话销毁时 cancel。
-//! 模型路由（policy.compact_model 优先、回退会话模型）在触发点完成，
+//! 模型路由（`[agent].compaction.model` 优先、回退会话模型）在触发点完成，
 //! 本模块只管收活干活。
 
 use std::sync::Arc;

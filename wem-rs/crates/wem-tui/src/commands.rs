@@ -245,7 +245,7 @@ impl App {
             }
             // 无参弹模型选择浮层（↑↓ 选、Enter 切换）
             "/model" => self.open_model_picker(),
-            // 把当前会话模型写为全局默认（wem.json default_model）——
+            // 把当前会话模型写为全局默认（wem.json [agent].model）——
             // /model 是会话级覆盖，这条才是「一次设置，所有新会话都用它」
             "/model default" => self.request_default_model(),
             // 模型配置表单（懒打开：tick 异步拉 agent.config.read）

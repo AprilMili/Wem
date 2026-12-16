@@ -274,19 +274,20 @@ impl Session {
         // 之后用户消息只会静默入队、没有人起轮
         let placeholder = RunPlaceholder::new(runtime.clone(), generation);
 
-        // 路由：policy.compact_model 优先（provider 成对换；对齐后台压缩的路由），
+        // 路由：配置的压缩选择优先（接口成对换；对齐后台压缩的路由），
         // 未配置或查不到回退会话当前模型
         let agent_config = self
             .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
             .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
         let session_model = agent_config.model.clone();
-        let compact_model = cm.lock().await.policy().compact_model.clone();
         let generation = (agent_config.temperature, agent_config.thinking.clone());
         let route = {
             let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
             let registry = &current.models;
-            match compact_model.filter(|m| registry.resolve(m).is_some()) {
-                Some(m) => registry.resolve_route(&m, generation.0, generation.1.as_deref()),
+            match current.compaction_selection.clone() {
+                Some(selection) => registry
+                    .resolve_selection(&selection, generation.0, generation.1.as_deref())
+                    .map(|(_, model, api)| (model, api)),
                 None => {
                     registry.resolve_route(&session_model, generation.0, generation.1.as_deref())
                 }

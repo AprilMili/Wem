@@ -475,7 +475,7 @@ pub struct ConfigFormState {
     /// MCP 失败原因（server 名 → daemon 给的原因）。agent.mcp.status 只列没
     /// 连上的 server——「没有」不等于「原因为空」
     pub mcp_failures: HashMap<String, String>,
-    pub default_model: String,
+    pub model: String,
     /// 列表页选中行
     pub list_row: ListRow,
     /// 编辑页当前字段
@@ -507,7 +507,7 @@ impl ConfigFormState {
             endpoints: Vec::new(),
             mcp_servers: Vec::new(),
             mcp_failures: HashMap::new(),
-            default_model: String::new(),
+            model: String::new(),
             list_row: ListRow::DefaultModel,
             field: FieldRow::Id,
             mcp_field: McpField::Name,
@@ -809,8 +809,8 @@ impl Default for ConfigFormState {
 /// agent.config.read 的 JSON（api_key 打码）→ 表单
 pub fn from_json(agent: &Value) -> ConfigFormState {
     let mut form = ConfigFormState::new();
-    form.default_model = agent
-        .get("default_model")
+    form.model = agent
+        .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
@@ -940,7 +940,7 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
         .map(McpServerForm::to_json)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({
-        "default_model": form.default_model,
+        "model": form.model,
         "endpoints": endpoints,
         "mcp_servers": mcp_servers,
     }))
@@ -1039,7 +1039,7 @@ impl App {
                     } else {
                         self.config_form.pick_selected = models
                             .iter()
-                            .position(|m| *m == self.config_form.default_model)
+                            .position(|m| *m == self.config_form.model)
                             .unwrap_or(0);
                         self.config_form.pick_items = models;
                         self.config_form.pick_filter.clear();
@@ -1411,7 +1411,7 @@ impl App {
                         .get(self.config_form.pick_selected)
                         .map(|s| s.to_string());
                     if let Some(m) = picked {
-                        self.config_form.default_model = m;
+                        self.config_form.model = m;
                         self.config_form.stage = ConfigStage::List;
                         self.config_form.dirty = true;
                     }
@@ -1475,7 +1475,7 @@ impl App {
                 return;
             }
         };
-        let old_default = self.config_form.default_model.clone();
+        let old_default = self.config_form.model.clone();
         let session_id = self.agent.session_id.clone();
         let _ = self.request_backend(crate::app::async_ops::BackendCommand::WriteAgentConfig {
             session_id,
@@ -1653,7 +1653,7 @@ mod tests {
     #[test]
     fn save_preserves_fields_the_form_does_not_show() {
         let agent = serde_json::json!({
-            "default_model": "m",
+            "model": "m",
             "endpoints": [{
                 "id": "p", "name": "P", "protocol": "chat", "base_url": "u",
                 "api_key": "***1234", "env_key": "K", "models": ["m"],
@@ -1691,7 +1691,7 @@ mod tests {
 
     fn sample() -> Value {
         json!({
-            "default_model": "m1",
+            "model": "m1",
             "endpoints": [
                 {
                     "id": "deepseek", "name": "DeepSeek", "protocol": "responses",

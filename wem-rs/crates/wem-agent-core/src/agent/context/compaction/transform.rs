@@ -58,7 +58,7 @@ impl ContextCompactor {
 #[async_trait::async_trait]
 impl ContextTransform for ContextCompactor {
     /// 用量越过压缩线（compact_threshold）且内部状态允许时 spawn 后台摘要任务。
-    /// 去重靠 ContextManager 内部状态位。模型路由：policy.compact_model 优先
+    /// 去重靠 ContextManager 内部状态位。模型路由：配置的压缩模型优先
     ///（注册表查不到时回退本轮正在用的模型）
     async fn schedule(
         &self,

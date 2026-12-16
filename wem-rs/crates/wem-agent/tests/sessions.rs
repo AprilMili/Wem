@@ -212,10 +212,8 @@ fn build_hub_with_models(
             }),
         })
         .collect();
-    let default_model = models.first().unwrap_or(&"mock-1").to_string();
     let registry = Catalog::from_providers_with(
         vec![(EndpointConfig::default(), info)],
-        default_model,
         Arc::new(move |_: &EndpointConfig| provider.clone() as Arc<dyn ModelApi>),
     )
     .expect("装配测试用的模型登记表");
@@ -292,7 +290,6 @@ fn build_hub_with_two_providers(
             (EndpointConfig::default(), main_info),
             (sub_config, sub_info),
         ],
-        "mock-main".to_string(),
         Arc::new(move |config: &EndpointConfig| {
             if config.base_url.is_empty() {
                 main_provider.clone() as Arc<dyn ModelApi>

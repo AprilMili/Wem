@@ -45,7 +45,7 @@ export interface ProviderConfig {
 }
 
 export interface AgentSettingsForm {
-  default_model?: string
+  model?: string
   max_tokens?: number
   endpoints: ProviderConfig[]
   /** MCP server 列表（设置 → MCP 表单管理；这里只为读回时带上） */
@@ -59,7 +59,7 @@ export async function readAgentSettings(): Promise<AgentSettingsForm> {
 }
 
 /**
- * 保存模型配置（合并语义：只写 endpoints / default_model / max_tokens，
+ * 保存模型配置（合并语义：只写 endpoints / model / max_tokens，
  * wem.json 里其他内容不动）。保存即热重载，下一轮对话生效；
  * 配置错误在这里直接抛出（表单当场显示）。
  *
@@ -70,7 +70,7 @@ export async function writeAgentSettings(agent: AgentSettingsForm): Promise<void
   await wsClient.rpc(rpcMethods.agent_config_write, {
     agent: {
       endpoints: agent.endpoints,
-      default_model: agent.default_model,
+      model: agent.model,
       max_tokens: agent.max_tokens,
     },
   })

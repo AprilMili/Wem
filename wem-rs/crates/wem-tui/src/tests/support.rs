@@ -144,8 +144,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         }],
         allow_empty_signature: false,
     };
-    let registry =
-        Catalog::from_providers(vec![(provider, info)], "test".into()).expect("test registry");
+    let registry = Catalog::from_providers(vec![(provider, info)]).expect("test registry");
     let runtime = Arc::new(SessionRegistry::with_db(
         db,
         SessionRegistryConfig {

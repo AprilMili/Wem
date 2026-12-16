@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn set_mcp_servers_replaces_only_that_section() {
         let mut section = serde_json::json!({
-            "default_model": "m",
+            "model": "m",
             "endpoints": [{ "id": "p" }],
             "hooks": [{ "event": "x" }],
         });
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(
             section,
             serde_json::json!({
-                "default_model": "m",
+                "model": "m",
                 "endpoints": [{ "id": "p" }],
                 "hooks": [{ "event": "x" }],
                 "mcp_servers": servers,

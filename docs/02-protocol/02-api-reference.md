@@ -37,7 +37,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### 消息体里的 `Message` 长什么样
 
-会话里存的一条消息（`Message`）由四样组成：`sender`（谁发的，开放字符串，来源、工具、子 agent 各用带命名空间的名字）、`kind`（语义类别，封闭枚举：user / assistant / tool_result / environment / compact / sub_agent / notice）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ProviderMessage`，角色只有 `system`、`user`、`assistant` 三种。
+会话里存的一条消息（`Message`）由四样组成：`sender`（谁发的，开放字符串，来源、工具、子 agent 各用带命名空间的名字）、`kind`（语义类别，封闭枚举：user / assistant / tool_result / environment / compact / sub_agent / notice）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ProtocolMessage`，角色只有 `system`、`user`、`assistant` 三种。
 
 内容块有五种：
 
@@ -519,7 +519,7 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 ### `agent.model.list` — 可用模型列表
 
-**请求参数**：`{}` · **返回体**：`{ "models": [ /* ModelInfo[] */ ], "default_model": "..." }`
+**请求参数**：`{}` · **返回体**：`{ "models": [ /* 模型名 */ ], "model": "<端点或路由>/<模型>" }`（`model` 是这一版的默认选择串；没配时是第一条已注册模型的名字）
 
 ### `agent.stats` — 统计快照
 
@@ -529,27 +529,27 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 ### `agent.config.read` — 读模型配置
 
-读全局的模型配置，给「配置」界面用。**密钥已经打码**（形如 `***abcd`，只留尾四位）：provider 的 `api_key`，以及 MCP server 的 `env` / `headers` 值。明文永远不会离开内核。
+读全局的模型配置，给「配置」界面用。**密钥已经打码**（形如 `***abcd`，只留尾四位）：端点的 `api_key`，以及 MCP server 的 `env` / `headers` 值。明文永远不会离开内核。
 
-**请求参数**：`{}` · **返回体**：`{ "agent": { /* providers / default_model / max_tokens 等 */ } }`
+**请求参数**：`{}` · **返回体**：`{ "agent": { /* model / endpoints / routes / compaction / max_tokens 等 */ } }`
 
 ### `agent.config.write` — 写模型配置
 
-写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`providers`、`default_model`、`provider`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
+写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`model`、`endpoints`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
 
-`[agent].provider` 选走哪个供应商：`"auto"` = 在各家之间自动选（一家失败换下一家）；某个端点 id（如 `"openai"`）= 固定那一家；缺省 = 由 `default_model` 找到声明它的端点。它改的是下一轮交出去的 provider 对象，不改变线形状。
+`[agent].model` 是选择串 `"<端点或路由>/<模型>"`：写端点 id（如 `"openai/gpt-4o"`）= 固定那一家；写路由名（如 `"auto/gpt-4o"`，路由定义在 `[routes.auto] = { "endpoints": [...] }`）= 按路由列出的顺序逐家试、失败换下一家。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
 
 `mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 
-API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内核按 provider 的 id 找回旧的真 key；传**空串** = 清掉明文，改用 `env_key`；传**其它值** = 当作新 key。MCP 的 `env` / `headers` 值同一条规则，只是还原时按 server 名 + 键名找旧值：找不到（新 server、已有 server 上新写的键）就整份拒绝，`***` 绝不会落进配置。判断「是不是打码值」只有 `wem-daemon/src/config/validate.rs` 的 `is_masked_key` 一处实现；前缀本身是两端约定，常量 `MASKED_KEY_PREFIX` 在 `wem-protocol/src/settings/secrets.rs`，由 gen-ts 生成成两个前端的 `generated/protocolConstants.ts`，客户端从这里取，格式改一处就够。
+API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内核按端点的 id 找回旧的真 key；传**空串** = 清掉明文，改用 `env_key`；传**其它值** = 当作新 key。MCP 的 `env` / `headers` 值同一条规则，只是还原时按 server 名 + 键名找旧值：找不到（新 server、已有 server 上新写的键）就整份拒绝，`***` 绝不会落进配置。判断「是不是打码值」只有 `wem-daemon/src/config/validate.rs` 的 `is_masked_key` 一处实现；前缀本身是两端约定，常量 `MASKED_KEY_PREFIX` 在 `wem-protocol/src/settings/secrets.rs`，由 gen-ts 生成成两个前端的 `generated/protocolConstants.ts`，客户端从这里取，格式改一处就够。
 
 **请求参数**
 
 ```json
-{ "agent": { "providers": [ … ], "default_model": "deepseek-chat", "max_tokens": 8000 } }
+{ "agent": { "endpoints": [ … ], "model": "deepseek/deepseek-chat", "max_tokens": 8000 } }
 ```
 
-**返回体**：`{ "ok": true, "default_model": "deepseek-chat", "provider_count": 2 }`
+**返回体**：`{ "ok": true, "model": "deepseek/deepseek-chat", "provider_count": 2 }`
 
 ### `agent.mcp.status` — 哪些 MCP server 现在不可用、为什么
 
@@ -559,15 +559,15 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 配置文件里的内容走 `agent.config.read`（`agent.mcp_servers` 就在里面），运行时状态只在这里，两者不混。
 
-### `agent.provider.models` — 从模型服务商（如 DeepSeek、Anthropic）拉模型列表
+### `agent.endpoint.models` — 从模型端点（如 DeepSeek、Anthropic）拉模型列表
 
 对应配置界面上的「拉取」按钮。用它当前的地址和 key 去问服务商有哪些模型，顺便这也当了一次连接测试：**拉成功就说明地址和 key 都配对了**。
 
 **请求参数**
 
 ```json
-{ "provider": { "id": "deepseek", "wire": "chat", "base_url": "https://…", "api_key": "…" } }
-// wire ∈ "chat" | "responses" | "anthropic"；api_key 可传打码值
+{ "provider": { "id": "deepseek", "protocol": "chat", "base_url": "https://…", "api_key": "…" } }
+// protocol ∈ "chat" | "responses" | "anthropic_messages"；api_key 可传打码值
 ```
 
 **返回体**：`{ "models": [ … ] }`
@@ -793,12 +793,12 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 { "type": "permission_required", "approval_id": "…", "tool_name": "…", … } // 等审批；回执必须带同一 id
 { "type": "tool_call_end",   "id": "…", … }    // 工具调完了
 { "type": "phase_changed", "…" }               // 阶段变化（准备中 / 执行工具 / …）
-{ "type": "usage", "model": "deepseek-chat", "provider": "auto", "context_used": 9000, "context_max": 200000 }    // 上下文占用：请求发出前先来一条估算
-{ "type": "usage", "model": "deepseek-chat", "provider": "deepseek", "context_used": 9300, "context_max": 200000, "request": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
+{ "type": "usage", "model": "deepseek-chat", "endpoint": "auto", "context_used": 9000, "context_max": 200000 }    // 上下文占用：请求发出前先来一条估算
+{ "type": "usage", "model": "deepseek-chat", "endpoint": "deepseek", "context_used": 9300, "context_max": 200000, "request": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
 { "type": "run_settled" }                       // 这一轮彻底结束，界面这时恢复可输入
 ```
 
-`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `request`；本步完成后那条才带 `request`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `request`：「没有」不写成 0。`model` 与 `provider` 是这一轮**实际**用的模型与供应商（自动路由换了一家之后 `provider` 报的是真正服务的那一家；还没发请求时是 `auto` 本身），界面按它们显示，不按配置猜。
+`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `request`；本步完成后那条才带 `request`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `request`：「没有」不写成 0。`model` 与 `endpoint` 是这一轮**实际**用的模型与端点（走路由换了一家之后 `endpoint` 报的是真正服务的那一家），界面按它们显示，不按配置猜。
 
 完整变体与字段以 `wem-protocol/src/wire/agent/event.rs` 为准。**关键的一点**：客户端遇到没见过的 `type` 不要报错。TUI 的读循环按 `AgentStreamEvent` 解析整条通知，解析失败就整条丢掉，界面不会崩，代价是这条事件看不见。新增事件因此不会让老客户端出错，只是老客户端看不到它。
 

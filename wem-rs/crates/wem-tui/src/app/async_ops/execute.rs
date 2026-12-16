@@ -130,7 +130,7 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             }
         }
         BackendCommand::SetDefaultModel { model } => {
-            let payload = serde_json::json!({ "default_model": model });
+            let payload = serde_json::json!({ "model": model });
             let result = client.write_agent_settings(&payload).await;
             CommandOutcome::DefaultModelSet { model, result }
         }
@@ -234,7 +234,7 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             let models = client.list_models().await.ok();
             let new_default = refreshed
                 .as_ref()
-                .and_then(|agent| agent.get("default_model"))
+                .and_then(|agent| agent.get("model"))
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();

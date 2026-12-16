@@ -841,7 +841,7 @@ pub(crate) fn test_capabilities(
 #[derive(Default)]
 pub(crate) struct TestRouter {
     routes: std::collections::HashMap<String, Arc<dyn crate::model_api::ModelApi>>,
-    default_model: String,
+    model: String,
     window: Option<u32>,
 }
 
@@ -855,7 +855,7 @@ impl TestRouter {
         routes.insert(model.to_string(), provider);
         Self {
             routes,
-            default_model: model.to_string(),
+            model: model.to_string(),
             window: None,
         }
     }
@@ -874,12 +874,9 @@ impl crate::agent::runtime::ModelRouter for TestRouter {
                 capabilities: test_capabilities(self.window),
             }),
             None => Err(crate::agent::runtime::RouteFailure {
-                requested: self.default_model.clone(),
+                requested: self.model.clone(),
                 capabilities: self.window.map(|window| test_capabilities(Some(window))),
-                message: format!(
-                    "模型 '{}' 未注册（无对应 provider 端点）",
-                    self.default_model
-                ),
+                message: format!("模型 '{}' 未注册（无对应 provider 端点）", self.model),
             }),
         }
     }

@@ -9,6 +9,6 @@ export type ModelList = {
  */
 models: Array<string>,
 /**
- * 默认模型名
+ * 这一版的默认选择（`<端点或路由>/<模型>`；没配时是第一条已注册模型的名字）
  */
-default_model: string, };
+model: string, };

@@ -12,9 +12,6 @@ use async_trait::async_trait;
 use wem_agent_core::model_api::{GenerationStream, ModelApi, ModelApiError, ToolDef};
 use wem_agent_core::vocabulary::ProtocolMessage;
 
-/// 配置里写这个名字 = 让业务在各家之间自动选（一家失败换下一家）
-pub const AUTO_PROVIDER: &str = "auto";
-
 /// 一家失败之后换哪一家：判据是业务的（健康度、成本、额度），这里只留可注入的缝
 pub trait RoutePolicy: Send + Sync {
     /// 候选只有 `count` 家时，这一轮按什么顺序试（返回候选下标；没列的不试）
@@ -173,7 +170,6 @@ impl ModelApi for AutoRouteProvider {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
-            .or_else(|| Some(AUTO_PROVIDER.to_string()))
     }
 }
 
@@ -231,11 +227,7 @@ mod tests {
             ],
             Arc::new(InOrder),
         );
-        assert_eq!(
-            auto.name().as_deref(),
-            Some("auto"),
-            "还没发过请求时报 auto"
-        );
+        assert_eq!(auto.name(), None, "还没发过请求时报不出服务方");
         assert_eq!(
             auto.complete_generation("s", &[], &[]).await.unwrap(),
             "hello"

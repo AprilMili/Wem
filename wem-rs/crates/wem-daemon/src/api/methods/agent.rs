@@ -110,7 +110,7 @@ pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
     to_value(ModelList {
         models: hub.list_models(),
-        default_model: hub.default_model(),
+        model: hub.model_selection(),
     })
 }
 
@@ -150,8 +150,8 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
             }
             new["endpoints"] = endpoints;
         }
-        if let Some(m) = p.agent.get("default_model") {
-            new["default_model"] = m.clone();
+        if let Some(m) = p.agent.get("model") {
+            new["model"] = m.clone();
         }
         if let Some(t) = p.agent.get("max_tokens") {
             new["max_tokens"] = t.clone();
@@ -166,7 +166,7 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
     .map_err(AppError::BadRequest)?;
     to_value(AgentConfigSummary {
         ok: true,
-        default_model: summary.default_model,
+        model: summary.model,
         provider_count: summary.provider_count,
     })
 }

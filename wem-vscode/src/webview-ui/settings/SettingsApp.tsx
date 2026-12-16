@@ -224,8 +224,8 @@ export function SettingsApp(): ReactNode {
   const provider = form?.endpoints[selected]
   const models = form ? allModelIds(form) : []
   const defaultOptions =
-    form && form.defaultModel && !models.includes(form.defaultModel)
-      ? [form.defaultModel, ...models]
+    form && form.model && !models.includes(form.model)
+      ? [form.model, ...models]
       : models
 
   return (
@@ -469,15 +469,15 @@ export function SettingsApp(): ReactNode {
         <label className="foot-field">
           <span>默认模型</span>
           <select
-            value={form?.defaultModel ?? ''}
+            value={form?.model ?? ''}
             disabled={!form}
-            onChange={(e) => mutate((current) => ({ ...current, defaultModel: e.target.value }))}
+            onChange={(e) => mutate((current) => ({ ...current, model: e.target.value }))}
           >
-            {form && (!form.defaultModel || !models.includes(form.defaultModel)) ? (
-              <option value={form.defaultModel}>{form.defaultModel || '（未选择）'}</option>
+            {form && (!form.model || !models.includes(form.model)) ? (
+              <option value={form.model}>{form.model || '（未选择）'}</option>
             ) : null}
             {defaultOptions
-              .filter((id) => id !== form?.defaultModel)
+              .filter((id) => id !== form?.model)
               .map((id) => (
                 <option key={id} value={id}>
                   {id}

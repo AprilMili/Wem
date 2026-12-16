@@ -24,7 +24,7 @@ export interface ModelChoices {
 export async function listModels(): Promise<ModelChoices> {
   const result = await rpc<ModelList>('agent.model.list')
   const models = result.models ?? []
-  return { models, defaultModel: result.default_model ?? models[0] ?? '' }
+  return { models, defaultModel: result.model ?? models[0] ?? '' }
 }
 
 export async function listSessions(folder: string): Promise<SessionSummary[]> {

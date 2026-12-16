@@ -64,7 +64,7 @@ pub enum SnapshotError {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReloadSummary {
-    pub default_model: String,
+    pub model: String,
     pub default_provider: String,
     pub provider_count: usize,
     pub max_tokens: u32,

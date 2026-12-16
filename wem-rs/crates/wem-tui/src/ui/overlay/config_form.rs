@@ -94,10 +94,10 @@ fn render_list(f: &mut Frame, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
 
     // 默认模型行（列表第一项；Enter 进选择层）
-    let dm = if app.config_form.default_model.is_empty() {
+    let dm = if app.config_form.model.is_empty() {
         "（未设置）".to_string()
     } else {
-        app.config_form.default_model.clone()
+        app.config_form.model.clone()
     };
     lines.push(row_line(
         vec![
@@ -624,7 +624,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
         let mut parts = vec![
             Span::raw(" "),
             // 默认模型层：当前默认项加 ● 标记
-            if marks_default && *id == app.config_form.default_model {
+            if marks_default && *id == app.config_form.model {
                 Span::styled("● ", Style::default().fg(theme::accent()))
             } else {
                 Span::raw("  ")

@@ -11,10 +11,6 @@ export type ContextPolicy = {
  */
 compact_threshold: number,
 /**
- * 摘要专用模型（缺省 None = 会话当前模型；想省钱指一个便宜模型）
- */
-compact_model: string | null,
-/**
  * 压缩保留尾部消息数（保证当前任务上下文完整）
  */
 compact_keep_tail: number,

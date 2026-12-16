@@ -14,5 +14,5 @@ mod selection;
 pub use assembly::{AgentConfigTable, RegisteredRouter, build_registry, new_configs};
 pub use catalog::{Catalog, ModelEntry};
 pub use declaration::{EndpointInfo, ModelInfo};
-pub use route::{AUTO_PROVIDER, Credential, Endpoint, RoutePolicy};
+pub use route::{Credential, Endpoint, RoutePolicy};
 pub use selection::{Selection, SelectionPath, parse_selection};
