@@ -1,11 +1,11 @@
-//! 供应商选择：这一轮交出去的那个 provider 对象长什么样。
+﻿//! 供应商选择：这一轮交出去的那个 provider 对象长什么样。
 //!
 //! 内核只认识 `Provider` 这一个契约，不知道「自动还是指定」——选择发生在这里，交
 //! 过去的都是同一个 trait 的实现：`auto` 把配置注册的几家包成一个对象（调用时按策略
 //! 挑一家、失败换下一家），指定某家就只有那一家。切换（改配置热重载）只是让登记表
 //! 下一轮交回另一个对象，内核一行不动。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 
@@ -56,7 +56,11 @@ impl ModelApi for Endpoint {
         messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
-        self.api.stream_generation(system, messages, tools).await
+        Ok(self
+            .api
+            .stream_generation(system, messages, tools)
+            .await?
+            .with_endpoint(self.id.clone()))
     }
 
     async fn complete_generation(
@@ -66,10 +70,6 @@ impl ModelApi for Endpoint {
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         self.api.complete_generation(system, messages, tools).await
-    }
-
-    fn name(&self) -> Option<String> {
-        Some(self.id.clone())
     }
 }
 
@@ -81,24 +81,11 @@ impl ModelApi for Endpoint {
 pub struct AutoRouteProvider {
     routes: Vec<(String, Arc<dyn ModelApi>)>,
     policy: Arc<dyn RoutePolicy>,
-    /// 最近一次真正服务的那一家（名字）
-    served: Mutex<Option<String>>,
 }
 
 impl AutoRouteProvider {
     pub fn new(routes: Vec<(String, Arc<dyn ModelApi>)>, policy: Arc<dyn RoutePolicy>) -> Self {
-        Self {
-            routes,
-            policy,
-            served: Mutex::new(None),
-        }
-    }
-
-    fn mark_served(&self, id: &str) {
-        *self
-            .served
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(id.to_string());
+        Self { routes, policy }
     }
 
     /// 全部尝试都失败（或一家都没有）时交回去的错误：最后一次尝试的那份最接近事实，
@@ -128,8 +115,7 @@ impl ModelApi for AutoRouteProvider {
             };
             match provider.stream_generation(system, messages, tools).await {
                 Ok(stream) => {
-                    self.mark_served(id);
-                    return Ok(stream);
+                    return Ok(stream.with_endpoint(id.clone()));
                 }
                 Err(error) => {
                     tracing::warn!(provider = %id, %error, "auto：这一家失败，换下一家");
@@ -153,7 +139,6 @@ impl ModelApi for AutoRouteProvider {
             };
             match provider.complete_generation(system, messages, tools).await {
                 Ok(text) => {
-                    self.mark_served(id);
                     return Ok(text);
                 }
                 Err(error) => {
@@ -163,13 +148,6 @@ impl ModelApi for AutoRouteProvider {
             }
         }
         Err(Self::exhausted(failure))
-    }
-
-    fn name(&self) -> Option<String> {
-        self.served
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
     }
 }
 
@@ -227,20 +205,13 @@ mod tests {
             ],
             Arc::new(InOrder),
         );
-        assert_eq!(auto.name(), None, "还没发过请求时报不出服务方");
         assert_eq!(
             auto.complete_generation("s", &[], &[]).await.unwrap(),
             "hello"
         );
-        assert_eq!(
-            auto.name().as_deref(),
-            Some("healthy"),
-            "自报家门要报真正服务的那一家"
-        );
 
         // 开流走同一条换家逻辑
         auto.stream_generation("s", &[], &[]).await.unwrap();
-        assert_eq!(auto.name().as_deref(), Some("healthy"));
     }
 
     /// 全都失败：把错误交回去，不静默成功
@@ -271,7 +242,6 @@ mod tests {
                 reply: Err("openai down"),
             }),
         };
-        assert_eq!(pinned.name().as_deref(), Some("openai"));
         let error = pinned
             .complete_generation("s", &[], &[])
             .await

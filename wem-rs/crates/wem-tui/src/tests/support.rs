@@ -1,4 +1,4 @@
-//! 测试支撑（仅测试编译）
+﻿//! 测试支撑（仅测试编译）
 //!
 //! 渲染层与状态层的测试都需要一个可用的 App：这里用 MemoryDaemon（内存
 //! 实现）构造，测试不连网。放在共用模块里，免得每个测试文件各抄一份。
@@ -113,6 +113,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         vision_models: Default::default(),
         allow_empty_signature: false,
         no_vision_text: Some("<no-vision>".into()),
+        prompt_cache_key: None,
     };
     let info = EndpointInfo {
         id: "test".into(),

@@ -286,7 +286,7 @@ impl Session {
             let registry = &current.catalog;
             match current.compaction_selection.clone() {
                 Some(selection) => registry
-                    .resolve_selection(&selection, generation.0, generation.1.as_deref())
+                    .resolve_selection(&selection, generation.0, generation.1.as_deref(), None)
                     .map(|(_, model, api)| (model, api)),
                 None => {
                     registry.resolve_route(&session_model, generation.0, generation.1.as_deref())

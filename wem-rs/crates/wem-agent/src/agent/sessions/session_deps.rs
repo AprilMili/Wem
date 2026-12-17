@@ -226,7 +226,7 @@ impl SessionDeps {
     ) -> RuntimeDeps {
         let kind = crate::agent::sessions::role_of(agent_id);
         let current = crate::agent::sessions::runtime_config::load(&self.config);
-        let compact_api = compaction_api_of(&current, agent_config);
+        let compact_api = compaction_api_of(&current, agent_config).map(|(_, api)| api);
         // 两档额度在这里定档：内核只收算好的一个数
         let context_max_tokens = current.context_limits.max_tokens_for(kind);
         RuntimeDeps {
@@ -279,7 +279,7 @@ impl SessionDeps {
 fn compaction_api_of(
     current: &crate::agent::sessions::runtime_config::RuntimeConfig,
     agent_config: &crate::agent::config::AgentConfig,
-) -> Option<Arc<dyn wem_agent_core::model_api::ModelApi>> {
+) -> Option<(String, Arc<dyn wem_agent_core::model_api::ModelApi>)> {
     let selection = current.compaction_selection.clone()?;
     current
         .catalog
@@ -287,9 +287,10 @@ fn compaction_api_of(
             &selection,
             agent_config.temperature,
             agent_config.thinking.as_deref(),
+            None,
         )
         .ok()
-        .map(|(_, _, api)| api)
+        .map(|(endpoint, _, api)| (endpoint, api))
 }
 
 /// 压缩策略按 agent 自己那份配置选：harness 配置在装配时把名字落在这里，
@@ -349,7 +350,7 @@ mod tests {
             }
         };
 
-        let chosen = compaction_api_of(
+        let (endpoint, _chosen) = compaction_api_of(
             &runtime(Some(crate::agent::endpoints::ModelSelection {
                 path: crate::agent::endpoints::ModelSelectionPath::Endpoint("mock".to_string()),
                 model: "cheap-1".to_string(),
@@ -357,10 +358,9 @@ mod tests {
             &config,
         )
         .expect("配了就有模型接口");
-        assert!(
-            chosen.name().as_deref() == Some("mock"),
-            "压缩用的必须按压缩模型自己的选择报端点：{:?}",
-            chosen.name()
+        assert_eq!(
+            endpoint, "mock",
+            "压缩用的必须按压缩模型自己的选择报端点：{endpoint}"
         );
 
         assert!(

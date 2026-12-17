@@ -1,4 +1,4 @@
-//! 模型声明与路由表。
+﻿//! 模型声明与路由表。
 //!
 //! 从各 EndpointInfo 建出「模型名到端点配置」的路由：模型名 → 走哪条 wire
 //! （EndpointConfig 模板）+ 声明的上下文预算。每个 Turn 开始时取一份配置模板，
@@ -187,15 +187,18 @@ impl Catalog {
         model: &str,
         temperature: f32,
         thinking: Option<&str>,
+        prompt_cache_key: Option<&str>,
     ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
         // 显式点了模型名（或这一版没配选择）：按模型名找声明它的端点
         if !model.trim().is_empty() {
-            return self.resolve_by_model(model, temperature, thinking);
+            return self.resolve_by_model(model, temperature, thinking, prompt_cache_key);
         }
         // 没点模型名：走这一版的默认选择（`[agent].model` 解析出来的那一条）
         match self.default_selection.clone() {
-            Some(selection) => self.resolve_selection(&selection, temperature, thinking),
-            None => self.resolve_by_model(model, temperature, thinking),
+            Some(selection) => {
+                self.resolve_selection(&selection, temperature, thinking, prompt_cache_key)
+            }
+            None => self.resolve_by_model(model, temperature, thinking, prompt_cache_key),
         }
     }
 
@@ -205,6 +208,7 @@ impl Catalog {
         model: &str,
         temperature: f32,
         thinking: Option<&str>,
+        prompt_cache_key: Option<&str>,
     ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
         let requested = if model.is_empty() {
             "（未配置模型）"
@@ -215,15 +219,16 @@ impl Catalog {
             .resolve(model)
             .ok_or_else(|| format!("模型 '{requested}' 未注册（无对应端点）"))?;
         let turn_model = entry.model.clone();
+        let config = entry
+            .config
+            .clone()
+            .for_turn(turn_model.clone(), temperature, thinking)
+            .with_prompt_cache_key(prompt_cache_key);
         let api: Arc<dyn ModelApi> = Arc::new(Endpoint {
             id: entry.info.id.clone(),
             base_url: entry.info.base_url.clone(),
             credential: credential_of(&entry.info),
-            api: self.factory.build(&entry.config.clone().for_turn(
-                turn_model.clone(),
-                temperature,
-                thinking,
-            )),
+            api: self.factory.build(&config),
         });
         Ok((entry.info.id.clone(), turn_model, api))
     }
@@ -235,6 +240,7 @@ impl Catalog {
         selection: &ModelSelection,
         temperature: f32,
         thinking: Option<&str>,
+        prompt_cache_key: Option<&str>,
     ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
         let entry = self
             .resolve(&selection.model)
@@ -257,15 +263,15 @@ impl Catalog {
                             .join("、")
                     ));
                 }
+                let config = config
+                    .clone()
+                    .for_turn(turn_model.clone(), temperature, thinking)
+                    .with_prompt_cache_key(prompt_cache_key);
                 let api: Arc<dyn ModelApi> = Arc::new(Endpoint {
                     id: info.id.clone(),
                     base_url: info.base_url.clone(),
                     credential: credential_of(info),
-                    api: self.factory.build(&config.clone().for_turn(
-                        turn_model.clone(),
-                        temperature,
-                        thinking,
-                    )),
+                    api: self.factory.build(&config),
                 });
                 Ok((id.clone(), turn_model, api))
             }
@@ -283,11 +289,12 @@ impl Catalog {
                     let (config, info) = self.endpoint_route(id)?;
                     candidates.push((
                         info.id.clone(),
-                        self.factory.build(&config.clone().for_turn(
-                            turn_model.clone(),
-                            temperature,
-                            thinking,
-                        )),
+                        self.factory.build(
+                            &config
+                                .clone()
+                                .for_turn(turn_model.clone(), temperature, thinking)
+                                .with_prompt_cache_key(prompt_cache_key),
+                        ),
                     ));
                 }
                 let api: Arc<dyn ModelApi> =
@@ -406,6 +413,7 @@ fn credential_of(info: &EndpointInfo) -> Credential {
 
 #[cfg(test)]
 mod tests {
+    use wem_agent_core::model_api::GenerationEvent;
     use super::*;
     use crate::agent::endpoints::declaration::{ModelInfo, test_model};
 
@@ -540,7 +548,15 @@ mod tests {
                 _messages: &[ModelMessage],
                 _tools: &[wem_agent_core::model_api::ToolDef],
             ) -> Result<GenerationStream, ModelApiError> {
-                Err(ModelApiError::Network("stream stub".into()))
+                // 与 complete_generation 同一口径：坏的那家失败、好的那家回一句话——
+                // auto 的「谁服务的」要建流才知道，替身得能建流
+                let text = self
+                    .0
+                    .map(str::to_string)
+                    .map_err(|reason| ModelApiError::Network(reason.to_string()))?;
+                Ok(GenerationStream::new(Box::pin(futures::stream::once(
+                    async { Ok(GenerationEvent::TextDelta { text }) },
+                ))))
             }
 
             async fn complete_generation(
@@ -599,22 +615,20 @@ mod tests {
                 path: ModelSelectionPath::Route("auto".to_string()),
                 model: "m-a".to_string(),
             }));
-        let (endpoint, model, api) = routed.resolve_turn("", 0.3, None).expect("路由选择");
+        let (endpoint, model, api) = routed.resolve_turn("", 0.3, None, None).expect("路由选择");
         assert_eq!((endpoint.as_str(), model.as_str()), ("auto", "m-a"));
-        assert_eq!(api.name(), None, "还没发请求时报不出服务方");
-        // 第一家（broken-one）失败，按配置顺序换第二家（healthy-one）
+        // 第一家（broken-one）失败，按配置顺序换第二家（healthy-one）；
+        // 交回的 endpoint 是路由名，真正服务的那一家由流自己带
+        let stream = api.stream_generation("s", &[], &[]).await.expect("建流");
         assert_eq!(
-            api.complete_generation("s", &[], &[]).await.unwrap(),
-            "hello"
-        );
-        assert_eq!(
-            api.name().as_deref(),
+            stream.endpoint(),
             Some("healthy-one"),
-            "自报家门报真正服务的那一家"
+            "流要报出真正服务的那一家"
         );
+        assert_eq!(stream.finish().await.unwrap().text, "hello");
     }
 
-    /// 端点选择：固定那一家，`api.name()` 报该端点 id
+    /// 端点选择：固定那一家，交回的 endpoint 就是那个端点 id
     #[tokio::test]
     async fn an_endpoint_selection_pins_that_endpoint() {
         use wem_agent_core::model_api::{
@@ -632,7 +646,12 @@ mod tests {
                 _messages: &[ModelMessage],
                 _tools: &[wem_agent_core::model_api::ToolDef],
             ) -> Result<GenerationStream, ModelApiError> {
-                Err(ModelApiError::Network("stream stub".into()))
+                // 流式给一段固定文本：auto 的「谁服务的」要建流才知道，替身得能建流
+        Ok(GenerationStream::new(Box::pin(futures::stream::once(async {
+            Ok(GenerationEvent::TextDelta {
+                text: "hello".to_string(),
+            })
+        }))))
             }
 
             async fn complete_generation(
@@ -666,8 +685,7 @@ mod tests {
             path: ModelSelectionPath::Endpoint("gateway".to_string()),
             model: "gw-model".to_string(),
         }));
-        let (endpoint, model, api) = pinned.resolve_turn("", 0.3, None).expect("端点选择");
+        let (endpoint, model, _api) = pinned.resolve_turn("", 0.3, None, None).expect("端点选择");
         assert_eq!((endpoint.as_str(), model.as_str()), ("gateway", "gw-model"));
-        assert_eq!(api.name().as_deref(), Some("gateway"));
     }
 }

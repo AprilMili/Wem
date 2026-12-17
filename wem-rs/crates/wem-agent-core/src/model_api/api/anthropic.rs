@@ -1,4 +1,4 @@
-//! Claude / 兼容 API 的流式实现。
+﻿//! Claude / 兼容 API 的流式实现。
 //!
 //! 为什么不直接用 SDK 的 streaming：
 //! SDK 的流式接口借用 &self 和 &body，生命周期无法满足 Provider::stream_generation()

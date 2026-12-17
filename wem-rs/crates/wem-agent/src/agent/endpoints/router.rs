@@ -1,4 +1,4 @@
-//! 产品配置（[agent] 段 + providers 列表）→ 模型注册表。
+﻿//! 产品配置（[agent] 段 + providers 列表）→ 模型注册表。
 //!
 //! 这是产品侧的编排，不属于 provider 模块：把全局默认与每个服务商的局域
 //! 配置合流成 EndpointConfig，交给 ModelApi 构造入口，
@@ -106,7 +106,13 @@ impl ModelRouter for RegisteredRouter {
         } else {
             named_model.as_str()
         };
-        match registry.resolve_turn(lookup, config.temperature, config.thinking.as_deref()) {
+        // 缓存路由 key 用 agent 的键：同一会话（同一 agent）的前缀才可能命中
+        match registry.resolve_turn(
+            lookup,
+            config.temperature,
+            config.thinking.as_deref(),
+            Some(key),
+        ) {
             Ok((endpoint, model, api)) => {
                 let Some(capabilities) = registry.capabilities(&model) else {
                     return Err(RouteFailure {
@@ -142,7 +148,12 @@ impl ModelRouter for RegisteredRouter {
         let registry = &current.catalog;
         let (fb_model, _) = registry.resolve_window(&fb_model);
         let (endpoint, model, api) = registry
-            .resolve_turn(&fb_model, config.temperature, config.thinking.as_deref())
+            .resolve_turn(
+                &fb_model,
+                config.temperature,
+                config.thinking.as_deref(),
+                Some(key),
+            )
             .ok()?;
         let capabilities = registry.capabilities(&model)?;
         Some(TurnModel {
@@ -212,6 +223,8 @@ fn build_endpoints(
             allow_empty_signature: info.allow_empty_signature,
             // 图片降级文案是模型可见的话，由业务从 PromptText 取（内核不定）
             no_vision_text: Some(prompt.no_vision_support()),
+            // 缓存路由 key 是会话一级的值，装配端点模板时不填，Turn 开始按 agent 填
+            prompt_cache_key: None,
         };
         apply_generation_defaults(&mut provider_cfg, cfg, &info);
 
@@ -388,33 +401,29 @@ mod tests {
         );
         let snap = snapshot(runtime_config(Some("auto/gpt-x")));
         let router = RegisteredRouter::new(snap.clone(), configs, "main-s1".to_string());
-        let name_of = |router: &RegisteredRouter| {
+        let endpoint_of = |router: &RegisteredRouter| {
             router
                 .resolve("")
                 .unwrap_or_else(|failure| panic!("路由应成功：{}", failure.message))
-                .api
-                .name()
-                .expect("装配出来的 provider 要报名号")
+                .endpoint
         };
 
-        // 路由选择：还没发过请求时报不出服务方（None），换完配置就是另一家
         assert_eq!(
             router
                 .resolve("")
                 .unwrap_or_else(|failure| panic!("路由应成功：{}", failure.message))
-                .api
-                .name(),
-            None,
-            "路由选择还没发过请求时报不出服务方"
+                .endpoint,
+            "auto",
+            "路由选择交回的是路由名，真正服务的那一家由流带"
         );
         // 热重载 = 整份快照换掉：下一轮换成指定的那一家
         *snap.write().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(runtime_config(Some("openai/gpt-x")));
-        assert_eq!(name_of(&router), "openai");
+        assert_eq!(endpoint_of(&router), "openai");
         // 点名端点 + 它声明的模型：固定那一家
         *snap.write().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(runtime_config(Some("gateway/gw-model")));
-        assert_eq!(name_of(&router), "gateway");
+        assert_eq!(endpoint_of(&router), "gateway");
         // 点名的端点没声明选中的模型：当场点名，不静默换别家
         *snap.write().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(runtime_config(Some("gateway/gpt-x")));
@@ -427,7 +436,7 @@ mod tests {
         // 不点名端点时由模型名找到声明它的端点
         *snap.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(runtime_config(None));
         assert_eq!(
-            name_of(&router),
+            endpoint_of(&router),
             "openai",
             "不写 provider 时由模型名找到声明它的端点"
         );

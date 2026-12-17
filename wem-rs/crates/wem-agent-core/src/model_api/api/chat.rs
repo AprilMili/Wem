@@ -1,4 +1,4 @@
-//! OpenAI Chat Completions 兼容协议客户端（手动 reqwest + SSE）。
+﻿//! OpenAI Chat Completions 兼容协议客户端（手动 reqwest + SSE）。
 //!
 //! 手动 SSE 解析（而非 SDK 强类型 delta），从而能拿到 reasoning_content
 //! （GLM/DeepSeek/Kimi 的思考链）、cache 命中等任意字段——delta 是 serde_json::Value，
@@ -20,15 +20,19 @@ use crate::model_api::{
     ModelApiError, ToolDef,
 };
 
-/// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
-/// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
-const CHAT_THINKING_FIELD: &str = "reasoning_content";
+/// Chat 兼容端点思考链的字段名候选，按序探测：deepseek/glm/kimi/qwen3 用
+/// `reasoning_content`，少数兼容端点用 `reasoning` 或 `reasoning_text`。
+/// 首个出现非空值的字段被记住，回传也用它——字段名是端点的属性，不进消息模型
+const CHAT_THINKING_FIELDS: [&str; 3] = ["reasoning_content", "reasoning", "reasoning_text"];
+const DEFAULT_CHAT_THINKING_FIELD: &str = "reasoning_content";
 
 pub struct OpenaiCompletions {
     http: Client,
     config: EndpointConfig,
     /// HTTP headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
     has_authorization_header: bool,
+    /// 本端点实际用的思考字段名：首个带非空思考的 delta 定下它，回传沿用
+    thinking_field: std::sync::Arc<std::sync::Mutex<&'static str>>,
 }
 
 impl OpenaiCompletions {
@@ -42,6 +46,9 @@ impl OpenaiCompletions {
             http,
             config: cfg,
             has_authorization_header,
+            thinking_field: std::sync::Arc::new(std::sync::Mutex::new(
+                DEFAULT_CHAT_THINKING_FIELD,
+            )),
         }
     }
 
@@ -60,13 +67,14 @@ impl OpenaiCompletions {
     /// 内部 Message → OpenAI Chat messages JSON
     ///
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
-    /// assistant 工具调用用 tool_calls 数组；思考链按 CHAT_THINKING_FIELD 回传到
+    /// assistant 工具调用用 tool_calls 数组；思考链按端点实际用的字段名回传到
     /// assistant 消息顶层字段（工具轮不回传会被 400，见 content 模块头注释）。
     fn convert_messages(
         system: &str,
         messages: &[ModelMessage],
         vision: bool,
         no_vision: &str,
+        thinking_field: &str,
     ) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
@@ -139,7 +147,7 @@ impl OpenaiCompletions {
                         .collect::<Vec<_>>()
                         .join("");
                     let thinking_kv = (!thinking_text.is_empty())
-                        .then(|| (CHAT_THINKING_FIELD, json!(thinking_text)));
+                        .then(|| (thinking_field, json!(thinking_text)));
                     if has_tool {
                         let mut text_parts: Vec<&str> = Vec::new();
                         let mut tool_calls: Vec<Value> = Vec::new();
@@ -204,12 +212,19 @@ impl OpenaiCompletions {
     ) -> Result<GenerationEventStream, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
+        let thinking_field = *self.thinking_field.lock().expect("thinking_field 未被毒化");
 
         // 同时发 max_tokens（glm/deepseek/kimi 等）与 max_completion_tokens（OpenAI o1/o3 系列只认后者）；
         // 严格忽略未知字段的 provider 会各取所需，互不冲突
         let mut body = json!({
             "model": selected_model,
-            "messages": Self::convert_messages(system, messages, vision, self.config.no_vision()),
+            "messages": Self::convert_messages(
+                system,
+                messages,
+                vision,
+                self.config.no_vision(),
+                thinking_field,
+            ),
             "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
             "max_tokens": self.config.max_tokens,
             "max_completion_tokens": self.config.max_tokens,
@@ -236,6 +251,10 @@ impl OpenaiCompletions {
         if !tools.is_empty() {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
+        // 前缀缓存路由 key：同一会话的前缀才可能命中，由装配按 agent 填入
+        if let Some(key) = &self.config.prompt_cache_key {
+            body["prompt_cache_key"] = json!(key);
+        }
 
         let resp = crate::model_api::http::send(
             self.auth_req(
@@ -248,7 +267,9 @@ impl OpenaiCompletions {
         .await?;
 
         // 解析器跨 chunk 有状态（tool_calls 的 index→id 映射），用 Mutex 持有
-        let parser = std::sync::Mutex::new(ChatStreamParser::new());
+        let parser = std::sync::Mutex::new(ChatStreamParser::with_field(
+            self.thinking_field.clone(),
+        ));
         Ok(crate::model_api::http::sse_stream(
             resp,
             move |data| match parser.lock() {
@@ -280,9 +301,16 @@ impl ModelApi for OpenaiCompletions {
     ) -> Result<String, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
+        let thinking_field = *self.thinking_field.lock().expect("thinking_field 未被毒化");
         let mut body = json!({
             "model": selected_model,
-            "messages": Self::convert_messages(system, messages, vision, self.config.no_vision()),
+            "messages": Self::convert_messages(
+                system,
+                messages,
+                vision,
+                self.config.no_vision(),
+                thinking_field,
+            ),
             "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
             "max_tokens": self.config.max_tokens,
             "max_completion_tokens": self.config.max_tokens,
@@ -291,6 +319,9 @@ impl ModelApi for OpenaiCompletions {
         // 工具定义是缓存前缀的第一段：少带一个，后面整段历史都不命中
         if !tools.is_empty() {
             body["tools"] = Value::Array(Self::convert_tools(tools));
+        }
+        if let Some(key) = &self.config.prompt_cache_key {
+            body["prompt_cache_key"] = json!(key);
         }
 
         let resp = crate::model_api::http::send(
@@ -343,15 +374,24 @@ fn chat_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
 /// AgentLoop 才能按 id 分槽拼参数（否则参数会串到别的调用上）。
 
 struct ChatStreamParser {
-    thinking_key: &'static str,
+    /// 与 OpenaiCompletions 共享：探测到的字段名回传也用它
+    thinking_field: std::sync::Arc<std::sync::Mutex<&'static str>>,
     /// tool_calls[index] → call id（各调用的首个 chunk 学到）
     tool_ids: std::collections::HashMap<u32, String>,
 }
 
 impl ChatStreamParser {
+    /// 测试用：不共享字段名，从默认值起探测
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_field(std::sync::Arc::new(std::sync::Mutex::new(
+            DEFAULT_CHAT_THINKING_FIELD,
+        )))
+    }
+
+    fn with_field(thinking_field: std::sync::Arc<std::sync::Mutex<&'static str>>) -> Self {
         Self {
-            thinking_key: CHAT_THINKING_FIELD,
+            thinking_field,
             tool_ids: std::collections::HashMap::new(),
         }
     }
@@ -385,12 +425,24 @@ impl ChatStreamParser {
             for choice in choices {
                 let delta = &choice["delta"];
 
-                if let Some(t) = delta[self.thinking_key].as_str()
-                    && !t.is_empty()
-                {
+                // 候选字段按序探测：首个带非空思考的字段定下这一端点的字段名，
+                // 后续 delta 直接命中（多数端点恒定用 reasoning_content）
+                for candidate in CHAT_THINKING_FIELDS {
+                    let Some(text) = delta[candidate].as_str() else {
+                        continue;
+                    };
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let mut field = self
+                        .thinking_field
+                        .lock()
+                        .expect("thinking_field 未被毒化");
+                    *field = candidate;
                     events.push(Ok(GenerationEvent::ThinkingDelta {
-                        text: t.to_string(),
+                        text: text.to_string(),
                     }));
+                    break;
                 }
 
                 if let Some(c) = delta["content"].as_str()
@@ -484,6 +536,25 @@ mod tests {
         ));
     }
 
+    /// 少数兼容端点用 reasoning 而不是 reasoning_content：首个非空 delta 定下字段名
+    #[test]
+    fn probes_the_thinking_field_and_remembers_it() {
+        let mut parser = ChatStreamParser::new();
+        let data = r#"{"choices":[{"delta":{"reasoning":"换个字段名"}}]}"#;
+        let events = parser.parse_event(data);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Ok(GenerationEvent::ThinkingDelta { text }) if text == "换个字段名"
+            )),
+            "别名端点的思考要能解析出来：{events:?}"
+        );
+        assert_eq!(
+            *parser.thinking_field.lock().expect("thinking_field 未被毒化"),
+            "reasoning"
+        );
+    }
+
     #[test]
     fn parse_tool_call_begin() {
         let data = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"read_file"}}]}}]}"#;
@@ -567,7 +638,7 @@ mod tests {
                 },
             ],
         }];
-        let out = OpenaiCompletions::convert_messages("sys", &msgs, false, "<no-vision>");
+        let out = OpenaiCompletions::convert_messages("sys", &msgs, false, "<no-vision>", DEFAULT_CHAT_THINKING_FIELD);
         assert_eq!(out[1]["reasoning_content"], "需要先读文件");
         assert_eq!(out[1]["tool_calls"][0]["id"], "call_1");
     }
@@ -579,7 +650,7 @@ mod tests {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
-        let on = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>");
+        let on = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>", DEFAULT_CHAT_THINKING_FIELD);
         assert_eq!(on[1]["content"][0]["type"], "image_url");
         assert!(
             on[1]["content"][0]["image_url"]["url"]
@@ -588,7 +659,7 @@ mod tests {
                 .starts_with("data:image/png;base64,")
         );
         // vision=false：降级文字占位（纯文本模型收图会 400）
-        let off = OpenaiCompletions::convert_messages("sys", &msgs, false, "<no-vision>");
+        let off = OpenaiCompletions::convert_messages("sys", &msgs, false, "<no-vision>", DEFAULT_CHAT_THINKING_FIELD);
         assert_eq!(off[1]["content"].as_str().unwrap(), "<no-vision>");
     }
 
@@ -612,7 +683,7 @@ mod tests {
                 task_id: None,
             }],
         }];
-        let out = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>");
+        let out = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>", DEFAULT_CHAT_THINKING_FIELD);
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_1");
         assert_eq!(
@@ -656,7 +727,7 @@ mod tests {
                 },
             ],
         }];
-        let out = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>");
+        let out = OpenaiCompletions::convert_messages("sys", &msgs, true, "<no-vision>", DEFAULT_CHAT_THINKING_FIELD);
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_a");
         assert_eq!(out[2]["role"], "tool");

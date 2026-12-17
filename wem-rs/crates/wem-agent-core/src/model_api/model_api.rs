@@ -33,11 +33,4 @@ pub trait ModelApi: Send + Sync {
         messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError>;
-
-    /// 这一路调用由谁在服务（端点 id 或「auto」）：内核不解释它，
-    /// 只随用量事件原样报给界面——「现在实际用的是哪一家」只能由它自己说，
-    /// 从配置反推的话，切过去之后界面还显示旧的。协议实现不认识自己的名字，默认 None
-    fn name(&self) -> Option<String> {
-        None
-    }
 }

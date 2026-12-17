@@ -226,6 +226,10 @@ impl OpenaiResponses {
         if !tools.is_empty() {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
+        // 前缀缓存路由 key：同一会话的前缀才可能命中，由装配按 agent 填入
+        if let Some(key) = &self.config.prompt_cache_key {
+            body["prompt_cache_key"] = json!(key);
+        }
 
         let resp = crate::model_api::http::send(
             self.auth_req(

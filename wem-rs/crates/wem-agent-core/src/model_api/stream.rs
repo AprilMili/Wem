@@ -111,6 +111,9 @@ pub struct GenerationStream {
     acc: ReplyAccumulator,
     /// inner 已给出 None：之后再 poll 不保证安全，finish 据此不再读
     exhausted: bool,
+    /// 这条流由哪个端点服务：auto 路由下真正服务的那一家要到建流时才定，
+    /// 所以由建流的人写在这儿，内核只读不算
+    endpoint: Option<String>,
 }
 
 impl GenerationStream {
@@ -126,7 +129,19 @@ impl GenerationStream {
                 usage: None,
             },
             exhausted: false,
+            endpoint: None,
         }
+    }
+
+    /// 标这条流由谁服务（端点 id）。只有建流的人知道，所以由它写
+    pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// 服务这条流的端点 id；协议实现没说就是 None
+    pub fn endpoint(&self) -> Option<&str> {
+        self.endpoint.as_deref()
     }
 
     /// 把剩下的流读完，返回拼好的完整回复；错误照旧透传。

@@ -1,4 +1,4 @@
-//! Agentic Loop — 编排核心
+﻿//! Agentic Loop — 编排核心
 //!
 //! 给定一输入，驱动 "输入信息->LLM 思考 → 工具调用 → 结果反馈 → 再思考-" 的循环，直至LLM主动结束循环。
 //!
@@ -107,6 +107,8 @@ struct ModelOutput {
     thinking_signature: Option<String>, // 思考签名（Anthropic 系；落盘后原样回传）
     tool_calls: Vec<PendingToolCall>, // LLM 请求的工具调用列表
     usage: Option<Usage>, // 本次调用的 token 用量（供状态栏显示）
+    /// 这条流由哪个端点服务（auto 路由下建流时才知道），随用量事件报给界面
+    endpoint: Option<String>,
 }
 
 /// 一次生成尝试的失败分类。可重试的两档（建流失败、流中断且尚无产出）都
@@ -392,7 +394,7 @@ impl AgentLoop {
             let input = self.prepare_step(turn).await?;
             // 请求发出前先广播一次占用估算：发消息后头栏立刻反映本步组装后的占用，
             // 不必等整步完成
-            self.broadcast_usage(&input, None).await;
+            self.broadcast_usage(&input, None, None).await;
             // 圈数不设上限（上限只来自 token 预算），界面只显示当前第几圈
             self.deps
                 .sink
@@ -486,7 +488,7 @@ impl AgentLoop {
                 }
                 // 旧的组装产物已超长，必须重新组装
                 let retry_input = self.prepare_step(turn).await?;
-                self.broadcast_usage(&retry_input, None).await;
+                self.broadcast_usage(&retry_input, None, None).await;
                 self.generate_model_output(&retry_input).await
             }
             AgentError::StreamInterrupted { text, thinking } => {
@@ -583,7 +585,7 @@ impl AgentLoop {
                 ));
             }
         }
-        self.broadcast_usage(input, reported).await;
+        self.broadcast_usage(input, reported, output.endpoint.clone()).await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
         self.deps
             .transform
@@ -849,13 +851,18 @@ impl AgentLoop {
     /// 请求发出前（让占用立刻跟上本步组装后的样子）与本步完成后。reported 是
     /// 服务商对刚完成那次请求的回报：请求发出前没有回报；服务商没给用量的也
     /// 不算回报——一份全 0 的「回报」会把界面上一次的真实数字冲掉
-    async fn broadcast_usage(&self, input: &StepInput, reported: Option<Usage>) {
+    async fn broadcast_usage(
+        &self,
+        input: &StepInput,
+        reported: Option<Usage>,
+        endpoint: Option<String>,
+    ) {
         let snap = self.context_manager.lock().await.snapshot();
         self.deps
             .sink
             .emit(AgentUpdate::Usage {
                 model: input.model.clone(),
-                endpoint: input.api.as_ref().and_then(|api| api.name()),
+                endpoint,
                 context_used: snap.used,
                 context_max: snap.max,
                 compact: snap.compact,
@@ -915,6 +922,8 @@ impl AgentLoop {
             }
             Err(e) => return Err(GenerationFailure::Build(e)),
         };
+        // 谁服务的只有建流的人知道：流上带着，内核只读
+        let served_endpoint = stream.endpoint().map(str::to_string);
 
         let mut stream_error: Option<ModelApiError> = None;
         let mut stream_ended = false;
@@ -982,6 +991,7 @@ impl AgentLoop {
                     })
                     .collect(),
                 usage: reply.usage,
+                endpoint: served_endpoint,
             });
         };
         // 流中断：已有产出不重放（内容会重复、界面撕裂）——保全后由 run

@@ -1,4 +1,4 @@
-//! Provider 的完整构造参数，每个 Turn 开始时解析一次。
+﻿//! Provider 的完整构造参数，每个 Turn 开始时解析一次。
 
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +77,10 @@ pub struct EndpointConfig {
     /// 非 vision 模型的图片降级文案：业务装配时从 PromptText 取（模型可见的话
     /// 不由内核定）。None 只在不需要图片投影的测试配置里出现
     pub no_vision_text: Option<String>,
+    /// 前缀缓存的路由 key（Chat 与 Responses 的 prompt_cache_key）。
+    /// 会话一级的值：同一个会话的前缀才可能命中，由装配时按 agent 填入；
+    /// 不写死在端点模板上，免得跨会话抢同一条缓存队列
+    pub prompt_cache_key: Option<String>,
 }
 
 impl Default for EndpointConfig {
@@ -95,11 +99,18 @@ impl Default for EndpointConfig {
             vision_models: Default::default(),
             allow_empty_signature: false,
             no_vision_text: None,
+            prompt_cache_key: None,
         }
     }
 }
 
 impl EndpointConfig {
+    /// 前缀缓存路由 key：装配时按 agent 填入（同一会话的前缀才可能命中）
+    pub fn with_prompt_cache_key(mut self, key: Option<&str>) -> Self {
+        self.prompt_cache_key = key.map(str::to_string);
+        self
+    }
+
     /// 会话未设置 thinking 时沿用端点默认。
     pub fn for_turn(mut self, model: String, temperature: f32, thinking: Option<&str>) -> Self {
         self.model = model;
