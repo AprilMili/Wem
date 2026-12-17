@@ -41,7 +41,7 @@ pub struct HarnessConfig {
     /// 压缩线；None = 用主 agent 的策略
     pub compact_threshold: Option<f32>,
     /// 压缩策略名；None = core 的默认（阈值策略）
-    pub compaction: Option<String>,
+    pub compaction_strategy: Option<String>,
 }
 
 /// 配置名 → 一套配置。名字就是 spawn_agent 的 harness 参数写的那个词
@@ -126,7 +126,7 @@ pub(crate) fn apply_to(
             "harness 配置「{name}」的预算 {budget} 超过主 agent 的 {main_budget}：预算只能更紧，不能更宽"
         ));
     }
-    if let Some(strategy) = harness.compaction.as_deref()
+    if let Some(strategy) = harness.compaction_strategy.as_deref()
         && compaction_strategy(strategy).is_none()
     {
         return Err(format!(
@@ -154,7 +154,7 @@ pub(crate) fn apply_to(
             ..base
         });
     }
-    if let Some(strategy) = harness.compaction.as_deref() {
+    if let Some(strategy) = harness.compaction_strategy.as_deref() {
         config.compaction_strategy = Some(strategy.to_string());
     }
     Ok(())
@@ -193,7 +193,7 @@ mod tests {
             prompt: Some("只读评审".to_string()),
             budget_tokens: Some(40_000),
             compact_threshold: Some(0.6),
-            compaction: Some(THRESHOLD_STRATEGY.to_string()),
+            compaction_strategy: Some(THRESHOLD_STRATEGY.to_string()),
         }
     }
 
@@ -243,7 +243,7 @@ mod tests {
                 prompt: None,
                 budget_tokens: None,
                 compact_threshold: None,
-                compaction: None,
+                compaction_strategy: None,
             },
             None,
             &names(&["read_file", "grep", "shell_exec"]),
@@ -337,7 +337,7 @@ mod tests {
             &mut config,
             "reviewer",
             &HarnessConfig {
-                compaction: Some("magic".to_string()),
+                compaction_strategy: Some("magic".to_string()),
                 ..reviewer()
             },
             Some(&names(&["read_file"])),

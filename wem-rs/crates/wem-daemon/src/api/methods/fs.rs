@@ -14,7 +14,7 @@ use crate::api::wire::projection::outbound::{
 };
 use crate::api::wire::reply::{decode, to_value};
 
-use wem_agent::agent::sessions::FileContentError;
+use wem_agent::agent::sessions::FileReadError;
 use wem_agent::agent::sessions::session::files::{engine_for, fs_list_in, fs_read_in, fs_write_in};
 
 #[derive(Deserialize)]
@@ -92,10 +92,10 @@ pub(crate) async fn write(params: &Value, state: &WsState) -> Result<Value, AppE
 
 /// 只读视图的失败 → 接口错误。「不存在」与「不许看」必须分开：前者客户端刷新
 /// 列表，后者它得说清是权限门拒的（换路径没用）
-fn view_error(error: FileContentError) -> AppError {
+fn view_error(error: FileReadError) -> AppError {
     match error {
-        FileContentError::NotFound(message) => AppError::NotFound(message),
-        FileContentError::Denied(message) => AppError::BadRequest(format!("路径不可读：{message}")),
-        FileContentError::BadRequest(message) => AppError::BadRequest(message),
+        FileReadError::NotFound(message) => AppError::NotFound(message),
+        FileReadError::Denied(message) => AppError::BadRequest(format!("路径不可读：{message}")),
+        FileReadError::BadRequest(message) => AppError::BadRequest(message),
     }
 }

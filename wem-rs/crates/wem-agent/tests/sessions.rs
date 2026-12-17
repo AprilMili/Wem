@@ -93,7 +93,7 @@ impl ModelApi for MockProtocol {
     async fn stream_generation(
         &self,
         _system: &str,
-        messages: &[wem_agent_core::vocabulary::ProtocolMessage],
+        messages: &[wem_agent_core::vocabulary::ModelMessage],
         _tools: &[wem_agent_core::model_api::ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         self.call_log.lock().unwrap().push(messages.len());
@@ -159,7 +159,7 @@ impl ModelApi for MockProtocol {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[wem_agent_core::vocabulary::ProtocolMessage],
+        _messages: &[wem_agent_core::vocabulary::ModelMessage],
         _tools: &[wem_agent_core::model_api::ToolDef],
     ) -> Result<String, ModelApiError> {
         // 压缩摘要的 mock 产出
@@ -324,7 +324,7 @@ fn reviewer_harness() -> wem_agent::agent::harness::HarnessConfigTable {
             prompt: Some("只读评审：只看，不改。".to_string()),
             budget_tokens: Some(40_000),
             compact_threshold: Some(0.6),
-            compaction: Some("threshold".to_string()),
+            compaction_strategy: Some("threshold".to_string()),
         },
     )
 }
@@ -459,7 +459,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
                 prompt: None,
                 budget_tokens,
                 compact_threshold: None,
-                compaction: None,
+                compaction_strategy: None,
             },
         )
     };
@@ -798,7 +798,7 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
             prompt: None,
             budget_tokens: None,
             compact_threshold: None,
-            compaction: None,
+            compaction_strategy: None,
         },
     );
     let hub = build_hub_with_two_providers(main_provider.clone(), sub_provider.clone(), harness);

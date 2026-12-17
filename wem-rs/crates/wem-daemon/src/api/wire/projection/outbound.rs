@@ -913,8 +913,8 @@ pub(crate) fn directory_listing_view(
 }
 
 /// fs.read 的返回：编码由「是不是二进制」翻成线上那一档，不做转码
-pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileContent) -> FileContent {
-    let wem_agent::agent::sessions::FileContent {
+pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileReadResult) -> FileContent {
+    let wem_agent::agent::sessions::FileReadResult {
         path,
         version,
         size_bytes,

@@ -525,7 +525,7 @@ mod tests {
         use wem_agent_core::model_api::{
             EndpointConfig, GenerationStream, ModelApi, ModelApiError,
         };
-        use wem_agent_core::vocabulary::ProtocolMessage;
+        use wem_agent_core::vocabulary::ModelMessage;
 
         /// 按端点配置的 base_url 分派：坏的那家直接失败，好的那家回一句话
         struct ByEndpoint;
@@ -537,7 +537,7 @@ mod tests {
             async fn stream_generation(
                 &self,
                 _system: &str,
-                _messages: &[ProtocolMessage],
+                _messages: &[ModelMessage],
                 _tools: &[wem_agent_core::model_api::ToolDef],
             ) -> Result<GenerationStream, ModelApiError> {
                 Err(ModelApiError::Network("stream stub".into()))
@@ -546,7 +546,7 @@ mod tests {
             async fn complete_generation(
                 &self,
                 _system: &str,
-                _messages: &[ProtocolMessage],
+                _messages: &[ModelMessage],
                 _tools: &[wem_agent_core::model_api::ToolDef],
             ) -> Result<String, ModelApiError> {
                 self.0
@@ -620,7 +620,7 @@ mod tests {
         use wem_agent_core::model_api::{
             EndpointConfig, GenerationStream, ModelApi, ModelApiError,
         };
-        use wem_agent_core::vocabulary::ProtocolMessage;
+        use wem_agent_core::vocabulary::ModelMessage;
 
         struct Fixed;
 
@@ -629,7 +629,7 @@ mod tests {
             async fn stream_generation(
                 &self,
                 _system: &str,
-                _messages: &[ProtocolMessage],
+                _messages: &[ModelMessage],
                 _tools: &[wem_agent_core::model_api::ToolDef],
             ) -> Result<GenerationStream, ModelApiError> {
                 Err(ModelApiError::Network("stream stub".into()))
@@ -638,7 +638,7 @@ mod tests {
             async fn complete_generation(
                 &self,
                 _system: &str,
-                _messages: &[ProtocolMessage],
+                _messages: &[ModelMessage],
                 _tools: &[wem_agent_core::model_api::ToolDef],
             ) -> Result<String, ModelApiError> {
                 Ok("ok".to_string())

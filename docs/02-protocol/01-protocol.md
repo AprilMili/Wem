@@ -8,7 +8,7 @@
 
 **wire，报文形状。** 方法名、请求参数、响应、通知、事件，以及这些消息里出现的所有数据结构（消息、会话摘要、权限决策、快照、知识库的块树）。判据一句话：daemon 的哪个方法或通知带它出线？答不上来的不属于这一面。
 
-**settings，配置文件形状。** `wem.json` 能写下的东西：`agent` 段、`providers`、`mcp_servers`、`hooks`、`context_limits`、`audio`。判据也是一句话：前端表单在 `agent.config.read` 交回的原文里读到它、在 `agent.config.write` 收下的原文里写下它。配置形状同样是接口对象，理由是前端直接读写这份文件：三个界面的设置页按这些字段名渲染表单，把文件原文原样交回，daemon 打码只换值、不换形状。字段名一旦两边不一致，表单就填不上，所以它要跟报文形状一样只有一份、从同一处生成。
+**settings，配置文件形状。** `wem.json` 能写下的东西：`agent` 段（`endpoints`、`model`、`routes`、`compaction`、`harness`、`mcp_servers`、`hooks`、`context_limits` 等）、`database` 段、`audio` 段。判据也是一句话：前端表单在 `agent.config.read` 交回的原文里读到它、在 `agent.config.write` 收下的原文里写下它。配置形状同样是接口对象，理由是前端直接读写这份文件：三个界面的设置页按这些字段名渲染表单，把文件原文原样交回，daemon 打码只换值、不换形状。字段名一旦两边不一致，表单就填不上，所以它要跟报文形状一样只有一份、从同一处生成。
 
 反过来说，只在一侧本机干的事不该放进来：读写配置文件（连按什么顺序找它）、取值合法性、打码与还原、找仓库根、起进程、算 git 状态。另一侧不需要知道这些。
 
@@ -46,7 +46,7 @@
 | agent/pending | 挂起的审批与提问快照 |
 | agent/rewind | 回退点（session.rewind_points） |
 | agent/files | 工作目录的只读视图（fs.list / fs.read / fs.write） |
-| agent/model | 模型清单（agent.model.list 与 agent.provider.models） |
+| agent/model | 模型清单（agent.model.list 与 agent.endpoint.models） |
 | agent/mcp | MCP 来源连不上的原因（agent.mcp.status） |
 | agent/snapshot | Agent 快照、历史分页、任务输出 |
 | agent/stats | 统计快照 |
@@ -65,7 +65,7 @@
 | 模块 | 放什么 |
 | --- | --- |
 | config | 整份 wem.json 的根（Config）、agent 段、database 段 |
-| provider | 端点条目（ProviderInfo）、模型条目（ModelInfo）、wire 的种类 |
+| provider | 端点条目（EndpointInfo）、模型条目（ModelInfo）、模型接口方言的种类（ModelApiKind） |
 | mcp | MCP server 条目 |
 | hooks | 生命周期钩子的配置 |
 | context | 上下文策略与额度 |
@@ -73,7 +73,7 @@
 | agent | 主 Agent 的键名规则 |
 | secrets | 打码值的前缀（`MASKED_KEY_PREFIX`） |
 
-两份都不出的东西：发给模型的消息投影在 `wem-agent-core` 的 provider 层，注入片段的渲染在 `wem-tui`。
+两份都不出的东西：发给模型的消息投影在 `wem-agent-core` 的 `model_api` 层，注入片段的渲染在 `wem-tui`。
 
 ### 返回体也在这里
 

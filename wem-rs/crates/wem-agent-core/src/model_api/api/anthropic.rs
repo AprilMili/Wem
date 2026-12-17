@@ -29,7 +29,7 @@ use crate::model_api::{
     EndpointConfig, GenerationEvent, GenerationStream, ModelApi, ModelApiError, ToolDef,
 };
 use crate::vocabulary::from_anthropic_parts;
-use crate::vocabulary::message::ProtocolMessage;
+use crate::vocabulary::model_message::ModelMessage;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
 // 对应 POST /v1/messages 的请求体
@@ -137,7 +137,7 @@ impl AnthropicMessages {
     ///   replay_thinking=false 时全部不传（摘要等短途请求不需要思考延续）
     /// - 图片（含工具结果里的）：tool_result.content 原生支持 image 块，子块直投影
     fn convert_messages(
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         vision: bool,
         replay_thinking: bool,
         allow_empty_signature: bool,
@@ -247,7 +247,7 @@ impl AnthropicMessages {
     fn build_body(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         vision: bool,
         sdk_tools: &[serde_json::Value],
         cache: bool,
@@ -363,7 +363,7 @@ impl ModelApi for AnthropicMessages {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
@@ -447,7 +447,7 @@ impl ModelApi for AnthropicMessages {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn image_block_vision_on_off() {
         let (_dir, path) = crate::tests::write_test_png("wem_test_anthropic.png");
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
@@ -720,7 +720,7 @@ mod tests {
         // 工具结果子块：Text 直通 + Image 物化，全部留在同一条 user 消息的
         // tool_result.content 数组里（Anthropic 原生支持，无需拆消息）
         let (_dir, path) = crate::tests::write_test_png("wem_test_anthropic_tool.png");
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".into(),
@@ -809,7 +809,7 @@ mod tests {
     /// 按空签名形态保留；replay_thinking=false（摘要）全不传；空思考且无签名跳过
     #[test]
     fn thinking_replay_signed_verbatim_unsigned_to_text_or_empty_signature() {
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -858,11 +858,11 @@ mod tests {
             ..EndpointConfig::default()
         });
         let msgs = vec![
-            ProtocolMessage {
+            ModelMessage {
                 role: Role::User,
                 content: vec![ContentBlock::Text { text: "hi".into() }],
             },
-            ProtocolMessage {
+            ModelMessage {
                 role: Role::Assistant,
                 content: vec![ContentBlock::Text { text: "ok".into() }],
             },

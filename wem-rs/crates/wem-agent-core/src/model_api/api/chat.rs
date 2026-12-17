@@ -12,7 +12,7 @@ use crate::model_api::config::normalize_model;
 use crate::vocabulary::content::ContentBlock;
 use crate::vocabulary::role::Role;
 
-use crate::vocabulary::message::ProtocolMessage;
+use crate::vocabulary::model_message::ModelMessage;
 use crate::vocabulary::usage::Usage;
 
 use crate::model_api::{
@@ -64,7 +64,7 @@ impl OpenaiCompletions {
     /// assistant 消息顶层字段（工具轮不回传会被 400，见 content 模块头注释）。
     fn convert_messages(
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         vision: bool,
         no_vision: &str,
     ) -> Vec<Value> {
@@ -199,7 +199,7 @@ impl OpenaiCompletions {
     async fn stream_chat(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationEventStream, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
@@ -264,7 +264,7 @@ impl ModelApi for OpenaiCompletions {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         Ok(GenerationStream::new(
@@ -275,7 +275,7 @@ impl ModelApi for OpenaiCompletions {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
@@ -553,7 +553,7 @@ mod tests {
     #[test]
     fn convert_thinking_roundtrip() {
         // 工具轮 assistant（含思考）→ 回传 reasoning_content 顶层字段（deepseek 官方规矩）
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn image_projection_vision_on_off() {
         let (_dir, path) = crate::tests::write_test_png("wem_test_chat.png");
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
@@ -596,7 +596,7 @@ mod tests {
     fn tool_result_image_split_to_user_message() {
         // 工具结果里的图片：文字进 role:tool（字符串），图拆相邻 user 消息发
         let (_dir, path) = crate::tests::write_test_png("wem_test_chat_tool.png");
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
@@ -628,7 +628,7 @@ mod tests {
         // 图片消息必须排在全部 tool 消息之后——OpenAI 严格校验 assistant(tool_calls)
         // 后紧跟 tool 消息，中间插 user 会 400
         let (_dir, path) = crate::tests::write_test_png("wem_test_chat_multi.png");
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::User,
             content: vec![
                 ContentBlock::ToolResult {

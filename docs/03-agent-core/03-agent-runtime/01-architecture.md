@@ -67,7 +67,7 @@ pub struct AgentRuntime {
 
 两条出路的性质不同：`persist_fn` 把消息事实写入 `AgentMessageLog`，`sink` 只发当前过程的增量事件。客户端从事件流看到正在生成的文本，下一次 Step 从 ContextManager 读取已经持久化的消息。两条路径分开后，逐字输出不会写成一串历史记录，恢复时也有完整事实可读。事件出口的实现要把账本落盘办完才返回——返回得早了断电会少一条。
 
-装配只有一处：`SessionDeps::runtime_deps`。业务在这一步先按 `role_of(agent_id)` 算出角色该有的两样东西——上下文上限（`ContextLimits` 里取主还是取子）与工具面（`SessionToolSurface` 构造时就把角色定下来，交出去的名单里不再有角色这一维）——再把 `ModelRegistry`（模型名 → provider）包成 `ModelRouter`、把 `HookEngine` 包成 `RuntimeGlobals`、把文案实现、探针、存储、持久化回调和逐 agent 参数一起装进去。`ToolRegistry` 保存已注册的工具条目，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些依赖里取当前快照。
+装配只有一处：`SessionDeps::runtime_deps`。业务在这一步先按 `role_of(agent_id)` 算出角色该有的两样东西——上下文上限（`ContextLimits` 里取主还是取子）与工具面（`SessionToolSurface` 构造时就把角色定下来，交出去的名单里不再有角色这一维）——再把 `Catalog`（模型名 → `ModelApi` 模板）包成 `ModelRouter`、把 `HookEngine` 包成 `RuntimeGlobals`、把文案实现、探针、存储、持久化回调和逐 agent 参数一起装进去。`ToolRegistry` 保存已注册的工具条目，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些依赖里取当前快照。
 
 主 Agent 和子 Agent 使用同一个 `AgentRuntime` 类型，内核也不为它们分叉。谁跟随 Session 建立销毁、谁能在空闲后被释放再从配置和消息历史重建，是会话域的规矩（`AgentEntry`）；权限共用会话那一份引擎，工具范围由业务交上来的名单说话，能不能继续派发由业务给的工具集与角色规则说话——三样都不需要内核认识「角色」。
 
@@ -84,7 +84,7 @@ pub struct AgentRuntime {
 
 Run 是一次完整执行。忙碌期间排队的消息可以并入当前 Run，所以一个 Run 可能处理多组用户输入。
 
-Turn 是模型路由的冻结边界。Turn 开始时向 `ModelRouter` 问一次路线：`resolve(agent_id)` 回一个 `TurnModel`（模型名、provider、窗口），再与业务给的 `context_max_tokens` 取小，冻成本轮的一份 `Turn` 快照；这个 Turn 的所有 Step 共用同一份配置。后续输入在同一 Run 中形成新 Turn 时会重新问一次，因此切换模型或思考档位从下一个 Turn 生效，不会把同一个 Step 的上下文与请求协议中途换轨。路线解析失败时仍拿到一份 `RouteFailure`（请求的模型名、它声明的窗口、失败原因）——组装照走，生成入口再报明确的模型路由错误。
+Turn 是模型路由的冻结边界。Turn 开始时向 `ModelRouter` 问一次路线：`resolve(agent_id)` 回一个 `TurnModel`（端点、模型名、模型接口、模型能力），再与业务给的 `context_max_tokens` 取小，冻成本轮的一份 `Turn` 快照；这个 Turn 的所有 Step 共用同一份配置。后续输入在同一 Run 中形成新 Turn 时会重新问一次，因此切换模型或思考档位从下一个 Turn 生效，不会把同一个 Step 的上下文与请求协议中途换轨。路线解析失败时仍拿到一份 `RouteFailure`（请求的模型名、它声明的窗口、失败原因）——组装照走，生成入口再报明确的模型路由错误。
 
 Loop 是实现 Run 的循环对象，每次 Run 创建一个。它持有本 Run 的取消令牌、事件发送端和本 Step 的上下文快照。
 
@@ -209,7 +209,7 @@ system 与工具声明不做成条目：它们恒在、结构上必然唯一，�
 ```rust
 struct StepInput {
     model: String,
-    provider: Option<Arc<dyn Provider>>,
+    api: Option<Arc<dyn ModelApi>>,
     context: ModelContext,
 }
 ```
@@ -244,7 +244,7 @@ struct PendingToolCall {
 
 `args_json` 保持 JSON 字符串，因为模型也是逐字生成参数文本。调用结束后再统一解析。并行工具调用的增量可能交错到达，按 id 分槽可以避免参数写进错误的调用。
 
-Provider 返回真实 usage 后，ContextManager 用实际 token 校准本地估算。`Usage` 事件同时携带真实用量和当前上下文快照，供界面显示。用量在 provider 里是内部对象 `Usage`，出线之前由 `loop_runner` 投影成接口对象的 `UsageReport`，事件本身仍是协议层的 wire 形状。
+模型接口返回真实 usage 后，ContextManager 用实际 token 校准本地估算。`Usage` 事件同时携带真实用量和当前上下文快照，供界面显示。用量在模型接口里是内部对象 `Usage`，出线之前由 `loop_runner` 投影成接口对象的 `UsageReport`，事件本身仍是协议层的报文形状。
 
 用量观测还包括 cache read 和 cache creation。ContextManager 在内存中保留最近 64 个样本，`ContextSnapshot` 展示最近 20 条，用于判断上下文组成、工具 schema 和缓存命中随时间的变化。
 
@@ -431,11 +431,11 @@ flowchart TB
 | 角色与额度 | `AgentKind`、`role_of`、`ContextLimits`（`max_tokens_for`） | `wem-rs/crates/wem-agent/src/agent/{kind.rs,sessions/agent_key.rs,settings.rs}` |
 | harness 配置 | `HarnessConfig`、`HarnessConfigTable`、`apply_to`、`COMPACTION_STRATEGIES` | `wem-rs/crates/wem-agent/src/agent/harness.rs`、`wem-rs/crates/wem-protocol/src/settings/config.rs` |
 | 消息事实 | `AgentMessageLog`、`LedgerMessage` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-agent-core/src/agent/ledger/` |
-| 模型接入 | `Provider`（三家协议适配）在 core；`ModelRegistry`、端点目录在业务 | `wem-rs/crates/wem-agent-core/src/provider/`、`wem-rs/crates/wem-agent/src/agent/endpoints/` |
+| 模型接入 | `ModelApi`（三家协议适配）在 core；`Endpoint`、`Catalog`、`ModelSelection` 在业务 | `wem-rs/crates/wem-agent-core/src/model_api/`、`wem-rs/crates/wem-agent/src/agent/endpoints/` |
 | 后台命令 | `ProcessExecutor`、`ToolCapabilities` | `wem-rs/crates/wem-agent/src/agent/process/executor.rs`、`wem-rs/crates/wem-agent/src/agent/tools/capabilities.rs` |
 | 状态与事件 | `AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/wire/agent/event.rs` |
 
-模块职责按执行边界划分：`loop_runner` 编排一次 Run，`tool_batch` 与 `tool_gate` 处理工具批次，`context` 负责模型输入，`provider` 负责模型协议，`background` 是作业框架，`sessions` 负责成员和会话生命周期，业务的 `process` 负责起进程、`tasks` 负责作业的落库。AgentLoop 只依赖 `RuntimeDeps` 和当前 Agent 的执行状态，Session 继续管理成员、租约和对外控制面。
+模块职责按执行边界划分：`loop_runner` 编排一次 Run，`tool_batch` 与 `tool_gate` 处理工具批次，`context` 负责模型输入，`model_api` 负责模型协议，`background` 是作业框架，`sessions` 负责成员和会话生命周期，业务的 `process` 负责起进程、`tasks` 负责作业的落库。AgentLoop 只依赖 `RuntimeDeps` 和当前 Agent 的执行状态，Session 继续管理成员、租约和对外控制面。
 
 ## 8. 架构不变量（硬约定）
 

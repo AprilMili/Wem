@@ -372,7 +372,7 @@ mod tests {
     use crate::agent::context::UserContext;
     use crate::agent::ledger::MessageSender;
     use crate::vocabulary::ContentBlock;
-    use crate::vocabulary::ProtocolMessage;
+    use crate::vocabulary::ModelMessage;
     use async_trait::async_trait;
 
     use super::*;
@@ -406,7 +406,7 @@ mod tests {
         async fn stream_generation(
             &self,
             _system: &str,
-            _messages: &[ProtocolMessage],
+            _messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<GenerationStream, ModelApiError> {
             unreachable!("组装测试不走流式生成")
@@ -415,7 +415,7 @@ mod tests {
         async fn complete_generation(
             &self,
             _system: &str,
-            messages: &[ProtocolMessage],
+            messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<String, ModelApiError> {
             self.seen
@@ -431,7 +431,7 @@ mod tests {
         async fn stream_generation(
             &self,
             _system: &str,
-            _messages: &[ProtocolMessage],
+            _messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<GenerationStream, ModelApiError> {
             // 组装测试不产生模型流：这条路径只在真跑 loop 时用到
@@ -441,7 +441,7 @@ mod tests {
         async fn complete_generation(
             &self,
             _system: &str,
-            _messages: &[ProtocolMessage],
+            _messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<String, ModelApiError> {
             let calls = self.calls.fetch_add(1, Ordering::SeqCst) + 1;

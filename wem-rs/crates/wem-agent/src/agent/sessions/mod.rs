@@ -40,6 +40,6 @@ pub use inbound_source::InboundSource;
 pub use notice_bus::{Notice, NoticeBus, NoticeReceiver, interruption_notice};
 pub use registry::{SessionRegistry, SessionRegistryConfig};
 pub use types::{
-    DirectoryEntry, DirectoryListing, FileContent, FileContentError, FileWriteConflict,
+    DirectoryEntry, DirectoryListing, FileReadError, FileReadResult, FileWriteConflict,
     FileWriteOutcome, ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError,
 };

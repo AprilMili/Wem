@@ -120,7 +120,7 @@ mod tests {
     use crate::agent::context::{ContextManager, ContextPolicy, ContextTransform};
     use crate::agent::ledger::{HistoryWrite, LedgerMessage, MessageKind};
     use crate::model_api::{GenerationStream, ModelApiError, ToolDef};
-    use crate::vocabulary::ProtocolMessage;
+    use crate::vocabulary::ModelMessage;
 
     /// 摘要替身：要么给一段短摘要，要么失败
     struct SummaryProvider {
@@ -132,7 +132,7 @@ mod tests {
         async fn stream_generation(
             &self,
             _system: &str,
-            _messages: &[ProtocolMessage],
+            _messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<GenerationStream, ModelApiError> {
             unreachable!("压缩不走流式生成");
@@ -141,7 +141,7 @@ mod tests {
         async fn complete_generation(
             &self,
             _system: &str,
-            _messages: &[ProtocolMessage],
+            _messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<String, ModelApiError> {
             if self.fail {

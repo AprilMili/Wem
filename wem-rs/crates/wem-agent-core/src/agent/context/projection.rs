@@ -7,11 +7,11 @@ use crate::agent::ledger::MessageKind;
 use crate::vocabulary::{ContentBlock, Role};
 
 use crate::agent::ledger::LedgerMessage;
-use crate::vocabulary::ProtocolMessage;
+use crate::vocabulary::ModelMessage;
 
 /// ToolResult 里的 artifact 引用补进正文头部：模型看到的是「输出被截断、
 /// 全文在哪个文件」，而不是一份没头没尾的结果。
-pub(crate) fn project(message: &LedgerMessage) -> ProtocolMessage {
+pub(crate) fn project(message: &LedgerMessage) -> ModelMessage {
     let role = match message.kind() {
         MessageKind::Assistant => Role::Assistant,
         _ => Role::User,
@@ -32,5 +32,5 @@ pub(crate) fn project(message: &LedgerMessage) -> ProtocolMessage {
             );
         }
     }
-    ProtocolMessage { role, content }
+    ModelMessage { role, content }
 }

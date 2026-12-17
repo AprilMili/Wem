@@ -118,7 +118,7 @@ flowchart TB
 | `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态              | 这台机器上的约定，agent、daemon、tui 三家同一份 | 任何依赖              |
 | `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）      | 它是两边的接口，在最底下                    | 任何一端的实现与规则        |
 | `wem-db`        | SQLite 的连接和公共设置                            | 会话库和知识库的索引库都要它，不在两边各写一份         | 表和表里的业务           |
-| `wem-agent-core` | 引擎：循环骨架、上下文装配与压缩、事件序号、计量、权限门、工具平台、框架钩子，以及模型接入的三层（词汇、路由、wire 适配）。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
+| `wem-agent-core` | 引擎：循环骨架、上下文装配与压缩、事件序号、计量、权限门、工具平台、框架钩子，以及模型接口（三家协议适配）与词汇。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
 | `wem-agent`     | 会话与应用层：装配、文案、工具实现、后台执行、存储实现、环境探针 | 它认识业务，也认识 core；core 不认识它 | 知识库、daemon、界面 |
 | `wem-doc`       | 文档内核：wemd 的解析与写回、块级操作与并发提交（块版本、占位、按提交撤销）   | 一篇文档的格式与块操作只有一份实现，知识库和将来的编辑入口共用 | 知识库、agent、界面      |
 | `wem-knowledge` | 知识库的领域语义与索引：块树、编辑规则、从包算出的索引行、工作空间          | 知识库是另一条能力，不依赖 agent             | agent、daemon、界面   |
@@ -207,39 +207,36 @@ wem-rs/crates/wem-layout/src/
 
 跑 git、向上找仓库根这类采集动作不在这里，在业务侧的环境探针（`wem-agent` 的 `agent/folder.rs`，实现 core 的 `EnvironmentProbe`）；core 只拿探针采回来的事实，自己不跑 git。两端传的形状（`FolderInfo`、`FolderSummary`）在接口层里。
 
-#### 模型接入：core 里的三层
+#### 模型接入：core 的 `model_api/`，端点与选择在业务
 
-和模型提供方打交道的那部分现在住在 core 里，分三层摆。判据是「谁会在什么情况下改」：
+core 只留协议适配这一层：把三家的报文收成同一套内部形状。谁来决定用哪家、用哪个模型，那是业务的事，住在 `wem-agent/src/agent/endpoints/`。
 
-- `vocabulary/`：内容块、角色、消息、用量。引擎共用，不属于任何一层。加一种块只动这里
-- `model/`：端点声明、模型路由与窗口预算、按 wire 造实例、向服务商拉模型列表。改窗口只动这里
-- `provider/`：只和外面说话。HTTP 与 SSE 拆帧、退避重试、聚合句柄（既有事件流又有 finish）、三家 wire 各一个文件
+- `vocabulary/`：内容块、角色、发给模型的消息（`ModelMessage`）、用量。引擎与三家协议共用
+- `model_api/`：模型接口 `ModelApi` 与它要的输入（`ModelMessage`、`ToolDef`），三家协议各一个实现文件，连同流事件、错误、重试、HTTP 与 SSE
+- 端点、模型表与选择串在业务：`EndpointInfo` 是端点声明，`Endpoint` 把端点 id 挂在模型接口外面，`Catalog` 是模型名的表，`parse_model_selection` 读选择串，`RegisteredRouter` 实现 core 的 `ModelRouter`
 
 ```
 wem-rs/crates/wem-agent-core/src/
 ├── vocabulary/
-│   ├── content.rs      内容块与产物引用
-│   ├── role.rs         角色
-│   ├── message.rs      发给模型的一条消息
-│   └── usage.rs        用量
-├── model/
-│   ├── endpoint.rs     端点声明：协议族、模型信息、端点配置
-│   ├── registry.rs     路由：模型名 → 走哪条 wire、上下文预算
-│   ├── factory.rs      构造：把端点配置变成模型实例
-│   └── discovery.rs    调端点的模型列表接口
-└── provider/
-    ├── provider.rs     Provider 接口
-    ├── event.rs        流式事件
-    ├── error.rs        错误
-    ├── config.rs       端点构造参数
-    ├── tool_def.rs     工具声明与两家 schema 的转换
-    ├── stream.rs       聚合句柄：事件流 + finish，聚合只有一份
-    ├── http.rs         共享 HTTP 客户端、header、状态码映射、SSE 拆帧
-    ├── retry.rs        指数退避（建立阶段与流内共用同一口径）
-    └── api/            anthropic / chat / responses，一个 wire 一个文件
+│   ├── content.rs       内容块与产物引用
+│   ├── role.rs          角色
+│   ├── model_message.rs 发给模型的一条消息
+│   └── usage.rs         用量
+├── agent/model.rs       模型能力声明：ModelCapabilities、ModelInput、ModelCost
+└── model_api/
+    ├── model_api.rs     ModelApi 接口：stream_generation / complete_generation / name
+    ├── factory.rs       ModelApiFactory 与 build_model_api：按协议造实例
+    ├── config.rs        EndpointConfig 构造参数、ModelApiKind、normalize_model
+    ├── event.rs         GenerationEvent 与 GenerationEventStream
+    ├── stream.rs        聚合句柄：事件流 + finish，聚合只有一份
+    ├── error.rs         ModelApiError（超窗与断流的归类在这里）
+    ├── tool_def.rs      工具声明与 Chat / Responses 两种 schema
+    ├── http.rs          共享 HTTP 客户端、header、状态码映射、SSE 拆帧
+    ├── retry.rs         指数退避（建立阶段与流内共用同一口径）
+    └── api/             chat.rs / responses.rs / anthropic.rs，一个协议一个文件
 ```
 
-`Usage` 是这一层内部的单次上报，只有它认得三家 wire 的原始字段。要出线时由 daemon 的投影翻成接口对象的 `UsageReport`，两边不互相依赖。
+`Usage` 是这一层内部的单次上报，只有它认得三家协议的原始字段。要出线时由 daemon 的投影翻成接口对象的 `UsageReport`，两边不互相依赖。
 
 
 #### 引擎：wem-agent-core
@@ -284,7 +281,7 @@ wem-rs/crates/wem-agent/src/
 │   ├── process/      起进程的手艺：选解释器、处理 && 语法、伪终端、洗输出
 │   ├── folder.rs     环境探针：仓库根、目录名、git 状态
 │   ├── shell/        （已并入 process/，若仍在则同义）
-│   ├── endpoints.rs  端点装配：产品配置变成模型注册表
+│   ├── endpoints/    端点与选择：声明、模型表、选择串、自动路由、装配、拉模型列表
 │   └── …             消息索引、后台执行器各一个文件
 ├── repo/             会话库的表和读写
 ├── audio/            语音输入
@@ -426,7 +423,7 @@ wem-vscode/src/
 | 应用     | 接下来发生什么：装载、投递、起一轮、派子 agent、回退、收口   | sessions                                              |
 | 执行     | 一轮怎么跑：一步 = 要输入、调模型、跑工具、记事件            | runtime                                               |
 | 领域     | 规则和状态：权限、钩子、上下文、工具的规则、任务登记         | permission、hooks、context、tools、tasks              |
-| 基础设施 | 和外面打交道：模型服务商、进程、会话库                       | provider、shell、repo                                 |
+| 基础设施 | 和外面打交道：模型服务商、进程、会话库                       | 模型接口、shell、repo                                 |
 | 共用     | 几层都要用、但谁也不属于的东西：账本的写入形状、排队输入的记录、事件流、来源标识 | agent 顶层几个谁也不认识的文件，现在还散在各处 |
 
 ```mermaid

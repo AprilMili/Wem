@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::model_api::{
     GenerationEvent, GenerationEventStream, GenerationStream, ModelApi, ModelApiError, ToolDef,
 };
-use crate::vocabulary::{ProtocolMessage, Usage};
+use crate::vocabulary::{ModelMessage, Usage};
 use futures::stream;
 use tokio::sync::Mutex;
 
@@ -170,7 +170,7 @@ impl ModelApi for ScriptedProvider {
     async fn stream_generation(
         &self,
         _system: &str,
-        _messages: &[ProtocolMessage],
+        _messages: &[ModelMessage],
         _tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         self.streams
@@ -184,7 +184,7 @@ impl ModelApi for ScriptedProvider {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[ProtocolMessage],
+        _messages: &[ModelMessage],
         _tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         Err(ModelApiError::StreamParse(

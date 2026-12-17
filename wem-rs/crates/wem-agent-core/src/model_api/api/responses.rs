@@ -37,7 +37,7 @@ use crate::model_api::{
     EndpointConfig, GenerationEvent, GenerationEventStream, GenerationStream, ModelApi,
     ModelApiError, ToolDef,
 };
-use crate::vocabulary::message::ProtocolMessage;
+use crate::vocabulary::model_message::ModelMessage;
 use crate::vocabulary::usage::Usage;
 
 pub struct OpenaiResponses {
@@ -85,7 +85,7 @@ impl OpenaiResponses {
     ///   （function_call_output 的 output 是纯字符串，塞不进图）
     fn convert_messages(
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         vision: bool,
         no_vision: &str,
     ) -> Vec<Value> {
@@ -201,7 +201,7 @@ impl OpenaiResponses {
     async fn stream_responses(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationEventStream, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
@@ -276,7 +276,7 @@ impl ModelApi for OpenaiResponses {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         Ok(GenerationStream::new(
@@ -287,7 +287,7 @@ impl ModelApi for OpenaiResponses {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         let selected_model = normalize_model(&self.config.model);
@@ -534,7 +534,7 @@ mod tests {
     #[test]
     fn convert_user_and_system() {
         let system = "sys";
-        let msgs = vec![ProtocolMessage::user("你好")];
+        let msgs = vec![ModelMessage::user("你好")];
         let input = OpenaiResponses::convert_messages(system, &msgs, false, "<no-vision>");
         assert_eq!(input[0], json!({ "role": "system", "content": "sys" }));
         assert_eq!(
@@ -547,7 +547,7 @@ mod tests {
     fn convert_tool_call_and_result() {
         // assistant 的工具调用 + 下一条 user 的工具结果
         let msgs = vec![
-            ProtocolMessage {
+            ModelMessage {
                 role: Role::Assistant,
                 content: vec![ContentBlock::ToolUse {
                     id: "call_01".into(),
@@ -555,7 +555,7 @@ mod tests {
                     input: json!({ "city": "Beijing" }),
                 }],
             },
-            ProtocolMessage::tool_result("call_01", "sunny", false),
+            ModelMessage::tool_result("call_01", "sunny", false),
         ];
         let input = OpenaiResponses::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(
@@ -575,7 +575,7 @@ mod tests {
 
     #[test]
     fn convert_error_result_prefixes_error() {
-        let msgs = vec![ProtocolMessage::tool_result("call_02", "boom", true)];
+        let msgs = vec![ModelMessage::tool_result("call_02", "boom", true)];
         let input = OpenaiResponses::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(
             input[1]["output"],
@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn convert_thinking_to_reasoning_item() {
         // 思考链 → 独立 reasoning item 明文回传（deepseek 支持，Codex 同款格式）
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn image_message_vision_on_off() {
         let (_dir, path) = crate::tests::write_test_png("wem_test_responses.png");
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
@@ -802,7 +802,7 @@ mod tests {
     fn tool_result_image_split_to_user_message() {
         // 工具结果图片：output 只装文字，图拆相邻 user 消息（function_call_output 塞不进图）
         let (_dir, path) = crate::tests::write_test_png("wem_test_responses_tool.png");
-        let msgs = vec![ProtocolMessage::tool_result_blocks(
+        let msgs = vec![ModelMessage::tool_result_blocks(
             "call_1",
             vec![
                 ContentBlock::Text {
@@ -823,7 +823,7 @@ mod tests {
         // 同一轮双工具结果，第一个带图：图片 user 消息必须在全部
         // function_call_output 之后（output 要紧跟对应的 function_call）
         let (_dir, path) = crate::tests::write_test_png("wem_test_resp_multi.png");
-        let msgs = vec![ProtocolMessage {
+        let msgs = vec![ModelMessage {
             role: Role::User,
             content: vec![
                 ContentBlock::ToolResult {

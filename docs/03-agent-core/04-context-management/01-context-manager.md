@@ -58,8 +58,8 @@ flowchart LR
     store["ToolRegistry<br/>进程级工具箱"] --> pipeline
     pipeline --> composer["composer<br/>验证 / 估算 / 投影"]
     composer --> context["ModelContext<br/>冻结的 Step 输入"]
-    context --> provider["Provider 客户端<br/>system / messages / tools"]
-    provider -- "真实 usage" --> manager["ContextManager<br/>计量校准"]
+    context --> api["模型接口<br/>system / messages / tools"]
+    api -- "真实 usage" --> manager["ContextManager<br/>计量校准"]
     context -. "只读预览" .-> snapshot["ContextView<br/>界面观察"]
 ```
 
@@ -75,13 +75,13 @@ MessageView 有三个来源：
 
 清空对话时，消息列表、用量状态和压缩状态一起归零；策略、用户上下文和文件夹说明书保留，因为它们还是这个会话的属性。
 
-MessageView 里的 `Message` 带发送者和消息类别。Provider 角色投影、超长工具结果截断和用量分账都看类别（`MessageKind`）；发送者（`MessageSender`）只记录谁发的，供界面分类显示。环境更新也带发送者，但它只进入本次候选消息，不写入 MessageView，也不落日志：旧环境值对下一步没有价值，恢复时重新采集才是准确值。
+MessageView 里的 `Message` 带发送者和消息类别。模型接口的角色投影、超长工具结果截断和用量分账都看类别（`MessageKind`）；发送者（`MessageSender`）只记录谁发的，供界面分类显示。环境更新也带发送者，但它只进入本次候选消息，不写入 MessageView，也不落日志：旧环境值对下一步没有价值，恢复时重新采集才是准确值。
 
 工具相关的数据分两类：`ToolDef` 是本次 Step 冻结的工具声明，不属于历史；`ToolUse` 和 `ToolResult` 是 Message 内容块，属于对话历史。
 
-每一步组装都会从当前 ToolRegistry 重新解析出一份 `AgentToolSet`（名单由业务的 `ToolSurface` 给，内核只按名单吸附），本次 Step 的 Provider 声明和工具执行共用这份快照。两份东西按不同口径用：
+每一步组装都会从当前 ToolRegistry 重新解析出一份 `AgentToolSet`（名单由业务的 `ToolSurface` 给，内核只按名单吸附），本次 Step 的模型接口声明和工具执行共用这份快照。两份东西按不同口径用：
 
-- Provider 的 `tools` 参数（结构化声明）用**最新**解析结果：运行中新装的工具、MCP 刷新、`source_set_enabled` 启用的来源，下一步立即出现在声明面里，模型马上能调用；
+- 模型接口的 `tools` 参数（结构化声明）用**最新**解析结果：运行中新装的工具、MCP 刷新、`source_set_enabled` 启用的来源，下一步立即出现在声明面里，模型马上能调用；
 - system 里那段工具指南是纯文本、属于缓存前缀，用**首次组装时冻结**的那一份，保证 system 逐字节不变。
 
 压缩（本来就要重写上下文）或进程重启时，指南换成最新的，两边重新对齐。代价只有一处且不可避免：`tools` 参数变了，prompt cache 会从工具声明处作废一次。能省的只有「别每次都抖」这一点，因此冻结的是文字，不是能力。
@@ -100,7 +100,7 @@ sequenceDiagram
     participant C as ContextManager
     participant P as pipeline
     participant M as composer
-    participant V as Provider
+    participant V as 模型接口
 
     R->>C: assemble(request)
     C->>P: 进入 Step 准备
@@ -128,7 +128,7 @@ sequenceDiagram
 6. 组装 System。身份、规则、工具指南和文件夹说明书合成为 system 字段；配置了覆盖提示词时使用覆盖值。
 7. 纯组装。`composer` 先把重复的只读结果折成占位，再把一条工具结果消息的总额度公平分给其中每个调用结果，修正工具调用与结果配对，清理修复后变空的消息，最后按顺序生成条目。完整结果落盘时使用结构化 artifact 引用，不受正文裁剪影响。
 8. 该压就压。判据交给装配时选的 `CompactionStrategy`（见下一节与 `03-compaction-strategy.md`）：它说压哪一段，core 决定怎么压、压得够不够小。默认的 `ThresholdStrategy` 是原来的那条线——完整估算超过预算的 85% 就压，先机械折叠再摘要：整份输入还装得进窗口就挂后台摘要、本步照发，只有装不进窗口时才同步等一次。压缩没有进展时保留现状，防止死循环。
-9. 更新计量。ContextManager 按环境项和消息分别重算用量。Provider 返回真实 usage 后，再用 `calibrate` 校准估算漂移。
+9. 更新计量。ContextManager 按环境项和消息分别重算用量。模型接口返回真实 usage 后，再用 `calibrate` 校准估算漂移。
 
 ## ModelContext
 
@@ -156,19 +156,19 @@ system 与工具声明是字段，不是条目。它们恒在、结构上必然�
 | `Environment` | `Runtime` | 首次工作区基线，或后续变化 |
 | `Message` | `Message` | 用户、助手、工具结果等对话内容 |
 
-顺序由构造方式保证：system 恒在最前（providers 只有一个 system 字段），首次 `Runtime` 基线跟在它后面，消息按顺序追加，动态更新只在最末。`ModelContext` 只有组装器一个构造点，所以「基线在前、更新在尾」不需要再校验一遍。
+顺序由构造方式保证：system 恒在最前（模型接口只有一个 system 字段），首次 `Runtime` 基线跟在它后面，消息按顺序追加，动态更新只在最末。`ModelContext` 只有组装器一个构造点，所以「基线在前、更新在尾」不需要再校验一遍。
 
 `ModelContext` 构造完成后不再修改：工具声明和工具执行不会在半途变成两份；模型容灾切换可以复用同一份请求；本地估算也不挂在这份产物上——占用只有一个出口（`ContextUsage::used` 与出线的那份采样），免得同一个数字有两个来源互相打架。
 
-Provider 只需要三种投影：`system` 字段与首次 `Runtime` 合成 system；`tool_set` 提供工具声明；其余可见项按原顺序投影为消息。system 和工具声明不混入 Provider 消息列表。OpenAI、Anthropic 和 Responses 的协议差异由 Provider 客户端处理，它们消费的都是这份统一输入。
+模型接口只需要三种投影：`system` 字段与首次 `Runtime` 合成 system；`tool_set` 提供工具声明；其余可见项按原顺序投影为消息。system 和工具声明不混入发给模型的消息列表。OpenAI、Anthropic 和 Responses 的协议差异由 `model_api` 的各个实现处理，它们消费的都是这份统一输入。
 
-用量是本地估算，不是计费结果。它用于压缩决策和界面上的上下文占用；Provider 返回真实 usage 后，ContextManager 会用真实值校准后续判断。
+用量是本地估算，不是计费结果。它用于压缩决策和界面上的上下文占用；模型接口返回真实 usage 后，ContextManager 会用真实值校准后续判断。
 
 ## ContextView 与出线的 ContextSnapshot
 
-`ContextView` 直接回答「下一次 Step 会带什么」。它包含当前模型、冻结的 `ModelContext`、环境与消息统计（`ContextStats`），以及 `UsageSamples`——当前占用与分账，加最近几次 provider 上报的采样。被推迟（deferred）的工具来源从 `ModelContext.tool_set` 上读。
+`ContextView` 直接回答「下一次 Step 会带什么」。它包含当前模型、冻结的 `ModelContext`、环境与消息统计（`ContextStats`），以及 `UsageSamples`——当前占用与分账，加最近几次模型接口上报的采样。被推迟（deferred）的工具来源从 `ModelContext.tool_set` 上读。
 
-每条样本记录 Provider 的 input、output、cache read、cache creation，以及当时上下文各组成部分的估算。样本只保存在 ContextManager 内存中，最多保留 64 条，对外展示最近 20 条；预览不追加样本，Session 冷却或 daemon 重启后清空。
+每条样本记录模型接口上报的 input、output、cache read、cache creation，以及当时上下文各组成部分的估算。样本只保存在 ContextManager 内存中，最多保留 64 条，对外展示最近 20 条；预览不追加样本，Session 冷却或 daemon 重启后清空。
 
 预览调用 `preview`：沿用实际组装的 System、工具解析、环境差异和出口的截断与配对，但不执行压缩、不修改环境基线、不调用模型。因此观察不会改变运行状态。
 
@@ -192,7 +192,7 @@ flowchart LR
     strat -- Mask --> fit{"实测折完够不够小<br/>（落到窗口一半以下）"}
     fit -- 够 --> mech["写成一条压缩消息<br/>机械折叠 + 边界"]
     fit -- 不够 --> sum
-    strat -- Summarize --> gate{"摘要闸门<br/>在途 / 压不动上限 / 有没有 provider"}
+    strat -- Summarize --> gate{"摘要闸门<br/>在途 / 压不动上限 / 有没有模型接口"}
     sum --> gate
     gate -- 放行 --> bg["生成摘要<br/>装不下窗口就同步等，否则挂后台"]
     bg --> apply["下一个 step 边界<br/>写入压缩消息 + 边界"]

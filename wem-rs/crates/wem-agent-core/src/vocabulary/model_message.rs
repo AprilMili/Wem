@@ -7,12 +7,12 @@ use crate::vocabulary::content::ContentBlock;
 use crate::vocabulary::role::Role;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct ProtocolMessage {
+pub struct ModelMessage {
     pub role: Role,
     pub content: Vec<ContentBlock>,
 }
 
-impl ProtocolMessage {
+impl ModelMessage {
     pub fn user(text: impl Into<String>) -> Self {
         Self {
             role: Role::User,

@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crate::model_api::error::ModelApiError;
 use crate::model_api::stream::GenerationStream;
 use crate::model_api::tool_def::ToolDef;
-use crate::vocabulary::message::ProtocolMessage;
+use crate::vocabulary::model_message::ModelMessage;
 
 /// 模型接口：把一家服务商的接口方言（OpenAI Chat Completions / Responses /
 /// Anthropic Messages）收成同一套内部形状。
@@ -18,7 +18,7 @@ pub trait ModelApi: Send + Sync {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError>;
 
@@ -30,7 +30,7 @@ pub trait ModelApi: Send + Sync {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError>;
 

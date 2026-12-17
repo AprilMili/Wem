@@ -18,7 +18,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 两个要知道的边界：
 
-- **文件缺失或写坏时 daemon 照旧启动，但没有模型可用。** 启动时读不到或解析失败会回落到全默认值（只记一条 warn）；默认配置里 `endpoints` 是空的，`init.rs` 的 `build_model_registry` 只记一条 warn、以空注册表启动（没有内置端点表，模型端点必须写在配置里）。所以首次使用需要一份手写的 `wem.json`，没有任何代码会替你生成它；真去调模型时才会拿到「未配置 [agent].endpoints」的错误。
+- **文件缺失或写坏时 daemon 照旧启动，但没有模型可用。** 启动时读不到或解析失败会回落到全默认值（只记一条 warn）；默认配置里 `endpoints` 是空的，`init.rs` 的启动装配只记一条 warn、以空的 `Catalog` 启动（没有内置端点表，模型端点必须写在配置里）。所以首次使用需要一份手写的 `wem.json`，没有任何代码会替你生成它；真去调模型时才会拿到「未配置 [agent].endpoints」的错误。
 - 相对路径（如 `database.path`）按 daemon 的启动目录解析。
 
 ## 文件长什么样
@@ -166,16 +166,16 @@ daemon 常驻监听配置文件所在目录，按文件名过滤（编辑器「�
 TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页是同一套 RPC：
 
 - `agent.config.read` 读的是**文件当前的内容**（不是运行中的状态）：保留未知字段，密钥（`api_key` 与 MCP 的 `env` / `headers` 值）打码成 `***` 加尾四位，原文不出 daemon。表单没展示的字段（hooks、手写注释等）保存时原样保留；
-- `agent.config.write` 只覆盖 `providers` / `default_model` / `max_tokens` / `mcp_servers` 四个字段。打码值原样回传 = 未修改（provider 按 id、MCP 按 server 名 + 键名找回旧真值），回传空串 = 清除该 key。`mcp_servers` 先按 mcp_servers 的字段规则校验（名字空/重名/含 `__` 或 `:`、既没 `url` 也没 `command`、`url` 不是 http(s)、头名或 env 名不合法都在落盘前拒），再把打码值还原成旧真值（找不到旧值就拒），非法输入退回表单，磁盘和运行时都没动过。写盘先校验（JSON 要能解析、`providers` 不能为空），再临时文件 + rename 原子落盘；
+- `agent.config.write` 只覆盖 `endpoints` / `model` / `max_tokens` / `mcp_servers` 四个字段。打码值原样回传 = 未修改（端点按 id、MCP 按 server 名 + 键名找回旧真值），回传空串 = 清除该 key。`mcp_servers` 先按 mcp_servers 的字段规则校验（名字空/重名/含 `__` 或 `:`、既没 `url` 也没 `command`、`url` 不是 http(s)、头名或 env 名不合法都在落盘前拒），再把打码值还原成旧真值（找不到旧值就拒），非法输入退回表单，磁盘和运行时都没动过。写盘先校验（JSON 要能解析、`endpoints` 不能为空），再临时文件 + rename 原子落盘；
 - 桌面端的「设置 → MCP」编的就是 `mcp_servers` 这一节，同一个 RPC；每个 server 最近一次没连上的原因由 `agent.mcp.status` 读（键是 server 名），与 `source_get` 目录里看到的是同一份事实；
 - 保存成功后立刻走一次完整重载（不等 watcher 的防抖），有错当场显示在表单里；
-- 表单里的「从服务商拉取」调 `agent.provider.models`：拿表单当前填的地址与协议去探测 `GET {base_url}/models`（key 若是打码值，daemon 用已保存的真 key）。**拉取成功 = 地址和 key 都配对了**，兼作一次连接测试；拉到的模型要再保存一次才落盘。
+- 表单里的「从服务商拉取」调 `agent.endpoint.models`：拿表单当前填的地址与协议去探测 `GET {base_url}/models`（key 若是打码值，daemon 用已保存的真 key）。**拉取成功 = 地址和 key 都配对了**，兼作一次连接测试；拉到的模型要再保存一次才落盘。
 
 ## 改完怎么生效
 
 生效的机制是两阶段提交：
 
-1. **构建**：重读文件、解析、套环境变量覆盖，然后把 `providers` 合流成新的模型注册表（`wem-agent` 的 `agent::endpoints::build_registry`），重建 hooks；
+1. **构建**：重读文件、解析、套环境变量覆盖，然后把 `endpoints` 合流成新的模型表（`wem-agent` 的 `agent::endpoints::build_router`），重建 hooks；
 2. **提交**：全部构建成功，才把注册表、hooks、子 agent 池参数替换进运行时共享句柄，并更新进程内的配置快照和 audio 段。
 
 任何一步失败都保留旧态，避免出现「配置文件是新的、运行时是旧的」这种分裂。
@@ -190,21 +190,21 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 
 ## 装配链：配置到运行时
 
-「配置 → 能用的客户端」之间有两段：provider 模块只用已合流的参数构造客户端，把配置读进来、合流、装进运行时的那一段在这里。
+「配置 → 能用的模型接口」之间有两段：core 的 `model_api` 只用已合流的 `EndpointConfig` 构造模型接口，把配置读进来、合流、装进运行时的那一段在这里。
 
 ```mermaid
 flowchart TB
     f["wem.json（文本）"]
     cfg["Config 结构（settings 面的接口对象）"]
-    reg["ModelRegistry（模型名 → 客户端实例）"]
+    reg["Catalog（模型名 → 本轮 ModelApi）"]
     share["放进运行时共享句柄"]
     use["每一步组装上下文前解析路由（模型名 → 端点）"]
     f -- "daemon：查找、解析、环境变量覆盖（config/file）" --> cfg
-    cfg -- "core：合流 + 构造（agent::endpoints::build_registry）<br/>每个 provider 的局域字段覆盖 agent 段全局值" --> reg
+    cfg -- "wem-agent 的 endpoints：合流 + 构造（build_router）<br/>每个端点的局域字段覆盖 agent 段全局值" --> reg
     reg --> share --> use
 ```
 
-启动装配与热重载走的是同一个入口（`build_registry`），所以「启动能用」与「改完能用」不会有两套行为。
+启动装配与热重载走的是同一个入口（`build_router`），所以「启动能用」与「改完能用」不会有两套行为。
 
 ## 另外两份文件（与 wem.json 无关）
 

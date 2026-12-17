@@ -1452,7 +1452,7 @@ mod tests {
     /// 越界一律拒：`..` 与工作目录之外的绝对路径都进不去（与 read_file 同一条边界）
     #[tokio::test]
     async fn fs_paths_outside_the_working_dir_are_refused() {
-        use crate::agent::sessions::FileContentError;
+        use crate::agent::sessions::FileReadError;
 
         let dir = tempfile::tempdir().unwrap();
         let (mgr, id) = session_in(dir.path());
@@ -1463,7 +1463,7 @@ mod tests {
         for path in ["../wem-fs-outside.txt", outside.to_str().unwrap()] {
             let error = mgr.fs_read(&id, path).await.expect_err("越界必须拒");
             assert!(
-                matches!(error, FileContentError::Denied(_)),
+                matches!(error, FileReadError::Denied(_)),
                 "{path} 应被边界拒: {error}"
             );
         }

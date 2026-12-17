@@ -9,7 +9,7 @@
 use tokio::time::{Duration, timeout};
 
 use crate::agent::ledger::LedgerMessage;
-use crate::vocabulary::ProtocolMessage;
+use crate::vocabulary::ModelMessage;
 
 use super::unit::select_compact_split;
 use crate::agent::context::ContextManager;
@@ -59,8 +59,8 @@ pub(crate) async fn summarize(
     // 逐字节一致，缓存才命中（否则整份历史按全价重算）。这条指令是唯一的新输入
     let instruction = prompt.summary_request();
 
-    let mut prefix: Vec<ProtocolMessage> = old_messages.iter().map(project).collect();
-    prefix.push(ProtocolMessage::user(instruction));
+    let mut prefix: Vec<ModelMessage> = old_messages.iter().map(project).collect();
+    prefix.push(ModelMessage::user(instruction));
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
         api.complete_generation(system, &prefix, tools),
@@ -174,14 +174,14 @@ mod tests {
     /// 摘要请求的形状：system 原样、范围是热区之前的那一段、末尾一条指令；尾部不进摘要
     #[tokio::test]
     async fn summary_request_carries_prefix_and_range() {
-        struct Capturing(std::sync::Mutex<Vec<(String, Vec<ProtocolMessage>)>>);
+        struct Capturing(std::sync::Mutex<Vec<(String, Vec<ModelMessage>)>>);
 
         #[async_trait::async_trait]
         impl ModelApi for Capturing {
             async fn stream_generation(
                 &self,
                 _system: &str,
-                _messages: &[ProtocolMessage],
+                _messages: &[ModelMessage],
                 _tools: &[crate::model_api::ToolDef],
             ) -> Result<crate::model_api::GenerationStream, crate::model_api::ModelApiError>
             {
@@ -191,7 +191,7 @@ mod tests {
             async fn complete_generation(
                 &self,
                 system: &str,
-                messages: &[ProtocolMessage],
+                messages: &[ModelMessage],
                 _tools: &[crate::model_api::ToolDef],
             ) -> Result<String, crate::model_api::ModelApiError> {
                 self.0

@@ -172,7 +172,7 @@ pub(crate) fn validate_harness_configs(
                 "harness 配置「{name}」的 prompt 是空的：不要角色说明就别写这个字段"
             ));
         }
-        if let Some(strategy) = &config.compaction
+        if let Some(strategy) = &config.compaction_strategy
             && !wem_agent::agent::harness::COMPACTION_STRATEGIES.contains(&strategy.as_str())
         {
             return Err(format!(

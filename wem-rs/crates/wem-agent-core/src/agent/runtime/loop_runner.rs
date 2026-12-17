@@ -905,7 +905,7 @@ impl AgentLoop {
         &self,
         api: &Arc<dyn crate::model_api::ModelApi>,
         system: &str,
-        messages: &[crate::vocabulary::ProtocolMessage],
+        messages: &[crate::vocabulary::ModelMessage],
         tool_defs: &[crate::model_api::ToolDef],
     ) -> Result<ModelOutput, GenerationFailure> {
         let mut stream = match api.stream_generation(system, messages, tool_defs).await {

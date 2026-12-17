@@ -199,7 +199,7 @@ fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
         prompt,
         budget_tokens,
         compact_threshold,
-        compaction,
+        compaction_strategy,
         // 这三样还没有旋钮（并发上限、热区下限在内核是常量）：先只做形状与校验
         hot_window_floor_tokens: _,
         max_tool_concurrency: _,
@@ -211,7 +211,7 @@ fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
         prompt: prompt.clone(),
         budget_tokens: *budget_tokens,
         compact_threshold: *compact_threshold,
-        compaction: compaction.clone(),
+        compaction_strategy: compaction_strategy.clone(),
     }
 }
 

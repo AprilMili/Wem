@@ -10,7 +10,7 @@
 
 **策略是装配时选好的，不是它自己判断。** 它在 `RuntimeDeps.compaction` 里，由装配处（wem-agent 的 `session_deps::runtime_deps`）填进去：那个 agent 该用哪套判据，装配的人知道；策略本身不需要知道「我是哪种 agent」——它是被选中的那一个。
 
-选择来自 **harness 配置的 `compaction` 名字**：`spawn_agent(harness:)` 装配时把名字落到子 agent 自己那份配置上（`AgentConfig.compaction_strategy`，跟着行持久化，休眠唤醒不会悄悄换一份）；装配处按名取实现，名字所在的那份清单在业务侧（`agent/harness.rs` 的 `COMPACTION_STRATEGIES` + `compaction_strategy(name)`）。没写就是 core 的默认 `ThresholdStrategy`。名字只有一份清单：daemon 的配置校验（拒绝未知名）与装配（按名取实现）都从它取，两边不会各记一套。
+选择来自 **harness 配置的 `compaction` 键**（结构体字段叫 `HarnessConfig.compaction_strategy`，`wem.json` 里仍写 `compaction`）：`spawn_agent(harness:)` 装配时把名字落到子 agent 自己那份配置上（`AgentConfig.compaction_strategy`，跟着行持久化，休眠唤醒不会悄悄换一份）；装配处按名取实现，名字所在的那份清单在业务侧（`agent/harness.rs` 的 `COMPACTION_STRATEGIES` + `compaction_strategy(name)`）。没写就是 core 的默认 `ThresholdStrategy`。名字只有一份清单：daemon 的配置校验（拒绝未知名）与装配（按名取实现）都从它取，两边不会各记一套。
 
 ## 机制留 core，策略只表达偏好
 

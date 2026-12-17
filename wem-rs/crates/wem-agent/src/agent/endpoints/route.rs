@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use wem_agent_core::model_api::{GenerationStream, ModelApi, ModelApiError, ToolDef};
-use wem_agent_core::vocabulary::ProtocolMessage;
+use wem_agent_core::vocabulary::ModelMessage;
 
 /// 一家失败之后换哪一家：判据是业务的（健康度、成本、额度），这里只留可注入的缝
 pub trait RoutePolicy: Send + Sync {
@@ -53,7 +53,7 @@ impl ModelApi for Endpoint {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         self.api.stream_generation(system, messages, tools).await
@@ -62,7 +62,7 @@ impl ModelApi for Endpoint {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         self.api.complete_generation(system, messages, tools).await
@@ -117,7 +117,7 @@ impl ModelApi for AutoRouteProvider {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         let mut failure: Option<ModelApiError> = None;
@@ -143,7 +143,7 @@ impl ModelApi for AutoRouteProvider {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ProtocolMessage],
+        messages: &[ModelMessage],
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         let mut failure: Option<ModelApiError> = None;
@@ -188,7 +188,7 @@ mod tests {
         async fn stream_generation(
             &self,
             _system: &str,
-            _messages: &[ProtocolMessage],
+            _messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<GenerationStream, ModelApiError> {
             match self.reply {
@@ -204,7 +204,7 @@ mod tests {
         async fn complete_generation(
             &self,
             _system: &str,
-            _messages: &[ProtocolMessage],
+            _messages: &[ModelMessage],
             _tools: &[ToolDef],
         ) -> Result<String, ModelApiError> {
             self.reply

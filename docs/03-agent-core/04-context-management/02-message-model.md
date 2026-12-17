@@ -92,10 +92,10 @@ system 与工具声明不做成条目：它们恒在、结构上必然唯一，�
 
 工具定义以 `tool_set` 字段整体进入上下文，不在事件流中展开成普通消息。每一步都从当前 ToolRegistry 重新解析工具集（名单由业务的 `ToolSurface` 给），所以运行期安装、刷新或卸载工具从下一步生效。
 
-`ProviderMessage` 只存在于 Provider 边界：
+`ModelMessage` 只存在于模型接口边界（`wem-agent-core/src/vocabulary/model_message.rs`）：
 
 ```rust
-pub struct ProviderMessage {
+pub struct ModelMessage {
     pub role: Role,
     pub content: Vec<ContentBlock>,
 }
@@ -103,12 +103,12 @@ pub struct ProviderMessage {
 
 投影规则固定：
 
-| `MessageKind` | Provider role |
+| `MessageKind` | 发给模型的角色 |
 |---|---|
 | `assistant` | `assistant` |
 | 其余上下文消息 | `user` |
 
-system 与工具声明不参与这条消息投影。Provider 的 system 字段由 `ModelContext.system` 与首次 `Runtime` 组成，工具声明从 `tool_set` 取得，其余 `Message`、`Hook` 和后续 `Runtime` 按 `ModelContext.entries` 的顺序投影。
+system 与工具声明不参与这条消息投影。模型接口的 `system` 字段由 `ModelContext.system` 与首次 `Runtime` 组成，工具声明从 `tool_set` 取得，其余 `Message`、`Hook` 和后续 `Runtime` 按 `ModelContext.entries` 的顺序投影。
 
 ## 历史操作
 
@@ -156,4 +156,4 @@ agent:sub-123
 plugin:review
 ```
 
-Provider 不读取 `sender` 决定角色，只看 `kind`。这样工具和来源可以增加发送者，不会破坏 Anthropic、Chat 和 Responses 的消息约束；客户端仍可以根据 `sender` 分类显示、筛选和统计。
+模型接口不读取 `sender` 决定角色，只看 `kind`。这样工具和来源可以增加发送者，不会破坏 Anthropic、Chat 和 Responses 的消息约束；客户端仍可以根据 `sender` 分类显示、筛选和统计。
