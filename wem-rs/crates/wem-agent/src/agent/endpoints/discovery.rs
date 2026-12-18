@@ -1,4 +1,4 @@
-//! 模型发现 — 调 provider 的「模型列表」接口拉取可用模型（GET /models）
+﻿//! 模型发现 — 调 provider 的「模型列表」接口拉取可用模型（GET /models）
 //!
 //! 配置界面的「从服务商拉取」背后是一次这个调用；拉取成功同时说明地址和
 //! key 都配对了（兼作连接测试），失败把人话错误带回表单。
@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use wem_agent_core::model_api::ModelApiKind;
+use wem_agent_core::model::ModelApiKind;
 
 use super::declaration::EndpointInfo;
 

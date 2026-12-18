@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use wem_protocol::wire::agent::session::{RosterStatus, SessionRoster};
-use wem_protocol::wire::agent::snapshot::TaskOutputResult;
+use wem_protocol::wire::agent::session::{RosterStatus, SessionRosterView};
+use wem_protocol::wire::agent::snapshot::TaskOutputResultView;
 
 use crate::app::render_cache::{Revs, VisualCache};
 use crate::app::{ChatView, ScrollState};
@@ -75,7 +75,7 @@ impl SubUsage {
 
 pub struct UnitsState {
     /// 当前 roster（daemon 推送维护；None = 尚未收到首次推送/拉取）
-    pub roster: Option<SessionRoster>,
+    pub roster: Option<SessionRosterView>,
     /// 当前观察目标（Main = 聊天视图）
     pub observe: ObserveTarget,
     /// 各子 agent 的观察视图（agent_id → 完整对话视图：内容 + 自己的
@@ -211,7 +211,7 @@ impl UnitsState {
 
     /// roster 更新（推送 / 拉取到达）：替换快照；观察目标已结束（不在新
     /// 名册）→ 立即回主视图（条上条目同步消失，与「结束立即消失」同拍）
-    pub fn apply_roster(&mut self, roster: SessionRoster) {
+    pub fn apply_roster(&mut self, roster: SessionRosterView) {
         let alive = match &self.observe {
             ObserveTarget::Main => true,
             ObserveTarget::Sub(id) => roster.sub_agents.iter().any(|e| &e.id == id),
@@ -251,7 +251,9 @@ impl UnitsState {
     /// 当前观察的子 agent 行（roster 快照里的它）：header 的 model 芯片与
     /// 模型选择浮层的「当前项」标记都读它。主视图 / 任务视图 / 尚未拿到
     /// 名册时是 None
-    pub fn observed_sub_entry(&self) -> Option<&wem_protocol::wire::agent::session::RosterEntry> {
+    pub fn observed_sub_entry(
+        &self,
+    ) -> Option<&wem_protocol::wire::agent::session::RosterEntryView> {
         let ObserveTarget::Sub(id) = &self.observe else {
             return None;
         };
@@ -273,7 +275,7 @@ impl UnitsState {
 
     /// 当前观察的单元是否运行中（观察视图的活动指示与任务 tail 续读用）
     pub fn observed_running(&self) -> bool {
-        let hit = |list: &[wem_protocol::wire::agent::session::RosterEntry], id: &str| {
+        let hit = |list: &[wem_protocol::wire::agent::session::RosterEntryView], id: &str| {
             list.iter().any(|e| e.id == id && is_running(e.status))
         };
         match (&self.observe, &self.roster) {
@@ -411,7 +413,7 @@ impl App {
     pub(crate) fn apply_agent_archive(
         &mut self,
         agent_id: String,
-        result: Result<wem_protocol::wire::agent::snapshot::AgentHistoryPage, String>,
+        result: Result<wem_protocol::wire::agent::snapshot::AgentHistoryPageView, String>,
     ) {
         let page = match result {
             Ok(page) => page,
@@ -431,7 +433,7 @@ impl App {
                 .entries
                 .into_iter()
                 .filter_map(|entry| match entry {
-                    wem_protocol::wire::agent::snapshot::AgentHistoryEntry::Message {
+                    wem_protocol::wire::agent::snapshot::AgentHistoryEntryView::Message {
                         message,
                         ..
                     } => Some(message),
@@ -453,7 +455,7 @@ impl App {
     pub(crate) fn apply_task_output(
         &mut self,
         task_id: String,
-        result: Result<TaskOutputResult, String>,
+        result: Result<TaskOutputResultView, String>,
     ) {
         if !matches!(&self.units.observe, ObserveTarget::Task(id) if *id == task_id) {
             return;
@@ -539,7 +541,7 @@ mod tests {
 
         app.apply_task_output(
             "t1".into(),
-            Ok(TaskOutputResult {
+            Ok(TaskOutputResultView {
                 output: String::new(),
                 has_output: false,
             }),
@@ -549,7 +551,7 @@ mod tests {
 
         app.apply_task_output(
             "t1".into(),
-            Ok(TaskOutputResult {
+            Ok(TaskOutputResultView {
                 output: "ready".into(),
                 has_output: true,
             }),
@@ -783,12 +785,12 @@ mod tests {
         assert_eq!(view.chat.entries.len(), 1, "空视图由存档填充");
     }
 
-    fn archive_page(text: &str) -> wem_protocol::wire::agent::snapshot::AgentHistoryPage {
-        wem_protocol::wire::agent::snapshot::AgentHistoryPage {
+    fn archive_page(text: &str) -> wem_protocol::wire::agent::snapshot::AgentHistoryPageView {
+        wem_protocol::wire::agent::snapshot::AgentHistoryPageView {
             entries: vec![
-                wem_protocol::wire::agent::snapshot::AgentHistoryEntry::Message {
+                wem_protocol::wire::agent::snapshot::AgentHistoryEntryView::Message {
                     seq: 1,
-                    message: wem_protocol::wire::agent::message::Message::user(text),
+                    message: wem_protocol::wire::agent::message::MessageView::user(text),
                 },
             ],
             next_cursor: None,

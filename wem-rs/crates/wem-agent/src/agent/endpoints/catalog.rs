@@ -1,4 +1,4 @@
-﻿//! 模型声明与路由表。
+//! 模型声明与路由表。
 //!
 //! 从各 EndpointInfo 建出「模型名到端点配置」的路由：模型名 → 走哪条 wire
 //! （EndpointConfig 模板）+ 声明的上下文预算。每个 Turn 开始时取一份配置模板，
@@ -8,9 +8,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use wem_agent_core::agent::ModelCapabilities;
-use wem_agent_core::model_api::{EndpointConfig, ModelApi, ModelApiFactory};
-use wem_agent_core::model_api::{WireFactory, normalize_model};
+use wem_agent_core::model::ModelCapabilities;
+use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiFactory};
+use wem_agent_core::model::{ModelApiKind, build_model_api, normalize_model};
+
+/// 默认的造法：按报文种类现造。它只是把 `build_model_api` 包成一个 `ModelApiFactory`
+fn default_factory() -> Arc<dyn ModelApiFactory> {
+    Arc::new(|kind: ModelApiKind, config: &EndpointConfig| build_model_api(kind, config.clone()))
+}
 
 use super::declaration::EndpointInfo;
 use super::route::{AutoRouteProvider, Credential, Endpoint, InOrder};
@@ -56,12 +61,12 @@ impl Catalog {
             default_selection: None,
             routes: BTreeMap::new(),
             fallback_key: None,
-            factory: Arc::new(WireFactory),
+            factory: default_factory(),
         }
     }
 
     pub fn from_endpoints(endpoints: Vec<(EndpointConfig, EndpointInfo)>) -> Result<Self, String> {
-        Self::from_endpoints_with(endpoints, Arc::new(WireFactory))
+        Self::from_endpoints_with(endpoints, default_factory())
     }
 
     /// 同 from_endpoints，模型实现由调用方给的造法提供：测试可以给一个现成的
@@ -169,7 +174,10 @@ impl Catalog {
             .config
             .clone()
             .for_turn(entry.model.clone(), temperature, thinking);
-        Ok((entry.model.clone(), self.factory.build(&config)))
+        Ok((
+            entry.model.clone(),
+            self.factory.build(entry.info.protocol, &config),
+        ))
     }
 
     /// 这一轮交给内核的 provider 对象：模型 + 全局供应商选择一起定。
@@ -228,7 +236,7 @@ impl Catalog {
             id: entry.info.id.clone(),
             base_url: entry.info.base_url.clone(),
             credential: credential_of(&entry.info),
-            api: self.factory.build(&config),
+            api: self.factory.build(entry.info.protocol, &config),
         });
         Ok((entry.info.id.clone(), turn_model, api))
     }
@@ -271,7 +279,7 @@ impl Catalog {
                     id: info.id.clone(),
                     base_url: info.base_url.clone(),
                     credential: credential_of(info),
-                    api: self.factory.build(&config),
+                    api: self.factory.build(entry.info.protocol, &config),
                 });
                 Ok((id.clone(), turn_model, api))
             }
@@ -290,6 +298,7 @@ impl Catalog {
                     candidates.push((
                         info.id.clone(),
                         self.factory.build(
+                            info.protocol,
                             &config
                                 .clone()
                                 .for_turn(turn_model.clone(), temperature, thinking)
@@ -413,9 +422,9 @@ fn credential_of(info: &EndpointInfo) -> Credential {
 
 #[cfg(test)]
 mod tests {
-    use wem_agent_core::model_api::GenerationEvent;
     use super::*;
     use crate::agent::endpoints::declaration::{ModelInfo, test_model};
+    use wem_agent_core::model::GenerationEvent;
 
     fn config() -> EndpointConfig {
         EndpointConfig::default()
@@ -509,13 +518,13 @@ mod tests {
             capabilities: Some(ModelCapabilities {
                 context_window: 0,
                 max_output: 8_192,
-                input: wem_agent_core::agent::ModelInput {
+                input: wem_agent_core::model::ModelInput {
                     text: true,
                     image: false,
                 },
                 reasoning: false,
                 thinking_levels: Vec::new(),
-                cost: wem_agent_core::agent::ModelCost::default(),
+                cost: wem_agent_core::model::ModelCost::default(),
             }),
         };
         let error = registry_error(Catalog::from_endpoints(vec![(
@@ -530,10 +539,8 @@ mod tests {
     /// 成功的那家报自己的名字
     #[tokio::test]
     async fn a_route_selection_yields_an_auto_route_over_its_endpoints_in_order() {
-        use wem_agent_core::model_api::{
-            EndpointConfig, GenerationStream, ModelApi, ModelApiError,
-        };
-        use wem_agent_core::vocabulary::ModelMessage;
+        use wem_agent_core::model::vocabulary::ModelMessage;
+        use wem_agent_core::model::{EndpointConfig, GenerationStream, ModelApi, ModelApiError};
 
         /// 按端点配置的 base_url 分派：坏的那家直接失败，好的那家回一句话
         struct ByEndpoint;
@@ -546,7 +553,7 @@ mod tests {
                 &self,
                 _system: &str,
                 _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model_api::ToolDef],
+                _tools: &[wem_agent_core::model::ToolDef],
             ) -> Result<GenerationStream, ModelApiError> {
                 // 与 complete_generation 同一口径：坏的那家失败、好的那家回一句话——
                 // auto 的「谁服务的」要建流才知道，替身得能建流
@@ -563,7 +570,7 @@ mod tests {
                 &self,
                 _system: &str,
                 _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model_api::ToolDef],
+                _tools: &[wem_agent_core::model::ToolDef],
             ) -> Result<String, ModelApiError> {
                 self.0
                     .map(str::to_string)
@@ -572,7 +579,11 @@ mod tests {
         }
 
         impl ModelApiFactory for ByEndpoint {
-            fn build(&self, config: &EndpointConfig) -> Arc<dyn ModelApi> {
+            fn build(
+                &self,
+                _kind: wem_agent_core::model::ModelApiKind,
+                config: &EndpointConfig,
+            ) -> Arc<dyn ModelApi> {
                 Arc::new(if config.base_url.contains("broken") {
                     Stub(Err("broken endpoint"))
                 } else {
@@ -631,10 +642,8 @@ mod tests {
     /// 端点选择：固定那一家，交回的 endpoint 就是那个端点 id
     #[tokio::test]
     async fn an_endpoint_selection_pins_that_endpoint() {
-        use wem_agent_core::model_api::{
-            EndpointConfig, GenerationStream, ModelApi, ModelApiError,
-        };
-        use wem_agent_core::vocabulary::ModelMessage;
+        use wem_agent_core::model::vocabulary::ModelMessage;
+        use wem_agent_core::model::{EndpointConfig, GenerationStream, ModelApi, ModelApiError};
 
         struct Fixed;
 
@@ -644,28 +653,34 @@ mod tests {
                 &self,
                 _system: &str,
                 _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model_api::ToolDef],
+                _tools: &[wem_agent_core::model::ToolDef],
             ) -> Result<GenerationStream, ModelApiError> {
                 // 流式给一段固定文本：auto 的「谁服务的」要建流才知道，替身得能建流
-        Ok(GenerationStream::new(Box::pin(futures::stream::once(async {
-            Ok(GenerationEvent::TextDelta {
-                text: "hello".to_string(),
-            })
-        }))))
+                Ok(GenerationStream::new(Box::pin(futures::stream::once(
+                    async {
+                        Ok(GenerationEvent::TextDelta {
+                            text: "hello".to_string(),
+                        })
+                    },
+                ))))
             }
 
             async fn complete_generation(
                 &self,
                 _system: &str,
                 _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model_api::ToolDef],
+                _tools: &[wem_agent_core::model::ToolDef],
             ) -> Result<String, ModelApiError> {
                 Ok("ok".to_string())
             }
         }
 
         impl ModelApiFactory for Fixed {
-            fn build(&self, _: &EndpointConfig) -> Arc<dyn ModelApi> {
+            fn build(
+                &self,
+                _: wem_agent_core::model::ModelApiKind,
+                _: &EndpointConfig,
+            ) -> Arc<dyn ModelApi> {
                 Arc::new(Fixed)
             }
         }

@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { readTaskOutput } from '@/api/tasks'
 
-import type { RosterEntry } from '@/api/generated/RosterEntry'
+import type { RosterEntryView } from '@/api/generated/RosterEntryView'
 
 /** 轮询间隔：输出是追加写，一秒一次跟得上手 */
 const POLL_MS = 1000
@@ -37,7 +37,7 @@ export function TaskOutput({
   sessionId,
   onGrew,
 }: {
-  task: RosterEntry
+  task: RosterEntryView
   /** 这个任务属于哪条会话（输出按会话 + 任务 id 取） */
   sessionId: string | null
   onGrew?: () => void

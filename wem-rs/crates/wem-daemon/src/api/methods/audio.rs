@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 
-use wem_protocol::wire::agent::audio::{AudioConfigSummary, AudioSection};
+use wem_protocol::wire::agent::audio::{AudioConfigSummary, AudioSectionView};
 
 use super::secrets::{mask_secrets, restore_api_keys};
 use crate::DaemonState;
@@ -27,7 +27,7 @@ pub(crate) fn config_read() -> Result<Value, AppError> {
     if let Some(audio) = full.get_mut("audio") {
         mask_secrets(audio);
     }
-    to_value(AudioSection {
+    to_value(AudioSectionView {
         audio: full.get("audio").cloned().unwrap_or(json!({})),
     })
 }

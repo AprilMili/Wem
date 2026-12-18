@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use wem_protocol::wire::agent::event::QuestionReply;
-use wem_protocol::wire::agent::permission::ApprovalDecision;
-use wem_protocol::wire::agent::rewind::RewindPoint;
+use wem_protocol::wire::agent::event::QuestionReplyView;
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
+use wem_protocol::wire::agent::rewind::RewindPointView;
 use wem_protocol::wire::agent::session::{CreateSessionRequest, SessionSnapshot, SessionSummary};
-use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPageView, TaskOutputResultView};
 use wem_protocol::wire::agent::stats::StatsSnapshot;
 
 use crate::app::ObserveTarget;
@@ -81,11 +81,11 @@ pub(crate) enum BackendCommand {
     Permission {
         session_id: String,
         approval_id: String,
-        decision: ApprovalDecision,
+        decision: ApprovalDecisionView,
     },
     Question {
         session_id: String,
-        reply: QuestionReply,
+        reply: QuestionReplyView,
     },
     LoadSession {
         session_id: String,
@@ -413,10 +413,12 @@ pub(crate) enum CommandOutcome {
         query: String,
         result: Result<Vec<String>, String>,
     },
-    RewindPointsLoaded(Result<Vec<RewindPoint>, String>),
+    RewindPointsLoaded(Result<Vec<RewindPointView>, String>),
     RewindApplied(Result<(), String>),
     StatsLoaded(Result<StatsSnapshot, String>),
-    PermissionsLoaded(Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String>),
+    PermissionsLoaded(
+        Result<wem_protocol::wire::agent::permission::PermissionSnapshotView, String>,
+    ),
     CompactionFinished(Result<(), String>),
     DiffFinished(Option<String>),
     AgentConfigLoaded(Result<serde_json::Value, String>),
@@ -431,13 +433,13 @@ pub(crate) enum CommandOutcome {
     ProviderModelsLoaded(Result<Vec<String>, String>),
     AgentArchiveLoaded {
         agent_id: String,
-        result: Result<AgentHistoryPage, String>,
+        result: Result<AgentHistoryPageView, String>,
     },
-    OlderHistoryLoaded(Result<AgentHistoryPage, String>),
+    OlderHistoryLoaded(Result<AgentHistoryPageView, String>),
     ContextSnapshotLoaded(Result<wem_protocol::wire::agent::context::ContextSnapshot, String>),
     TaskOutputLoaded {
         task_id: String,
-        result: Result<TaskOutputResult, String>,
+        result: Result<TaskOutputResultView, String>,
     },
     StopFinished {
         target: ObserveTarget,

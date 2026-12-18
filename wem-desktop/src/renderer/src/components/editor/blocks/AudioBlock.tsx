@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { mediaUrl } from '@/api/assets'
 import { useEditorSession } from '../core/session'
 import { Music } from 'lucide-react'
 
 interface AudioBlockProps {
-  block: BlockNode
+  block: BlockNodeView
 }
 
 export function AudioBlock({ block }: AudioBlockProps) {

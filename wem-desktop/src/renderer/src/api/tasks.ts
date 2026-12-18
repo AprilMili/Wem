@@ -11,7 +11,7 @@
  * 都在名册里，不用自己量、不用猜状态字串。
  */
 
-import type { TaskOutputResult } from './generated/TaskOutputResult'
+import type { TaskOutputResultView } from './generated/TaskOutputResultView'
 import { rpcMethods } from './generated/rpcMethods'
 import { wsClient } from './ws'
 
@@ -20,8 +20,8 @@ export function readTaskOutput(
   sessionId: string,
   taskId: string,
   offset: number | null,
-): Promise<TaskOutputResult> {
-  return wsClient.rpc<TaskOutputResult>(rpcMethods.session_task_output, {
+): Promise<TaskOutputResultView> {
+  return wsClient.rpc<TaskOutputResultView>(rpcMethods.session_task_output, {
     session_id: sessionId,
     task_id: taskId,
     offset,

@@ -9,7 +9,7 @@
  */
 import type {
   BlockChange,
-  BlockNode,
+  BlockNodeView,
   BlockType,
   DocumentSnapshot,
   Position,
@@ -47,8 +47,8 @@ import {
 export interface CommandContext {
   workspace: string
   documentId: string
-  getTree: () => BlockNode[]
-  setTreeSync: (updater: (prev: BlockNode[]) => BlockNode[]) => void
+  getTree: () => BlockNodeView[]
+  setTreeSync: (updater: (prev: BlockNodeView[]) => BlockNodeView[]) => void
   /** 丢掉一个块还没发出去的正文保存。块要被删掉的时候用。 */
   cancelPendingSave: (blockId: string) => void
   /**
@@ -106,7 +106,7 @@ function sendUpdate(ctx: CommandContext, blockId: string, change: BlockChange): 
   )
 }
 
-function sendInsert(ctx: CommandContext, at: Position, block: BlockNode): void {
+function sendInsert(ctx: CommandContext, at: Position, block: BlockNodeView): void {
   ctx.commit(`insert:${block.id}`, (version) =>
     api.insertBlock(ctx.workspace, ctx.documentId, at, block, version),
   )
@@ -125,13 +125,13 @@ function sendDelete(ctx: CommandContext, blockId: string): void {
 }
 
 /** 要删掉一个块时，该发给后端的那个 ID：它是列表里唯一的一项时，空列表跟着一起删。 */
-function goneWithList(tree: BlockNode[], blockId: string): string {
+function goneWithList(tree: BlockNodeView[], blockId: string): string {
   const parent = parentOf(tree, blockId)
   return parent?.type === 'list' && parent.children.length === 1 ? parent.id : blockId
 }
 
 /** 一个块现在占的位置：排在前一个兄弟之后；它排在最前时是后一个兄弟之前。 */
-function slotOf(tree: BlockNode[], blockId: string): Position {
+function slotOf(tree: BlockNodeView[], blockId: string): Position {
   const parent = parentOf(tree, blockId)
   const siblings = parent?.children ?? tree
   const index = siblings.findIndex((sibling) => sibling.id === blockId)
@@ -144,7 +144,7 @@ function slotOf(tree: BlockNode[], blockId: string): Position {
 }
 
 /** 刚删过一批块，把因此空掉的列表删掉。before 是删之前的树。 */
-function dropEmptyLists(ctx: CommandContext, before: BlockNode[]): void {
+function dropEmptyLists(ctx: CommandContext, before: BlockNodeView[]): void {
   for (const list of flattenTree(before)) {
     if (list.type !== 'list' || list.children.length === 0) continue
     const still = findBlockById(ctx.getTree(), list.id)
@@ -403,7 +403,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
     const props = { ordered: params.props?.ordered === true }
     const itemProps = typeof params.props?.checked === 'boolean' ? { checked: params.props.checked } : {}
     const item = makeNode('list_item', { content: params.content, props: itemProps })
-    const list: BlockNode = { id: block.id, type: 'list', props, children: [item] }
+    const list: BlockNodeView = { id: block.id, type: 'list', props, children: [item] }
     ctx.setTreeSync((prev) => replaceBlockInTree(prev, block.id, list))
     sendUpdate(ctx, block.id, {
       block_type: 'list',
@@ -418,7 +418,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
 
   if (params.blockType === 'thematic_break') {
     const paragraph = makeNode('paragraph', { content: '' })
-    const rule: BlockNode = { id: block.id, type: 'thematic_break', props: {}, children: [] }
+    const rule: BlockNodeView = { id: block.id, type: 'thematic_break', props: {}, children: [] }
     ctx.setTreeSync((prev) => insertAfter(replaceBlockInTree(prev, block.id, rule), block.id, paragraph))
     sendUpdate(ctx, block.id, {
       block_type: 'thematic_break',
@@ -570,7 +570,7 @@ export function executeOutdentListItem(ctx: CommandContext, blockIds: string[]):
 }
 
 /** 光标在这批块里就留在原偏移，不在就落到第一块末尾 */
-function caretOffsetIn(tree: BlockNode[], blockIds: string[]): number {
+function caretOffsetIn(tree: BlockNodeView[], blockIds: string[]): number {
   const cursor = getCursorPosition()
   if (cursor && blockIds.includes(cursor.blockId)) return cursor.offset
   return (findBlockById(tree, blockIds[0])?.content ?? '').length

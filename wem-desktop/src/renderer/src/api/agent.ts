@@ -12,14 +12,14 @@ import type {
   QuestionAnswer,
   SessionSummary,
 } from './types'
-import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { AgentSnapshotView } from './generated/AgentSnapshotView'
 import type { CreatedSession } from './generated/CreatedSession'
 import type { McpServerConfig } from './generated/McpServerConfig'
 import type { McpStatus } from './generated/McpStatus'
-import type { ModelList } from './generated/ModelList'
-import type { PermissionRule } from './generated/PermissionRule'
-import type { ProviderModels } from './generated/ProviderModels'
-import type { SessionList } from './generated/SessionList'
+import type { ModelListView } from './generated/ModelListView'
+import type { PermissionRuleView } from './generated/PermissionRuleView'
+import type { ProviderModelsView } from './generated/ProviderModelsView'
+import type { SessionListView } from './generated/SessionListView'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
 import { adoptSnapshot, cursorOf } from './resume'
@@ -100,7 +100,7 @@ export async function readMcpStatus(): Promise<Record<string, string>> {
 }
 
 export async function listModels(): Promise<string[]> {
-  const r = await wsClient.rpc<ModelList>(rpcMethods.agent_model_list)
+  const r = await wsClient.rpc<ModelListView>(rpcMethods.agent_model_list)
   return r.models ?? []
 }
 
@@ -112,7 +112,7 @@ export async function listModels(): Promise<string[]> {
 export async function listProviderModels(
   provider: Pick<ProviderConfig, 'id' | 'protocol' | 'base_url' | 'api_key'>,
 ): Promise<string[]> {
-  const r = await wsClient.rpc<ProviderModels>(rpcMethods.agent_endpoint_models, { provider })
+  const r = await wsClient.rpc<ProviderModelsView>(rpcMethods.agent_endpoint_models, { provider })
   return r.models ?? []
 }
 
@@ -157,7 +157,7 @@ export async function destroySession(id: string): Promise<void> {
 
 /** 会话摘要列表（folder 过滤：传文件夹只看该文件夹；缺省全部） */
 export async function listSessionSummaries(folder?: string): Promise<SessionSummary[]> {
-  const r = await wsClient.rpc<SessionList>(rpcMethods.sessions_list, {
+  const r = await wsClient.rpc<SessionListView>(rpcMethods.sessions_list, {
     folder: folder || undefined,
   })
   return r.sessions ?? []
@@ -176,8 +176,11 @@ export async function subscribeSession(id: string, options: { resume?: boolean }
   return snapshot
 }
 
-export async function subscribeAgent(sessionId: string, agentId: string): Promise<AgentSnapshot> {
-  const snapshot = await wsClient.rpc<AgentSnapshot>(rpcMethods.agent_subscribe, {
+export async function subscribeAgent(
+  sessionId: string,
+  agentId: string,
+): Promise<AgentSnapshotView> {
+  const snapshot = await wsClient.rpc<AgentSnapshotView>(rpcMethods.agent_subscribe, {
     session_id: sessionId,
     agent_id: agentId,
     since: cursorOf(sessionId, agentId),
@@ -229,8 +232,8 @@ export async function compactSession(sessionId: string): Promise<void> {
 }
 
 /** 权限规则快照（/permissions） */
-export async function listPermissions(sessionId: string): Promise<PermissionRule[]> {
-  const r = await wsClient.rpc<{ rules: PermissionRule[] }>(rpcMethods.session_permissions, {
+export async function listPermissions(sessionId: string): Promise<PermissionRuleView[]> {
+  const r = await wsClient.rpc<{ rules: PermissionRuleView[] }>(rpcMethods.session_permissions, {
     session_id: sessionId,
   })
   return r.rules ?? []

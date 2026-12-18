@@ -8,11 +8,11 @@ pub mod catalog;
 pub mod declaration;
 pub mod discovery;
 pub mod route;
-pub mod router;
 mod selection;
+pub mod selector;
 
 pub use catalog::{Catalog, ModelEntry};
 pub use declaration::{EndpointInfo, ModelInfo};
 pub use route::{Credential, Endpoint, RoutePolicy};
-pub use router::{AgentConfigTable, RegisteredRouter, build_router};
 pub use selection::{ModelSelection, ModelSelectionPath, parse_model_selection};
+pub use selector::{AgentConfigTable, ConfigSelector, build_catalog};

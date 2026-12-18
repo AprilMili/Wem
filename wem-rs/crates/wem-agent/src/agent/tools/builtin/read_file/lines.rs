@@ -1,9 +1,9 @@
-//! read_file 的文本通道：落盘产物交给 artifact 续读，其余走行号视图
+﻿//! read_file 的文本通道：落盘产物交给 artifact 续读，其余走行号视图
 //! （分页、超长行截断、续读提示），读完记指纹。
 
 use std::path::Path;
 
-use wem_agent_core::vocabulary::ContentBlock;
+use wem_agent_core::model::vocabulary::ContentBlock;
 
 use crate::agent::tools::ToolContext;
 

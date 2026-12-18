@@ -3,7 +3,7 @@
  * 否则是一段 pre 加 highlight.js 的高亮。两边的框、头部和语言标签用同一组类名，长得一样。
  */
 import { useMemo } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { CodeBlock } from '../../editor/blocks/CodeBlock'
 import { getLanguageDisplayName } from '../../editor/blocks/codeblock/cm6-languages'
 import { codeLanguage } from '../../editor/core/node'
@@ -12,7 +12,7 @@ import type { BlockFeatures } from '../BlockView'
 import { useEditableLayer } from '../EditableLayer'
 import { highlightCode } from '../codeHighlight'
 
-export function CodeBlockView({ block, features }: { block: BlockNode; features: BlockFeatures }) {
+export function CodeBlockView({ block, features }: { block: BlockNodeView; features: BlockFeatures }) {
   const layer = useEditableLayer()
   if (!features.editing) return <StaticCodeBlock block={block} />
   if (!layer) throw new Error('代码块要可编辑，外面得有 EditableLayer')
@@ -27,7 +27,7 @@ export function CodeBlockView({ block, features }: { block: BlockNode; features:
   )
 }
 
-function StaticCodeBlock({ block }: { block: BlockNode }) {
+function StaticCodeBlock({ block }: { block: BlockNodeView }) {
   const theme = useBlockTheme()
   const language = codeLanguage(block)
   const html = useMemo(() => highlightCode(block.content ?? '', language), [block.content, language])

@@ -79,7 +79,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use wem_protocol::wire::agent::context::CompactStatus;
-    use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
+    use wem_protocol::wire::agent::session::{RosterEntryView, RosterStatus, SessionRosterView};
 
     use super::STALL_AFTER;
     use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
@@ -90,8 +90,8 @@ mod tests {
         app.last_activity = Instant::now() - STALL_AFTER - Duration::from_secs(1);
     }
 
-    fn row(id: &str, status: RosterStatus, running_tasks: u32) -> RosterEntry {
-        RosterEntry {
+    fn row(id: &str, status: RosterStatus, running_tasks: u32) -> RosterEntryView {
+        RosterEntryView {
             id: id.to_string(),
             agent_id: Some(id.to_string()),
             name: id.to_string(),
@@ -106,9 +106,9 @@ mod tests {
     }
 
     /// 名册夹具：main_tasks 是主 agent 行名下的后台任务数
-    fn roster(main_tasks: u32, subs: Vec<RosterEntry>) -> SessionRoster {
+    fn roster(main_tasks: u32, subs: Vec<RosterEntryView>) -> SessionRosterView {
         // 并行单元看 sub_agents 行，后台任务看各行 running_tasks 求和
-        SessionRoster {
+        SessionRosterView {
             main_agent: row("main", RosterStatus::Running, main_tasks),
             sub_agents: subs,
             tasks: Vec::new(),

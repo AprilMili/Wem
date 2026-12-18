@@ -12,9 +12,9 @@ mod wire;
 pub use block::BlockProps;
 pub use change::{BlockChange, Position};
 pub use document_change::DocumentChangeNotification;
-pub use tree::{BlockNode, DocTree};
+pub use tree::{BlockNodeView, DocTreeView};
 pub use wire::{
-    AssetsPutParams, AssetsPutResult, BlockLookup, BlockSearch, BlocksLookupParams,
-    BlocksLookupResult, DocumentList, DocumentSnapshot, DocumentSummary, SearchHit, WorkspaceInfo,
-    WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
+    AssetsPutParams, AssetsPutResult, BlockLookupView, BlockSearchView, BlocksLookupParams,
+    BlocksLookupResult, DocumentList, DocumentSnapshot, DocumentSummary, SearchHitView,
+    WorkspaceInfoView, WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
 };

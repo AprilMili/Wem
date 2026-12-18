@@ -8,16 +8,16 @@
  * 都能在编辑器里执行脚本，这里不再支持。
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import type { BlockLookup } from '@/api/generated/BlockLookup'
+import type { BlockLookupView } from '@/api/generated/BlockLookupView'
 import { lookupBlocks } from '@/api/knowledge'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { goTo, useEditorSession } from '../core/session'
 import { textOf } from '../core/node'
 import { useWindowStore } from '@/layout/windowStore'
 import { ExternalLinkIcon, LinkIcon } from 'lucide-react'
 
 interface EmbedBlockProps {
-  block: BlockNode
+  block: BlockNodeView
 }
 
 // 最多显示这么多个字，够认出是哪一块
@@ -64,7 +64,9 @@ function Embedded({ target }: { target: string }) {
   const openTab = useWindowStore((state) => state.openTab)
   const workspace = useEditorSession((state) => state.workspace)
   // undefined 是还在读，null 是找不到
-  const [found, setFound] = useState<BlockLookup | null | undefined>(target ? undefined : null)
+  const [found, setFound] = useState<BlockLookupView | null | undefined>(
+    target ? undefined : null,
+  )
 
   useEffect(() => {
     if (!target || !workspace) return

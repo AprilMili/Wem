@@ -232,18 +232,21 @@ pub async fn run(
     let mut pending_key_at: Option<std::time::Instant> = None;
     let mut key_handled_at: Option<std::time::Instant> = None;
     let mut prev_key_read_at: Option<std::time::Instant> = None;
-    // 帧级追踪（opt-in，WEM_TUI_FRAMES=1）：每帧记「距上一帧 / 算帧+编码 / 写 stdout」
-    // 三段。用来分清「TUI 自己慢」还是「终端写回慢」——同一个 cmd 里 Ctrl+C 重开
-    // 变慢时，两份日志一比就分得开。落系统临时目录，文件名带启动时刻与 pid
-    let frames_path = std::env::var("WEM_TUI_FRAMES")
-        .is_ok_and(|v| v == "1")
-        .then(|| {
-            std::env::temp_dir().join(format!(
-                "wem-tui-frames-{}-{}.log",
-                chrono::Local::now().format("%Y%m%d-%H%M%S"),
-                std::process::id()
-            ))
-        });
+    // 帧级追踪：每帧记「距上一帧 / 算帧+编码 / 写 stdout」三段，用来分清「TUI 自己慢」
+    // 还是「终端写回慢」——同一个 cmd 里 Ctrl+C 重开后变慢时，两份日志一比就分得开。
+    // 调试构建默认开着（要关就写 WEM_TUI_FRAMES=0）：性能问题第一步是先有数据。
+    // 落系统临时目录，文件名带启动时刻与 pid
+    let frames_on = match std::env::var("WEM_TUI_FRAMES") {
+        Ok(value) => value == "1",
+        Err(_) => cfg!(debug_assertions),
+    };
+    let frames_path = frames_on.then(|| {
+        std::env::temp_dir().join(format!(
+            "wem-tui-frames-{}-{}.log",
+            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            std::process::id()
+        ))
+    });
     while app.running {
         let mut had_input = false;
         while let Some(result) = command_bus.try_result() {

@@ -9,7 +9,7 @@
  * 编辑器目前只把代码块和表格交给这里。全部搬过来是下一步，见 docs/06-clients/desktop/05-block-renderer.md。
  */
 import { memo } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { UnknownBlock } from '../editor/blocks/UnknownBlock'
 import { BlockquoteView } from './views/BlockquoteView'
 import type { BlockDecorator } from './BlockTreeView'
@@ -36,7 +36,7 @@ export const BlockView = memo(function BlockView({
   features,
   decorate,
 }: {
-  block: BlockNode
+  block: BlockNodeView
   features: BlockFeatures
   /** 嵌套的子块也要包的那一层（见 BlockTreeView），容器类的块把它往下传 */
   decorate?: BlockDecorator

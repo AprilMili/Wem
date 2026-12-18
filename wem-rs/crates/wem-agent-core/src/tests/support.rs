@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use crate::model_api::{
+use crate::model::vocabulary::{ModelMessage, Usage};
+use crate::model::{
     GenerationEvent, GenerationEventStream, GenerationStream, ModelApi, ModelApiError, ToolDef,
 };
-use crate::vocabulary::{ModelMessage, Usage};
 use futures::stream;
 use tokio::sync::Mutex;
 
@@ -709,10 +709,10 @@ impl crate::agent::tools::ArtifactStore for TestArtifactStore {
     async fn put_text(
         &self,
         content: &str,
-    ) -> Result<crate::vocabulary::ToolArtifactRef, crate::agent::tools::ArtifactError> {
+    ) -> Result<crate::model::vocabulary::ToolArtifactRef, crate::agent::tools::ArtifactError> {
         let path = artifact_dir().join(format!("{}.txt", uuid::Uuid::new_v4()));
         tokio::fs::write(&path, content).await?;
-        Ok(crate::vocabulary::ToolArtifactRef {
+        Ok(crate::model::vocabulary::ToolArtifactRef {
             path: path.to_string_lossy().into_owned(),
             original_bytes: content.len() as u64,
         })
@@ -741,7 +741,7 @@ impl crate::agent::tools::ArtifactStore for FailingArtifactStore {
     async fn put_text(
         &self,
         _: &str,
-    ) -> Result<crate::vocabulary::ToolArtifactRef, crate::agent::tools::ArtifactError> {
+    ) -> Result<crate::model::vocabulary::ToolArtifactRef, crate::agent::tools::ArtifactError> {
         Err(std::io::Error::other("disk full").into())
     }
 
@@ -822,35 +822,35 @@ impl crate::agent::context::EnvironmentProbe for TestProbe {
 /// effective_context_budget_tokens 的 None 同口径）；其余能力测试不区分，给一份常见值
 pub(crate) fn test_capabilities(
     context_window: Option<u32>,
-) -> crate::agent::model::ModelCapabilities {
-    crate::agent::model::ModelCapabilities {
+) -> crate::model::capabilities::ModelCapabilities {
+    crate::model::capabilities::ModelCapabilities {
         context_window: context_window.unwrap_or(crate::agent::context::DEFAULT_MAX_CONTEXT_TOKENS),
         max_output: 16_384,
-        input: crate::agent::model::ModelInput {
+        input: crate::model::capabilities::ModelInput {
             text: true,
             image: false,
         },
         reasoning: false,
         thinking_levels: Vec::new(),
-        cost: crate::agent::model::ModelCost::default(),
+        cost: crate::model::capabilities::ModelCost::default(),
     }
 }
 
 /// 模型路由替身：按名字给预先造好的协议适配器；窗口按需给。
 /// 空表 = 任何路由都报「未注册」（与空注册表同义）
 #[derive(Default)]
-pub(crate) struct TestRouter {
-    routes: std::collections::HashMap<String, Arc<dyn crate::model_api::ModelApi>>,
+pub(crate) struct TestSelector {
+    routes: std::collections::HashMap<String, Arc<dyn crate::model::ModelApi>>,
     model: String,
     window: Option<u32>,
 }
 
-impl TestRouter {
+impl TestSelector {
     pub(crate) fn empty() -> Self {
         Self::default()
     }
 
-    pub(crate) fn with(model: &str, provider: Arc<dyn crate::model_api::ModelApi>) -> Self {
+    pub(crate) fn with(model: &str, provider: Arc<dyn crate::model::ModelApi>) -> Self {
         let mut routes = std::collections::HashMap::new();
         routes.insert(model.to_string(), provider);
         Self {
@@ -861,28 +861,23 @@ impl TestRouter {
     }
 }
 
-impl crate::agent::runtime::ModelRouter for TestRouter {
+impl crate::agent::runtime::ModelSelector for TestSelector {
     fn resolve(
         &self,
         _: &str,
-    ) -> Result<crate::agent::runtime::TurnModel, crate::agent::runtime::RouteFailure> {
+    ) -> Result<crate::model::Model, crate::agent::runtime::ResolveFailure> {
         match self.routes.iter().next() {
-            Some((model, provider)) => Ok(crate::agent::runtime::TurnModel {
-                endpoint: "test-endpoint".to_string(),
-                model: model.clone(),
+            Some((model, provider)) => Ok(crate::model::Model {
+                name: model.clone(),
                 api: provider.clone(),
                 capabilities: test_capabilities(self.window),
             }),
-            None => Err(crate::agent::runtime::RouteFailure {
+            None => Err(crate::agent::runtime::ResolveFailure {
                 requested: self.model.clone(),
                 capabilities: self.window.map(|window| test_capabilities(Some(window))),
                 message: format!("模型 '{}' 未注册（无对应 provider 端点）", self.model),
             }),
         }
-    }
-
-    fn fallback(&self, _: &str) -> Option<crate::agent::runtime::TurnModel> {
-        None
     }
 }
 

@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronRight, GripVertical } from 'lucide-react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { headingLevel } from '../editor/core/node'
 
 export interface BlockActionItem {
@@ -27,11 +27,11 @@ export interface BlockActionItem {
 
 /** 一个动作：要么自己能跑，要么是按块算出来的子菜单（「转换为…」要看这块现在是什么） */
 export type BlockAction =
-  | (BlockActionItem & { run: (block: BlockNode) => void; items?: undefined })
-  | (BlockActionItem & { items: (block: BlockNode) => BlockAction[]; run?: undefined })
+  | (BlockActionItem & { run: (block: BlockNodeView) => void; items?: undefined })
+  | (BlockActionItem & { items: (block: BlockNodeView) => BlockAction[]; run?: undefined })
 
 interface BlockActionLayerProps {
-  block: BlockNode
+  block: BlockNodeView
   actions: BlockAction[]
   /** 这一层用什么元素画：列表项要用 li 本身当块（标记画在它的盒子外面，选中底色才盖不到） */
   as?: 'div' | 'li'
@@ -154,7 +154,7 @@ function ActionMenu({
   at,
   onClose,
 }: {
-  block: BlockNode
+  block: BlockNodeView
   actions: BlockAction[]
   at: { x: number; y: number }
   onClose: () => void
@@ -205,8 +205,8 @@ function SubMenu({
   action,
   onClose,
 }: {
-  block: BlockNode
-  action: Extract<BlockAction, { items: (block: BlockNode) => BlockAction[] }>
+  block: BlockNodeView
+  action: Extract<BlockAction, { items: (block: BlockNodeView) => BlockAction[] }>
   onClose: () => void
 }) {
   const [open, setOpen] = useState(false)
@@ -225,7 +225,7 @@ function SubMenu({
 }
 
 /** 菜单里的一行：能跑的动作点了就跑，子菜单那一行只负责展开 */
-type MenuItemAction = BlockActionItem & { run?: (block: BlockNode) => void }
+type MenuItemAction = BlockActionItem & { run?: (block: BlockNodeView) => void }
 
 function MenuItem({
   action,
@@ -234,7 +234,7 @@ function MenuItem({
   hasSubmenu,
 }: {
   action: MenuItemAction
-  block: BlockNode
+  block: BlockNodeView
   onClose: () => void
   hasSubmenu?: boolean
 }) {

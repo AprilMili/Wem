@@ -30,13 +30,13 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use super::daemon_api::{DaemonApi, SessionLoadError};
 use wem_protocol::wire::agent::event::AgentEvent;
 use wem_protocol::wire::agent::event::AgentStreamEvent;
-use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::rewind::RewindPointsResponse;
 use wem_protocol::wire::agent::session::{
-    AgentErrorNotification, CreateSessionRequest, SessionMetadataNotification, SessionRoster,
+    AgentErrorNotification, CreateSessionRequest, SessionMetadataNotification, SessionRosterView,
     SessionSnapshot, SessionSummary,
 };
-use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPageView, TaskOutputResultView};
 
 use wem_protocol::wire::agent::stats::StatsSnapshot;
 
@@ -122,7 +122,7 @@ struct ConnState {
     /// 子 agent 事件（agent_id → 事件）→ broadcast（App 的子 agent 观察数据源）
     sub_events_tx: broadcast::Sender<(String, AgentEvent)>,
     /// Session 元数据推送 → roster broadcast
-    roster_tx: broadcast::Sender<(String, SessionRoster)>,
+    roster_tx: broadcast::Sender<(String, SessionRosterView)>,
     /// 当前观察的会话：读循环按它过滤事件，焦点换人时上一个会话的订阅随之退掉。
     /// 同步锁：读路径在 async 读 task 里但无 await
     focus: std::sync::RwLock<Option<String>>,
@@ -152,7 +152,7 @@ impl ConnState {
             next_id: AtomicU64::new(1),
             events_tx: broadcast::channel::<AgentEvent>(256).0,
             sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
-            roster_tx: broadcast::channel::<(String, SessionRoster)>(64).0,
+            roster_tx: broadcast::channel::<(String, SessionRosterView)>(64).0,
             focus: std::sync::RwLock::new(None),
             subscribed_agents: std::sync::Mutex::new(HashSet::new()),
             roster_agents: std::sync::Mutex::new(Vec::new()),
@@ -364,7 +364,7 @@ async fn dispatch_notification(state: &Arc<ConnState>, method: &str, params: Val
 async fn sync_agent_subscriptions(
     state: &Arc<ConnState>,
     session_id: &str,
-    roster: &SessionRoster,
+    roster: &SessionRosterView,
 ) {
     let agent_ids: Vec<String> = roster.sub_agents.iter().map(|a| a.id.clone()).collect();
     *state
@@ -770,7 +770,7 @@ impl DaemonApi for AgentClient {
         &self,
         session_id: &str,
         approval_id: &str,
-        decision: &ApprovalDecision,
+        decision: &ApprovalDecisionView,
     ) -> Result<(), String> {
         self.rpc::<Value>(
             wem_protocol::wire::rpc::methods::SESSION_RESOLVE_PERMISSION,
@@ -787,7 +787,7 @@ impl DaemonApi for AgentClient {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::wire::agent::event::QuestionReply,
+        reply: wem_protocol::wire::agent::event::QuestionReplyView,
     ) -> Result<(), String> {
         self.rpc::<Value>(
             wem_protocol::wire::rpc::methods::SESSION_RESOLVE_QUESTION,
@@ -800,7 +800,7 @@ impl DaemonApi for AgentClient {
     async fn list_rewind_points(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::wire::agent::rewind::RewindPoint>, String> {
+    ) -> Result<Vec<wem_protocol::wire::agent::rewind::RewindPointView>, String> {
         let response = self
             .rpc::<RewindPointsResponse>(
                 wem_protocol::wire::rpc::methods::SESSION_REWIND_POINTS,
@@ -882,7 +882,7 @@ impl DaemonApi for AgentClient {
         session_id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<TaskOutputResult, String> {
+    ) -> Result<TaskOutputResultView, String> {
         let v = self
             .rpc::<Value>(
                 wem_protocol::wire::rpc::methods::SESSION_TASK_OUTPUT,
@@ -995,7 +995,7 @@ impl DaemonApi for AgentClient {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<AgentHistoryPage, String> {
+    ) -> Result<AgentHistoryPageView, String> {
         let r = self
             .rpc::<Value>(
                 wem_protocol::wire::rpc::methods::AGENT_HISTORY,
@@ -1027,7 +1027,7 @@ impl DaemonApi for AgentClient {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::wire::agent::context::UserContext,
+        context: &wem_protocol::wire::agent::context::UserContextView,
     ) -> Result<(), String> {
         self.rpc::<Value>(
             wem_protocol::wire::rpc::methods::SESSION_UPDATE_CONTEXT,
@@ -1147,7 +1147,7 @@ impl DaemonApi for AgentClient {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshotView, String> {
         // RPC 直接回 PermissionSnapshot（bypass + rules 一份快照）
         self.rpc(
             wem_protocol::wire::rpc::methods::SESSION_PERMISSIONS,
@@ -1180,7 +1180,7 @@ impl DaemonApi for AgentClient {
         self.state.sub_events_tx.subscribe()
     }
 
-    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)> {
+    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRosterView)> {
         self.state.roster_tx.subscribe()
     }
 }
@@ -1308,9 +1308,9 @@ mod tests {
     }
 
     /// 名册里带一个子 agent a1
-    fn roster_with_sub(agent_id: &str) -> SessionRoster {
+    fn roster_with_sub(agent_id: &str) -> SessionRosterView {
         let entry = |id: &str, status: wem_protocol::wire::agent::session::RosterStatus| {
-            wem_protocol::wire::agent::session::RosterEntry {
+            wem_protocol::wire::agent::session::RosterEntryView {
                 id: id.into(),
                 agent_id: Some(id.into()),
                 name: String::new(),
@@ -1323,7 +1323,7 @@ mod tests {
                 exit_code: None,
             }
         };
-        SessionRoster {
+        SessionRosterView {
             main_agent: entry(
                 "main",
                 wem_protocol::wire::agent::session::RosterStatus::Idle,

@@ -5,8 +5,8 @@
 //! 形状、来源定下什么消息身份——都在业务这一侧。
 
 use wem_agent_core::agent::inbox::InboundSource as CoreInboundSource;
-use wem_agent_core::agent::ledger::{LedgerMessage, MessageSender};
-use wem_agent_core::vocabulary::ContentBlock;
+use wem_agent_core::agent::ledger::{Message, MessageSender};
+use wem_agent_core::model::vocabulary::ContentBlock;
 
 use super::MAIN_AGENT_ID;
 use super::message_label;
@@ -49,27 +49,25 @@ impl InboundSource {
         }
     }
 
-    /// 来源 → 账本消息：种类与发送者由来源定，正文由调用方给（已带来源前缀）。
+    /// 来源 → 消息记录里的一条消息：种类与发送者由来源定，正文由调用方给（已带来源前缀）。
     /// 客户端那份同名映射在 wem-protocol 的 InboundSource::message（实时投影用）
-    pub fn message(&self, text: String) -> LedgerMessage {
+    pub fn message(&self, text: String) -> Message {
         match self {
-            Self::User => LedgerMessage::user_blocks(
+            Self::User => Message::user_blocks(
                 MessageSender::agent(MAIN_AGENT_ID),
                 vec![ContentBlock::Text { text }],
             ),
-            Self::Task { id } => {
-                LedgerMessage::notice(MessageSender::new(format!("task:{id}")), text)
-            }
+            Self::Task { id } => Message::notice(MessageSender::new(format!("task:{id}")), text),
             Self::TaskProgress { id } => {
-                LedgerMessage::notice(MessageSender::new(format!("task-progress:{id}")), text)
+                Message::notice(MessageSender::new(format!("task-progress:{id}")), text)
             }
-            Self::SubAgent { id, .. } => LedgerMessage::custom(
+            Self::SubAgent { id, .. } => Message::custom(
                 MessageSender::agent(id),
                 message_label::SUB_AGENT_REPORT,
                 text,
             ),
-            Self::Timer => LedgerMessage::notice(MessageSender::new("timer"), text),
-            Self::System => LedgerMessage::notice(MessageSender::new("system"), text),
+            Self::Timer => Message::notice(MessageSender::new("timer"), text),
+            Self::System => Message::notice(MessageSender::new("system"), text),
         }
     }
 }
@@ -154,7 +152,7 @@ mod tests {
         }
     }
 
-    /// 子 agent 汇报：模型侧前缀带名字，账本种类是业务的 Custom 标签（落库串不变）
+    /// 子 agent 汇报：模型侧前缀带名字，消息记录的种类是业务的 Custom 标签（落库串不变）
     #[test]
     fn a_sub_agent_report_keeps_its_prefix_and_message_identity() {
         let source = InboundSource::SubAgent {

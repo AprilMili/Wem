@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use wem_protocol::wire::agent::event::QuestionResolution;
-use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::event::QuestionResolutionView;
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 
 use super::command::{BackendCommand, CommandOutcome, StopResult};
 
@@ -31,7 +31,7 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
                 let _ = client
                     .update_context(
                         &session_id,
-                        &wem_protocol::wire::agent::context::UserContext {
+                        &wem_protocol::wire::agent::context::UserContextView {
                             ide_context: Some(ide.render()),
                         },
                     )
@@ -73,10 +73,10 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             decision,
         } => {
             let label = match &decision {
-                ApprovalDecision::AllowOnce => "✓ 已允许".to_string(),
-                ApprovalDecision::AllowAlways { .. } => "✓ 已允许（始终）".to_string(),
-                ApprovalDecision::Deny => "✗ 已拒绝".to_string(),
-                ApprovalDecision::DenyAlways { .. } => "✗ 已拒绝（始终）".to_string(),
+                ApprovalDecisionView::AllowOnce => "✓ 已允许".to_string(),
+                ApprovalDecisionView::AllowAlways { .. } => "✓ 已允许（始终）".to_string(),
+                ApprovalDecisionView::Deny => "✗ 已拒绝".to_string(),
+                ApprovalDecisionView::DenyAlways { .. } => "✗ 已拒绝（始终）".to_string(),
             };
             let result = client
                 .resolve_permission(&session_id, &approval_id, &decision)
@@ -91,11 +91,13 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             // 「已回答」只在用户真的选了才说：自动继续是引擎按推荐项兜底，
             // 说成「用户已回答」会让对话流骗人
             let label = match reply.resolution {
-                QuestionResolution::Answered => format!("✓ 已回答（{} 问）", reply.answers.len()),
-                QuestionResolution::Auto => {
+                QuestionResolutionView::Answered => {
+                    format!("✓ 已回答（{} 问）", reply.answers.len())
+                }
+                QuestionResolutionView::Auto => {
                     format!("⏱ 未作答，已按推荐项自动继续（{} 问）", reply.answers.len())
                 }
-                QuestionResolution::Dismissed => "（放弃作答）".to_string(),
+                QuestionResolutionView::Dismissed => "（放弃作答）".to_string(),
             };
             let result = client.resolve_question(&session_id, reply).await;
             CommandOutcome::QuestionResolved { label, result }

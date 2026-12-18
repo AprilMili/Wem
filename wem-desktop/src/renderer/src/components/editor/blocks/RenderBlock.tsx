@@ -7,11 +7,11 @@
  * 没写渲染器的块把源码原样显示出来，点「编辑」可以改。
  */
 import { useState } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import type { BlockRendererProps } from '../core/types'
 
 interface RenderBlockProps extends BlockRendererProps {
-  block: BlockNode
+  block: BlockNodeView
 }
 
 const DEFAULT_HEIGHT = 240

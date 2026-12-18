@@ -59,9 +59,13 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    // 追踪开关只在这里合流一次：命令行开关与环境变量等价，且不再改进程环境
-    let trace_input =
-        args.trace_input || std::env::var("WEM_TUI_TRACE_INPUT").is_ok_and(|v| v == "1");
+    // 追踪开关只在这里合流一次：命令行开关与环境变量等价，且不再改进程环境。
+    // 调试构建默认开着（要关就写 WEM_TUI_TRACE_INPUT=0）：性能问题第一步是先有数据
+    let trace_input = args.trace_input
+        || match std::env::var("WEM_TUI_TRACE_INPUT") {
+            Ok(value) => value == "1",
+            Err(_) => cfg!(debug_assertions),
+        };
     match args.command {
         Some(Command::Daemon { host, port }) => {
             wem_daemon::daemon_main::run_daemon(&host, port).await?

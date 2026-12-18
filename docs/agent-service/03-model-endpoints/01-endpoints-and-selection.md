@@ -88,9 +88,9 @@
 
 写端点时还会查一遍这个端点有没有声明那个模型。没声明就报「端点 'x' 没声明模型 'y'（它声明的是：…）」，不悄悄换一家。点名的意思是「我知道这家支持它」，配错了要让人看见。
 
-## RegisteredRouter 怎么答
+## ConfigSelector 怎么答
 
-core 每个 Turn 开始时调一次 `ModelRouter::resolve(agent_id)`，业务侧实现它的是 `RegisteredRouter`。它先看这个 agent 有没有自己点过模型名（`/model` 改的就是它）：点过就按模型名找声明它的端点，包上端点 id 交出去；没点过就看这一版的默认选择，走上面那条「固定或路由」的分岔。
+core 每个 Turn 开始时调一次 `ModelSelector::resolve(agent_id)`，业务侧实现它的是 `ConfigSelector`。它先看这个 agent 有没有自己点过模型名（`/model` 改的就是它）：点过就按模型名找声明它的端点，包上端点 id 交出去；没点过就看这一版的默认选择，走上面那条「固定或路由」的分岔。
 
 温度和思考档位在造实例前写进 `EndpointConfig`，端点自己定的温度优先。造出来的实例活到这一轮结束，Turn 内所有 Step 共用一个。
 
@@ -98,7 +98,7 @@ core 每个 Turn 开始时调一次 `ModelRouter::resolve(agent_id)`，业务侧
 
 热重载是整份换：`Catalog`、默认选择、路由表、压缩选择都在同一份快照里，读的一方要么全旧要么全新。
 
-生效时机是下一个 Turn。正在跑的那一轮不打断，它沿用上一轮拿到的 `TurnModel`；改配置、`/model` 换模型，都是下一轮开始才读到新值。
+生效时机是下一个 Turn。正在跑的那一轮不打断，它沿用上一轮拿到的 `Model`；改配置、`/model` 换模型，都是下一轮开始才读到新值。
 
 ## 压缩那一路
 
@@ -118,4 +118,4 @@ core 每个 Turn 开始时调一次 `ModelRouter::resolve(agent_id)`，业务侧
 
 说的是三种协议之一，就只需要写一条端点：`id`、`name`、`base_url`、`protocol`，选 `api_key` 或 `env_key`，把模型和能力写进 `models`，再在 `[agent].model` 写上选择串。想先验证地址和凭据，用「从服务商拉取」试一次，成功了再发真实消息。
 
-说一种全新协议，要动 core 三处：`ModelApiKind` 加变体、`model_api/api/` 下加一个实现、`build_model_api` 里按新变体造它。业务这边不动，它只认 `ModelApi` 这一个接口。
+说一种全新协议，要动 core 三处：`ModelApiKind` 加变体、`model/api/` 下加一个实现、`build_model_api` 里按新变体造它。业务这边不动，它只认 `ModelApi` 这一个接口。

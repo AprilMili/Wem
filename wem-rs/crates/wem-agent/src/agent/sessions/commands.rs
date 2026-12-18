@@ -98,7 +98,7 @@ impl SessionRegistry {
             .load(id)
             .await
             .ok_or_else(|| "会话不存在".to_string())?;
-        // 回退点是历史投影，需要解析整份消息账本。放到阻塞线程执行，
+        // 回退点是历史投影，需要解析整份消息记录。放到阻塞线程执行，
         // 不让大会话的 JSON 解析占住 async worker、拖慢同连接后续命令。
         tokio::task::spawn_blocking(move || session.list_rewind_points())
             .await

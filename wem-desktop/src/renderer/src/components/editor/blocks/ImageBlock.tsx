@@ -9,14 +9,14 @@
  */
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { assetUrl } from '@/api/assets'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { resolveImageSource, type ImageBase } from '@/components/block/imageSource'
 import type { BlockAction } from '../core/types'
 import { useEditorSession } from '../core/session'
 import { ImageIcon, UploadIcon } from 'lucide-react'
 
 interface ImageBlockProps {
-  block: BlockNode
+  block: BlockNodeView
   readonly: boolean
   onAction: (action: BlockAction) => void
 }
@@ -25,7 +25,7 @@ interface ImageBlockProps {
 const MIN_WIDTH = 10
 const MAX_WIDTH = 100
 
-function widthPercent(block: BlockNode): number | undefined {
+function widthPercent(block: BlockNodeView): number | undefined {
   const value = Number(block.props.width)
   return Number.isFinite(value) && value >= MIN_WIDTH && value <= MAX_WIDTH
     ? Math.round(value)

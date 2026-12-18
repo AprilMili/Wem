@@ -1,4 +1,4 @@
-//! 端点声明 — provider 的输入词汇：协议族、模型条目与端点本身。
+﻿//! 端点声明 — provider 的输入词汇：协议族、模型条目与端点本身。
 //!
 //! 配置文件里 [agent].providers 的那一份（形状由前端渲染表单）在 wem-protocol 的
 //! settings/provider，daemon 读文件后转成这里的一份。本模块只认「已声明的端点」，
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 // 协议种类（ModelApiKind）与模型名规范化属于端点自己的词汇，住内核：
 // 端点声明只引用它们，不改写它们的定义，也不再转出一份别名
-use wem_agent_core::agent::ModelCapabilities;
-use wem_agent_core::model_api::{ModelApiKind, normalize_model};
+use wem_agent_core::model::ModelCapabilities;
+use wem_agent_core::model::{ModelApiKind, normalize_model};
 
 // ─── 模型条目（models 列表元素）──────────────────────────────
 
@@ -151,13 +151,13 @@ pub(crate) fn test_model(id: &str, context_window: Option<u32>) -> ModelInfo {
         capabilities: Some(ModelCapabilities {
             context_window: context_window.unwrap_or(200_000),
             max_output: 8_192,
-            input: wem_agent_core::agent::ModelInput {
+            input: wem_agent_core::model::ModelInput {
                 text: true,
                 image: false,
             },
             reasoning: false,
             thinking_levels: Vec::new(),
-            cost: wem_agent_core::agent::ModelCost::default(),
+            cost: wem_agent_core::model::ModelCost::default(),
         }),
     }
 }
@@ -205,13 +205,13 @@ mod tests {
                 capabilities: Some(ModelCapabilities {
                     context_window: 128_000,
                     max_output: 8_192,
-                    input: wem_agent_core::agent::ModelInput {
+                    input: wem_agent_core::model::ModelInput {
                         text: true,
                         image: true,
                     },
                     reasoning: false,
                     thinking_levels: Vec::new(),
-                    cost: wem_agent_core::agent::ModelCost::default(),
+                    cost: wem_agent_core::model::ModelCost::default(),
                 }),
             },
             ModelInfo {

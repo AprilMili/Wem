@@ -4,7 +4,7 @@
  * 选区记成两个下标（锚点和当前端点），中间的顶层块都算选中；复制时把这些块在原文里的 Markdown
  * 用空行接起来。没有选中时复制整条回复。
  */
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { blockSource } from '../block/markdownToBlocks.ts'
 
 export interface BlockSelection {
@@ -19,14 +19,14 @@ export function rangeIndices(a: number, b: number): [number, number] {
   return [Math.min(a, b), Math.max(a, b)]
 }
 
-export function selectedBlocks(blocks: BlockNode[], selection: BlockSelection | null): BlockNode[] {
+export function selectedBlocks(blocks: BlockNodeView[], selection: BlockSelection | null): BlockNodeView[] {
   if (!selection) return []
   const [from, to] = rangeIndices(selection.anchor, selection.extent)
   return blocks.slice(from, to + 1)
 }
 
 /** 选中块的 Markdown 源码，多块用空行接；一块都没选给整条回复 */
-export function markdownOfSelection(blocks: BlockNode[], selection: BlockSelection | null, wholeReply: string): string {
+export function markdownOfSelection(blocks: BlockNodeView[], selection: BlockSelection | null, wholeReply: string): string {
   const chosen = selectedBlocks(blocks, selection)
   if (chosen.length === 0) return wholeReply
   return chosen.map((block) => blockSource(block) ?? block.content ?? '').join('\n\n')

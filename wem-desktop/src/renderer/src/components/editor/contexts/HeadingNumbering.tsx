@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { headingLevel } from '../core/node'
 
 /**
@@ -32,8 +32,8 @@ export function HeadingNumberingProvider({
 
 // ─── 编号计算 ───
 
-/** 从 BlockNode 物理树计算所有标题的虚拟编号 */
-export function computeHeadingNumbers(blocks: BlockNode[]): Map<string, string> {
+/** 从 BlockNodeView 物理树计算所有标题的虚拟编号 */
+export function computeHeadingNumbers(blocks: BlockNodeView[]): Map<string, string> {
   const map = new Map<string, string>()
   // counters[0] → H1, counters[1] → H2, ... counters[5] → H6
   const counters = [0, 0, 0, 0, 0, 0]
@@ -42,7 +42,7 @@ export function computeHeadingNumbers(blocks: BlockNode[]): Map<string, string> 
   return map
 }
 
-function walk(blocks: BlockNode[], counters: number[], map: Map<string, string>) {
+function walk(blocks: BlockNodeView[], counters: number[], map: Map<string, string>) {
   for (const block of blocks) {
     if (block.type === 'heading') {
       const level = headingLevel(block)

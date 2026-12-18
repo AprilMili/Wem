@@ -1,4 +1,4 @@
-//! 事件投影：内核事件与知识库变更换成线上的通知帧，推到连接的发送队列。
+﻿//! 事件投影：内核事件与知识库变更换成线上的通知帧，推到连接的发送队列。
 //! 两个方向的静态投影见 outbound.rs / inbound.rs。
 
 use std::sync::Arc;
@@ -10,8 +10,8 @@ use tokio::sync::broadcast;
 use wem_agent::agent::SessionRegistry;
 use wem_agent::agent::events::event_stream::SequencedUpdate;
 use wem_agent::agent::events::{AgentUpdate, LoopPhase};
-use wem_agent_core::vocabulary::Usage;
-use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent, Phase, UsageReport};
+use wem_agent_core::model::vocabulary::Usage;
+use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent, PhaseView, UsageReport};
 use wem_protocol::wire::agent::session::AgentErrorNotification;
 use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
@@ -178,15 +178,15 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
 }
 
 /// 循环阶段 → 线上阶段：七档一一对应
-fn phase_view(phase: LoopPhase) -> Phase {
+fn phase_view(phase: LoopPhase) -> PhaseView {
     match phase {
-        LoopPhase::Initializing => Phase::Initializing,
-        LoopPhase::PreparingStep => Phase::PreparingStep,
-        LoopPhase::GeneratingModel => Phase::GeneratingModel,
-        LoopPhase::ExecutingTools => Phase::ExecutingTools,
-        LoopPhase::Completed => Phase::Completed,
-        LoopPhase::Cancelled => Phase::Cancelled,
-        LoopPhase::Failed => Phase::Failed,
+        LoopPhase::Initializing => PhaseView::Initializing,
+        LoopPhase::PreparingStep => PhaseView::PreparingStep,
+        LoopPhase::GeneratingModel => PhaseView::GeneratingModel,
+        LoopPhase::ExecutingTools => PhaseView::ExecutingTools,
+        LoopPhase::Completed => PhaseView::Completed,
+        LoopPhase::Cancelled => PhaseView::Cancelled,
+        LoopPhase::Failed => PhaseView::Failed,
     }
 }
 
@@ -274,7 +274,7 @@ mod tests {
     use wem_agent::agent::events::{AgentUpdate, LoopPhase};
     use wem_agent::agent::ledger::MessageKind;
     use wem_agent::agent::tools::question::{Question, QuestionOption};
-    use wem_agent_core::vocabulary::Usage;
+    use wem_agent_core::model::vocabulary::Usage;
     use wem_protocol::wire::agent::event::AgentEvent;
 
     /// 线上字段名与形状是前端约定：投影之后一个不多一个不少

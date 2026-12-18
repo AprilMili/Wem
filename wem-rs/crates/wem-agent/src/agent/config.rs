@@ -37,9 +37,7 @@ pub struct AgentConfig {
     /// "off"/"low"/"medium"/"high"；None = 沿用 provider 端点的默认值
     #[serde(default)]
     pub thinking: Option<String>,
-    /// 容灾备选模型（主模型重试耗尽后切它重试一次）
-    #[serde(default)]
-    pub fallback_model: Option<String>,
+
     /// 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制
     #[serde(default)]
     pub budget_tokens: Option<u64>,
@@ -63,7 +61,7 @@ impl Default for AgentConfig {
             context_policy: None,
             is_global: false,
             thinking: None,
-            fallback_model: None,
+
             budget_tokens: None,
             compaction_strategy: None,
             enabled_sources: Vec::new(),

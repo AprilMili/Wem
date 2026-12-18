@@ -10,7 +10,7 @@
 
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import type { RosterEntry } from '@/api/generated/RosterEntry'
+import type { RosterEntryView } from '@/api/generated/RosterEntryView'
 import type { RosterStatus } from '@/api/generated/RosterStatus'
 import { TaskOutput } from './TaskOutput'
 
@@ -36,7 +36,7 @@ function statusLook(status: RosterStatus): { dot: string; label: string; pulse: 
 }
 
 /** 耗时：两个 RFC3339 时间戳相减；缺一个或解析不了就不显示（不编数字） */
-function durationOf(task: RosterEntry): string | null {
+function durationOf(task: RosterEntryView): string | null {
   if (task.started_at === null || task.finished_at === null) return null
   const ms = Date.parse(task.finished_at) - Date.parse(task.started_at)
   if (!Number.isFinite(ms) || ms < 0) return null
@@ -47,7 +47,13 @@ function durationOf(task: RosterEntry): string | null {
   return `${Math.floor(whole / 60)} 分 ${whole % 60} 秒`
 }
 
-export function TaskCard({ task, sessionId }: { task: RosterEntry; sessionId: string | null }) {
+export function TaskCard({
+  task,
+  sessionId,
+}: {
+  task: RosterEntryView
+  sessionId: string | null
+}) {
   const [expanded, setExpanded] = useState(false)
   /** 展开过一次就一直挂着：再展开不必从头重读输出 */
   const [mounted, setMounted] = useState(false)

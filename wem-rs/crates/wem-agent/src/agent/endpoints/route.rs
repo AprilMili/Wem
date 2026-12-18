@@ -1,4 +1,4 @@
-﻿//! 供应商选择：这一轮交出去的那个 provider 对象长什么样。
+//! 供应商选择：这一轮交出去的那个 provider 对象长什么样。
 //!
 //! 内核只认识 `Provider` 这一个契约，不知道「自动还是指定」——选择发生在这里，交
 //! 过去的都是同一个 trait 的实现：`auto` 把配置注册的几家包成一个对象（调用时按策略
@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use wem_agent_core::model_api::{GenerationStream, ModelApi, ModelApiError, ToolDef};
-use wem_agent_core::vocabulary::ModelMessage;
+use wem_agent_core::model::vocabulary::ModelMessage;
+use wem_agent_core::model::{GenerationStream, ModelApi, ModelApiError, ToolDef};
 
 /// 一家失败之后换哪一家：判据是业务的（健康度、成本、额度），这里只留可注入的缝
 pub trait RoutePolicy: Send + Sync {
@@ -154,7 +154,7 @@ impl ModelApi for AutoRouteProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_agent_core::model_api::GenerationEvent;
+    use wem_agent_core::model::GenerationEvent;
 
     /// 假的一家：要么直接失败，要么回一段固定的话
     struct Stub {

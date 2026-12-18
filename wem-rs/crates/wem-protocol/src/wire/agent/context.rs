@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::wire::agent::message::{Message, MessageKind};
+use crate::wire::agent::message::{MessageKind, MessageView};
 
 /// 当前 Agent 下一次 Step 将使用的完整上下文只读快照。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -14,37 +14,37 @@ pub struct ContextSnapshot {
     pub session_id: String,
     pub agent_id: String,
     pub model: String,
-    pub entries: Vec<ContextEntry>,
-    pub stats: ContextEntryStats,
-    pub tokens: ContextTokenUsage,
+    pub entries: Vec<ContextEntryView>,
+    pub stats: ContextEntryStatsView,
+    pub tokens: ContextTokenUsageView,
     pub compact: CompactStatus,
     /// 最近一次真实上报的用量（null = 还没收到样本）
-    pub last_usage: Option<ContextUsageSample>,
-    pub recent_usage: Vec<ContextUsageSample>,
+    pub last_usage: Option<ContextUsageSampleView>,
+    pub recent_usage: Vec<ContextUsageSampleView>,
 }
 
 /// 下一次模型输入中的一项，顺序与实际组装顺序一致。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
-pub enum ContextEntry {
+pub enum ContextEntryView {
     System(String),
-    ToolSet(ContextToolSet),
-    Runtime(ContextRuntime),
-    Message(Message),
+    ToolSet(ContextToolSetView),
+    Runtime(ContextRuntimeView),
+    Message(MessageView),
 }
 
 /// 一个 Step 冻结的完整工具声明。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ContextToolSet {
+pub struct ContextToolSetView {
     #[ts(type = "number")]
     pub generation: u64,
-    pub tools: Vec<ContextToolDefinition>,
+    pub tools: Vec<ContextToolDefinitionView>,
     pub deferred_sources: Vec<String>,
 }
 
 /// 当前机器或工作区带来的临时信息。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ContextRuntime {
+pub struct ContextRuntimeView {
     /// 首次环境基线投影进 system；后续变化作为 Runtime 项插入当前位置。
     pub initial: bool,
     pub content: String,
@@ -52,7 +52,7 @@ pub struct ContextRuntime {
 
 /// ModelContext 中一项工具声明。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ContextToolDefinition {
+pub struct ContextToolDefinitionView {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
@@ -60,7 +60,7 @@ pub struct ContextToolDefinition {
 
 /// 完整上下文的 token 组成。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
-pub struct ContextTokenUsage {
+pub struct ContextTokenUsageView {
     pub system: u32,
     pub tools: u32,
     pub runtime: u32,
@@ -72,7 +72,7 @@ pub struct ContextTokenUsage {
 
 /// 最近一次 Provider usage 与当时上下文组成的观测样本。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct ContextUsageSample {
+pub struct ContextUsageSampleView {
     #[ts(type = "number")]
     pub input_tokens: u32,
     #[ts(type = "number")]
@@ -96,9 +96,9 @@ pub struct ContextUsageSample {
     pub messages_tokens: u32,
 }
 
-/// ContextEntry 列表汇总。
+/// ContextEntryView 列表汇总。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct ContextEntryStats {
+pub struct ContextEntryStatsView {
     pub environment_count: usize,
     pub message_count: usize,
     pub message_by_kind: Vec<(MessageKind, usize)>,
@@ -124,7 +124,7 @@ pub enum CompactStatus {
 
 /// 前端传递的用户当前状态，注入到 system prompt
 #[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
-pub struct UserContext {
+pub struct UserContextView {
     /// IDE 集成上下文（客户端采集的原始终端/编辑器状态文本，进环境层）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ide_context: Option<String>,

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use wem_protocol::wire::folder_info::FolderInfo;
-use wem_protocol::wire::server_info::{DaemonActivity, ServerInfo};
+use wem_protocol::wire::server_info::{DaemonActivityView, ServerInfo};
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
@@ -50,7 +50,7 @@ pub(crate) async fn folder_info(params: &Value) -> Result<Value, AppError> {
 /// daemon.activity：在跑的会话数与后台任务数。桌面端退出前用它决定能不能把
 /// daemon 一起收掉——还有活在跑就必须留着，否则任务会连进程一起消失
 pub(crate) fn daemon_activity(state: &WsState) -> Result<Value, AppError> {
-    to_value(DaemonActivity {
+    to_value(DaemonActivityView {
         running_sessions: state.daemon.session_manager.running_sessions(),
         running_tasks: state.daemon.session_manager.running_tasks(),
     })

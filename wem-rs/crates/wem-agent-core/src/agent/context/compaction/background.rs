@@ -1,4 +1,4 @@
-//! 后台压缩任务 — 压缩线（compact_threshold）触发、与执行重叠的摘要请求
+﻿//! 后台压缩任务 — 压缩线（compact_threshold）触发、与执行重叠的摘要请求
 //!
 //! 流程：快照消息（短锁 clone 后立即放锁，摘要全程不持任何锁）→ LLM 摘要
 //! （网络等待，秒到分钟级）→ 结果入 ContextManager 待应用槽，等下一个
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::compact::summarize;
 use crate::agent::context::ContextManager;
-use crate::model_api::ModelApi;
+use crate::model::ModelApi;
 
 /// 后台压缩任务的全部依赖（触发点打包，spawn 带走）。
 /// cm 不在这里——schedule_compact 的参数是唯一来源（单通道传依赖）

@@ -23,7 +23,7 @@ import {
   blocksText,
   thinkingText,
 } from '@/stores/chat-kit'
-import type { ApprovalDecision, QuestionAnswer, UserQuestion } from '@/api/types'
+import type { ApprovalDecision, QuestionAnswer, UserQuestionView } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 import { useFolderStore } from '@/stores/folderStore'
@@ -651,13 +651,13 @@ function QuestionPanel({
   questions,
   onAnswer,
 }: {
-  questions: UserQuestion[]
+  questions: UserQuestionView[]
   onAnswer(answers: QuestionAnswer[] | null): void
 }) {
   const [selected, setSelected] = useState<Record<string, number[]>>({})
   const [custom, setCustom] = useState<Record<string, string>>({})
 
-  const choose = (question: UserQuestion, index: number) => {
+  const choose = (question: UserQuestionView, index: number) => {
     setSelected((current) => ({
       ...current,
       [question.id]: question.multi_select

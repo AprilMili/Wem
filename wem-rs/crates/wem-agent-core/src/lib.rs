@@ -1,7 +1,7 @@
-//! Wem Agent Core — 内核：领域与执行层
+﻿//! Wem Agent Core — 内核：领域与执行层
 //!
 //! 这里放引擎本身：上下文装配、压缩、计量，权限引擎，工具平台，后台作业框架，
-//! 事件、账本与执行循环。会话层与应用层（SessionRegistry、
+//! 事件、消息记录与执行循环。会话层与应用层（SessionRegistry、
 //! 落库、音频、产品配置合流）在 wem-agent；本 crate 不认识它们，依赖只有
 //! 一个方向：wem-agent → 本 crate（tests/dependencies.rs 钉着）。
 //!
@@ -15,8 +15,7 @@
 #![warn(unreachable_pub)]
 
 pub mod agent;
-pub mod model_api;
-pub mod vocabulary;
+pub mod model;
 
 #[cfg(test)]
 mod tests;

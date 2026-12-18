@@ -3,7 +3,7 @@
  * 否则是纯 table。两边的格子都是表格块正文里的 GFM 源码拆出来的，同一份拆法（tableMarkdown）。
  */
 import { useMemo, type CSSProperties } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { TableBlock } from '../../editor/blocks/TableBlock'
 import { parseAlignment, parseCells, type ColumnAlign } from '../../editor/core/tableMarkdown'
 import type { BlockFeatures } from '../BlockView'
@@ -12,14 +12,14 @@ import { InlineText } from './InlineText'
 
 const ALIGN: Record<ColumnAlign, CSSProperties['textAlign']> = { left: 'left', center: 'center', right: 'right', '': undefined }
 
-export function TableView({ block, features }: { block: BlockNode; features: BlockFeatures }) {
+export function TableView({ block, features }: { block: BlockNodeView; features: BlockFeatures }) {
   const layer = useEditableLayer()
   if (!features.editing) return <StaticTable block={block} />
   if (!layer) throw new Error('表格要可编辑，外面得有 EditableLayer')
   return <TableBlock block={block} readonly={layer.readonly} onContentChange={layer.onContentChange} onAction={layer.onAction} />
 }
 
-function StaticTable({ block }: { block: BlockNode }) {
+function StaticTable({ block }: { block: BlockNodeView }) {
   const source = block.content ?? ''
   const rows = useMemo(() => parseCells(source), [source])
   const aligns = useMemo(() => parseAlignment(source), [source])

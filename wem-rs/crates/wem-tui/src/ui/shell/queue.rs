@@ -99,7 +99,7 @@ fn user_inputs(app: &App) -> Vec<&crate::app::root::agent_comm::QueuedInput> {
         .filter(|q| {
             matches!(
                 q.source,
-                wem_protocol::wire::agent::run::InboundSource::User
+                wem_protocol::wire::agent::run::InboundSourceView::User
             )
         })
         .collect()
@@ -128,7 +128,7 @@ mod tests {
         crate::app::root::agent_comm::QueuedInput {
             id: id.to_string(),
             text: text.to_string(),
-            source: wem_protocol::wire::agent::run::InboundSource::User,
+            source: wem_protocol::wire::agent::run::InboundSourceView::User,
             delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
         }
     }
@@ -160,7 +160,7 @@ mod tests {
             .push(crate::app::root::agent_comm::QueuedInput {
                 id: "t1".into(),
                 text: "background task completed".into(),
-                source: wem_protocol::wire::agent::run::InboundSource::Task { id: "t1".into() },
+                source: wem_protocol::wire::agent::run::InboundSourceView::Task { id: "t1".into() },
                 delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
             });
         assert_eq!(height(&app), 0, "机器事件不占排队区");

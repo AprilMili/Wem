@@ -128,7 +128,7 @@ pub struct CompactionConfig {
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
 /// 两级配置模型：全局（本 struct，wem.json 的 agent 段）给默认值，
 /// 局域（providers[] 的 EndpointInfo）同名字段优先覆盖，
-/// 合并点在 wem-agent 的 agent/endpoints（build_router）
+/// 合并点在 wem-agent 的 agent/endpoints（build_catalog）
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {
@@ -157,10 +157,7 @@ pub struct AgentSettings {
     /// 变更需重启 daemon。
     #[serde(default)]
     pub shell: Option<String>,
-    /// 容灾备选模型（主模型重试耗尽后切它重试一次；缺省 = 无备选）。
-    /// 代理经标准环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）自动生效
-    #[serde(default)]
-    pub fallback_model: Option<String>,
+
     /// 单次 Run 的 input+output 累计硬上限；缺省 = 不限。
     /// 上下文窗口额度由 context_limits 单独控制。
     #[serde(default)]
@@ -204,7 +201,7 @@ impl Default for AgentSettings {
             idle_timeout_secs: 300,
             temperature: 0.3,
             shell: None,
-            fallback_model: None,
+
             budget_tokens: None,
             reasoning_effort: None,
             thinking_enabled: None,

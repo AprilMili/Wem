@@ -8,16 +8,16 @@
  */
 
 import type { AgentEvent } from '../api/generated/AgentEvent'
-import type { RosterEntry } from '../api/generated/RosterEntry'
+import type { RosterEntryView } from '../api/generated/RosterEntryView'
 import { type SessionContext, type ThinkingLevel, applyEvent, emptyContext } from './chat-kit.ts'
 
 export interface ChatShard {
   ctx: SessionContext
   model: string
   thinking: ThinkingLevel
-  agents: RosterEntry[]
+  agents: RosterEntryView[]
   /** 后台任务行（roster.tasks 的投影） */
-  tasks: RosterEntry[]
+  tasks: RosterEntryView[]
   /** 没选中的成员来了多少新事件（chip 上的计数）；选中即清零 */
   unread: Record<string, number>
   selectedAgent: string

@@ -27,8 +27,8 @@ pub struct PendingPermission {
     pub message: String,
     /// 引擎为什么问（规则命中 / 安全检查 / 无规则兜底）：风险标注由它派生，
     /// 客户端不按参数名自己猜
-    pub reason: wem_protocol::wire::agent::permission::DecisionReason,
-    pub suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdate>,
+    pub reason: wem_protocol::wire::agent::permission::DecisionReasonView,
+    pub suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdateView>,
     /// 卡片弹出时刻：最初一小段窗口（APPROVAL_GRACE）忽略按键——用户打字
     /// 途中的回车不该被当成「允许高危操作」。人的按键间隔 50-150ms，残留
     /// 击键不能算「用户已交互」（Claude Code 有同款窗口）
@@ -43,8 +43,8 @@ impl PendingPermission {
         tool_name: String,
         args: serde_json::Value,
         message: String,
-        reason: wem_protocol::wire::agent::permission::DecisionReason,
-        suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdate>,
+        reason: wem_protocol::wire::agent::permission::DecisionReasonView,
+        suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdateView>,
     ) -> Self {
         Self::with_approval_id(String::new(), tool_name, args, message, reason, suggestions)
     }
@@ -55,8 +55,8 @@ impl PendingPermission {
         tool_name: String,
         args: serde_json::Value,
         message: String,
-        reason: wem_protocol::wire::agent::permission::DecisionReason,
-        suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdate>,
+        reason: wem_protocol::wire::agent::permission::DecisionReasonView,
+        suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdateView>,
     ) -> Self {
         Self {
             approval_id,
@@ -204,7 +204,7 @@ impl FreeText {
 /// 死态：提交时先把 ctx 清掉、发送失败又只写回 phase）
 #[derive(Debug, Clone)]
 pub struct PendingQuestion {
-    pub questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
+    pub questions: Vec<wem_protocol::wire::agent::event::UserQuestionView>,
     /// 当前题号
     pub current: usize,
     /// 当前题内的光标：0..=options.len()。== options.len() 是客户端自动追加的
@@ -237,7 +237,7 @@ impl PendingQuestion {
     /// 只剩快照这一个来源）。快照只记「问了什么、自动解决窗口多长」——
     /// 现场一律回到题目起点：用户尚未作答的部分本来就没有记录可言
     pub fn from_snapshot(
-        questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
+        questions: Vec<wem_protocol::wire::agent::event::UserQuestionView>,
         auto_resolution_ms: Option<u64>,
     ) -> Self {
         let n = questions.len();
@@ -274,15 +274,17 @@ impl PendingQuestion {
     }
 
     /// 整批答案（按 id 映射；空题为未答）
-    pub fn build_answers(&self) -> Vec<wem_protocol::wire::agent::event::QuestionAnswer> {
+    pub fn build_answers(&self) -> Vec<wem_protocol::wire::agent::event::QuestionAnswerView> {
         self.questions
             .iter()
             .enumerate()
-            .map(|(i, q)| wem_protocol::wire::agent::event::QuestionAnswer {
-                id: q.id.clone(),
-                selected: self.selected.get(i).cloned().unwrap_or_default(),
-                custom: self.custom_text(i),
-            })
+            .map(
+                |(i, q)| wem_protocol::wire::agent::event::QuestionAnswerView {
+                    id: q.id.clone(),
+                    selected: self.selected.get(i).cloned().unwrap_or_default(),
+                    custom: self.custom_text(i),
+                },
+            )
             .collect()
     }
 
@@ -295,7 +297,9 @@ impl PendingQuestion {
     }
 
     /// 自动解决：给每道尚无答案的题按下标 0（推荐项）填上，返回整批答案
-    pub fn auto_resolve_answers(&self) -> Vec<wem_protocol::wire::agent::event::QuestionAnswer> {
+    pub fn auto_resolve_answers(
+        &self,
+    ) -> Vec<wem_protocol::wire::agent::event::QuestionAnswerView> {
         self.questions
             .iter()
             .enumerate()
@@ -303,7 +307,7 @@ impl PendingQuestion {
                 let selected = self.selected.get(i).cloned().unwrap_or_default();
                 let custom = self.custom_text(i);
                 let answered = !selected.is_empty() || custom.is_some();
-                wem_protocol::wire::agent::event::QuestionAnswer {
+                wem_protocol::wire::agent::event::QuestionAnswerView {
                     id: q.id.clone(),
                     selected: if answered { selected } else { vec![0] },
                     custom,
@@ -330,9 +334,9 @@ impl PendingQuestion {
 #[derive(Debug, Clone)]
 pub enum QuestionAnswer {
     /// 用户作答
-    Picked(Vec<wem_protocol::wire::agent::event::QuestionAnswer>),
+    Picked(Vec<wem_protocol::wire::agent::event::QuestionAnswerView>),
     /// 超时：按推荐项继续（答案里有内容，但结束原因不是用户决定的）
-    Auto(Vec<wem_protocol::wire::agent::event::QuestionAnswer>),
+    Auto(Vec<wem_protocol::wire::agent::event::QuestionAnswerView>),
     /// 用户放弃
     Dismissed,
 }
@@ -340,13 +344,13 @@ pub enum QuestionAnswer {
 impl PendingPermission {
     /// 提取建议规则（引擎为所有 Ask 生成）：a 键落为 allow、d 键落为 deny——
     /// 同一规则值，用户按键决定方向
-    pub fn suggested_rule(&self) -> Option<wem_protocol::wire::agent::permission::RuleValue> {
-        use wem_protocol::wire::agent::permission::{Behavior, RuleUpdate};
+    pub fn suggested_rule(&self) -> Option<wem_protocol::wire::agent::permission::RuleValueView> {
+        use wem_protocol::wire::agent::permission::{BehaviorView, RuleUpdateView};
         for s in &self.suggestions {
-            if let RuleUpdate::AddRules {
+            if let RuleUpdateView::AddRules {
                 behavior, rules, ..
             } = s
-                && *behavior == Behavior::Allow
+                && *behavior == BehaviorView::Allow
                 && !rules.is_empty()
             {
                 return Some(rules[0].clone());
@@ -371,7 +375,7 @@ pub struct Outgoing {
 pub struct QueuedInput {
     pub id: String,
     pub text: String,
-    pub source: wem_protocol::wire::agent::run::InboundSource,
+    pub source: wem_protocol::wire::agent::run::InboundSourceView,
     pub delivery: wem_protocol::wire::agent::run::DeliveryMode,
 }
 
@@ -400,8 +404,12 @@ pub struct AgentComm {
     /// 子 agent 实时事件流（agent_id → 事件；App::new 订阅，常驻不失效）
     pub sub_rx: Option<broadcast::Receiver<(String, AgentEvent)>>,
     /// roster 推送（session_id → 名册；执行单元条数据源；App::new 订阅）
-    pub roster_rx:
-        Option<broadcast::Receiver<(String, wem_protocol::wire::agent::session::SessionRoster)>>,
+    pub roster_rx: Option<
+        broadcast::Receiver<(
+            String,
+            wem_protocol::wire::agent::session::SessionRosterView,
+        )>,
+    >,
 
     /// 审批事件留下的界面上下文；回执本身由异步总线立即提交。
     pub pending_permission: Option<PendingPermission>,
@@ -450,16 +458,16 @@ impl AgentComm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+    use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
 
-    fn q(id: &str, n_opts: usize, multi: bool) -> UserQuestion {
-        UserQuestion {
+    fn q(id: &str, n_opts: usize, multi: bool) -> UserQuestionView {
+        UserQuestionView {
             id: id.into(),
             header: id.into(),
             question: format!("{id}?"),
             detail: None,
             options: (0..n_opts)
-                .map(|i| QuestionOption {
+                .map(|i| QuestionOptionView {
                     label: format!("o{i}"),
                     description: String::new(),
                 })

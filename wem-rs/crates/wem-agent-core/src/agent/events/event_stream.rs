@@ -1,9 +1,9 @@
-//! 单个 Agent 的实时事件流。
+﻿//! 单个 Agent 的实时事件流。
 //!
 //! 事件只在显式订阅者之间分发；每条更新携带流 epoch 和单调序号。对话事实
 //! 仍由 AgentMessageLog 持久化，实时流只负责在线过程——包括断线补发。补发环
-//! 记最近发过的几条，但不在内存里存第二份大正文：工具参数与工具输出在账本里
-//! 有原文（落盘先于发事件），环里只记「哪次调用」，补发时按调用 id 回账本取。
+//! 记最近发过的几条，但不在内存里存第二份大正文：工具参数与工具输出在消息记录里
+//! 有原文（落盘先于发事件），环里只记「哪次调用」，补发时按调用 id 回消息记录取。
 //! 取不到就整段放弃，调用方退回拿快照。
 
 use std::collections::{HashMap, VecDeque};
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::vocabulary::ToolArtifactRef;
+use crate::model::vocabulary::ToolArtifactRef;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -35,7 +35,7 @@ pub struct SequencedUpdate {
     pub update: AgentUpdate,
 }
 
-/// 一次工具调用在账本里的两半。补发时 ToolCallBegin 取声明、ToolCallEnd 取结果，
+/// 一次工具调用在消息记录里的两半。补发时 ToolCallBegin 取声明、ToolCallEnd 取结果，
 /// 该取的那一半不在就补不出来
 #[derive(Debug, Clone, Default)]
 pub struct ToolCallBodies {
@@ -57,26 +57,26 @@ pub struct ToolResultBody {
     pub artifact: Option<ToolArtifactRef>,
 }
 
-/// 事件流回账本取正文的入口：按调用 id 批量查。由账本门面提供
+/// 事件流回消息记录取正文的入口：按调用 id 批量查。由消息记录门面提供
 ///（AgentMessageLog::tool_call_ledger），事件流不认识存储
 pub type ToolCallLedger = Arc<dyn Fn(&[String]) -> HashMap<String, ToolCallBodies> + Send + Sync>;
 
-/// 补发工具事件时把账本里的参数搬成规范形状。账本可能保存旧版本写入的
+/// 补发工具事件时把消息记录里的参数搬成规范形状。消息记录可能保存旧版本写入的
 /// 原始形状，重放要与当时发出去的一致——由业务给（内核不认识参数别名）
 pub type ArgsNormalizer = Arc<dyn Fn(&str, &mut Value) -> Option<String> + Send + Sync>;
 
-/// 补发环里的一条。大正文在账本里有原文的事件只记定位，补发时现取；账本里
+/// 补发环里的一条。大正文在消息记录里有原文的事件只记定位，补发时现取；消息记录里
 /// 没有对应记录的事件（增量、阶段、用量……）原样记着——它们本来就小
 #[derive(Debug, Clone)]
 enum Remembered {
     Inline(Box<AgentUpdate>),
-    /// 工具调用开始：名字与参数取自账本里那条 tool_use 块
+    /// 工具调用开始：名字与参数取自消息记录里那条 tool_use 块
     ToolCallBegin {
         call_id: String,
         shape: ArgsShape,
     },
-    /// 工具调用结束：结果摘要取自账本里那条 tool_result 块。工具给的界面摘要
-    /// 账本里没有，随条目留着
+    /// 工具调用结束：结果摘要取自消息记录里那条 tool_result 块。工具给的界面摘要
+    /// 消息记录里没有，随条目留着
     ToolCallEnd {
         call_id: String,
         summary: String,
@@ -90,9 +90,9 @@ struct ReplayEntry {
     remembered: Remembered,
 }
 
-/// 事件里的参数在账本的 tool_use 块里长什么样。落盘时对象原样、非对象包进
+/// 事件里的参数在消息记录的 tool_use 块里长什么样。落盘时对象原样、非对象包进
 /// {"_raw_arguments": …}、解析失败的留原文；事件带的是形状归一之后的参数。记下
-/// 形状，补发时才知道账本里那份该怎么还原成事件里那份
+/// 形状，补发时才知道消息记录里那份该怎么还原成事件里那份
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArgsShape {
     Object,
@@ -111,7 +111,7 @@ impl ArgsShape {
         }
     }
 
-    /// 账本里的输入 → 发出去的那份参数。新账本存的就是归一副本；旧账本可能是
+    /// 消息记录里的输入 → 发出去的那份参数。新的消息记录存的就是归一副本；旧的消息记录可能是
     /// 原始形状，按业务给的归一函数再搬一次（与当时发出去的一致）
     fn restore(self, name: &str, input: &Value, normalize: &ArgsNormalizer) -> Option<Value> {
         match self {
@@ -149,9 +149,9 @@ struct EventStreamState {
     tx: broadcast::Sender<SequencedUpdate>,
     /// 最近发过的条目（序号连续），只给重连的订阅者补发用
     recent: Mutex<Recent>,
-    /// 补发时回账本取工具事件正文；没有它（不落盘的场景）工具事件补不出来
+    /// 补发时回消息记录取工具事件正文；没有它（不落盘的场景）工具事件补不出来
     ledger: Option<ToolCallLedger>,
-    /// 补发时的参数归一（业务给；缺省 = 账本里的形状原样使用）
+    /// 补发时的参数归一（业务给；缺省 = 消息记录里的形状原样使用）
     normalize: ArgsNormalizer,
 }
 
@@ -160,7 +160,7 @@ impl AgentEventStream {
         Self::build(scope_id, agent_id, None)
     }
 
-    /// 带账本入口的流：补发工具事件时按调用 id 回账本取参数与结果
+    /// 带消息记录入口的流：补发工具事件时按调用 id 回消息记录取参数与结果
     pub fn new_with_ledger(
         scope_id: impl Into<String>,
         agent_id: impl Into<String>,
@@ -169,7 +169,7 @@ impl AgentEventStream {
         Self::build(scope_id, agent_id, Some(ledger))
     }
 
-    /// 带账本与参数归一的流：补发时按工具自己的声明把旧形状搬成规范形状
+    /// 带消息记录与参数归一的流：补发时按工具自己的声明把旧形状搬成规范形状
     pub fn new_with_ledger_and_normalizer(
         scope_id: impl Into<String>,
         agent_id: impl Into<String>,
@@ -264,7 +264,7 @@ impl AgentEventStream {
 
     /// 给断线重连的订阅者补发：它报上「看到第 seq 条了」，这里交回 seq 之后、到现在
     /// 为止的全部更新。纪元对不上、它要的那一条已经被挤出去、或者它报的序号比最新的
-    /// 还靠后，都交回 None；环里引用的调用在账本里取不到正文，同样交回 None——
+    /// 还靠后，都交回 None；环里引用的调用在消息记录里取不到正文，同样交回 None——
     /// 由调用方退回拿快照
     pub fn replay_since(&self, epoch: &str, seq: u64) -> Option<Vec<SequencedUpdate>> {
         if epoch != self.inner.epoch {
@@ -289,7 +289,7 @@ impl AgentEventStream {
                 .cloned()
                 .collect()
         };
-        // 账本正文在锁外取：读库不该让别的发送者排队
+        // 消息记录正文在锁外取：读库不该让别的发送者排队
         let bodies = self.tool_calls(&entries);
         entries
             .into_iter()
@@ -297,7 +297,7 @@ impl AgentEventStream {
             .collect()
     }
 
-    /// 环里这些条目引用了哪些调用，就到账本查哪些
+    /// 环里这些条目引用了哪些调用，就到消息记录查哪些
     fn tool_calls(&self, entries: &[ReplayEntry]) -> HashMap<String, ToolCallBodies> {
         let ids: Vec<String> = entries
             .iter()
@@ -305,7 +305,7 @@ impl AgentEventStream {
             .collect();
         match (self.inner.ledger.as_ref(), ids.is_empty()) {
             (Some(ledger), false) => ledger(&ids),
-            // 没有账本入口却引用了调用：取不到，让逐条还原去报 None
+            // 没有消息记录入口却引用了调用：取不到，让逐条还原去报 None
             (None, false) | (_, true) => HashMap::new(),
         }
     }
@@ -374,7 +374,7 @@ impl Remembered {
         }
     }
 
-    /// 还原成发出时的那条更新。账本里取不到正文就是 None：整段补发作废，调用方
+    /// 还原成发出时的那条更新。消息记录里取不到正文就是 None：整段补发作废，调用方
     /// 退回拿快照
     fn resolve(
         self,
@@ -515,11 +515,11 @@ mod tests {
     }
 
     /// 环里不存工具事件的大正文：100KB 的工具输出，环里那条只记调用 id 与界面摘要；
-    /// 补发时回账本取正文，补回来的与当时发出去的逐字相同
+    /// 补发时回消息记录取正文，补回来的与当时发出去的逐字相同
     #[test]
     fn tool_call_events_replay_from_the_ledger_without_holding_their_bodies() {
-        // 账本里那次调用的两半：声明（落盘形态）与结果正文。实时路径的次序是
-        // 先落盘、后发事件——这里用假账本交同样的两半
+        // 消息记录里那次调用的两半：声明（落盘形态）与结果正文。实时路径的次序是
+        // 先落盘、后发事件——这里用假消息记录交同样的两半
         let output = "x".repeat(100_000);
         let bodies = ToolCallBodies {
             declaration: Some(ToolDeclaration {
@@ -539,7 +539,7 @@ mod tests {
         });
 
         // 发出去的那两条：参数是形状归一之后的，摘要按 tool_call_end_summary 算。
-        // 账本里是旧形状（单数 path），补发时按工具声明搬一次
+        // 消息记录里是旧形状（单数 path），补发时按工具声明搬一次
         let args = json!({"files": [{"path": "a.rs"}]});
         let normalize: ArgsNormalizer = {
             let registry = crate::tests::probe_registry();
@@ -578,7 +578,7 @@ mod tests {
 
         let replayed = stream
             .replay_since(stream.epoch(), 0)
-            .expect("账本里有正文，补得回来");
+            .expect("消息记录里有正文，补得回来");
         assert_eq!(
             format!("{replayed:?}"),
             format!("{sent:?}"),
@@ -591,11 +591,11 @@ mod tests {
         );
     }
 
-    /// 三种参数形状都还原得回去：对象（事件里是形状归一之后的）、非对象（账本里
-    /// 包了一层）、解析失败（事件带 Null，账本里是原文）
+    /// 三种参数形状都还原得回去：对象（事件里是形状归一之后的）、非对象（消息记录里
+    /// 包了一层）、解析失败（事件带 Null，消息记录里是原文）
     #[test]
     fn tool_call_begin_args_restore_from_every_persisted_shape() {
-        // 账本里三条声明的落盘形态：对象原样、非对象包进 _raw_arguments、解析失败的留原文
+        // 消息记录里三条声明的落盘形态：对象原样、非对象包进 _raw_arguments、解析失败的留原文
         let persisted = |id: &str, name: &str, raw: &str| {
             (
                 id.to_string(),
@@ -628,7 +628,7 @@ mod tests {
                 })
                 .collect()
         });
-        // 旧账本存原始形状：补发时按业务给的归一搬成规范形状（测试里用探针那份）
+        // 旧的消息记录存原始形状：补发时按业务给的归一搬成规范形状（测试里用探针那份）
         let normalize: ArgsNormalizer = {
             let registry = crate::tests::probe_registry();
             Arc::new(move |name: &str, args: &mut Value| {
@@ -671,7 +671,7 @@ mod tests {
         );
     }
 
-    /// 账本里取不到就整段放弃：没有账本入口的流，或那次调用已经不在账本里
+    /// 消息记录里取不到就整段放弃：没有消息记录入口的流，或那次调用已经不在消息记录里
     #[test]
     fn replay_gives_up_when_the_ledger_cannot_supply_the_bodies() {
         let end = AgentUpdate::ToolCallEnd {
@@ -685,7 +685,7 @@ mod tests {
         bare.send(end.clone());
         assert!(
             bare.replay_since(bare.epoch(), 0).is_none(),
-            "没有账本入口：工具事件补不出来"
+            "没有消息记录入口：工具事件补不出来"
         );
 
         let empty: ToolCallLedger = std::sync::Arc::new(|_: &[String]| HashMap::new());
@@ -693,7 +693,7 @@ mod tests {
         stream.send(end);
         assert!(
             stream.replay_since(stream.epoch(), 0).is_none(),
-            "账本里没有这次调用：退回快照"
+            "消息记录里没有这次调用：退回快照"
         );
     }
 }

@@ -1,6 +1,6 @@
 //! 居中浮层状态。浮层只描述当前打开的内容，不承载独立页面的数据。
 
-use wem_protocol::wire::agent::rewind::RewindPoint;
+use wem_protocol::wire::agent::rewind::RewindPointView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {
@@ -16,7 +16,7 @@ pub struct OverlayState {
     pub kind: OverlayKind,
     pub selected: usize,
     pub history_filter: String,
-    pub rewind_points: Vec<RewindPoint>,
+    pub rewind_points: Vec<RewindPointView>,
 }
 
 impl OverlayState {

@@ -31,13 +31,13 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::wire::agent::permission::{DecisionReason, RuleUpdate};
-use crate::wire::agent::run::{DeliveryMode, InboundSource, RunOutcome};
+use crate::wire::agent::permission::{DecisionReasonView, RuleUpdateView};
+use crate::wire::agent::run::{DeliveryMode, InboundSourceView, RunOutcome};
 
 /// 一个 Agent 当前 Run 的执行状态。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum AgentRunState {
+pub enum AgentRunStateView {
     Idle,
     Running,
     WaitingForUser,
@@ -47,7 +47,7 @@ pub enum AgentRunState {
     Error,
 }
 
-impl AgentRunState {
+impl AgentRunStateView {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Idle => "idle",
@@ -75,7 +75,7 @@ pub struct UsageReport {
 /// AgentLoop 内部的阶段，通过事件广播给客户端
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum Phase {
+pub enum PhaseView {
     Initializing,
     PreparingStep,
     #[serde(rename = "streaming_model")]
@@ -86,16 +86,16 @@ pub enum Phase {
     Failed,
 }
 
-impl std::fmt::Display for Phase {
+impl std::fmt::Display for PhaseView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Phase::Initializing => "initializing",
-            Phase::PreparingStep => "preparing_step",
-            Phase::GeneratingModel => "streaming_model",
-            Phase::ExecutingTools => "executing_tools",
-            Phase::Completed => "completed",
-            Phase::Cancelled => "cancelled",
-            Phase::Failed => "failed",
+            PhaseView::Initializing => "initializing",
+            PhaseView::PreparingStep => "preparing_step",
+            PhaseView::GeneratingModel => "streaming_model",
+            PhaseView::ExecutingTools => "executing_tools",
+            PhaseView::Completed => "completed",
+            PhaseView::Cancelled => "cancelled",
+            PhaseView::Failed => "failed",
         })
     }
 }
@@ -113,19 +113,19 @@ pub struct AgentStreamEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentEvent, Phase, UsageReport};
+    use super::{AgentEvent, PhaseView, UsageReport};
 
     #[test]
     fn generating_model_keeps_wire_name() {
         assert_eq!(
-            serde_json::to_string(&Phase::GeneratingModel).unwrap(),
+            serde_json::to_string(&PhaseView::GeneratingModel).unwrap(),
             r#""streaming_model""#
         );
         assert_eq!(
-            serde_json::from_str::<Phase>(r#""streaming_model""#).unwrap(),
-            Phase::GeneratingModel
+            serde_json::from_str::<PhaseView>(r#""streaming_model""#).unwrap(),
+            PhaseView::GeneratingModel
         );
-        assert_eq!(Phase::GeneratingModel.to_string(), "streaming_model");
+        assert_eq!(PhaseView::GeneratingModel.to_string(), "streaming_model");
     }
 
     fn usage_json(report: Option<UsageReport>) -> serde_json::Value {
@@ -164,7 +164,7 @@ mod tests {
 /// 结构化提问的一问（ask_user）：客户端浮层呈现。答案按 id 映射回——
 /// 稳定 id 让跳题 / 部分回答不错位（对标 Codex / DeepSeek）
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct UserQuestion {
+pub struct UserQuestionView {
     /// 稳定标识（snake_case；答案按它映射回问题）
     pub id: String,
     /// 短标题（浮层行首标签，≤12 字，如「范围」）
@@ -175,7 +175,7 @@ pub struct UserQuestion {
     #[serde(default)]
     pub detail: Option<String>,
     /// 2-4 个选项（不含「其它」——客户端自动追加一个自由文本项）
-    pub options: Vec<QuestionOption>,
+    pub options: Vec<QuestionOptionView>,
     /// 是否允许多选（缺省单选）
     #[serde(default)]
     pub multi_select: bool,
@@ -183,7 +183,7 @@ pub struct UserQuestion {
 
 /// 提问选项
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct QuestionOption {
+pub struct QuestionOptionView {
     pub label: String,
     /// 选项说明（浮层副文字；可空）
     #[serde(default)]
@@ -193,7 +193,7 @@ pub struct QuestionOption {
 /// 一问的答案（回执）：按 id 映射回问题。selected 是选中选项索引（多选可 >1），
 /// custom 是「其它」自由文本（选中自定义项 / 单选下覆盖所选）
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct QuestionAnswer {
+pub struct QuestionAnswerView {
     /// 对应 UserQuestion.id
     pub id: String,
     /// 选中的选项索引（多选可 >1；空 = 未选 / 跳过）
@@ -208,7 +208,7 @@ pub struct QuestionAnswer {
 /// 只传答案会让模型与历史无法分辨「用户选了 A」和「用户没答、按推荐继续」
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum QuestionResolution {
+pub enum QuestionResolutionView {
     #[default]
     Answered,
     Auto,
@@ -217,10 +217,10 @@ pub enum QuestionResolution {
 
 /// 一批提问回执：答案（未答的题在这里是空 selected）+ 结束原因
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct QuestionReply {
-    pub answers: Vec<QuestionAnswer>,
+pub struct QuestionReplyView {
+    pub answers: Vec<QuestionAnswerView>,
     #[serde(default)]
-    pub resolution: QuestionResolution,
+    pub resolution: QuestionResolutionView,
 }
 
 /// 通过 broadcast channel 发出的事件
@@ -240,7 +240,7 @@ pub enum AgentEvent {
         id: String,
         text: String,
         /// 来源：决定排队区的显示与「能不能撤回」
-        source: InboundSource,
+        source: InboundSourceView,
         /// 投递档位：排队区要说清「下一步生效」还是「本轮结束后」
         delivery: DeliveryMode,
     },
@@ -251,7 +251,7 @@ pub enum AgentEvent {
         text: String,
         /// 来源：被消费的条目是什么。客户端据此选渲染样式——
         /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流
-        source: InboundSource,
+        source: InboundSourceView,
     },
     /// 思考链增量（扩展思考），UI 渲染为独立的思考块
     ThinkingDelta {
@@ -289,8 +289,8 @@ pub enum AgentEvent {
         tool_name: String,
         args: serde_json::Value,
         message: String,
-        reason: DecisionReason,
-        suggestions: Vec<RuleUpdate>,
+        reason: DecisionReasonView,
+        suggestions: Vec<RuleUpdateView>,
     },
     /// 循环进度：当前第几圈。max_steps 恒为 0 = 不限圈数（只显示用）
     StepProgress {
@@ -299,7 +299,7 @@ pub enum AgentEvent {
     },
     /// 循环阶段切换（见 Phase 枚举），UI 的过程状态显示
     PhaseChanged {
-        phase: Phase,
+        phase: PhaseView,
     },
     /// 上下文占用：现在用了多少、窗口多大、后台压缩的状态（状态栏轻量标记：
     /// Running=后台摘要中，Pending=待应用）、按来源的分账（「上下文被什么吃掉了」，
@@ -333,7 +333,7 @@ pub enum AgentEvent {
     /// auto_resolution_ms = 非阻塞问题的自动解决窗口：客户端到点若用户未答，
     /// 用推荐项（首个选项）自动提交，让 agent 用最佳判断继续（可被输入打断）
     UserQuestionRequired {
-        questions: Vec<UserQuestion>,
+        questions: Vec<UserQuestionView>,
         #[serde(default)]
         #[ts(type = "number | null")]
         auto_resolution_ms: Option<u64>,

@@ -8,7 +8,7 @@
 //! 执行资源经 RuntimeDeps 注入（models/tools/execution/hooks/stats/sink/
 //! persist_fn），run 用它起 AgentLoop——不靠外部装配。
 //!
-//! 数据侧的账本在上层（历史可重放重建）；作用域关联键不挂这里——归属由上层
+//! 数据侧的消息记录在上层（历史可重放重建）；作用域关联键不挂这里——归属由上层
 //! 持有本对象表达，落盘键（流 id）是 AgentLoop 的字段；user_context 归
 //! ContextManager（环境层），这里不重复持有。成员组织（谁跟谁同一个作用域）
 //! 也归上层——AgentRuntime 是纯执行实体，不管组织。
@@ -27,10 +27,10 @@ use crate::agent::context::{ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::events::AgentUpdate;
 use crate::agent::hook::HookEngine;
 use crate::agent::inbox::DeliveryTiming;
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
-use crate::agent::runtime::ModelRouter;
+use crate::agent::runtime::ModelSelector;
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::tool_gate::{ToolGate, ToolRunner};
@@ -129,7 +129,7 @@ pub enum PendingInteraction {
 }
 
 /// 待投递的消息：内容 + 投递时机 + 来源（三者并列的字段；来源不藏在
-/// LedgerMessage 里——盘上的 LedgerMessage 只有 sender / kind / content）。
+/// Message 里——盘上的 Message 只有 sender / kind / content）。
 /// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）；
 /// 来源只给两件事：队列内优先级（内核按它排）与日志里的称呼（见 InboundSource）
 #[derive(Debug, Clone)]
@@ -137,7 +137,7 @@ pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: crate::agent::ledger::LedgerMessage,
+    pub message: crate::agent::ledger::Message,
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
     /// 来源：排序权重与界面渲染都看它
@@ -147,7 +147,7 @@ pub struct PendingMessage {
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: crate::agent::ledger::LedgerMessage,
+    pub message: crate::agent::ledger::Message,
     /// 来源：谁发的（排序与渲染依据）
     pub source: Arc<dyn crate::agent::inbox::InboundSource>,
     /// 投递档位：并入当前轮 / 等本轮结束
@@ -195,9 +195,9 @@ pub struct RuntimeDeps {
     /// 日志、审计与模型输入拿它当身份标签，也据此判断谁要交回报告
     pub agent_id: Option<String>,
     /// 模型路由：本轮用哪个模型、配哪个 provider、窗口多大（实现在业务侧）
-    pub router: Arc<dyn ModelRouter>,
+    pub selector: Arc<dyn ModelSelector>,
     /// 压缩这一路用的模型接口（业务装配时按压缩模型路由好；None = 沿用本轮）
-    pub compaction_protocol: Option<Arc<dyn crate::model_api::ModelApi>>,
+    pub compaction_protocol: Option<Arc<dyn crate::model::ModelApi>>,
     /// 这个 agent 的工作目录（文件夹事实、AGENTS.md 查找、权限引擎的工作根）
     pub working_dir: std::path::PathBuf,
     /// 单轮预算（input+output 累计硬上限；None = 不限）
@@ -447,7 +447,7 @@ pub struct AgentRuntimeInit {
     pub window: Option<u32>,
     pub permission: Option<Arc<Mutex<PermissionEngine>>>,
     pub global_policy: ContextPolicy,
-    pub initial_context: Vec<LedgerMessage>,
+    pub initial_context: Vec<Message>,
     pub scope_cancel: CancellationToken,
     pub deps: RuntimeDeps,
 }
@@ -710,7 +710,7 @@ impl AgentRuntime {
         &mut self,
         timing: DeliveryTiming,
         id: String,
-        message: crate::agent::ledger::LedgerMessage,
+        message: crate::agent::ledger::Message,
         source: Arc<dyn crate::agent::inbox::InboundSource>,
     ) -> usize {
         // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
@@ -813,7 +813,7 @@ mod tests {
     fn test_runtime() -> AgentRuntime {
         let deps = RuntimeDeps {
             agent_id: None,
-            router: Arc::new(crate::tests::TestRouter::empty()),
+            selector: Arc::new(crate::tests::TestSelector::empty()),
             compaction_protocol: None,
             working_dir: std::env::temp_dir(),
             budget_tokens: None,
@@ -854,7 +854,7 @@ mod tests {
         rt.enqueue(
             timing,
             id.to_string(),
-            LedgerMessage::user(id),
+            Message::user(id),
             crate::tests::test_source(1, "user"),
         );
     }
@@ -928,7 +928,7 @@ mod tests {
             rt.enqueue(
                 DeliveryTiming::NextStep,
                 id.to_string(),
-                LedgerMessage::user(id),
+                Message::user(id),
                 source,
             );
         }
@@ -953,7 +953,7 @@ mod tests {
         use crate::agent::inbox::DeliveryTiming;
 
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
-            message: LedgerMessage::user(text),
+            message: Message::user(text),
             source: crate::tests::test_source(1, "user"),
             mode: DeliveryTiming::NextTurn,
             request_id: request_id.map(str::to_string),

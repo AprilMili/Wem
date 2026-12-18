@@ -1,22 +1,22 @@
 //! 压缩 — LLM 摘要 + 压缩记录落账
 //!
 //! 行动前组装时预判触发：
-//! 摘要作为一条 Compact 消息追加（历史永不改写，账本只记「取代到哪一条」），
+//! 摘要作为一条 Compact 消息追加（历史永不改写，消息记录只记「取代到哪一条」），
 //! 会话派生视图刷新为「摘要 + 保留尾部」。配对不变量：压缩只落在
 //! tool_use↔tool_result 配对完整的边界上（组装出口的配对保证在 validate.rs，
 //! 与压缩解耦）
 
 use tokio::time::{Duration, timeout};
 
-use crate::agent::ledger::LedgerMessage;
-use crate::vocabulary::ModelMessage;
+use crate::agent::ledger::Message;
+use crate::model::vocabulary::ModelMessage;
 
 use super::unit::select_compact_split;
 use crate::agent::context::ContextManager;
 use crate::agent::context::fold::MessageFold;
 use crate::agent::context::projection::project;
 use crate::agent::ledger::PersistFn;
-use crate::model_api::ModelApi;
+use crate::model::ModelApi;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
@@ -29,7 +29,7 @@ const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub struct SummaryRequest {
     pub system: String,
-    pub tools: Vec<crate::model_api::ToolDef>,
+    pub tools: Vec<crate::model::ToolDef>,
     /// 保留尾部的消息条数 = 消息总数 − 被压缩的条数（范围由热区定）。
     /// 单位写进名字：这个数是消息条数，不是工作单元数
     pub keep_tail_messages: usize,
@@ -40,7 +40,7 @@ pub struct SummaryRequest {
 /// 拿不到前缀的入口（手动 /compact、超窗兜底）传 None：宁可那一次不命中缓存，
 /// 也不为此常驻一份状态
 pub(crate) async fn summarize(
-    messages: &[LedgerMessage],
+    messages: &[Message],
     prefix: Option<&SummaryRequest>,
     api: &dyn ModelApi,
     keep_tail_messages: usize,
@@ -69,7 +69,7 @@ pub(crate) async fn summarize(
     .map_err(|_| format!("摘要生成超时（{}s）", COMPACT_SUMMARIZE_TIMEOUT.as_secs()))?
     .map_err(|e| format!("摘要生成失败: {e}"))?;
     // 自检：摘要仍是模型的二次生成物，仍可能把调用当成正文写出来。
-    // 不改写——静默改写会让「摘要说了什么」与账本记了什么脱节，
+    // 不改写——静默改写会让「摘要说了什么」与消息记录记了什么脱节，
     // 留一条可追踪的告警，让这类残渣下次出现时能被看见
     if let Some(marker) = pseudo_call_marker(&summary) {
         tracing::warn!(
@@ -87,7 +87,7 @@ pub(crate) async fn summarize(
 }
 
 /// 压缩入口：摘要 → 落账（Compact 消息 + 取代边界）→ 折叠管理器自己的内存上下文。
-/// 失败返回 Err（上下文与账本保持原样）：自动压缩调用方忽略（下轮再试），
+/// 失败返回 Err（上下文与消息记录保持原样）：自动压缩调用方忽略（下轮再试），
 /// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(
     cm: &mut ContextManager,
@@ -97,7 +97,7 @@ pub(crate) async fn compact(
 ) -> Result<(), String> {
     // 手动/同步压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
     cm.invalidate_compact();
-    let messages: Vec<LedgerMessage> = cm.messages().to_vec();
+    let messages: Vec<Message> = cm.messages().to_vec();
     // 自动压缩的范围由热区定（随请求带过来）；手动 /compact 没有范围，退回策略值
     let keep_tail_messages = prefix
         .map(|prefix| prefix.keep_tail_messages)
@@ -111,7 +111,7 @@ pub(crate) async fn compact(
     )
     .await?;
     // 摘要期间 cm 被独占借用，视图长度不可能变化：过期（判据在 apply_compact
-    // 一处判）在这里必然不成立，故不设分支——过期就该在写账本之前被拦下，
+    // 一处判）在这里必然不成立，故不设分支——过期就该在写消息记录之前被拦下，
     // 而不是写完再报错
     let applied = cm.apply_compact(fold, persist)?;
     debug_assert!(applied, "同步压缩独占 ContextManager，摘要期间视图不会变短");
@@ -125,7 +125,7 @@ pub(crate) async fn compact(
 /// 依据：历史 6 条压缩摘要里有 5 条把模型写在草稿里的调用搬了进来
 /// （<｜｜DSML｜｜invoke name="read_file">、<parameter name=…> 这类）。残渣
 /// 一旦进了上下文，就变成下一个模型眼里的「真实调用记录」。这里只负责发现，
-/// 不改写摘要——改写会让摘要与账本脱节
+/// 不改写摘要——改写会让摘要与消息记录脱节
 const PSEUDO_CALL_MARKERS: &[&str] = &[
     "｜｜DSML｜｜",
     "<parameter",
@@ -149,7 +149,7 @@ mod tests {
     // 这两个只在用例里用：生产侧删掉文件轨迹机制后不再需要它们
     use crate::agent::ledger::MessageKind;
     use crate::agent::ledger::MessageSender;
-    use crate::vocabulary::ContentBlock;
+    use crate::model::vocabulary::ContentBlock;
     use serde_json::json;
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
@@ -182,9 +182,8 @@ mod tests {
                 &self,
                 _system: &str,
                 _messages: &[ModelMessage],
-                _tools: &[crate::model_api::ToolDef],
-            ) -> Result<crate::model_api::GenerationStream, crate::model_api::ModelApiError>
-            {
+                _tools: &[crate::model::ToolDef],
+            ) -> Result<crate::model::GenerationStream, crate::model::ModelApiError> {
                 unreachable!("压缩不走流式生成");
             }
 
@@ -192,8 +191,8 @@ mod tests {
                 &self,
                 system: &str,
                 messages: &[ModelMessage],
-                _tools: &[crate::model_api::ToolDef],
-            ) -> Result<String, crate::model_api::ModelApiError> {
+                _tools: &[crate::model::ToolDef],
+            ) -> Result<String, crate::model::ModelApiError> {
                 self.0
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -210,8 +209,8 @@ mod tests {
             std::sync::Arc::new(crate::tests::TestProbe),
         );
         cm.set_messages(vec![
-            LedgerMessage::user("问题：改 a.rs"),
-            LedgerMessage::assistant_blocks(
+            Message::user("问题：改 a.rs"),
+            Message::assistant_blocks(
                 MessageSender::new(MessageSender::ASSISTANT),
                 vec![ContentBlock::ToolUse {
                     id: "t1".into(),
@@ -219,7 +218,7 @@ mod tests {
                     input: json!({ "path": "a.rs" }),
                 }],
             ),
-            LedgerMessage::tool_results(
+            Message::tool_results(
                 MessageSender::new(MessageSender::TOOL),
                 vec![ContentBlock::ToolResult {
                     tool_use_id: "t1".into(),
@@ -230,7 +229,7 @@ mod tests {
                     task_id: None,
                 }],
             ),
-            LedgerMessage::user("TAIL-MARK 尾部不进摘要"),
+            Message::user("TAIL-MARK 尾部不进摘要"),
         ]);
         let persist: PersistFn = std::sync::Arc::new(|_| Ok(()));
         cm.compact(
@@ -252,7 +251,7 @@ mod tests {
         assert_eq!(messages.len(), 4, "范围三条 + 末尾一条指令");
         assert_eq!(
             messages[3].role,
-            crate::vocabulary::Role::User,
+            crate::model::vocabulary::Role::User,
             "指令是一条 user 消息"
         );
         let texts: Vec<String> = messages

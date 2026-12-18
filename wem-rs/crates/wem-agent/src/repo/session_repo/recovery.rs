@@ -12,7 +12,7 @@
 use wem_db::{Db, InputWrite, RepoError, SessionStore, Store};
 
 use crate::agent::config::AgentConfig;
-use crate::agent::ledger::{InputCommand, LedgerMessage};
+use crate::agent::ledger::{InputCommand, Message};
 
 use super::append::append_in_transaction;
 use crate::repo::agent_repo::parse_config;
@@ -82,20 +82,20 @@ pub(crate) fn write_input(
     db.write_input(agent_id, write, now)
 }
 
-/// 把未消费输入原样转成正式消息并销账：读账本、追加消息、更新会话索引和
-/// 删除账本行在同一个事务里完成。并发装载或中途崩溃都不会重投两次。
+/// 把未消费输入原样转成正式消息并销账：读消息记录、追加消息、更新会话索引和
+/// 删除消息记录行在同一个事务里完成。并发装载或中途崩溃都不会重投两次。
 pub fn claim_pending_queued_inputs(
     db: &Db,
     agent_id: &str,
     session_id: &str,
     now: &str,
-) -> Result<Vec<LedgerMessage>, String> {
+) -> Result<Vec<Message>, String> {
     db.transaction(|tx| {
-        let pending: Vec<(String, LedgerMessage)> = tx
+        let pending: Vec<(String, Message)> = tx
             .pending_inputs(agent_id)?
             .into_iter()
             .map(|row| {
-                let message = serde_json::from_str::<LedgerMessage>(&row.payload).map_err(|e| {
+                let message = serde_json::from_str::<Message>(&row.payload).map_err(|e| {
                     RepoError::Corrupt(format!("解析排队输入 {} 失败: {e}", row.id))
                 })?;
                 Ok((row.id, message))
@@ -135,11 +135,11 @@ mod tests {
 
     /// 未消费的排队输入（按入队序）——测试对账用；生产读取走
     /// claim_pending_queued_inputs 的事务内查询。
-    fn pending_queued_inputs(db: &Db, agent_id: &str) -> Vec<(String, LedgerMessage)> {
+    fn pending_queued_inputs(db: &Db, agent_id: &str) -> Vec<(String, Message)> {
         let rows = db.pending_inputs(agent_id).expect("agent_inputs 可读");
         rows.into_iter()
             .filter_map(|row| {
-                serde_json::from_str::<LedgerMessage>(&row.payload)
+                serde_json::from_str::<Message>(&row.payload)
                     .ok()
                     .map(|message| (row.id, message))
             })
@@ -154,13 +154,13 @@ mod tests {
         let queued = |id: &str, text: &str| InputCommand::Enqueue {
             id: id.into(),
             delivery: crate::agent::inbox::DeliveryTiming::NextTurn,
-            message: LedgerMessage::user(text),
+            message: Message::user(text),
         };
         write_input(&db, "s1", &queued("q1", "hello"), "t").unwrap();
         write_input(&db, "s1", &queued("q2", "world"), "t").unwrap();
         assert!(
             load_messages(&db, "s1").unwrap().is_empty(),
-            "待处理输入属于输入账本，不属于消息历史"
+            "待处理输入属于输入记录，不属于消息历史"
         );
 
         let pending = pending_queued_inputs(&db, "s1");
@@ -195,7 +195,7 @@ mod tests {
                 &InputCommand::Enqueue {
                     id: id.into(),
                     delivery: crate::agent::inbox::DeliveryTiming::NextTurn,
-                    message: LedgerMessage::user(text),
+                    message: Message::user(text),
                 },
                 "t",
             )
@@ -280,8 +280,7 @@ mod tests {
     #[test]
     fn write_history_clear_and_rewind_roundtrip() {
         let db = crate::repo::init_memory_db();
-        super::super::append::append(&db, "s1", Some("s1"), &LedgerMessage::user("hi"), "t")
-            .unwrap();
+        super::super::append::append(&db, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
         super::super::append::write_history(&db, "s1", Some("s1"), &HistoryWrite::Clear, "t")
             .unwrap();
         assert!(effective_messages(&db, "s1").unwrap().is_empty());

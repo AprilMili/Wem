@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::context::{ContextCompactor, ContextPolicy, ContextProjector};
 
-use crate::agent::endpoints::{AgentConfigTable, RegisteredRouter};
+use crate::agent::endpoints::{AgentConfigTable, ConfigSelector};
 use crate::agent::sessions::runtime_config::ConfigSnapshot;
 
 use crate::agent::ledger::{InputPersistFn, PersistFn};
@@ -232,7 +232,7 @@ impl SessionDeps {
         RuntimeDeps {
             // 会话主 agent 不给关联键（内核据此知道它没有上级）；子 agent 拿自己的 id
             agent_id: (kind == crate::agent::AgentKind::Sub).then(|| agent_id.to_string()),
-            router: Arc::new(RegisteredRouter::new(
+            selector: Arc::new(ConfigSelector::new(
                 self.config.clone(),
                 configs.clone(),
                 main_config_key.to_string(),
@@ -279,7 +279,7 @@ impl SessionDeps {
 fn compaction_api_of(
     current: &crate::agent::sessions::runtime_config::RuntimeConfig,
     agent_config: &crate::agent::config::AgentConfig,
-) -> Option<(String, Arc<dyn wem_agent_core::model_api::ModelApi>)> {
+) -> Option<(String, Arc<dyn wem_agent_core::model::ModelApi>)> {
     let selection = current.compaction_selection.clone()?;
     current
         .catalog
@@ -311,15 +311,15 @@ fn compaction_strategy_of(
 mod tests {
     use super::*;
     use crate::agent::endpoints::Catalog;
-    use crate::agent::ledger::LedgerMessage;
+    use crate::agent::ledger::Message;
 
     /// 配了 `[agent].compaction.model` 就按它造接口（接口与模型成对）；没配 = None
     #[test]
     fn compaction_model_switches_the_compaction_provider() {
-        use wem_agent_core::model_api::{EndpointConfig, ModelApi};
+        use wem_agent_core::model::{EndpointConfig, ModelApi};
 
         let compact_provider: std::sync::Arc<dyn ModelApi> = std::sync::Arc::new(
-            wem_agent_core::model_api::api::chat::OpenaiCompletions::new(EndpointConfig::default()),
+            wem_agent_core::model::api::chat::OpenaiCompletions::new(EndpointConfig::default()),
         );
         let routed = compact_provider.clone();
         let registry = Catalog::from_endpoints_with(
@@ -332,7 +332,7 @@ mod tests {
                     ..crate::agent::endpoints::EndpointInfo::blank("mock")
                 },
             )],
-            std::sync::Arc::new(move |_: &EndpointConfig| routed.clone()),
+            std::sync::Arc::new(move |_, _: &EndpointConfig| routed.clone()),
         )
         .expect("测试注册表");
 
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn compaction_api_defaults_to_the_session_model() {
         let registry = Catalog::from_endpoints(vec![(
-            wem_agent_core::model_api::EndpointConfig::default(),
+            wem_agent_core::model::EndpointConfig::default(),
             crate::agent::endpoints::EndpointInfo {
                 models: vec![crate::agent::endpoints::declaration::test_model(
                     "session-model",
@@ -410,10 +410,10 @@ mod tests {
             crate::repo::agent_repo::main_agent_key("session-1"),
             Some(db.clone()),
         )
-        .append(&LedgerMessage::user("main-only-needle"))
+        .append(&Message::user("main-only-needle"))
         .unwrap();
         AgentMessageLog::new("agent-sub".into(), Some(db.clone()))
-            .append(&LedgerMessage::user("sub-only-needle"))
+            .append(&Message::user("sub-only-needle"))
             .unwrap();
         let source = SessionHistoryQuery { db: Some(db) };
 

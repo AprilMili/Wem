@@ -13,7 +13,7 @@
 import './editor.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import type { BlockNode, BlockType, DocumentSnapshot } from '@/types/knowledge'
+import type { BlockNodeView, BlockType, DocumentSnapshot } from '@/types/knowledge'
 import type { BlockAction as BlockLayerAction } from '@/components/block/BlockActionLayer'
 import * as api from '@/api/knowledge'
 import { putAsset } from '@/api/assets'
@@ -91,7 +91,7 @@ export function WemEditor({
   readonly = false,
   placeholder = '输入内容，或输入 / 插入块…',
 }: WemEditorProps) {
-  const [tree, setTreeState] = useState<BlockNode[]>([])
+  const [tree, setTreeState] = useState<BlockNodeView[]>([])
   const [title, setTitle] = useState('')
   // 标题的草稿。编辑器报上来的标题变了，草稿跟着换；没存上的时候也退回它
   const [titleDraft, setTitleDraft] = useState('')
@@ -110,7 +110,7 @@ export function WemEditor({
 
   const rootRef = useRef<HTMLDivElement>(null)
   // treeRef.current 是单一的真相：命令读它、改它，React 的 state 只是它的影子
-  const treeRef = useRef<BlockNode[]>([])
+  const treeRef = useRef<BlockNodeView[]>([])
   const undoStackRef = useRef(new UndoStack())
 
   // 落盘的状态。版本号是后端交回的、这一版正文的哈希
@@ -123,13 +123,13 @@ export function WemEditor({
 
   // ─── 树 ──────────────────────────────────────────────────────
 
-  const applyTree = useCallback((next: BlockNode[]) => {
+  const applyTree = useCallback((next: BlockNodeView[]) => {
     treeRef.current = next
     setTreeState(next)
   }, [])
 
   /** 同步更新，命令靠它让 DOM 立刻跟上，下一步按键读到的才是新结构。 */
-  const setTreeSync = useCallback((updater: (prev: BlockNode[]) => BlockNode[]) => {
+  const setTreeSync = useCallback((updater: (prev: BlockNodeView[]) => BlockNodeView[]) => {
     const next = updater(treeRef.current)
     treeRef.current = next
     flushSync(() => {
@@ -617,7 +617,7 @@ export function WemEditor({
 
   /** 把树换成目标的样子，再让后端照着追上。 */
   const restoreTree = useCallback(
-    (target: BlockNode[]) => {
+    (target: BlockNodeView[]) => {
       const plan = planReplay(treeRef.current, target)
       if (!plan) {
         setNotice('这一步没法回退：要回到的位置已经不成立。')
@@ -977,7 +977,7 @@ export function WemEditor({
 }
 
 /** 这块能转成哪些类型：代码块只能转回段落；其余的都能转，只是不列自己（标题按级别比） */
-function convertTargets(block: BlockNode): { label: string; blockType: BlockType; props?: Record<string, unknown> }[] {
+function convertTargets(block: BlockNodeView): { label: string; blockType: BlockType; props?: Record<string, unknown> }[] {
   const heading = (level: number) => ({ label: `标题 ${level}`, blockType: 'heading' as const, props: { level } })
   const all = [
     { label: '段落', blockType: 'paragraph' as const },

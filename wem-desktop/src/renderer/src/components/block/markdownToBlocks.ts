@@ -1,7 +1,7 @@
 /**
  * Markdown 正文变成 wemd 的块树。对话里助手的一段话先过这里，再交给 BlockView。
  *
- * 解析用 mdast（CommonMark + GFM + 公式 + ==高亮==），这里只做 mdast → BlockNode 的搬运：文本块的正文是
+ * 解析用 mdast（CommonMark + GFM + 公式 + ==高亮==），这里只做 mdast → BlockNodeView 的搬运：文本块的正文是
  * 行内 Markdown，由 mdast-util-to-markdown 写回；表格整张写回 GFM 表格源码，表格块自己拆格子。
  * 块的 ID 由它在原文里的偏移决定：同一段文字解析多少次都是同一批 ID，流式追加只改尾块。
  * 解析的副产物有两样留给对话用：每块在原文里的源码（复制用）和它所属的顶层块（块级选中按顶层块算）。
@@ -14,7 +14,7 @@ import { gfm } from 'micromark-extension-gfm'
 import { pandocMark } from 'micromark-extension-mark'
 import { math } from 'micromark-extension-math'
 import type { BlockContent, ListItem, Node as MdastNode, PhrasingContent, Root, RootContent } from 'mdast'
-import type { BlockNode, BlockType } from '@/types/knowledge'
+import type { BlockNodeView, BlockType } from '@/types/knowledge'
 import { isSafeHref } from '../editor/core/inlineMarkdown.ts'
 import { markFromMarkdown, markToMarkdown } from './markExtension.ts'
 import { rememberInline } from './inlineNodes.ts'
@@ -31,7 +31,7 @@ export function parseMarkdown(text: string): Root {
   return fromMarkdown(text, MARKDOWN_EXTENSIONS)
 }
 
-export function markdownToBlocks(text: string): BlockNode[] {
+export function markdownToBlocks(text: string): BlockNodeView[] {
   const root = parseMarkdown(text)
   return root.children.map((node, index) => {
     const block = toBlock(node, `b${node.position?.start.offset ?? index}`, text)
@@ -52,9 +52,9 @@ export function isMultiBlockMarkdown(text: string): boolean {
   return parseMarkdown(text).children.some((node) => node.type !== 'paragraph')
 }
 
-// ─── mdast 的块 → BlockNode ─────────────────────────────────────
+// ─── mdast 的块 → BlockNodeView ─────────────────────────────────────
 
-function toBlock(node: RootContent, id: string, text: string): BlockNode {
+function toBlock(node: RootContent, id: string, text: string): BlockNodeView {
   const block = blockOf(node, id, text)
   sources.set(block, sourceOf(text, node))
   return block
@@ -67,7 +67,7 @@ function sourceOf(text: string, node: MdastNode): string {
   return text.slice(position.start.offset ?? 0, position.end.offset ?? text.length)
 }
 
-function blockOf(node: RootContent, id: string, text: string): BlockNode {
+function blockOf(node: RootContent, id: string, text: string): BlockNodeView {
   switch (node.type) {
     case 'paragraph': {
       const image = soleImage(node)
@@ -97,33 +97,33 @@ function blockOf(node: RootContent, id: string, text: string): BlockNode {
   }
 }
 
-function textBlock(id: string, type: BlockType, content: string): BlockNode {
+function textBlock(id: string, type: BlockType, content: string): BlockNodeView {
   return { id, type, content, props: {}, children: [] }
 }
 
-function bareBlock(id: string, type: BlockType): BlockNode {
+function bareBlock(id: string, type: BlockType): BlockNodeView {
   return { id, type, props: {}, children: [] }
 }
 
 /** 装子块的块（引用）：段落都在子块里。后端的规则不许引用块自己带正文 */
-function containerBlock(id: string, type: BlockType, children: readonly RootContent[], text: string): BlockNode {
+function containerBlock(id: string, type: BlockType, children: readonly RootContent[], text: string): BlockNodeView {
   return { id, type, props: {}, children: children.map((child, index) => toBlock(child, `${id}-${index}`, text)) }
 }
 
-function listBlock(id: string, node: Extract<BlockContent, { type: 'list' }>, text: string): BlockNode {
+function listBlock(id: string, node: Extract<BlockContent, { type: 'list' }>, text: string): BlockNodeView {
   const props: Record<string, unknown> = { ordered: node.ordered }
   if (node.ordered && node.start !== 1) props.start = node.start
   return { id, type: 'list', props, children: node.children.map((item, index) => listItemBlock(`${id}-${index}`, item, text)) }
 }
 
 /** 列表项：第一段是它自己的正文，其余的段落和嵌套列表是它的子块 */
-function listItemBlock(id: string, item: ListItem, text: string): BlockNode {
+function listItemBlock(id: string, item: ListItem, text: string): BlockNodeView {
   const first = item.children[0]
   const own = first?.type === 'paragraph' ? first : null
   const rest = own ? item.children.slice(1) : item.children
   const props: Record<string, unknown> = {}
   if (item.checked != null) props.checked = item.checked
-  const block: BlockNode = {
+  const block: BlockNodeView = {
     id,
     type: 'list_item',
     ...(own ? { content: inlineMarkdown(own.children) } : {}),
@@ -141,7 +141,7 @@ function soleImage(paragraph: Extract<BlockContent, { type: 'paragraph' }>): Ext
   return isSafeHref(content[0].url) ? content[0] : null
 }
 
-function imageBlock(id: string, image: Extract<PhrasingContent, { type: 'image' }>): BlockNode {
+function imageBlock(id: string, image: Extract<PhrasingContent, { type: 'image' }>): BlockNodeView {
   return { id, type: 'image', ref: image.url, props: image.alt ? { caption: image.alt } : {}, children: [] }
 }
 
@@ -165,20 +165,20 @@ export function plainText(node: RootContent | PhrasingContent): string {
 
 // ─── 解析的副产物 ────────────────────────────────────────────────
 
-const sources = new WeakMap<BlockNode, string>()
-const roots = new WeakMap<BlockNode, BlockNode>()
+const sources = new WeakMap<BlockNodeView, string>()
+const roots = new WeakMap<BlockNodeView, BlockNodeView>()
 
 /** 这一块在原文里的 Markdown，解析时按位置切下来的；嵌套块也有。不是 markdownToBlocks 来的块没有 */
-export function blockSource(block: BlockNode): string | undefined {
+export function blockSource(block: BlockNodeView): string | undefined {
   return sources.get(block)
 }
 
 /** 这一块所属的顶层块：顶层块是自己，嵌套块是装它的那一块。对话里的块级选中按它算 */
-export function rootBlockOf(block: BlockNode): BlockNode {
+export function rootBlockOf(block: BlockNodeView): BlockNodeView {
   return roots.get(block) ?? block
 }
 
-function rememberRoot(block: BlockNode, root: BlockNode): void {
+function rememberRoot(block: BlockNodeView, root: BlockNodeView): void {
   roots.set(block, root)
   for (const child of block.children) rememberRoot(child, root)
 }

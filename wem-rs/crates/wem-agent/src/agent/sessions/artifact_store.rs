@@ -1,4 +1,4 @@
-//! SessionArtifactStore — 工具产物的会话数据目录布局
+﻿//! SessionArtifactStore — 工具产物的会话数据目录布局
 //!
 //! 内核只产出「这条结果太大」的事实，这里决定存哪：
 //! `<data_root>/sessions/<session_id>/tools/<uuid>.txt|.<ext>`。落盘与「这条
@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use wem_agent_core::agent::tools::{ArtifactError, ArtifactStore};
-use wem_agent_core::vocabulary::ToolArtifactRef;
+use wem_agent_core::model::vocabulary::ToolArtifactRef;
 
 pub struct SessionArtifactStore {
     session_id: String,

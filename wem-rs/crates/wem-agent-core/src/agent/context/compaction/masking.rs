@@ -9,13 +9,13 @@
 //! 压缩，热区边界就是范围边界，不需要另外计算。
 //!
 //! 摘要尾部报一句丢弃统计（几条工具输出、多少字节、几条错误、几段推理），
-//! 让模型知道「这些不在上下文里，要细节就去检索」。原文不动账本、也不动
+//! 让模型知道「这些不在上下文里，要细节就去检索」。原文不动消息记录、也不动
 //! 历史：需要时用 history_search 检索。
 
 use crate::agent::ledger::MessageKind;
-use crate::vocabulary::ContentBlock;
+use crate::model::vocabulary::ContentBlock;
 
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 
 use crate::agent::context::estimate_text_tokens;
 use crate::agent::context::fold::MessageFold;
@@ -50,10 +50,10 @@ impl FoldPlan {
 ///
 /// 返回 None 有两种：这段没有可丢的过程（工具输出与推理都没有），或者干脆没有
 /// 可压范围。前者不给机械压缩做——正文一条不删，重新打包不会变小，只会把整段
-/// 前缀换一遍（下一次请求的缓存全废、账本多一条「取代」记录），那种历史只有摘要
+/// 前缀换一遍（下一次请求的缓存全废、消息记录多一条「取代」记录），那种历史只有摘要
 /// 压得下去。
 pub(crate) fn plan(
-    messages: &[LedgerMessage],
+    messages: &[Message],
     cutoff: usize,
     prompt: &dyn crate::agent::prompt_text::PromptText,
 ) -> Option<FoldPlan> {
@@ -125,7 +125,7 @@ pub(crate) fn plan(
 
 /// 一条消息的「正文」：只取 Text 块（Thinking / ToolUse / ToolResult / Image
 /// 都是过程或附件，不进来）；空白正文视为没有正文
-fn prose(message: &LedgerMessage) -> Option<String> {
+fn prose(message: &Message) -> Option<String> {
     let text: String = message
         .content()
         .iter()
@@ -144,8 +144,8 @@ mod tests {
     use crate::agent::ledger::MessageSender;
     use serde_json::json;
 
-    fn tool_result(id: &str, text: &str, is_error: bool) -> LedgerMessage {
-        LedgerMessage::tool_results(
+    fn tool_result(id: &str, text: &str, is_error: bool) -> Message {
+        Message::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
@@ -160,8 +160,8 @@ mod tests {
         )
     }
 
-    fn read_call(id: &str, path: &str) -> LedgerMessage {
-        LedgerMessage::assistant_blocks(
+    fn read_call(id: &str, path: &str) -> Message {
+        Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: id.into(),
@@ -175,11 +175,11 @@ mod tests {
     #[test]
     fn fold_hands_kept_prose_to_the_prompt_in_order() {
         let messages = vec![
-            LedgerMessage::user("先看 a.rs"),
-            LedgerMessage::assistant("结论：a.rs 里是旧实现，需要替换"),
+            Message::user("先看 a.rs"),
+            Message::assistant("结论：a.rs 里是旧实现，需要替换"),
             read_call("t1", "a.rs"),
             tool_result("t1", &"x".repeat(3_000), false),
-            LedgerMessage::user("继续"),
+            Message::user("继续"),
         ];
         // 热区只留最后一条 → 前面四条进入压缩
         let prompt = crate::tests::TestPrompt::default();
@@ -207,7 +207,7 @@ mod tests {
         let messages = vec![
             read_call("t1", "a.rs"),
             tool_result("t1", &"x".repeat(3_000), false),
-            LedgerMessage::user("继续"),
+            Message::user("继续"),
         ];
         let prompt = crate::tests::TestPrompt::default();
         plan(&messages, 2, &prompt).expect("应产出摘要");
@@ -222,7 +222,7 @@ mod tests {
         let messages = vec![
             read_call("t1", "a.rs"),
             tool_result("t1", "error: boom", true),
-            LedgerMessage::user("继续"),
+            Message::user("继续"),
         ];
         let prompt = crate::tests::TestPrompt::default();
         plan(&messages, 2, &prompt).expect("应产出摘要");
@@ -234,14 +234,14 @@ mod tests {
     /// 推理草稿只计数交给文案、不留正文
     #[test]
     fn fold_counts_reasoning_for_the_prompt() {
-        let thinking = LedgerMessage::assistant_blocks(
+        let thinking = Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::Thinking {
                 text: "我应该先读一下".into(),
                 signature: None,
             }],
         );
-        let messages = vec![thinking, LedgerMessage::user("继续")];
+        let messages = vec![thinking, Message::user("继续")];
         let prompt = crate::tests::TestPrompt::default();
         plan(&messages, 1, &prompt).expect("应产出摘要");
         let fold = &prompt.folds()[0];
@@ -250,12 +250,11 @@ mod tests {
     }
 
     /// 没有可丢的过程就不给机械压缩做：正文一条不删，重新打包不会变小，只会把
-    /// 整段前缀换一遍（缓存全废、账本多一条记录）。这种历史只有摘要压得下去
+    /// 整段前缀换一遍（缓存全废、消息记录多一条记录）。这种历史只有摘要压得下去
     #[test]
     fn plan_returns_none_when_nothing_can_be_dropped() {
-        let digest =
-            LedgerMessage::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
-        let messages = vec![digest, LedgerMessage::user("字".repeat(10_000))];
+        let digest = Message::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
+        let messages = vec![digest, Message::user("字".repeat(10_000))];
 
         assert!(
             plan(&messages, 1, &crate::tests::TestPrompt::default()).is_none(),

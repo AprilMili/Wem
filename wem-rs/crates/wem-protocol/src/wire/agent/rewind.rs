@@ -17,7 +17,7 @@ pub enum RewindPointKind {
 /// id 可以映射到线性事件序号；未来若引入树节点，id 的编码可以更换，
 /// 客户端交互不需要跟着改。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct RewindPoint {
+pub struct RewindPointView {
     pub id: String,
     pub kind: RewindPointKind,
     pub created_at: String,
@@ -31,16 +31,16 @@ pub struct RewindPoint {
 /// session.rewind_points 的响应。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct RewindPointsResponse {
-    pub points: Vec<RewindPoint>,
+    pub points: Vec<RewindPointView>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{RewindPoint, RewindPointKind};
+    use super::{RewindPointKind, RewindPointView};
 
     #[test]
     fn rewind_point_hides_storage_sequence() {
-        let point = RewindPoint {
+        let point = RewindPointView {
             id: "seq-12".into(),
             kind: RewindPointKind::UserMessage,
             created_at: "2026-10-30T10:30:00Z".into(),

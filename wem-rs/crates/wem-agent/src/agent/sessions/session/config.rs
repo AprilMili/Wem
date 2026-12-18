@@ -274,7 +274,7 @@ impl Session {
 
     // ─── 落库 ───────────────────────────────────
 
-    /// 把一份配置写进活的逐 agent 配置表（RegisteredRouter 与会话共用这张表）
+    /// 把一份配置写进活的逐 agent 配置表（ConfigSelector 与会话共用这张表）
     fn remember_config(&self, agent_id: &str, config: &AgentConfig) {
         self.configs
             .write()

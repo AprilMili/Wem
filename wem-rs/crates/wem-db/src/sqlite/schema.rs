@@ -48,7 +48,7 @@ const CREATE_SESSIONS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_folder ON sessions(folder);",
 ];
 
-// ─── agent_messages 表（LedgerMessage 历史本体，只追加）────────────
+// ─── agent_messages 表（Message 历史本体，只追加）────────────
 
 /// 消息历史：append-only，seq 单调递增。
 const CREATE_AGENT_MESSAGE_LOG_TABLE: &str = r#"

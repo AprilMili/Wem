@@ -11,7 +11,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import type { InlineNode } from '../editor/core/inlineMarkdown.ts'
 import { inlineMarkdownToHtml, renderInlineHtml } from '../editor/core/inlineMarkdown.ts'
 import { parseAlignment, parseCells } from '../editor/core/tableMarkdown.ts'
@@ -20,7 +20,7 @@ import { inlineNodesFrom } from './inlineNodes.ts'
 
 // ─── 块树 ────────────────────────────────────────────────────────
 
-function types(blocks: BlockNode[]): string[] {
+function types(blocks: BlockNodeView[]): string[] {
   return blocks.map((block) => block.type)
 }
 
@@ -224,7 +224,7 @@ function renderMarkdown(text: string): string {
  * 块树 → 事件序列。列表项的文字在它的嵌套列表之后出现，和 HTML 里 </li> 在最后一样；
  * 事件就是 h2:文字、p:文字、li:文字、ul:起始数、code:语言:源码、img:替代文字、hr 这些。
  */
-function outlineOfBlocks(blocks: BlockNode[], out: string[] = []): string[] {
+function outlineOfBlocks(blocks: BlockNodeView[], out: string[] = []): string[] {
   for (const block of blocks) {
     switch (block.type) {
       case 'heading':

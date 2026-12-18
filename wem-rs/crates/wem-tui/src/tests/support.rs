@@ -13,9 +13,9 @@ use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
-use wem_agent_core::model_api::ModelApiKind;
-use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
-use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
+use wem_agent_core::model::ModelApiKind;
+use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
+use wem_protocol::wire::agent::session::{RosterEntryView, RosterStatus, SessionRosterView};
 
 use crate::app::App;
 use crate::app::root::agent_comm::PendingQuestion;
@@ -57,8 +57,8 @@ pub(crate) async fn test_app() -> App {
 }
 
 /// 名册行夹具：agent_id 指向自身，name/summary 留空（要断言的测试自己填）
-pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntry {
-    RosterEntry {
+pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntryView {
+    RosterEntryView {
         id: id.into(),
         agent_id: Some(id.into()),
         name: String::new(),
@@ -73,8 +73,8 @@ pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntry {
 }
 
 /// 名册夹具：主 agent（idle）+ 运行中的子 agent + 归属主 agent 的任务
-pub(crate) fn roster_with(subs: &[&str], tasks: &[&str]) -> SessionRoster {
-    SessionRoster {
+pub(crate) fn roster_with(subs: &[&str], tasks: &[&str]) -> SessionRosterView {
+    SessionRosterView {
         main_agent: roster_entry("main", RosterStatus::Idle),
         sub_agents: subs
             .iter()
@@ -99,8 +99,7 @@ pub(crate) async fn test_app_with_session_picker() -> App {
 async fn test_app_mode(start_in_session_picker: bool) -> App {
     init_test_data_root();
     let db = init_memory_db();
-    let provider = wem_agent_core::model_api::EndpointConfig {
-        wire: ModelApiKind::Chat,
+    let provider = wem_agent_core::model::EndpointConfig {
         api_key: "k".into(),
         base_url: "http://localhost".into(),
         model: "test".into(),
@@ -131,16 +130,16 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         env_http_headers: HashMap::new(),
         models: vec![ModelInfo {
             id: "test".into(),
-            capabilities: Some(wem_agent_core::agent::ModelCapabilities {
+            capabilities: Some(wem_agent_core::model::ModelCapabilities {
                 context_window: 200_000,
                 max_output: 8_192,
-                input: wem_agent_core::agent::ModelInput {
+                input: wem_agent_core::model::ModelInput {
                     text: true,
                     image: false,
                 },
                 reasoning: false,
                 thinking_levels: Vec::new(),
-                cost: wem_agent_core::agent::ModelCost::default(),
+                cost: wem_agent_core::model::ModelCost::default(),
             }),
         }],
         allow_empty_signature: false,
@@ -193,13 +192,13 @@ pub(crate) fn ctrl(c: char) -> KeyEvent {
 /// 提问浮层样本：两题（题 0 单选 2 选项，题 1 多选 3 选项）——
 /// 单选 / 多选 / 「其它」三种形态在一份样本里都能测
 pub(crate) fn question_ctx() -> PendingQuestion {
-    let mkq = |id: &str, n: usize, multi: bool| UserQuestion {
+    let mkq = |id: &str, n: usize, multi: bool| UserQuestionView {
         id: id.into(),
         header: id.into(),
         question: format!("{id}?"),
         detail: None,
         options: (0..n)
-            .map(|i| QuestionOption {
+            .map(|i| QuestionOptionView {
                 label: format!("o{i}"),
                 description: String::new(),
             })

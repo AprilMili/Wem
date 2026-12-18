@@ -8,7 +8,7 @@
  * - 嵌套子列表本身当成它的项一起挪。
  * - 其余的块和同层的兄弟换位；没有兄弟就不动。
  */
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { findBlockById, parentOf } from './BlockOperations.ts'
 
 export type BlockMoveDirection = 'up' | 'down'
@@ -30,7 +30,7 @@ export type BlockMovePlan =
     }
 
 export function planBlockMove(
-  tree: BlockNode[],
+  tree: BlockNodeView[],
   blockId: string,
   direction: BlockMoveDirection,
 ): BlockMovePlan {
@@ -73,12 +73,12 @@ export function planBlockMove(
   return swapWithSibling({ id: '', type: 'list', props: {}, children: siblings }, blockId, direction)
 }
 
-function isAtEdge(list: BlockNode, blockId: string, direction: BlockMoveDirection): boolean {
+function isAtEdge(list: BlockNodeView, blockId: string, direction: BlockMoveDirection): boolean {
   const index = list.children.findIndex((child) => child.id === blockId)
   return direction === 'up' ? index === 0 : index === list.children.length - 1
 }
 
-function swapWithSibling(list: BlockNode, blockId: string, direction: BlockMoveDirection): BlockMovePlan {
+function swapWithSibling(list: BlockNodeView, blockId: string, direction: BlockMoveDirection): BlockMovePlan {
   const index = list.children.findIndex((child) => child.id === blockId)
   const sibling = list.children[direction === 'up' ? index - 1 : index + 1]
   if (!sibling) return { kind: 'none' }

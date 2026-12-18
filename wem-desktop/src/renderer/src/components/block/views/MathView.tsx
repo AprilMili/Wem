@@ -1,9 +1,9 @@
 /** 块级公式：KaTeX 挂上 DOM 之后画，和编辑器的公式块同一个画法 */
 import { useEffect, useRef } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { renderDisplayMath } from '../../editor/core/InlineParser'
 
-export function MathView({ block }: { block: BlockNode }) {
+export function MathView({ block }: { block: BlockNodeView }) {
   const ref = useRef<HTMLDivElement>(null)
   const source = block.content ?? ''
 

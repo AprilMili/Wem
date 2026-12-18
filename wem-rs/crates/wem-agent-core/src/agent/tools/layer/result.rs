@@ -1,4 +1,4 @@
-use crate::vocabulary::ToolArtifactRef;
+﻿use crate::model::vocabulary::ToolArtifactRef;
 use serde::{Deserialize, Serialize};
 
 use super::artifact::ArtifactStore;
@@ -249,7 +249,7 @@ fn truncate_preview(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SPILL_LIMIT_FLOOR_CHARS, SPILL_PREVIEW_CHARS, ToolResult};
-    use crate::vocabulary::ToolArtifactRef;
+    use crate::model::vocabulary::ToolArtifactRef;
 
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {

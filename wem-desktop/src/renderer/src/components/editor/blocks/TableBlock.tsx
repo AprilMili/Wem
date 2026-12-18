@@ -13,7 +13,7 @@
  */
 
 import { useRef, useCallback, useEffect, useState } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import type { BlockAction } from '../core/types'
 import { DEFAULT_TABLE, parseAlignment, parseCells, serializeCells, type ColumnAlign } from '../core/tableMarkdown'
 import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, GripVertical, GripHorizontal } from 'lucide-react'
@@ -21,7 +21,7 @@ import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, GripVertical, GripHo
 // ─── Props ───
 
 interface TableBlockProps {
-  block: BlockNode
+  block: BlockNodeView
   readonly: boolean
   onContentChange: (blockId: string, content: string) => void
   onAction: (action: BlockAction) => void

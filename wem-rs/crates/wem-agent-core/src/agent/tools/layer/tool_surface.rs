@@ -1,4 +1,4 @@
-//! Agent 工具面——把进程级工具箱解析成某个 Agent 在当前 Step 可用的工具。
+﻿//! Agent 工具面——把进程级工具箱解析成某个 Agent 在当前 Step 可用的工具。
 //!
 //! 哪些工具给哪个 agent 是业务决定（主 / 子、harness 配置差异），由 ToolSurface
 //! 的实现给出名单；这里只按名单吸附，内核不认识任何具体工具名。
@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::agent::context::estimate_tool;
 use crate::agent::tools::tool_source::ToolSource;
-use crate::model_api::ToolDef;
+use crate::model::ToolDef;
 
 use super::registry::{ToolEntry, ToolRegistry};
 

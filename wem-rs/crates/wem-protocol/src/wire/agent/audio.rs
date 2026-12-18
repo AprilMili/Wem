@@ -15,7 +15,7 @@ use crate::settings::AudioBackend;
 #[derive(Debug, Serialize)]
 pub struct AudioStatus {
     /// 当前生效后端（None = 无配置且本地模型不在位）
-    pub active: Option<ActiveBackend>,
+    pub active: Option<ActiveBackendView>,
     /// 本地模型文件是否就绪（只查文件不加载）
     #[serde(rename = "local_ready")]
     pub is_local_ready: bool,
@@ -24,7 +24,7 @@ pub struct AudioStatus {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ActiveBackend {
+pub struct ActiveBackendView {
     pub id: String,
     pub wire: AudioBackend,
 }
@@ -32,7 +32,7 @@ pub struct ActiveBackend {
 /// audio.config.read 的返回：wem.json 的 [audio] 段原文（api_key 已打码）。
 /// 段里的形状由配置文件决定，只有外层这一个键进类型（同 AgentSection）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct AudioSection {
+pub struct AudioSectionView {
     pub audio: Value,
 }
 

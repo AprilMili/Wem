@@ -8,8 +8,8 @@
  *   还原已存真值，空串 = 清掉明文 key；写完 daemon 热重载
  * - agent.endpoint.models：用表单当前地址与协议探测模型列表（兼作连通测试）
  */
-import type { AgentSection } from '../generated/AgentSection'
-import type { ProviderModels } from '../generated/ProviderModels'
+import type { AgentSectionView } from '../generated/AgentSectionView'
+import type { ProviderModelsView } from '../generated/ProviderModelsView'
 import { MASKED_KEY_PREFIX } from '../generated/protocolConstants'
 import { rpcMethods } from '../generated/rpcMethods'
 import { settingsRpc } from './settingsBridge'
@@ -234,7 +234,7 @@ export function validateSettings(form: SettingsForm): string | null {
 // ─── 三个后端调用 ──────────────────────────────────────────────
 
 export async function readSettings(): Promise<SettingsForm> {
-  const result = await settingsRpc<AgentSection>(rpcMethods.agent_config_read)
+  const result = await settingsRpc<AgentSectionView>(rpcMethods.agent_config_read)
   return parseAgentConfig(result.agent)
 }
 
@@ -245,7 +245,7 @@ export async function saveSettings(form: SettingsForm): Promise<SettingsForm> {
 }
 
 export async function probeModels(provider: ProviderForm): Promise<string[]> {
-  const result = await settingsRpc<ProviderModels>(rpcMethods.agent_endpoint_models, {
+  const result = await settingsRpc<ProviderModelsView>(rpcMethods.agent_endpoint_models, {
     provider: {
       id: provider.id.trim(),
       protocol: provider.protocol,

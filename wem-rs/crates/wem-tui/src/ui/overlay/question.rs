@@ -36,7 +36,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
-use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
 
 /// 「其它…」项前缀「 ✎ 其它… 」的显示宽度：自由文本折行续行缩进到此列，
 /// 光标列也从这一列起算
@@ -135,14 +135,14 @@ fn desc_style(at_cursor: bool) -> Style {
 
 /// detail 行是否真的会渲染（空白串不占行）——布局与渲染共用同一判据，否则
 /// 布局会为一个不渲染的 detail 预留行，面板底部多出一条空行
-fn has_detail(q: &UserQuestion) -> bool {
+fn has_detail(q: &UserQuestionView) -> bool {
     q.detail.as_ref().is_some_and(|d| !d.trim().is_empty())
 }
 
 /// 选项行首的前缀：光标标（单选 ▸ / 空白）+ 勾选标（多选 ☑/☐）+ 序号（右对齐
 /// 两位，十项以上也对得齐）
 fn option_prefix(
-    question: &UserQuestion,
+    question: &UserQuestionView,
     idx: usize,
     selected: &[usize],
     at_cursor: bool,
@@ -167,7 +167,7 @@ fn option_prefix(
 }
 
 /// 选项行的前缀列数：光标标 + 勾选标（多选）+ 序号
-fn option_prefix_w(question: &UserQuestion) -> usize {
+fn option_prefix_w(question: &UserQuestionView) -> usize {
     OPTION_CURSOR_W
         + if question.multi_select {
             OPTION_CHECK_W
@@ -184,7 +184,7 @@ fn flatten_newlines(s: &str) -> String {
 
 /// 问句行：header 作淡色标签、问句正文色；问句放不下就折行，续行缩进到问句列。
 /// 多选标记接在问句末尾，放不下就自己占一行——问句与标记都不许丢字
-fn head_lines(question: &UserQuestion, picked: usize, content_w: usize) -> Vec<Line<'static>> {
+fn head_lines(question: &UserQuestionView, picked: usize, content_w: usize) -> Vec<Line<'static>> {
     let badge = format!(" {} ", question.header);
     let q_col = badge.width() + 1; // badge 之后还有一个空格
     let q_w = content_w.saturating_sub(q_col).max(1);
@@ -256,7 +256,11 @@ fn detail_lines(detail: &str, content_w: usize) -> Vec<Line<'static>> {
 
 /// 一个选项怎么排：标签放得下就一行；描述放得下就整段接在标签后，否则整段
 /// 缩进到标签下方按内容宽折行。渲染与高度计算都取自这一份
-fn option_layout(question: &UserQuestion, content_w: usize, opt: &QuestionOption) -> OptionLayout {
+fn option_layout(
+    question: &UserQuestionView,
+    content_w: usize,
+    opt: &QuestionOptionView,
+) -> OptionLayout {
     let prefix_w = option_prefix_w(question);
     let label_w = content_w.saturating_sub(prefix_w).max(1);
     let mut label = split_width(&flatten_newlines(&opt.label), label_w, usize::MAX);
@@ -300,7 +304,7 @@ fn option_layout(question: &UserQuestion, content_w: usize, opt: &QuestionOption
 }
 
 /// 当前题的行账：问句行 / detail / 清单项各占几行，光标在哪一项的哪一行
-fn panel_rows(q: &PendingQuestion, question: &UserQuestion, area: Rect) -> PanelRows {
+fn panel_rows(q: &PendingQuestion, question: &UserQuestionView, area: Rect) -> PanelRows {
     let content_w = content_width(area.width);
     let layouts: Vec<OptionLayout> = question
         .options
@@ -419,7 +423,7 @@ fn compute_layout(
 
 /// 当前题的面板尺寸与行账（height 与 render 同源）。area 的高度按整屏算——
 /// 布局拿面板自身高度去算会把选项预算压成 0、只剩问题行，选项就看不到了
-fn panel_metrics(app: &App, area: Rect) -> Option<(Panel, PanelRows, &UserQuestion)> {
+fn panel_metrics(app: &App, area: Rect) -> Option<(Panel, PanelRows, &UserQuestionView)> {
     let q = app.agent.pending_question.as_ref()?;
     let question = q.questions.get(q.current)?;
     let rows = panel_rows(q, question, area);
@@ -781,14 +785,14 @@ mod tests {
         options: Vec<(&str, &str)>,
     ) -> PendingQuestion {
         PendingQuestion {
-            questions: vec![UserQuestion {
+            questions: vec![UserQuestionView {
                 id: "q1".into(),
                 header: "范围".into(),
                 question: question.into(),
                 detail: detail.map(Into::into),
                 options: options
                     .into_iter()
-                    .map(|(label, description)| QuestionOption {
+                    .map(|(label, description)| QuestionOptionView {
                         label: label.into(),
                         description: description.into(),
                     })
@@ -1037,17 +1041,17 @@ mod tests {
     async fn option_rows_use_check_marks_and_quiet_numbers() {
         let mut app = crate::tests::test_app().await;
         app.agent.pending_question = Some(PendingQuestion {
-            questions: vec![UserQuestion {
+            questions: vec![UserQuestionView {
                 id: "q1".into(),
                 header: "发布".into(),
                 question: "提交范围？".into(),
                 detail: None,
                 options: vec![
-                    QuestionOption {
+                    QuestionOptionView {
                         label: "全部".into(),
                         description: "含测试".into(),
                     },
-                    QuestionOption {
+                    QuestionOptionView {
                         label: "只 TUI".into(),
                         description: String::new(),
                     },

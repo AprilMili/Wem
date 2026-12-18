@@ -6,8 +6,8 @@ use ts_rs::TS;
 use crate::wire::agent::kind::AgentKind;
 
 use super::config::AgentConfig;
-use super::event::AgentRunState;
-use super::message::Message;
+use super::event::AgentRunStateView;
+use super::message::MessageView;
 use super::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use super::run::RunEnded;
 
@@ -15,11 +15,11 @@ use super::run::RunEnded;
 /// 摘要正文属于 AgentEventLog），清空/回退/终态不会被折叠成普通消息。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum AgentHistoryEntry {
+pub enum AgentHistoryEntryView {
     Message {
         #[ts(type = "number")]
         seq: i64,
-        message: Message,
+        message: MessageView,
     },
     /// 压缩发生的位置。历史列表只标边界：摘要正文属于事件流，不在这里复制一份
     CompactBoundary {
@@ -46,15 +46,15 @@ pub enum AgentHistoryEntry {
 
 /// 单页 UI 历史。cursor 是内核生成的不透明偏移，客户端只原样带回。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct AgentHistoryPage {
-    pub entries: Vec<AgentHistoryEntry>,
+pub struct AgentHistoryPageView {
+    pub entries: Vec<AgentHistoryEntryView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
 
 /// 订阅者已经看到哪儿了。重连时带上它，内核从下一条开始补发
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct EventCursor {
+pub struct EventCursorView {
     pub epoch: String,
     #[ts(type = "number")]
     pub seq: u64,
@@ -62,7 +62,7 @@ pub struct EventCursor {
 
 /// 当前 Agent 的完整可恢复状态。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct AgentSnapshot {
+pub struct AgentSnapshotView {
     pub session_id: String,
     pub agent_id: String,
     pub kind: AgentKind,
@@ -72,9 +72,9 @@ pub struct AgentSnapshot {
     pub summary: String,
     /// 这个成员的运行状态；None = 休眠（运行时已释放，无状态可读）。
     /// 客户端据此判断「能不能直接派活」：is_some() 即可以，None 要先唤醒
-    pub run_state: Option<AgentRunState>,
+    pub run_state: Option<AgentRunStateView>,
     pub config: AgentConfig,
-    pub history: AgentHistoryPage,
+    pub history: AgentHistoryPageView,
     pub stream_epoch: String,
     #[ts(type = "number")]
     pub last_seq: u64,
@@ -86,14 +86,14 @@ pub struct AgentSnapshot {
     pub pending_approval: Option<PendingApprovalSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_question: Option<PendingQuestionSnapshot>,
-    pub usage: AgentUsageSnapshot,
+    pub usage: AgentUsageSnapshotView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<RunEnded>,
 }
 
 /// Agent 当前窗口占用。真实 token 未知时使用 ContextManager 的估算值。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
-pub struct AgentUsageSnapshot {
+pub struct AgentUsageSnapshotView {
     /// 最近一次真实上报的 token；null = 还没收到样本（不拿 0 冒充）
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
@@ -110,7 +110,7 @@ pub struct AgentUsageSnapshot {
 /// A task-output read. has_output=false means the observer should keep its
 /// empty-state view instead of appending a placeholder to the output stream.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct TaskOutputResult {
+pub struct TaskOutputResultView {
     pub output: String,
     pub has_output: bool,
 }
@@ -118,6 +118,6 @@ pub struct TaskOutputResult {
 /// session.task_terminate 的返回：任务是不是在这一刻被停下来的。
 /// stopped=false 表示它已经结束（幂等空操作），不是失败。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskStopped {
+pub struct TaskStoppedView {
     pub stopped: bool,
 }

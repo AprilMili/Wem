@@ -12,13 +12,13 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use wem_protocol::wire::agent::event::AgentEvent;
-use wem_protocol::wire::agent::permission::ApprovalDecision;
-use wem_protocol::wire::agent::rewind::RewindPoint;
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
+use wem_protocol::wire::agent::rewind::RewindPointView;
 use wem_protocol::wire::agent::run::DeliveryMode;
 use wem_protocol::wire::agent::session::{
-    CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary,
+    CreateSessionRequest, SessionRosterView, SessionSnapshot, SessionSummary,
 };
-use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPageView, TaskOutputResultView};
 
 use wem_protocol::wire::agent::stats::StatsSnapshot;
 
@@ -98,18 +98,18 @@ pub trait DaemonApi: Send + Sync {
         &self,
         session_id: &str,
         approval_id: &str,
-        decision: &ApprovalDecision,
+        decision: &ApprovalDecisionView,
     ) -> Result<(), String>;
 
     /// 回答提问（ask_user）：回执 = 每问答案（按 id 映射）+ 结束原因
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::wire::agent::event::QuestionReply,
+        reply: wem_protocol::wire::agent::event::QuestionReplyView,
     ) -> Result<(), String>;
 
     /// 统一回退点：有效消息边界 + 可选编辑快照
-    async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPoint>, String>;
+    async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPointView>, String>;
 
     /// 按 opaque id 回退对话；内核决定是否同时恢复绑定文件
     async fn rewind_conversation(
@@ -132,7 +132,7 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<TaskOutputResult, String>;
+    ) -> Result<TaskOutputResultView, String>;
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String>;
 
@@ -159,7 +159,7 @@ pub trait DaemonApi: Send + Sync {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<AgentHistoryPage, String>;
+    ) -> Result<AgentHistoryPageView, String>;
 
     async fn context_snapshot(
         &self,
@@ -180,7 +180,7 @@ pub trait DaemonApi: Send + Sync {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::wire::agent::context::UserContext,
+        context: &wem_protocol::wire::agent::context::UserContextView,
     ) -> Result<(), String>;
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
@@ -232,7 +232,7 @@ pub trait DaemonApi: Send + Sync {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String>;
+    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshotView, String>;
 
     /// 清空会话对话（/clear）：服务端落清空边界 + 清上下文，客户端清本地条目。
     /// 只清本地会让「界面空了、恢复后又全回来」，服务端不清则这一轮请求仍带着
@@ -254,5 +254,5 @@ pub trait DaemonApi: Send + Sync {
 
     /// 订阅 roster 推送（执行单元集合 / 状态变化的即时同步；条的数据源）。
     /// 订阅本身不 await
-    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)>;
+    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRosterView)>;
 }

@@ -1,108 +1,114 @@
 //! 线上对象的投影（测试替身专用）
 //!
-//! MemoryDaemon 扮演的是 daemon 的角色：内核给的是账本消息与内核侧读模型，
+//! MemoryDaemon 扮演的是 daemon 的角色：内核给的是消息记录与内核侧读模型，
 //! 客户端要的是线上形状。正式实现里这一步在 wem-daemon/src/api/wire/projection.rs；
 //! 那里属于服务端进程，TUI 不依赖它，所以替身自己翻一遍——两处形状必须一致，
 //! 改了线上字段两处都要跟着改。
 
 use wem_agent::agent::context::ContextView;
-use wem_agent::agent::ledger::LedgerMessage;
+use wem_agent::agent::ledger::Message;
 use wem_agent::agent::sessions::session::{AgentView, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::{
-    CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
-    ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextUsageSample,
+    CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
+    ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
 };
-use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::event::{AgentRunStateView, QuestionOptionView, UserQuestionView};
 
 use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use wem_protocol::wire::agent::permission::{
-    ApprovalDecision, Behavior, DecisionReason, PermissionRule, PermissionSnapshot, RuleSource,
-    RuleUpdate, RuleValue,
+    ApprovalDecisionView, BehaviorView, DecisionReasonView, PermissionRuleView,
+    PermissionSnapshotView, RuleSourceView, RuleUpdateView, RuleValueView,
 };
-use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
-use wem_protocol::wire::agent::run::{QueuedInput, RunEnded, RunOutcome};
+use wem_protocol::wire::agent::rewind::{RewindPointKind, RewindPointView};
+use wem_protocol::wire::agent::run::{QueuedInputView, RunEnded, RunOutcome};
 use wem_protocol::wire::agent::session::{
-    CreateSessionRequest, RosterEntry, SessionRoster, SessionSnapshot, SessionSummary,
+    CreateSessionRequest, RosterEntryView, SessionRosterView, SessionSnapshot, SessionSummary,
 };
-use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
+use wem_protocol::wire::agent::snapshot::AgentUsageSnapshotView;
 use wem_protocol::wire::agent::snapshot::{
-    AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, TaskOutputResult,
+    AgentHistoryEntryView, AgentHistoryPageView, AgentSnapshotView, TaskOutputResultView,
 };
 use wem_protocol::wire::agent::stats::StatsSnapshot;
-use wem_protocol::{ContentBlock, Message, MessageKind, MessageSender, ToolArtifactRef};
+use wem_protocol::{
+    ContentBlockView, MessageKind, MessageSenderView, MessageView, ToolArtifactRefView,
+};
 
-pub(crate) fn message_view(message: &LedgerMessage) -> Message {
+pub(crate) fn message_view(message: &Message) -> MessageView {
     let (sender, kind, content) = message.parts();
-    let sender = MessageSender::new(sender.as_str());
+    let sender = MessageSenderView::new(sender.as_str());
     let blocks = content.iter().map(block_view).collect::<Vec<_>>();
     match kind {
-        wem_agent::agent::ledger::MessageKind::User => Message::user_blocks(sender, blocks),
+        wem_agent::agent::ledger::MessageKind::User => MessageView::user_blocks(sender, blocks),
         wem_agent::agent::ledger::MessageKind::Assistant => {
-            Message::assistant_blocks(sender, blocks)
+            MessageView::assistant_blocks(sender, blocks)
         }
-        wem_agent::agent::ledger::MessageKind::ToolResult => Message::tool_results(sender, blocks),
+        wem_agent::agent::ledger::MessageKind::ToolResult => {
+            MessageView::tool_results(sender, blocks)
+        }
         wem_agent::agent::ledger::MessageKind::Environment => {
-            Message::environment(text_of(&blocks))
+            MessageView::environment(text_of(&blocks))
         }
         wem_agent::agent::ledger::MessageKind::Compact => {
-            Message::compact(sender, text_of(&blocks))
+            MessageView::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Notice => Message::notice(sender, text_of(&blocks)),
+        wem_agent::agent::ledger::MessageKind::Notice => {
+            MessageView::notice(sender, text_of(&blocks))
+        }
         wem_agent::agent::ledger::MessageKind::Custom(label) => match business_kind_view(label) {
-            MessageKind::SubAgent => Message::sub_agent(sender, text_of(&blocks)),
-            _ => Message::notice(sender, text_of(&blocks)),
+            MessageKind::SubAgent => MessageView::sub_agent(sender, text_of(&blocks)),
+            _ => MessageView::notice(sender, text_of(&blocks)),
         },
     }
 }
 
-fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock {
+fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> ContentBlockView {
     match block {
-        wem_agent_core::vocabulary::ContentBlock::Text { text } => {
-            ContentBlock::Text { text: text.clone() }
+        wem_agent_core::model::vocabulary::ContentBlock::Text { text } => {
+            ContentBlockView::Text { text: text.clone() }
         }
-        wem_agent_core::vocabulary::ContentBlock::Thinking { text, signature } => {
-            ContentBlock::Thinking {
+        wem_agent_core::model::vocabulary::ContentBlock::Thinking { text, signature } => {
+            ContentBlockView::Thinking {
                 text: text.clone(),
                 signature: signature.clone(),
             }
         }
-        wem_agent_core::vocabulary::ContentBlock::ToolUse { id, name, input } => {
-            ContentBlock::ToolUse {
+        wem_agent_core::model::vocabulary::ContentBlock::ToolUse { id, name, input } => {
+            ContentBlockView::ToolUse {
                 id: id.clone(),
                 name: name.clone(),
                 input: input.clone(),
             }
         }
-        wem_agent_core::vocabulary::ContentBlock::ToolResult {
+        wem_agent_core::model::vocabulary::ContentBlock::ToolResult {
             tool_use_id,
             content,
             is_error,
             artifact,
             metadata: _,
             task_id,
-        } => ContentBlock::ToolResult {
+        } => ContentBlockView::ToolResult {
             tool_use_id: tool_use_id.clone(),
             content: content.iter().map(block_view).collect(),
             is_error: *is_error,
             artifact: artifact.as_ref().map(|artifact| {
-                let wem_agent_core::vocabulary::ToolArtifactRef {
+                let wem_agent_core::model::vocabulary::ToolArtifactRef {
                     path,
                     original_bytes,
                 } = artifact;
-                ToolArtifactRef {
+                ToolArtifactRefView {
                     path: path.clone(),
                     original_bytes: *original_bytes,
                 }
             }),
             task_id: task_id.clone(),
         },
-        wem_agent_core::vocabulary::ContentBlock::Image { path } => {
-            ContentBlock::Image { path: path.clone() }
+        wem_agent_core::model::vocabulary::ContentBlock::Image { path } => {
+            ContentBlockView::Image { path: path.clone() }
         }
     }
 }
@@ -119,7 +125,7 @@ fn kind_view(kind: &wem_agent::agent::ledger::MessageKind) -> MessageKind {
     }
 }
 
-/// 业务自己的账本消息标签 → 线上那一档（与 daemon 的投影同一张表）
+/// 业务自己的消息记录标签 → 线上那一档（与 daemon 的投影同一张表）
 fn business_kind_view(label: &str) -> MessageKind {
     match label {
         wem_agent::agent::sessions::message_label::SUB_AGENT_REPORT => MessageKind::SubAgent,
@@ -127,53 +133,55 @@ fn business_kind_view(label: &str) -> MessageKind {
     }
 }
 
-fn text_of(blocks: &[ContentBlock]) -> String {
+fn text_of(blocks: &[ContentBlockView]) -> String {
     let mut text = String::new();
     for block in blocks {
         match block {
-            ContentBlock::Text { text: part } => text.push_str(part),
+            ContentBlockView::Text { text: part } => text.push_str(part),
             other => panic!("文本类消息里出现非正文块: {other:?}"),
         }
     }
     text
 }
 
-pub(crate) fn history_page_view(page: &HistoryPage) -> AgentHistoryPage {
+pub(crate) fn history_page_view(page: &HistoryPage) -> AgentHistoryPageView {
     let HistoryPage {
         entries,
         next_cursor,
     } = page;
-    AgentHistoryPage {
+    AgentHistoryPageView {
         entries: entries.iter().map(history_entry_view).collect(),
         next_cursor: next_cursor.clone(),
     }
 }
 
-fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
+fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntryView {
     match entry {
-        HistoryEntry::Message { seq, message } => AgentHistoryEntry::Message {
+        HistoryEntry::Message { seq, message } => AgentHistoryEntryView::Message {
             seq: *seq,
             message: message_view(message),
         },
-        HistoryEntry::CompactBoundary { seq } => AgentHistoryEntry::CompactBoundary { seq: *seq },
-        HistoryEntry::Cleared { seq } => AgentHistoryEntry::Cleared { seq: *seq },
+        HistoryEntry::CompactBoundary { seq } => {
+            AgentHistoryEntryView::CompactBoundary { seq: *seq }
+        }
+        HistoryEntry::Cleared { seq } => AgentHistoryEntryView::Cleared { seq: *seq },
         HistoryEntry::Rewound {
             seq,
             target_seq,
             reason,
-        } => AgentHistoryEntry::Rewound {
+        } => AgentHistoryEntryView::Rewound {
             seq: *seq,
             target_seq: *target_seq,
             reason: reason.clone(),
         },
-        HistoryEntry::RunEnded { seq, run } => AgentHistoryEntry::RunEnded {
+        HistoryEntry::RunEnded { seq, run } => AgentHistoryEntryView::RunEnded {
             seq: *seq,
             run: run_ended_view(run),
         },
     }
 }
 
-pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
+pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
     let AgentView {
         session_id,
         agent_id,
@@ -191,7 +199,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
         usage,
         last_run,
     } = view;
-    AgentSnapshot {
+    AgentSnapshotView {
         session_id: session_id.clone(),
         agent_id: agent_id.clone(),
         kind: agent_kind_view(*kind),
@@ -230,7 +238,7 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
 
 pub(crate) fn roster_entry_view(
     entry: &wem_agent::agent::sessions::session::RosterEntry,
-) -> RosterEntry {
+) -> RosterEntryView {
     let wem_agent::agent::sessions::session::RosterEntry {
         id,
         agent_id,
@@ -243,7 +251,7 @@ pub(crate) fn roster_entry_view(
         finished_at,
         exit_code,
     } = entry;
-    RosterEntry {
+    RosterEntryView {
         id: id.clone(),
         agent_id: agent_id.clone(),
         name: name.clone(),
@@ -278,13 +286,13 @@ fn roster_status_view(
 
 pub(crate) fn roster_view(
     roster: &wem_agent::agent::sessions::session::SessionRoster,
-) -> SessionRoster {
+) -> SessionRosterView {
     let wem_agent::agent::sessions::session::SessionRoster {
         main_agent,
         sub_agents,
         tasks,
     } = roster;
-    SessionRoster {
+    SessionRosterView {
         main_agent: roster_entry_view(main_agent),
         sub_agents: sub_agents.iter().map(roster_entry_view).collect(),
         tasks: tasks.iter().map(roster_entry_view).collect(),
@@ -323,7 +331,7 @@ fn question_request_view(
     }
 }
 
-pub(crate) fn user_question_view(question: &Question) -> UserQuestion {
+pub(crate) fn user_question_view(question: &Question) -> UserQuestionView {
     let Question {
         id,
         header,
@@ -332,14 +340,14 @@ pub(crate) fn user_question_view(question: &Question) -> UserQuestion {
         options,
         multi_select,
     } = question;
-    UserQuestion {
+    UserQuestionView {
         id: id.clone(),
         header: header.clone(),
         question: question.clone(),
         detail: detail.clone(),
         options: options
             .iter()
-            .map(|option| QuestionOption {
+            .map(|option| QuestionOptionView {
                 label: option.label.clone(),
                 description: option.description.clone(),
             })
@@ -373,8 +381,8 @@ pub(crate) fn context_view(
         recent_usage,
     } = usage;
     // 线上形状把 system 与工具声明也排成条目；内核里它们是字段，固定最前两位
-    let mut entries: Vec<ContextEntry> = Vec::with_capacity(context.entries.len() + 2);
-    entries.push(ContextEntry::System(context.system.clone()));
+    let mut entries: Vec<ContextEntryView> = Vec::with_capacity(context.entries.len() + 2);
+    entries.push(ContextEntryView::System(context.system.clone()));
     entries.push(tool_set_view(&context.tool_set));
     entries.extend(context.entries.iter().map(context_entry_view));
     ContextSnapshot {
@@ -382,7 +390,7 @@ pub(crate) fn context_view(
         agent_id: agent_id.to_string(),
         model: model.clone(),
         entries,
-        stats: ContextEntryStats {
+        stats: ContextEntryStatsView {
             environment_count: stats.environment_count,
             message_count: stats.message_count,
             message_by_kind: stats
@@ -392,7 +400,7 @@ pub(crate) fn context_view(
                 .collect(),
             message_by_sender: stats.by_sender.clone(),
         },
-        tokens: ContextTokenUsage {
+        tokens: ContextTokenUsageView {
             system: *system_tokens,
             tools: *tools_tokens,
             runtime: *runtime_tokens,
@@ -415,7 +423,7 @@ fn compact_view(status: wem_agent::agent::context::CompactStatus) -> CompactStat
     }
 }
 
-fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> ContextUsageSample {
+fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> ContextUsageSampleView {
     let wem_agent::agent::context::UsageSample {
         input_tokens,
         output_tokens,
@@ -428,7 +436,7 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         runtime_tokens,
         messages_tokens,
     } = sample;
-    ContextUsageSample {
+    ContextUsageSampleView {
         input_tokens: *input_tokens,
         output_tokens: *output_tokens,
         cached_input_tokens: *cached_input_tokens,
@@ -487,8 +495,8 @@ pub(crate) fn session_summary_view(
     }
 }
 
-pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
-    TaskOutputResult {
+pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResultView {
+    TaskOutputResultView {
         output: output.unwrap_or_default().to_string(),
         has_output: output.is_some(),
     }
@@ -503,13 +511,15 @@ pub(crate) fn agent_kind_view(kind: wem_agent::agent::AgentKind) -> AgentKind {
     }
 }
 
-fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunState {
+fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunStateView {
     match state {
-        wem_agent::agent::runtime::AgentRunState::Idle => AgentRunState::Idle,
-        wem_agent::agent::runtime::AgentRunState::Running => AgentRunState::Running,
-        wem_agent::agent::runtime::AgentRunState::WaitingForUser => AgentRunState::WaitingForUser,
-        wem_agent::agent::runtime::AgentRunState::Settled => AgentRunState::Settled,
-        wem_agent::agent::runtime::AgentRunState::Error => AgentRunState::Error,
+        wem_agent::agent::runtime::AgentRunState::Idle => AgentRunStateView::Idle,
+        wem_agent::agent::runtime::AgentRunState::Running => AgentRunStateView::Running,
+        wem_agent::agent::runtime::AgentRunState::WaitingForUser => {
+            AgentRunStateView::WaitingForUser
+        }
+        wem_agent::agent::runtime::AgentRunState::Settled => AgentRunStateView::Settled,
+        wem_agent::agent::runtime::AgentRunState::Error => AgentRunStateView::Error,
     }
 }
 
@@ -523,7 +533,7 @@ fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentCon
         context_policy,
         is_global,
         thinking,
-        fallback_model,
+
         budget_tokens,
         enabled_sources,
         compaction_strategy: _,
@@ -537,7 +547,7 @@ fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentCon
         context_policy: context_policy.as_ref().map(context_policy_view),
         is_global: *is_global,
         thinking: thinking.clone(),
-        fallback_model: fallback_model.clone(),
+
         budget_tokens: *budget_tokens,
         enabled_sources: enabled_sources.clone(),
     }
@@ -575,9 +585,9 @@ fn run_ended_view(run: &wem_agent::agent::ledger::RunEnded) -> RunEnded {
     }
 }
 
-fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInput {
+fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInputView {
     let wem_agent::agent::inbox::QueuedInput { id, text, timing } = input;
-    QueuedInput {
+    QueuedInputView {
         id: id.clone(),
         text: text.clone(),
         timing: match timing {
@@ -588,8 +598,8 @@ fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInpu
     }
 }
 
-fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshot {
-    AgentUsageSnapshot {
+fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshotView {
+    AgentUsageSnapshotView {
         input_tokens: samples.last_usage.map(|usage| usage.input_tokens),
         output_tokens: samples.last_usage.map(|usage| usage.output_tokens),
         cached_input_tokens: samples.last_usage.map(|usage| usage.cached_input_tokens),
@@ -601,71 +611,73 @@ fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSn
     }
 }
 
-fn rule_value_view(value: &wem_agent::agent::permission::RuleValue) -> RuleValue {
+fn rule_value_view(value: &wem_agent::agent::permission::RuleValue) -> RuleValueView {
     let wem_agent::agent::permission::RuleValue {
         tool_name,
         rule_content,
     } = value;
-    RuleValue {
+    RuleValueView {
         tool_name: tool_name.clone(),
         rule_content: rule_content.clone(),
     }
 }
 
-fn rule_source_view(source: wem_agent::agent::permission::RuleSource) -> RuleSource {
+fn rule_source_view(source: wem_agent::agent::permission::RuleSource) -> RuleSourceView {
     match source {
-        wem_agent::agent::permission::RuleSource::Global => RuleSource::Global,
-        wem_agent::agent::permission::RuleSource::Folder => RuleSource::Folder,
-        wem_agent::agent::permission::RuleSource::Session => RuleSource::Session,
+        wem_agent::agent::permission::RuleSource::Global => RuleSourceView::Global,
+        wem_agent::agent::permission::RuleSource::Folder => RuleSourceView::Folder,
+        wem_agent::agent::permission::RuleSource::Session => RuleSourceView::Session,
     }
 }
 
-fn behavior_view(behavior: wem_agent::agent::permission::Behavior) -> Behavior {
+fn behavior_view(behavior: wem_agent::agent::permission::Behavior) -> BehaviorView {
     match behavior {
-        wem_agent::agent::permission::Behavior::Allow => Behavior::Allow,
-        wem_agent::agent::permission::Behavior::Deny => Behavior::Deny,
-        wem_agent::agent::permission::Behavior::Ask => Behavior::Ask,
+        wem_agent::agent::permission::Behavior::Allow => BehaviorView::Allow,
+        wem_agent::agent::permission::Behavior::Deny => BehaviorView::Deny,
+        wem_agent::agent::permission::Behavior::Ask => BehaviorView::Ask,
     }
 }
 
-fn permission_rule_view(rule: &wem_agent::agent::permission::PermissionRule) -> PermissionRule {
+fn permission_rule_view(rule: &wem_agent::agent::permission::PermissionRule) -> PermissionRuleView {
     let wem_agent::agent::permission::PermissionRule {
         source,
         behavior,
         value,
     } = rule;
-    PermissionRule {
+    PermissionRuleView {
         source: rule_source_view(*source),
         behavior: behavior_view(*behavior),
         value: rule_value_view(value),
     }
 }
 
-fn decision_reason_view(reason: &wem_agent::agent::permission::DecisionReason) -> DecisionReason {
+fn decision_reason_view(
+    reason: &wem_agent::agent::permission::DecisionReason,
+) -> DecisionReasonView {
     match reason {
-        wem_agent::agent::permission::DecisionReason::Rule { rule } => DecisionReason::Rule {
+        wem_agent::agent::permission::DecisionReason::Rule { rule } => DecisionReasonView::Rule {
             rule: permission_rule_view(rule),
         },
         wem_agent::agent::permission::DecisionReason::SafetyCheck { reason } => {
-            DecisionReason::SafetyCheck {
+            DecisionReasonView::SafetyCheck {
                 reason: reason.clone(),
             }
         }
-        wem_agent::agent::permission::DecisionReason::Hook { reason } => DecisionReason::Hook {
+        wem_agent::agent::permission::DecisionReason::Hook { reason } => DecisionReasonView::Hook {
             reason: reason.clone(),
         },
-        wem_agent::agent::permission::DecisionReason::Bypass => DecisionReason::Bypass,
-        wem_agent::agent::permission::DecisionReason::Default => DecisionReason::Default,
+        wem_agent::agent::permission::DecisionReason::Bypass => DecisionReasonView::Bypass,
+        wem_agent::agent::permission::DecisionReason::Default => DecisionReasonView::Default,
     }
 }
 
-fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate) -> RuleUpdate {
+fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate) -> RuleUpdateView {
     match update {
         wem_agent::agent::permission::RuleUpdate::AddRules {
             destination,
             rules,
             behavior,
-        } => RuleUpdate::AddRules {
+        } => RuleUpdateView::AddRules {
             destination: rule_source_view(*destination),
             rules: rules.iter().map(rule_value_view).collect(),
             behavior: behavior_view(*behavior),
@@ -674,7 +686,7 @@ fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate) -> RuleUp
             destination,
             rules,
             behavior,
-        } => RuleUpdate::RemoveRules {
+        } => RuleUpdateView::RemoveRules {
             destination: rule_source_view(*destination),
             rules: rules.iter().map(rule_value_view).collect(),
             behavior: behavior_view(*behavior),
@@ -684,15 +696,17 @@ fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate) -> RuleUp
 
 pub(crate) fn permission_snapshot_view(
     snapshot: &wem_agent::agent::permission::PermissionSnapshot,
-) -> PermissionSnapshot {
+) -> PermissionSnapshotView {
     let wem_agent::agent::permission::PermissionSnapshot { bypass, rules } = snapshot;
-    PermissionSnapshot {
+    PermissionSnapshotView {
         bypass: *bypass,
         rules: rules.iter().map(permission_rule_view).collect(),
     }
 }
 
-pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoint) -> RewindPoint {
+pub(crate) fn rewind_point_view(
+    point: &wem_agent::repo::session_repo::RewindPoint,
+) -> RewindPointView {
     let wem_agent::repo::session_repo::RewindPoint {
         id,
         kind,
@@ -701,7 +715,7 @@ pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoi
         snapshot_point,
         files,
     } = point;
-    RewindPoint {
+    RewindPointView {
         id: id.clone(),
         kind: match kind {
             wem_agent::repo::session_repo::RewindPointKind::UserMessage => {
@@ -775,11 +789,11 @@ pub(crate) fn delivery_timing(
 }
 
 pub(crate) fn approval_decision(
-    decision: ApprovalDecision,
+    decision: ApprovalDecisionView,
 ) -> wem_agent::agent::permission::ApprovalDecision {
     use wem_agent::agent::permission::ApprovalDecision as Kernel;
-    let rule = |value: wem_protocol::wire::agent::permission::RuleValue| {
-        let wem_protocol::wire::agent::permission::RuleValue {
+    let rule = |value: wem_protocol::wire::agent::permission::RuleValueView| {
+        let wem_protocol::wire::agent::permission::RuleValueView {
             tool_name,
             rule_content,
         } = value;
@@ -789,43 +803,47 @@ pub(crate) fn approval_decision(
         }
     };
     match decision {
-        ApprovalDecision::AllowOnce => Kernel::AllowOnce,
-        ApprovalDecision::AllowAlways { rule: value } => Kernel::AllowAlways { rule: rule(value) },
-        ApprovalDecision::Deny => Kernel::Deny,
-        ApprovalDecision::DenyAlways { rule: value } => Kernel::DenyAlways { rule: rule(value) },
+        ApprovalDecisionView::AllowOnce => Kernel::AllowOnce,
+        ApprovalDecisionView::AllowAlways { rule: value } => {
+            Kernel::AllowAlways { rule: rule(value) }
+        }
+        ApprovalDecisionView::Deny => Kernel::Deny,
+        ApprovalDecisionView::DenyAlways { rule: value } => {
+            Kernel::DenyAlways { rule: rule(value) }
+        }
     }
 }
 
 pub(crate) fn user_context(
-    context: wem_protocol::wire::agent::context::UserContext,
+    context: wem_protocol::wire::agent::context::UserContextView,
 ) -> wem_agent::agent::context::UserContext {
-    let wem_protocol::wire::agent::context::UserContext { ide_context } = context;
+    let wem_protocol::wire::agent::context::UserContextView { ide_context } = context;
     wem_agent::agent::context::UserContext { ide_context }
 }
 
-fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntry {
+fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntryView {
     match entry {
         wem_agent::agent::context::ContextEntry::Runtime { initial, content } => {
-            ContextEntry::Runtime(ContextRuntime {
+            ContextEntryView::Runtime(ContextRuntimeView {
                 initial: *initial,
                 content: content.clone(),
             })
         }
         wem_agent::agent::context::ContextEntry::Message(message) => {
-            ContextEntry::Message(message_view(message))
+            ContextEntryView::Message(message_view(message))
         }
     }
 }
 
 /// 工具声明 → 线上条目（与 daemon 的投影同一份形状）
-fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEntry {
-    ContextEntry::ToolSet(ContextToolSet {
+fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEntryView {
+    ContextEntryView::ToolSet(ContextToolSetView {
         generation: tool_set.generation(),
         deferred_sources: tool_set.deferred_source_ids().to_vec(),
         tools: tool_set
             .defs()
             .iter()
-            .map(|tool| ContextToolDefinition {
+            .map(|tool| ContextToolDefinitionView {
                 name: tool.name.clone(),
                 description: tool.description.clone(),
                 input_schema: tool.input_schema.clone(),

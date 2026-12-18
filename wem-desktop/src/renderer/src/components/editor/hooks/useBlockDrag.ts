@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { BlockNode } from "@/types/knowledge";
+import type { BlockNodeView } from "@/types/knowledge";
 import type {
   BlockAction,
   DragHandlers,
@@ -20,7 +20,7 @@ import { flattenTree } from "../core/BlockOperations";
 
 export interface UseBlockDragOptions {
   /** 获取当前块树快照 */
-  getTree: () => BlockNode[];
+  getTree: () => BlockNodeView[];
   /** 拖拽完成时发出 action */
   onAction: (action: BlockAction) => void;
   /** 判断块是否处于折叠状态（保留接口，当前未使用） */

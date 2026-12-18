@@ -16,7 +16,7 @@ import { BlockTreeView, type BlockDecorator } from '@/components/block/BlockTree
 import { blockSource, markdownToBlocks, rootBlockOf } from '@/components/block/markdownToBlocks'
 import { useFolderStore } from '@/stores/folderStore'
 import { useSettingsStore } from '@/stores/settingsStore'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import type { Block } from '@/stores/chat-kit'
 import { markdownOfSelection, selectedBlocks, type BlockSelection } from './blockSelection'
 
@@ -85,9 +85,9 @@ const Blocks = memo(function Blocks({ text }: { text: string }) {
   const selectedIds = useMemo(() => new Set(selectedBlocks(blocks, selection).map((block) => block.id)), [blocks, selection])
 
   // 顶层块的下标：嵌套的块归它所属的顶层块，选中的永远是一串顶层块
-  const indexOfRoot = useCallback((block: BlockNode) => blocks.indexOf(rootBlockOf(block)), [blocks])
+  const indexOfRoot = useCallback((block: BlockNodeView) => blocks.indexOf(rootBlockOf(block)), [blocks])
   const startSelection = useCallback(
-    (block: BlockNode, { shiftKey }: { shiftKey: boolean }) => {
+    (block: BlockNodeView, { shiftKey }: { shiftKey: boolean }) => {
       const index = indexOfRoot(block)
       if (index < 0) return
       dragging.current = true
@@ -100,7 +100,7 @@ const Blocks = memo(function Blocks({ text }: { text: string }) {
     [indexOfRoot],
   )
   const extendSelection = useCallback(
-    (block: BlockNode) => {
+    (block: BlockNodeView) => {
       if (!dragging.current) return
       const index = indexOfRoot(block)
       if (index >= 0) setSelection((previous) => (previous ? { ...previous, extent: index } : previous))
@@ -189,7 +189,7 @@ const Blocks = memo(function Blocks({ text }: { text: string }) {
 })
 
 /** 复制这块在原文里的 Markdown；不是解析来的块退回它的正文 */
-async function copyMarkdown(block: BlockNode, notify: (message: string) => void): Promise<void> {
+async function copyMarkdown(block: BlockNodeView, notify: (message: string) => void): Promise<void> {
   try {
     await navigator.clipboard.writeText(blockSource(block) ?? block.content ?? '')
     notify('已复制')

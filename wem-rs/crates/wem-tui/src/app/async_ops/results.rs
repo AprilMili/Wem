@@ -273,7 +273,7 @@ impl App {
             CommandOutcome::RewindApplied(result) => {
                 match result {
                     Ok(()) => {
-                        // 回退只改了服务端的账本与工作区文件：客户端必须重新拉
+                        // 回退只改了服务端的消息记录与工作区文件：客户端必须重新拉
                         // 会话，否则屏幕上还留着已经不存在的消息
                         let session_id = self.agent.session_id.clone();
                         if !session_id.is_empty() {
@@ -506,7 +506,7 @@ impl App {
     fn restore_usage_after_load(
         &mut self,
         switched: bool,
-        usage: wem_protocol::wire::agent::snapshot::AgentUsageSnapshot,
+        usage: wem_protocol::wire::agent::snapshot::AgentUsageSnapshotView,
     ) {
         if switched {
             self.env.reset_usage();
@@ -524,9 +524,9 @@ impl App {
     /// 而服务端早就收工了。快照是唯一带得回它们的来源，重建时一律以它为准。
     pub(crate) fn restore_live_state(
         &mut self,
-        agent: &wem_protocol::wire::agent::snapshot::AgentSnapshot,
+        agent: &wem_protocol::wire::agent::snapshot::AgentSnapshotView,
     ) {
-        use wem_protocol::wire::agent::event::AgentRunState;
+        use wem_protocol::wire::agent::event::AgentRunStateView;
 
         self.agent.pending_permission = agent.pending_approval.as_ref().map(|pending| {
             crate::app::PendingPermission::with_approval_id(
@@ -561,7 +561,7 @@ impl App {
         }
         match agent.run_state {
             // 还在跑：保持忙碌。快照不知道本轮从哪一刻开始，本地已有起点就留着
-            Some(AgentRunState::Running | AgentRunState::WaitingForUser) => {
+            Some(AgentRunStateView::Running | AgentRunStateView::WaitingForUser) => {
                 self.phase = AppPhase::Thinking;
                 self.run_started.get_or_insert_with(std::time::Instant::now);
             }
@@ -569,13 +569,13 @@ impl App {
             // 流式缓冲里若还剩着半句输出，那就是断线期间结束的那一轮。
             // 落定成条目，否则它会永远挂在对话底部
             // 休眠（None）同样属于「没有在跑的一轮」：运行时已释放，照收尾处理
-            Some(AgentRunState::Idle | AgentRunState::Settled) | None => {
+            Some(AgentRunStateView::Idle | AgentRunStateView::Settled) | None => {
                 self.main.chat.finalize_streaming();
                 self.main.chat.settle_run_details();
                 self.phase = AppPhase::Idle;
                 self.finish_run_timing();
             }
-            Some(AgentRunState::Error) => {
+            Some(AgentRunStateView::Error) => {
                 self.main.chat.finalize_streaming();
                 self.main.chat.settle_run_details();
                 self.phase = AppPhase::Idle;
@@ -625,14 +625,14 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::ObserveTarget;
-    use wem_protocol::wire::agent::event::AgentRunState;
+    use wem_protocol::wire::agent::event::AgentRunStateView;
     use wem_protocol::wire::agent::session::RosterStatus;
 
     /// 会话快照夹具：主 agent 取给定运行状态，名册里有一个子 agent sub1，
     /// 其余字段留空默认（重建只读它用到的那些）
-    fn snapshot_fixture(session_id: &str, run_state: AgentRunState) -> SessionSnapshot {
+    fn snapshot_fixture(session_id: &str, run_state: AgentRunStateView) -> SessionSnapshot {
         let entry =
-            |id: &str, status: RosterStatus| wem_protocol::wire::agent::session::RosterEntry {
+            |id: &str, status: RosterStatus| wem_protocol::wire::agent::session::RosterEntryView {
                 id: id.to_string(),
                 agent_id: Some(id.to_string()),
                 name: String::new(),
@@ -647,7 +647,7 @@ mod tests {
         SessionSnapshot {
             session_id: session_id.to_string(),
             folder: None,
-            roster: wem_protocol::wire::agent::session::SessionRoster {
+            roster: wem_protocol::wire::agent::session::SessionRosterView {
                 main_agent: entry(
                     wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
                     RosterStatus::Idle,
@@ -656,7 +656,7 @@ mod tests {
                 tasks: Vec::new(),
             },
             queued_inputs: Vec::new(),
-            main_agent: wem_protocol::wire::agent::snapshot::AgentSnapshot {
+            main_agent: wem_protocol::wire::agent::snapshot::AgentSnapshotView {
                 session_id: session_id.to_string(),
                 agent_id: wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string(),
                 kind: wem_protocol::wire::agent::kind::AgentKind::Main,
@@ -693,7 +693,7 @@ mod tests {
         // 同会话 + 快照有新观测：按快照刷新
         app.restore_usage_after_load(
             false,
-            wem_protocol::wire::agent::snapshot::AgentUsageSnapshot {
+            wem_protocol::wire::agent::snapshot::AgentUsageSnapshotView {
                 context_used: 60_000,
                 context_max: 200_000,
                 ..Default::default()
@@ -717,7 +717,7 @@ mod tests {
             .push(crate::app::root::agent_comm::QueuedInput {
                 id: "q1".into(),
                 text: "排队中".into(),
-                source: wem_protocol::wire::agent::run::InboundSource::User,
+                source: wem_protocol::wire::agent::run::InboundSourceView::User,
                 delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
             });
         app.units.set_observe(ObserveTarget::Sub("sub1".into()));
@@ -732,7 +732,10 @@ mod tests {
 
         app.apply_loaded_session(
             session_id.clone(),
-            Ok(Box::new(snapshot_fixture(&session_id, AgentRunState::Idle))),
+            Ok(Box::new(snapshot_fixture(
+                &session_id,
+                AgentRunStateView::Idle,
+            ))),
         );
         assert_eq!(app.agent.queued_inputs.len(), 1, "同会话重建保留排队区");
         assert_eq!(
@@ -752,7 +755,7 @@ mod tests {
         let other = "other-session";
         app.apply_loaded_session(
             other.to_string(),
-            Ok(Box::new(snapshot_fixture(other, AgentRunState::Idle))),
+            Ok(Box::new(snapshot_fixture(other, AgentRunStateView::Idle))),
         );
         assert!(app.agent.queued_inputs.is_empty(), "切会话清空排队区");
         assert_eq!(app.units.observe, ObserveTarget::Main, "切会话回主视图");
@@ -765,14 +768,14 @@ mod tests {
         let mut app = crate::tests::test_app().await;
         let session_id = app.agent.session_id.clone();
 
-        let mut waiting = snapshot_fixture(&session_id, AgentRunState::WaitingForUser);
+        let mut waiting = snapshot_fixture(&session_id, AgentRunStateView::WaitingForUser);
         waiting.main_agent.pending_approval = Some(
             wem_protocol::wire::agent::pending::PendingApprovalSnapshot {
                 approval_id: "ap1".into(),
                 tool_name: "shell".into(),
                 args: serde_json::json!({ "command": "rm -rf build" }),
                 message: "要执行命令".into(),
-                reason: wem_protocol::wire::agent::permission::DecisionReason::Default,
+                reason: wem_protocol::wire::agent::permission::DecisionReasonView::Default,
                 suggestions: Vec::new(),
             },
         );
@@ -792,7 +795,7 @@ mod tests {
             session_id.clone(),
             Ok(Box::new(snapshot_fixture(
                 &session_id,
-                AgentRunState::Settled,
+                AgentRunStateView::Settled,
             ))),
         );
         assert!(
@@ -836,7 +839,7 @@ mod tests {
         assert!(app.landing, "会话不存在时应回到启动页");
     }
 
-    /// 回退成功后必须重新拉会话：服务端账本与工作区文件都变了，客户端留着
+    /// 回退成功后必须重新拉会话：服务端消息记录与工作区文件都变了，客户端留着
     /// 旧消息就是「按了回退没反应」
     #[tokio::test]
     async fn rewind_success_reloads_the_session() {

@@ -11,7 +11,7 @@ use ts_rs::TS;
 
 /// fs.list 的一项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct DirectoryEntry {
+pub struct DirectoryEntryView {
     pub name: String,
     /// 绝对路径：客户端后续的 fs.read 直接把它回传
     pub path: String,
@@ -24,8 +24,8 @@ pub struct DirectoryEntry {
 
 /// fs.list 的返回。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct DirectoryListing {
-    pub entries: Vec<DirectoryEntry>,
+pub struct DirectoryListingView {
+    pub entries: Vec<DirectoryEntryView>,
     /// 这一页之后还有条目：客户端凭它继续拉下一页（offset += entries.len()）。
     /// 顺序按名字稳定，翻页不漏也不重
     pub has_more: bool,
@@ -33,7 +33,7 @@ pub struct DirectoryListing {
 
 /// fs.read 的返回。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct FileContent {
+pub struct FileContentView {
     pub path: String,
     /// 磁盘完整字节的内容版本（blake3 十六进制）：编辑器的 baseVersion。
     /// 它不随截断变化——截不截都是整份文件的哈希
@@ -61,12 +61,12 @@ pub struct FileWriteOutcome {
     pub version: Option<String>,
     /// 版本不符，或 expected_version 为 null 而文件已存在：磁盘上那一份的现状
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conflict: Option<FileWriteConflict>,
+    pub conflict: Option<FileWriteConflictView>,
 }
 
 /// 冲突时把磁盘现状交回去，客户端据此刷新编辑器，不必再读一次
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct FileWriteConflict {
+pub struct FileWriteConflictView {
     /// 磁盘当前版本的哈希串；文件不存在时为 null
     pub current_version: Option<String>,
     /// 磁盘当前内容（不存在时空串）

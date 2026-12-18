@@ -13,12 +13,12 @@
 import type {
   AgentErrorNotification,
   AgentEvent,
-  ContentBlock,
-  UserQuestion,
+  ContentBlockView,
+  UserQuestionView,
 } from '@/api/types'
-import type { Message as ProtocolMessage } from '@/api/generated/Message'
-import type { AgentHistoryPage } from '@/api/generated/AgentHistoryPage'
-import type { ToolArtifactRef } from '@/api/generated/ToolArtifactRef'
+import type { MessageView as ProtocolMessage } from '@/api/generated/MessageView'
+import type { AgentHistoryPageView } from '@/api/generated/AgentHistoryPageView'
+import type { ToolArtifactRefView } from '@/api/generated/ToolArtifactRefView'
 
 // ─── 条目模型（渲染单元；稳定 id 作 React key） ─────────────────
 
@@ -58,7 +58,7 @@ export type Entry =
       /** 结果的块（文本 / 图片占位 / 未知块）；空 = 还没结果 */
       result: Block[]
       /** 完整结果已落盘时的引用，卡片里单独一行说明去哪看全文 */
-      artifact: ToolArtifactRef | null
+      artifact: ToolArtifactRefView | null
       /** 这条结果后台化成任务时带的 task_id（协议 ToolResult.task_id）：任务卡凭它挂到发起它的工具后面 */
       taskId?: string | null
       open?: boolean
@@ -82,7 +82,7 @@ export interface SessionContext {
   entries: Entry[]
   streaming: boolean
   pendingApproval: PendingApproval | null
-  pendingQuestions: UserQuestion[]
+  pendingQuestions: UserQuestionView[]
   /** 系统提示条（后台任务通知、/compact 结果等；最新一条即可，不进消息流） */
   lastNotice: string | null
   /** 进行时状态行文案（「正在执行 shell_exec…」；null = 空闲） */
@@ -156,7 +156,7 @@ export function hasThinking(blocks: readonly Block[]): boolean {
 
 // ─── 协议块 → 界面块 ──────────────────────────────────────────
 
-function asBlock(block: ContentBlock): Block {
+function asBlock(block: ContentBlockView): Block {
   switch (block.type) {
     case 'text':
       return { kind: 'text', text: block.text }
@@ -186,7 +186,7 @@ function formatArgs(args: unknown): string {
 // ─── 历史重建（会话恢复） ──────────────────────────────────────
 
 /** 一页历史里的消息，重建成界面上的条目。key 取自协议，重建两次结果一致 */
-export function entriesOf(history: AgentHistoryPage): Entry[] {
+export function entriesOf(history: AgentHistoryPageView): Entry[] {
   const entries: Entry[] = []
   /** 工具行按 tool_use id 索引：结果在后面的消息里回来时按它回填 */
   const tools = new Map<string, ToolEntry>()
@@ -287,7 +287,7 @@ function pushUserMessage(
 
 function fillResult(
   tool: ToolEntry | undefined,
-  block: Extract<ContentBlock, { type: 'tool_result' }>,
+  block: Extract<ContentBlockView, { type: 'tool_result' }>,
 ): void {
   if (tool === undefined) return
   tool.status = block.is_error ? 'error' : 'done'

@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wem_protocol::wire::agent::event::{AgentEvent, QuestionReply, QuestionResolution};
+use wem_protocol::wire::agent::event::{AgentEvent, QuestionReplyView, QuestionResolutionView};
 use wem_protocol::wire::agent::run::RunOutcome;
 use wem_tui::daemon_api::DaemonApi;
 
@@ -98,7 +98,7 @@ pub async fn run_headless(prompt: String, working_dir: PathBuf) -> i32 {
                     .resolve_permission(
                         &session_id,
                         &approval_id,
-                        &wem_protocol::wire::agent::permission::ApprovalDecision::Deny,
+                        &wem_protocol::wire::agent::permission::ApprovalDecisionView::Deny,
                     )
                     .await;
                 refused = true;
@@ -112,9 +112,9 @@ pub async fn run_headless(prompt: String, working_dir: PathBuf) -> i32 {
                 let _ = client
                     .resolve_question(
                         &session_id,
-                        QuestionReply {
+                        QuestionReplyView {
                             answers: Vec::new(),
-                            resolution: QuestionResolution::Dismissed,
+                            resolution: QuestionResolutionView::Dismissed,
                         },
                     )
                     .await;

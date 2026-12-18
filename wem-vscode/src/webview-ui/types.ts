@@ -1,9 +1,9 @@
 import type { CompactStatus } from './generated/CompactStatus'
-import type { UserQuestion } from './generated/UserQuestion'
+import type { UserQuestionView } from './generated/UserQuestionView'
 
 /**
  * 结构化提问的答案：按问题 id 回填，selected 是选项下标（-1 = 自填答案）。
- * 协议里只有提问方向（UserQuestion）生成了 TS，回答方向由客户端决定形状。
+ * 协议里只有提问方向（UserQuestionView）生成了 TS，回答方向由客户端决定形状。
  */
 export interface QuestionAnswer {
   id: string
@@ -82,5 +82,5 @@ export interface ChatState {
   activity: string | null
   usage: ChatUsage | null
   queuedInputs: Array<{ id: string; text: string }>
-  pendingQuestions: UserQuestion[]
+  pendingQuestions: UserQuestionView[]
 }

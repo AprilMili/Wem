@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
-use wem_protocol::wire::agent::event::{AgentEvent, Phase};
+use wem_protocol::wire::agent::event::{AgentEvent, PhaseView};
 
 use wem_protocol::wire::agent::run::RunOutcome;
-use wem_protocol::wire::agent::session::SessionRoster;
+use wem_protocol::wire::agent::session::SessionRosterView;
 
 #[cfg(test)]
-use wem_protocol::wire::agent::run::InboundSource;
+use wem_protocol::wire::agent::run::InboundSourceView;
 
 use crate::app::root::agent_comm::QueuedInput;
 use crate::app::{App, AppPhase, ChatEntry};
@@ -84,7 +84,7 @@ impl App {
 
     /// roster 推送：替换本地名册（条的数据源；过滤当前会话）
     fn poll_roster_push(&mut self) {
-        let (pushes, lagged): (Vec<(String, SessionRoster)>, bool) =
+        let (pushes, lagged): (Vec<(String, SessionRosterView)>, bool) =
             drain_rx(&mut self.agent.roster_rx);
         if lagged {
             // 名册推送本身是全量快照，滞后丢的只是旧版本——但顺带重取一次
@@ -394,9 +394,9 @@ impl App {
                 self.main.chat.max_steps = max_steps;
             }
             AgentEvent::PhaseChanged { phase } => match phase {
-                Phase::PreparingStep => self.phase = AppPhase::Thinking,
-                Phase::GeneratingModel => self.phase = AppPhase::Streaming,
-                Phase::ExecutingTools => self.phase = AppPhase::ExecutingTools,
+                PhaseView::PreparingStep => self.phase = AppPhase::Thinking,
+                PhaseView::GeneratingModel => self.phase = AppPhase::Streaming,
+                PhaseView::ExecutingTools => self.phase = AppPhase::ExecutingTools,
                 _ => {}
             },
             // 权限审批必须强制跳底：不跳用户看不到审批提示，
@@ -507,7 +507,7 @@ impl App {
 
 /// 子 agent 卡标题：派发时起的名字优先；没名字取任务摘要首行——
 /// 整个任务文本当标题会把卡撑爆，首行足够辨认
-fn roster_title(entry: &wem_protocol::wire::agent::session::RosterEntry) -> String {
+fn roster_title(entry: &wem_protocol::wire::agent::session::RosterEntryView) -> String {
     if !entry.name.is_empty() {
         entry.name.clone()
     } else {
@@ -525,7 +525,7 @@ mod tests {
         QueuedInput {
             id: id.to_string(),
             text: text.to_string(),
-            source: InboundSource::User,
+            source: InboundSourceView::User,
             delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
         }
     }
@@ -538,7 +538,7 @@ mod tests {
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "q1".into(),
             text: "排队消息".into(),
-            source: InboundSource::User,
+            source: InboundSourceView::User,
         });
         assert!(app.agent.queued_inputs.is_empty(), "排队区应移除该条");
         assert!(
@@ -557,13 +557,13 @@ mod tests {
     #[tokio::test]
     async fn claimed_and_rebuilt_projection_agree() {
         let mut app = test_app().await;
-        let source = InboundSource::SubAgent {
+        let source = InboundSourceView::SubAgent {
             id: "sub-1".into(),
             name: "检索员".into(),
         };
         app.agent.queued_inputs.push(QueuedInput {
             id: "q1".into(),
-            // 入队文本带来源标签（服务端构造落库消息时加的），与账本一致
+            // 入队文本带来源标签（服务端构造落库消息时加的），与消息记录一致
             text: "[sub agent 检索员] 找到了三个候选".into(),
             source: source.clone(),
             delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
@@ -597,7 +597,7 @@ mod tests {
         app.handle_agent_event(AgentEvent::InputQueued {
             id: "q1".into(),
             text: "你好".into(),
-            source: InboundSource::User,
+            source: InboundSourceView::User,
             delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
         });
         assert!(
@@ -612,7 +612,7 @@ mod tests {
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "q1".into(),
             text: "你好".into(),
-            source: InboundSource::User,
+            source: InboundSourceView::User,
         });
         let count = app
             .main
@@ -630,7 +630,7 @@ mod tests {
     #[tokio::test]
     async fn claimed_without_queued_entry_still_renders_from_the_event_text() {
         let mut app = test_app().await;
-        let source = InboundSource::SubAgent {
+        let source = InboundSourceView::SubAgent {
             id: "sub-1".into(),
             name: "检索员".into(),
         };
@@ -675,7 +675,7 @@ mod tests {
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "q1".into(),
             text: "排队消息".into(),
-            source: InboundSource::User,
+            source: InboundSourceView::User,
         });
         assert!(
             app.main.chat.streaming_text.is_empty(),

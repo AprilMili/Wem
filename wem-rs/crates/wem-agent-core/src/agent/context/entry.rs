@@ -3,7 +3,7 @@
 //! system 与工具声明是 ModelContext 的字段（恒在、结构上必然唯一），不在条目里：
 //! 它们的位置不是这一列顺序的事。
 
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ContextType {
@@ -14,7 +14,7 @@ pub enum ContextType {
 #[derive(Clone, Debug)]
 pub enum ContextEntry {
     Runtime { initial: bool, content: String },
-    Message(LedgerMessage),
+    Message(Message),
 }
 
 impl ContextEntry {

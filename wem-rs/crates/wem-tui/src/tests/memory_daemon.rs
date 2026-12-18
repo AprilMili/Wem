@@ -10,12 +10,12 @@ use tokio::sync::broadcast;
 
 use wem_agent::agent::SessionRegistry;
 use wem_protocol::wire::agent::event::AgentEvent;
-use wem_protocol::wire::agent::permission::ApprovalDecision;
-use wem_protocol::wire::agent::rewind::RewindPoint;
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
+use wem_protocol::wire::agent::rewind::RewindPointView;
 use wem_protocol::wire::agent::session::{
-    CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary,
+    CreateSessionRequest, SessionRosterView, SessionSnapshot, SessionSummary,
 };
-use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPageView, TaskOutputResultView};
 
 use wem_protocol::wire::agent::stats::StatsSnapshot;
 
@@ -69,7 +69,7 @@ impl DaemonApi for MemoryDaemon {
         &self,
         session_id: &str,
         approval_id: &str,
-        decision: &ApprovalDecision,
+        decision: &ApprovalDecisionView,
     ) -> Result<(), String> {
         self.runtime
             .resolve_permission(
@@ -84,7 +84,7 @@ impl DaemonApi for MemoryDaemon {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::wire::agent::event::QuestionReply,
+        reply: wem_protocol::wire::agent::event::QuestionReplyView,
     ) -> Result<(), String> {
         self.runtime
             .resolve_question(session_id, question_reply(&reply))
@@ -92,7 +92,7 @@ impl DaemonApi for MemoryDaemon {
             .map_err(|e| format!("{e:?}"))
     }
 
-    async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPoint>, String> {
+    async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPointView>, String> {
         Ok(self
             .runtime
             .list_rewind_points(session_id)
@@ -153,7 +153,7 @@ impl DaemonApi for MemoryDaemon {
         session_id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<TaskOutputResult, String> {
+    ) -> Result<TaskOutputResultView, String> {
         self.runtime
             .read_task_output(session_id, task_id, offset)
             .await
@@ -210,7 +210,7 @@ impl DaemonApi for MemoryDaemon {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<AgentHistoryPage, String> {
+    ) -> Result<AgentHistoryPageView, String> {
         let page = self
             .runtime
             .agent_history(session_id, agent_id, cursor, limit)
@@ -236,7 +236,7 @@ impl DaemonApi for MemoryDaemon {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::wire::agent::context::UserContext,
+        context: &wem_protocol::wire::agent::context::UserContextView,
     ) -> Result<(), String> {
         self.runtime
             .update_user_context(session_id, super::wire_view::user_context(context.clone()))
@@ -283,7 +283,7 @@ impl DaemonApi for MemoryDaemon {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshotView, String> {
         Ok(super::wire_view::permission_snapshot_view(
             &self.runtime.list_permissions(session_id).await?,
         ))
@@ -304,7 +304,7 @@ impl DaemonApi for MemoryDaemon {
         rx
     }
 
-    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)> {
+    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRosterView)> {
         // 测试替身不接 roster 推送（条的数据源走 WS 路径）——空通道恒不投递
         let (tx, rx) = broadcast::channel(1);
         drop(tx);
@@ -316,10 +316,10 @@ impl DaemonApi for MemoryDaemon {
 ///（wem-daemon 的 api::methods::session::question_reply）。内存替身没有那一层，
 /// 就地补一次——这个接口对象一端说线上话，另一端认内核的提问词汇
 fn question_reply(
-    reply: &wem_protocol::wire::agent::event::QuestionReply,
+    reply: &wem_protocol::wire::agent::event::QuestionReplyView,
 ) -> wem_agent::agent::tools::question::QuestionReply {
     use wem_agent::agent::tools::question::{QuestionAnswer, QuestionReply, QuestionResolution};
-    use wem_protocol::wire::agent::event::QuestionResolution as WireResolution;
+    use wem_protocol::wire::agent::event::QuestionResolutionView as WireResolution;
 
     QuestionReply {
         answers: reply

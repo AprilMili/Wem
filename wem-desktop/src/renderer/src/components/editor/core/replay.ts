@@ -5,7 +5,7 @@
  * 顺序是先删、再改、再插、最后挪。每一步的位置都按前面几步做完之后的树来算，
  * 所以后端照着做的时候锚点都在。算不出来交回 null，调用方什么都别发。
  */
-import type { BlockChange, BlockNode, Position } from '@/types/knowledge'
+import type { BlockChange, BlockNodeView, Position } from '@/types/knowledge'
 import {
   findBlockById,
   flattenTree,
@@ -19,7 +19,7 @@ import { canHold, indexTree } from './node'
 export type ReplayStep =
   | { kind: 'delete'; blockId: string }
   | { kind: 'update'; blockId: string; change: BlockChange }
-  | { kind: 'insert'; at: Position; block: BlockNode }
+  | { kind: 'insert'; at: Position; block: BlockNodeView }
   | { kind: 'move'; blockId: string; to: Position }
 
 /** 值是不是一样。键的先后不算，数组的先后算。 */
@@ -34,7 +34,7 @@ function equal(a: unknown, b: unknown): boolean {
   return keys.every((key) => key in right && equal(left[key], right[key]))
 }
 
-export function planReplay(current: BlockNode[], target: BlockNode[]): ReplayStep[] | null {
+export function planReplay(current: BlockNodeView[], target: BlockNodeView[]): ReplayStep[] | null {
   const steps: ReplayStep[] = []
   let sim = current
   const wanted = indexTree(target)
@@ -103,7 +103,7 @@ export function planReplay(current: BlockNode[], target: BlockNode[]): ReplaySte
       .find((sibling) => siblingsNow.some((now) => now.id === sibling.id))?.id
 
     const at: Position = { parent: parent?.id, after: previousAnchor, before: nextAnchor }
-    const node: BlockNode = { ...block, children: [] }
+    const node: BlockNodeView = { ...block, children: [] }
     const placed = placeNode(sim, node, at)
     if (!placed) return null
     sim = placed
@@ -111,7 +111,7 @@ export function planReplay(current: BlockNode[], target: BlockNode[]): ReplaySte
   }
 
   // 挪：两边都有的块，父块不一样、或者同一层里的先后不一样的，挪到位
-  const groups: Array<{ parent: BlockNode | null; children: BlockNode[] }> = [
+  const groups: Array<{ parent: BlockNodeView | null; children: BlockNodeView[] }> = [
     { parent: null, children: target },
   ]
   for (const block of flattenTree(target)) {

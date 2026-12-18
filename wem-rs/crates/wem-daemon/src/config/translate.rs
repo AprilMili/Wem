@@ -13,13 +13,13 @@ use wem_agent::agent::hook::{HookConfig, HookEvent};
 use wem_agent::agent::settings::{AgentSettings, ContextLimits};
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
-use wem_agent_core::agent::{ModelCapabilities, ModelCost, ModelInput};
-use wem_agent_core::model_api::ModelApiKind;
+use wem_agent_core::model::ModelApiKind;
+use wem_agent_core::model::{ModelCapabilities, ModelCost, ModelInput};
 use wem_protocol::settings;
 
 // ─── agent 段 ─────────────────────────────────────────────────
 
-/// [agent] 段 → 内核的全局配置。只搬内核要用的那部分：shell、fallback_model、
+/// [agent] 段 → 内核的全局配置。只搬内核要用的那部分：shell、
 /// budget_tokens、mcp_servers、temperature 由 daemon 自己消费（会话默认值、
 /// MCP 对齐、探测），内核看不到它们
 pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
@@ -42,7 +42,6 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         context_policy,
         temperature: _,
         shell: _,
-        fallback_model: _,
         budget_tokens: _,
         mcp_servers: _,
         harness,

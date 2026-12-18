@@ -70,6 +70,13 @@ fn reject_old_keys(value: &serde_json::Value) -> Result<(), String> {
                 .to_string(),
         );
     }
+    if agent.get("fallback_model").is_some() {
+        return Err(
+            "wem.json 的 [agent].fallback_model 已删除：换模型不再有备选字段——用 [agent].model \
+             （\"<端点或路由>/<模型>\"，或路由 `[routes.<名字>]`），下一轮换哪一家由业务决定"
+                .to_string(),
+        );
+    }
     Ok(())
 }
 

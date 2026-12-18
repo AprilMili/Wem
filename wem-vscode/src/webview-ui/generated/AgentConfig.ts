@@ -21,10 +21,6 @@ is_global: boolean,
  */
 thinking: string | null,
 /**
- * 容灾备选模型（主模型重试耗尽后切它重试一次；取消会话级创建设置）
- */
-fallback_model: string | null,
-/**
  * 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制。
  */
 budget_tokens: number | null,

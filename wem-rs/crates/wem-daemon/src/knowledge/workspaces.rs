@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use wem_knowledge::workspace::{Workspace, WorkspaceError};
-use wem_protocol::wire::knowledge::WorkspaceInfo;
+use wem_protocol::wire::knowledge::WorkspaceInfoView;
 
 use super::events::KnowledgeEvent;
 
@@ -54,7 +54,7 @@ pub(crate) struct Knowledge {
 
 /// 一个打开着的工作空间：它的句柄和锁，还有盯着它文件夹的监听。
 pub(super) struct OpenWorkspace {
-    pub(super) info: WorkspaceInfo,
+    pub(super) info: WorkspaceInfoView,
     pub(super) workspace: Arc<Workspace>,
     /// 改文档的走这把锁。只读的拿工作空间就走。
     gate: Mutex<()>,
@@ -86,15 +86,15 @@ impl Knowledge {
     }
 
     /// 在一个文件夹里初始化工作空间，然后打开它。已经初始化过就直接打开。
-    pub(crate) fn init(&self, root: &Path) -> Result<WorkspaceInfo, OpenError> {
+    pub(crate) fn init(&self, root: &Path) -> Result<WorkspaceInfoView, OpenError> {
         let info = self.init_inner(root)?;
         self.persist();
         Ok(info)
     }
 
     /// 打开着的工作空间，按文件夹的路径排。
-    pub(crate) fn list(&self) -> Vec<WorkspaceInfo> {
-        let mut workspaces: Vec<WorkspaceInfo> = self
+    pub(crate) fn list(&self) -> Vec<WorkspaceInfoView> {
+        let mut workspaces: Vec<WorkspaceInfoView> = self
             .workspaces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -115,12 +115,12 @@ impl Knowledge {
     }
 
     /// 打开一个文件夹，扫一遍，开始监听，放进表里。已经打开着同一个文件夹的，交回它。
-    fn open_inner(&self, root: &Path) -> Result<WorkspaceInfo, OpenError> {
+    fn open_inner(&self, root: &Path) -> Result<WorkspaceInfoView, OpenError> {
         self.open_with(Workspace::open, root)
     }
 
     /// 初始化一个文件夹成工作空间，后面照打开那条路走。
-    fn init_inner(&self, root: &Path) -> Result<WorkspaceInfo, OpenError> {
+    fn init_inner(&self, root: &Path) -> Result<WorkspaceInfoView, OpenError> {
         self.open_with(Workspace::init, root)
     }
 
@@ -129,7 +129,7 @@ impl Knowledge {
         &self,
         acquire: fn(&Path) -> Result<Workspace, WorkspaceError>,
         root: &Path,
-    ) -> Result<WorkspaceInfo, OpenError> {
+    ) -> Result<WorkspaceInfoView, OpenError> {
         let workspace = acquire(root)
             .map(Arc::new)
             .map_err(|source| OpenError::Workspace {
@@ -149,7 +149,7 @@ impl Knowledge {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let info = WorkspaceInfo {
+        let info = WorkspaceInfoView {
             id: format!("{HANDLE_PREFIX}{number}"),
             root: workspace.root().to_string_lossy().into_owned(),
             name,

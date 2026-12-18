@@ -258,10 +258,12 @@ mod tests {
     #[tokio::test]
     async fn task_row_renders_on_second_line_with_owner() {
         use crate::app::ObserveTarget;
-        use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
+        use wem_protocol::wire::agent::session::{
+            RosterEntryView, RosterStatus, SessionRosterView,
+        };
 
         let mut app = crate::tests::test_app().await;
-        let entry = |id: &str, name: &str, status: RosterStatus| RosterEntry {
+        let entry = |id: &str, name: &str, status: RosterStatus| RosterEntryView {
             id: id.into(),
             agent_id: Some(id.into()),
             name: name.into(),
@@ -275,7 +277,7 @@ mod tests {
         };
         let mut task = entry("task-9", "", RosterStatus::Running);
         task.agent_id = Some("sub-1".into());
-        app.units.apply_roster(SessionRoster {
+        app.units.apply_roster(SessionRosterView {
             main_agent: entry("main", "", RosterStatus::Idle),
             sub_agents: vec![entry("sub-1", "worker", RosterStatus::Running)],
             tasks: vec![task],
@@ -319,7 +321,7 @@ mod tests {
         );
 
         // 清空任务重渲染：高度仍是两行（固定），不在任务消失时抖矮
-        app.units.apply_roster(SessionRoster {
+        app.units.apply_roster(SessionRosterView {
             main_agent: entry("main", "", RosterStatus::Idle),
             sub_agents: vec![entry("sub-1", "worker", RosterStatus::Running)],
             tasks: vec![],
@@ -365,7 +367,7 @@ mod tests {
     #[tokio::test]
     async fn finished_tasks_leave_the_bar() {
         use crate::app::ObserveTarget;
-        use wem_protocol::wire::agent::session::{RosterStatus, SessionRoster};
+        use wem_protocol::wire::agent::session::{RosterStatus, SessionRosterView};
 
         let mut app = crate::tests::test_app().await;
         let mut done = crate::tests::roster_entry("t-done", RosterStatus::Done);
@@ -375,7 +377,7 @@ mod tests {
         let mut running = crate::tests::roster_entry("t-run", RosterStatus::Running);
         running.agent_id = Some("main".into());
         running.summary = "cargo test".into();
-        app.units.apply_roster(SessionRoster {
+        app.units.apply_roster(SessionRosterView {
             main_agent: crate::tests::roster_entry("main", RosterStatus::Idle),
             sub_agents: Vec::new(),
             tasks: vec![done, running],

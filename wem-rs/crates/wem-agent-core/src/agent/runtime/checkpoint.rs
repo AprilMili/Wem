@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::context::ContextPolicy;
 use crate::agent::context::UserContext;
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 
 use super::agent::{AgentRuntime, RuntimeDeps};
 use crate::agent::context::{ContextManager, effective_context_budget_tokens};
@@ -33,7 +33,7 @@ use crate::agent::permission::PermissionEngine;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentCheckpoint {
     pub id: String,
-    pub context: Vec<LedgerMessage>,
+    pub context: Vec<Message>,
     pub policy: ContextPolicy,
     pub user_context: UserContext,
 }
@@ -66,7 +66,7 @@ impl AgentRuntime {
         context_policy: Option<crate::agent::context::ContextPolicy>,
     ) -> Self {
         let model_window = deps
-            .router
+            .selector
             .resolve(&cp.id)
             .ok()
             .map(|route| route.capabilities.context_window);

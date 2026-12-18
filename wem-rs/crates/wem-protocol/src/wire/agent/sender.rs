@@ -12,9 +12,9 @@ use ts_rs::TS;
 /// 自定义 id，例如 source:shell、tool:mcp/github、agent:sub-123。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(transparent)]
-pub struct MessageSender(String);
+pub struct MessageSenderView(String);
 
-impl MessageSender {
+impl MessageSenderView {
     pub const USER: &'static str = "user";
     pub const ASSISTANT: &'static str = "assistant";
     pub const SYSTEM: &'static str = "system";
@@ -42,19 +42,19 @@ impl MessageSender {
     }
 }
 
-impl std::fmt::Display for MessageSender {
+impl std::fmt::Display for MessageSenderView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl From<&str> for MessageSender {
+impl From<&str> for MessageSenderView {
     fn from(value: &str) -> Self {
         Self::new(value)
     }
 }
 
-impl From<String> for MessageSender {
+impl From<String> for MessageSenderView {
     fn from(value: String) -> Self {
         Self::new(value)
     }

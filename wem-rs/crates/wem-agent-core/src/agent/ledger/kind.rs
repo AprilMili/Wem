@@ -1,4 +1,4 @@
-//! 一条账本消息在上下文里的语义类别（内部这一份）。
+//! 消息记录里一条消息在上下文里的语义类别（内部这一份）。
 //!
 //! 出线的另一份同名（wem-protocol 的 message），由 daemon 逐档投影过去：那边
 //! 加一种种类，投影的 match 先编译不过。
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::vocabulary::ContentBlock;
+use crate::model::vocabulary::ContentBlock;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MessageKind {
@@ -59,7 +59,7 @@ impl MessageKind {
         !matches!(self, Self::Environment | Self::Compact)
     }
 
-    /// 该种类能不能装这个内容块。构造纪律只有这一份：LedgerMessage::build 照它核；
+    /// 该种类能不能装这个内容块。构造纪律只有这一份：Message::build 照它核；
     /// 文本类种类「至少有正文」由各自的构造入口保证。
     pub(crate) fn accepts(&self, block: &ContentBlock) -> bool {
         match self {

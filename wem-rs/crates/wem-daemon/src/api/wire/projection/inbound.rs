@@ -10,7 +10,7 @@ use wem_agent::agent::permission::{ApprovalDecision, RuleValue};
 use wem_protocol::wire::agent::permission;
 use wem_protocol::wire::agent::run::DeliveryMode;
 use wem_protocol::wire::agent::session::CreateSessionRequest;
-use wem_protocol::wire::knowledge::{BlockChange, BlockNode, Position};
+use wem_protocol::wire::knowledge::{BlockChange, BlockNodeView, Position};
 
 // ─── 会话创建 ──────────────────────────────────────────────────
 
@@ -74,22 +74,22 @@ pub(crate) fn delivery_timing(mode: Option<DeliveryMode>) -> Option<DeliveryTimi
 }
 
 /// 权限弹窗的选择（四态）→ 内核的判决回执
-pub(crate) fn approval_decision(decision: permission::ApprovalDecision) -> ApprovalDecision {
+pub(crate) fn approval_decision(decision: permission::ApprovalDecisionView) -> ApprovalDecision {
     match decision {
-        permission::ApprovalDecision::AllowOnce => ApprovalDecision::AllowOnce,
-        permission::ApprovalDecision::AllowAlways { rule } => ApprovalDecision::AllowAlways {
+        permission::ApprovalDecisionView::AllowOnce => ApprovalDecision::AllowOnce,
+        permission::ApprovalDecisionView::AllowAlways { rule } => ApprovalDecision::AllowAlways {
             rule: rule_value(rule),
         },
-        permission::ApprovalDecision::Deny => ApprovalDecision::Deny,
-        permission::ApprovalDecision::DenyAlways { rule } => ApprovalDecision::DenyAlways {
+        permission::ApprovalDecisionView::Deny => ApprovalDecision::Deny,
+        permission::ApprovalDecisionView::DenyAlways { rule } => ApprovalDecision::DenyAlways {
             rule: rule_value(rule),
         },
     }
 }
 
 /// 规则值 → 内核的规则值
-fn rule_value(value: permission::RuleValue) -> RuleValue {
-    let permission::RuleValue {
+fn rule_value(value: permission::RuleValueView) -> RuleValue {
+    let permission::RuleValueView {
         tool_name,
         rule_content,
     } = value;
@@ -103,17 +103,17 @@ fn rule_value(value: permission::RuleValue) -> RuleValue {
 
 /// 客户端上报的用户当前状态 → 内核的环境层输入
 pub(crate) fn user_context(
-    context: wem_protocol::wire::agent::context::UserContext,
+    context: wem_protocol::wire::agent::context::UserContextView,
 ) -> wem_agent::agent::context::UserContext {
-    let wem_protocol::wire::agent::context::UserContext { ide_context } = context;
+    let wem_protocol::wire::agent::context::UserContextView { ide_context } = context;
     wem_agent::agent::context::UserContext { ide_context }
 }
 
 // ─── 知识库：块操作 ────────────────────────────────────────────
 
 /// 线上传进来的一个块 → 知识库的块：六个字段一一对应，子块跟着翻
-pub(crate) fn block_node(block: BlockNode) -> wem_knowledge::tree::BlockNode {
-    let BlockNode {
+pub(crate) fn block_node(block: BlockNodeView) -> wem_knowledge::tree::BlockNode {
+    let BlockNodeView {
         id,
         block_type,
         content,

@@ -7,12 +7,12 @@
 use std::sync::Arc;
 
 use crate::agent::context::ContextPolicy;
-use crate::agent::ledger::LedgerMessage;
-use crate::vocabulary::Usage;
+use crate::agent::ledger::Message;
+use crate::model::vocabulary::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::tools::{AgentToolSet, ToolRegistry};
-use crate::model_api::ModelApi;
+use crate::model::ModelApi;
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};
@@ -28,7 +28,7 @@ pub struct AssembleRequest {
     pub user_context: UserContext,
     /// 工作目录（文件夹事实、AGENTS.md 查找、权限引擎的工作根）
     pub working_dir: std::path::PathBuf,
-    /// 本轮模型名（只用于身份观察，路由本身走 ModelRouter）
+    /// 本轮模型名（只用于身份观察，路由本身走 ModelSelector）
     pub model: String,
     /// 本步属于哪个 agent（空串 = 主 agent；未注册工具名的告警用它定位）
     pub agent_id: String,
@@ -45,7 +45,7 @@ pub struct AssembleRequest {
     pub api: Option<Arc<dyn ModelApi>>,
     /// 压缩策略（装配时按 agent 类型选好）：要不要压、压哪一段由它答
     pub compaction: Arc<dyn crate::agent::context::compaction::strategy::CompactionStrategy>,
-    /// 会话事件写入回调（boundary 写日志走账本唯一写路径）
+    /// 会话事件写入回调（boundary 写日志走消息记录唯一写路径）
     pub persist: PersistFn,
 }
 
@@ -168,7 +168,7 @@ pub enum EnvironmentDelta {
     /// 首次见到环境，或到了重建时机（压缩后 / 长时间空闲）：
     /// 调用方把快照段拼进 system 尾部——这是唯一会动前缀的路径
     First,
-    /// 环境变了：调用方把 update 文本注入消息流（不落账本）
+    /// 环境变了：调用方把 update 文本注入消息流（不落消息记录）
     Changed(String),
     /// 没变：什么都不做
     Unchanged,
@@ -239,23 +239,23 @@ impl ContextManager {
         self.user_context = ctx;
     }
 
-    // ─── MessageView 的维护（持久账本 + 内存派生视图）───────────────
+    // ─── MessageView 的维护（持久消息记录 + 内存派生视图）───────────────
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
-    /// 写日志由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
-    pub fn append_message(&mut self, message: LedgerMessage) {
+    /// 写日志由调用方经 persist 完成（消息记录唯一写路径），本方法只动内存上下文
+    pub fn append_message(&mut self, message: Message) {
         self.message_view.append(message);
     }
 
     /// 恢复时整表替换（effective_messages 的重放产物喂进来）
-    pub fn set_messages(&mut self, messages: Vec<LedgerMessage>) {
+    pub fn set_messages(&mut self, messages: Vec<Message>) {
         self.message_view.set(messages);
         self.usage.reset_anchor();
         self.usage.reestimate_view(self.message_view.as_slice());
     }
 
     /// 有效消息列表（pipeline 组装读；消息全程带来源）
-    pub fn messages(&self) -> &[LedgerMessage] {
+    pub fn messages(&self) -> &[Message] {
         self.message_view.as_slice()
     }
 
@@ -264,18 +264,18 @@ impl ContextManager {
     /// fork 发生在工具执行过程中时，当前消息可能含尚未拿到结果的 tool_use。
     /// 转交前统一修复配对并移除空壳消息；目标 Agent 的上下文额度仍由目标
     /// ContextManager 自己应用。
-    pub(crate) fn checkpoint_messages(&self) -> Vec<LedgerMessage> {
+    pub(crate) fn checkpoint_messages(&self) -> Vec<Message> {
         let mut messages = self.message_view.to_vec();
         sanitize_transferred_messages(&mut messages, self.prompt.as_ref());
         messages
     }
 
-    /// 应用一次折叠：过期就整笔丢弃（账本与视图都不动），否则先记边界再折视图。
+    /// 应用一次折叠：过期就整笔丢弃（消息记录与视图都不动），否则先记边界再折视图。
     /// 返回 false = 这份结果过期，没应用。
     ///
     /// 过期（快照比当前视图长 = 期间发生过别的折叠，如窗口上限的同步兜底先落地）
-    /// 必须在写账本之前判：账本是历史事实、视图是它的派生，写了一条「取代到
-    /// 第 N 条」却折不动视图，两边从此不同源——恢复时以账本为准，会得到一份
+    /// 必须在写消息记录之前判：消息记录是历史事实、视图是它的派生，写了一条「取代到
+    /// 第 N 条」却折不动视图，两边从此不同源——恢复时以消息记录为准，会得到一份
     /// 和内存不一致的上下文，没有任何消费者修得回来。所以这里只允许「要么都
     /// 写、要么都不写」，判据只此一处
     pub(crate) fn apply_compact(
@@ -287,7 +287,7 @@ impl ContextManager {
             tracing::warn!(
                 snapshot_len = fold.snapshot_len,
                 current_len = self.messages().len(),
-                "压缩结果已过期（快照之后发生过其他折叠），丢弃：账本与视图都不动"
+                "压缩结果已过期（快照之后发生过其他折叠），丢弃：消息记录与视图都不动"
             );
             return Ok(false);
         }
@@ -581,7 +581,7 @@ impl ContextManager {
                 .is_some_and(|at| at.elapsed() >= ENV_REBASELINE_AFTER)
     }
 
-    /// 压缩（compact 模块入口）：追加 boundary（账本）+ 折叠内存上下文
+    /// 压缩（compact 模块入口）：追加 boundary（消息记录）+ 折叠内存上下文
     pub async fn compact(
         &mut self,
         api: &dyn ModelApi,
@@ -865,7 +865,7 @@ mod tests {
         // 决策——首段与组装共用同一条路之后，预览不再自带只读的加载分支
     }
 
-    /// 记账替身：记下账本上写过哪几个压缩边界（判「该不该写」）
+    /// 记账替身：记下消息记录上写过哪几个压缩边界（判「该不该写」）
     fn compact_ledger() -> (PersistFn, Arc<std::sync::Mutex<Vec<usize>>>) {
         let written = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorder = written.clone();
@@ -889,13 +889,13 @@ mod tests {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let mut cm = cm_with(ContextPolicy::default());
         for i in 0..6 {
-            cm.append_message(LedgerMessage::user(format!("m{i}")));
+            cm.append_message(Message::user(format!("m{i}")));
         }
         // 后台基于前 6 条做摘要（快照 6 条、取代前 4 条 → 尾部保 m4/m5），
         // 压缩期间又落了 2 条
-        cm.append_message(LedgerMessage::user("after-1"));
+        cm.append_message(Message::user("after-1"));
         // 差量条目用另一种种类落进来（压缩期间的内容原样保留，种类也不动）
-        cm.append_message(LedgerMessage::custom(
+        cm.append_message(Message::custom(
             crate::agent::ledger::MessageSender::new("probe"),
             "probe_kind",
             "after-2",
@@ -922,10 +922,10 @@ mod tests {
         assert_eq!(
             *ledger.lock().unwrap_or_else(|e| e.into_inner()),
             vec![4],
-            "账本记的是被取代的条数"
+            "消息记录记的是被取代的条数"
         );
 
-        // 过期守卫：快照比当前视图长（期间发生过其他折叠）→ 账本与视图都不动
+        // 过期守卫：快照比当前视图长（期间发生过其他折叠）→ 消息记录与视图都不动
         assert!(
             !cm.apply_compact(MessageFold::new("stale".into(), 0, 999), &persist)
                 .unwrap()
@@ -934,7 +934,7 @@ mod tests {
         assert_eq!(
             *ledger.lock().unwrap_or_else(|e| e.into_inner()),
             vec![4],
-            "过期结果不得写账本：判据落在写之前，才没有「账本已写、视图拒收」"
+            "过期结果不得写消息记录：判据落在写之前，才没有「消息记录已写、视图拒收」"
         );
     }
 
@@ -945,9 +945,9 @@ mod tests {
     fn fold_resets_usage_to_the_new_view() {
         let mut cm = cm_with(ContextPolicy::default());
         cm.set_messages(vec![
-            LedgerMessage::user("字".repeat(400)),
-            LedgerMessage::user("字".repeat(400)),
-            LedgerMessage::user("字".repeat(200)),
+            Message::user("字".repeat(400)),
+            Message::user("字".repeat(400)),
+            Message::user("字".repeat(200)),
         ]);
         assert_eq!(cm.snapshot().used, 1_000);
         // provider 报得比估算多：锚点把占用抬到窗口上限

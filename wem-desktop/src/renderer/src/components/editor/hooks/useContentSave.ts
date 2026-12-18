@@ -6,17 +6,17 @@
  * 之前，先把它还没发出去的正文取走，或者丢掉。
  */
 import { useCallback, useEffect, useRef } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { findBlockById, updateBlockInTree } from '../core/BlockOperations'
 import type { UndoStack } from '../core/undo/UndoStack'
 
 const CONTENT_DEBOUNCE_MS = 300
 
 interface UseContentSaveOptions {
-  treeRef: React.RefObject<BlockNode[]>
+  treeRef: React.RefObject<BlockNodeView[]>
   undoStackRef: React.RefObject<UndoStack>
   /** 提交树快照。只传值，不接受 updater。 */
-  setTreeState: (next: BlockNode[]) => void
+  setTreeState: (next: BlockNodeView[]) => void
   /** 把一个块的正文发给后端。 */
   save: (blockId: string, content: string) => void
 }

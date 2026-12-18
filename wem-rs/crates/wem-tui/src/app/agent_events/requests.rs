@@ -4,9 +4,9 @@
 
 use std::time::Instant;
 
-use wem_protocol::wire::agent::event::{QuestionReply, QuestionResolution};
-use wem_protocol::wire::agent::permission::ApprovalDecision;
-use wem_protocol::wire::agent::run::InboundSource;
+use wem_protocol::wire::agent::event::{QuestionReplyView, QuestionResolutionView};
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
+use wem_protocol::wire::agent::run::InboundSourceView;
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::root::agent_comm::Outgoing;
@@ -54,7 +54,7 @@ impl App {
     }
 
     /// 审批回执进入当前会话的有序 lane；取消中的回执直接丢弃。
-    pub(crate) fn request_permission(&mut self, decision: ApprovalDecision) {
+    pub(crate) fn request_permission(&mut self, decision: ApprovalDecisionView) {
         if self.phase == AppPhase::Cancelling {
             return;
         }
@@ -88,8 +88,8 @@ impl App {
         tool_name: String,
         args: serde_json::Value,
         message: String,
-        reason: wem_protocol::wire::agent::permission::DecisionReason,
-        suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdate>,
+        reason: wem_protocol::wire::agent::permission::DecisionReasonView,
+        suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdateView>,
     ) {
         self.picker.close();
         self.phase = AppPhase::WaitingPermission;
@@ -122,19 +122,19 @@ impl App {
             return;
         };
         let reply = match submitted {
-            QuestionAnswer::Picked(answers) => QuestionReply {
+            QuestionAnswer::Picked(answers) => QuestionReplyView {
                 answers,
-                resolution: QuestionResolution::Answered,
+                resolution: QuestionResolutionView::Answered,
             },
-            QuestionAnswer::Auto(answers) => QuestionReply {
+            QuestionAnswer::Auto(answers) => QuestionReplyView {
                 answers,
-                resolution: QuestionResolution::Auto,
+                resolution: QuestionResolutionView::Auto,
             },
             // 放弃不带任何答案：模型据结束原因知道这是用户主动放弃，
             // 而不是「用户一题都没选」
-            QuestionAnswer::Dismissed => QuestionReply {
+            QuestionAnswer::Dismissed => QuestionReplyView {
                 answers: Vec::new(),
-                resolution: QuestionResolution::Dismissed,
+                resolution: QuestionResolutionView::Dismissed,
             },
         };
         let session_id = self.agent.session_id.clone();
@@ -184,7 +184,7 @@ impl App {
             .agent
             .queued_inputs
             .iter()
-            .filter(|q| matches!(q.source, InboundSource::User))
+            .filter(|q| matches!(q.source, InboundSourceView::User))
             .map(|q| q.id.clone())
             .collect();
         if ids.is_empty() {
@@ -243,7 +243,7 @@ mod tests {
         QueuedInput {
             id: id.to_string(),
             text: text.to_string(),
-            source: InboundSource::User,
+            source: InboundSourceView::User,
             delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
         }
     }
@@ -255,7 +255,7 @@ mod tests {
         let mut app = test_app().await;
         app.phase = AppPhase::Cancelling;
         app.agent.cancel_started = Some(Instant::now());
-        app.request_permission(ApprovalDecision::Deny);
+        app.request_permission(ApprovalDecisionView::Deny);
         assert_eq!(app.phase, AppPhase::Cancelling, "取消态不被发送覆写");
         assert!(app.drain_backend_commands().is_empty(), "这一票丢弃，不发");
     }
@@ -265,16 +265,16 @@ mod tests {
     async fn question_send_failure_returns_to_answering() {
         use crate::app::async_ops::{BackendCommand, CommandBus};
         use crate::app::root::agent_comm::{PendingQuestion, QuestionAnswer};
-        use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+        use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
 
         let mut app = test_app().await;
         let ctx = PendingQuestion {
-            questions: vec![UserQuestion {
+            questions: vec![UserQuestionView {
                 id: "a".into(),
                 header: "a".into(),
                 question: "选哪个".into(),
                 detail: None,
-                options: vec![QuestionOption {
+                options: vec![QuestionOptionView {
                     label: "o0".into(),
                     description: String::new(),
                 }],
@@ -351,7 +351,7 @@ mod tests {
             .expect("应发出提问回执");
         assert_eq!(
             reply.resolution,
-            QuestionResolution::Auto,
+            QuestionResolutionView::Auto,
             "结束原因是自动继续"
         );
         assert_eq!(reply.answers.len(), 2, "两题都按推荐项填了答案");

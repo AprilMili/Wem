@@ -1,7 +1,7 @@
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { InlineText } from './InlineText'
 
-export function CalloutView({ block }: { block: BlockNode }) {
+export function CalloutView({ block }: { block: BlockNodeView }) {
   const icon = typeof block.props.icon === 'string' ? block.props.icon : '💡'
   return (
     <div className="wem-callout">

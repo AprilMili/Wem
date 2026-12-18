@@ -3,18 +3,18 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { planListItemIndent, planListItemOutdent } from './listIndent.ts'
 
-function item(id: string, content: string, children: BlockNode[] = []): BlockNode {
+function item(id: string, content: string, children: BlockNodeView[] = []): BlockNodeView {
   return { id, type: 'list_item', content, props: {}, children }
 }
 
-function list(id: string, children: BlockNode[], ordered = false): BlockNode {
+function list(id: string, children: BlockNodeView[], ordered = false): BlockNodeView {
   return { id, type: 'list', props: { ordered }, children }
 }
 
-function paragraph(id: string, content: string): BlockNode {
+function paragraph(id: string, content: string): BlockNodeView {
   return { id, type: 'paragraph', content, props: {}, children: [] }
 }
 

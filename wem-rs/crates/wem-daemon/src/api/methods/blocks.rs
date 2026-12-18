@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use wem_protocol::wire::knowledge::{
-    BlockChange, BlockNode, BlockSearch, BlocksLookupParams, BlocksLookupResult, Position,
+    BlockChange, BlockNodeView, BlockSearchView, BlocksLookupParams, BlocksLookupResult, Position,
 };
 
 use crate::api::error::AppError;
@@ -21,7 +21,7 @@ struct InsertBlockParams {
     doc_id: String,
     #[serde(default)]
     version: Option<String>,
-    block: BlockNode,
+    block: BlockNodeView,
     /// 放到哪里。不给就是文档根的末尾。
     #[serde(default)]
     at: Position,
@@ -117,7 +117,7 @@ pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, App
 pub(crate) fn search(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: SearchParams = decode(params)?;
     let hits = knowledge.search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)?;
-    to_value(BlockSearch {
+    to_value(BlockSearchView {
         hits: hits.into_iter().map(outbound::search_hit_view).collect(),
     })
 }

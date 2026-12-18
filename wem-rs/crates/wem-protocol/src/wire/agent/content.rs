@@ -16,7 +16,7 @@ use ts_rs::TS;
 /// Thinking 只出现在 Assistant 消息里，且必须随块原样回传，否则下一轮报错。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum ContentBlock {
+pub enum ContentBlockView {
     Text {
         text: String,
     },
@@ -35,12 +35,12 @@ pub enum ContentBlock {
     ToolResult {
         tool_use_id: String,
         /// 结果块列表。合法子块只有 Text 与 Image，与 Anthropic tool_result.content 同构
-        content: Vec<ContentBlock>,
+        content: Vec<ContentBlockView>,
         #[serde(default)]
         is_error: bool,
         /// 完整结果已落盘时的结构化引用；投影给模型时转成一句可读文本
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        artifact: Option<ToolArtifactRef>,
+        artifact: Option<ToolArtifactRefView>,
         /// 这次调用转成后台任务时任务的 id（其余 None）：客户端凭它把任务卡挂到
         /// 发起它的那条消息后面，不再去正文里搜 id
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,13 +54,13 @@ pub enum ContentBlock {
 
 /// 工具结果落盘后的稳定引用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct ToolArtifactRef {
+pub struct ToolArtifactRefView {
     pub path: String,
     #[ts(type = "number")]
     pub original_bytes: u64,
 }
 
-impl ToolArtifactRef {
+impl ToolArtifactRefView {
     /// 喂给模型的那一句引用文案。接口对象和内部对象各有自己的块类型，
     /// 但这句话必须两边一字不差——它是模型看到的全文位置。
     pub fn model_reference(&self) -> String {
@@ -71,7 +71,7 @@ impl ToolArtifactRef {
     }
 }
 
-impl ContentBlock {
+impl ContentBlockView {
     /// 图片扩展名到 MIME 类型；非图片扩展名返回 None。
     ///
     /// 只列三家协议通吃的格式（Anthropic 仅 png/jpeg/gif/webp，bmp 会被 400）。

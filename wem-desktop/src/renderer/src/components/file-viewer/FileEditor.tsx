@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react'
 import Editor, { DiffEditor, type OnMount } from '@monaco-editor/react'
 import { FolderOpen } from 'lucide-react'
 import { readFile, writeFile } from '@/api/fs'
-import type { FileContent } from '@/api/fs'
+import type { FileContentView } from '@/api/fs'
 import { fetchServerInfo } from '@/api/serverInfo'
 import { fileBaseName, fileExtension } from '@/lib/paths'
 import { Button } from '@/components/ui/button'
@@ -25,7 +25,7 @@ import { useTheme } from '@/theme'
 import { Breadcrumb } from './Breadcrumb'
 import { SkeletonList } from '@/components/ui/skeleton'
 
-type Loaded = { path: string; file: FileContent } | { path: string; error: string }
+type Loaded = { path: string; file: FileContentView } | { path: string; error: string }
 
 /** 大小显示：KB 以下按字节，再往上按 KB/MB（协议里是 u64，ts-rs 生成的是 bigint） */
 function formatBytes(bytes: bigint | number): string {

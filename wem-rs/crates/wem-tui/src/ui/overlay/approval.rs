@@ -55,25 +55,25 @@ fn hint_row2(
 /// 漂移——服务端的安全检查客户端看不到，客户端只能看参数名，猜出来的标注与
 /// 引擎判定相反时，用户按标注做判断就是被误导
 fn risk_of(
-    reason: &wem_protocol::wire::agent::permission::DecisionReason,
+    reason: &wem_protocol::wire::agent::permission::DecisionReasonView,
 ) -> (
     ratatui::style::Color,
     &'static str,
     ratatui::style::Color,
     String,
 ) {
-    use wem_protocol::wire::agent::permission::DecisionReason;
+    use wem_protocol::wire::agent::permission::DecisionReasonView;
     match reason {
-        DecisionReason::SafetyCheck { reason } => {
+        DecisionReasonView::SafetyCheck { reason } => {
             (theme::error(), "⚠ 高危", theme::error(), reason.clone())
         }
-        DecisionReason::Hook { reason } => (
+        DecisionReasonView::Hook { reason } => (
             theme::warning(),
             "钩子要求确认",
             theme::warning(),
             reason.clone(),
         ),
-        DecisionReason::Rule { rule } => (
+        DecisionReasonView::Rule { rule } => (
             theme::warning(),
             "规则要求确认",
             theme::warning(),
@@ -83,14 +83,14 @@ fn risk_of(
             },
         ),
         // 免打扰开关：正常情况下不会走到审批浮层，这里给一行说明兜底
-        DecisionReason::Bypass => (
+        DecisionReasonView::Bypass => (
             theme::accent(),
             "免打扰",
             theme::accent(),
             "免打扰开关放行".to_string(),
         ),
         // 无规则命中的兜底询问：这不是「常规」，只是引擎没意见
-        DecisionReason::Default => (
+        DecisionReasonView::Default => (
             theme::accent(),
             "需确认",
             theme::accent(),

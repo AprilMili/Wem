@@ -150,7 +150,7 @@ mod tests {
             .push(crate::app::root::agent_comm::QueuedInput {
                 id: "q1".into(),
                 text: "排队消息".into(),
-                source: wem_protocol::wire::agent::run::InboundSource::User,
+                source: wem_protocol::wire::agent::run::InboundSourceView::User,
                 delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
             });
         app.handle_key(key(KeyCode::Esc));

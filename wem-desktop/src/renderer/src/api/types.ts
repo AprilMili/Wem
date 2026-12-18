@@ -5,19 +5,25 @@
 
 import type { AgentErrorNotification } from './generated/AgentErrorNotification'
 import type { AgentEvent } from './generated/AgentEvent'
-import type { ContentBlock } from './generated/ContentBlock'
-import type { RuleValue } from './generated/RuleValue'
+import type { ContentBlockView } from './generated/ContentBlockView'
+import type { RuleValueView } from './generated/RuleValueView'
 import type { SessionSummary } from './generated/SessionSummary'
-import type { UserQuestion } from './generated/UserQuestion'
+import type { UserQuestionView } from './generated/UserQuestionView'
 
-export type { AgentErrorNotification, AgentEvent, ContentBlock, SessionSummary, UserQuestion }
+export type {
+  AgentErrorNotification,
+  AgentEvent,
+  ContentBlockView,
+  SessionSummary,
+  UserQuestionView,
+}
 
 /** 用户审批四态（session.resolve_permission 的 decision；协议里没有单独生成这个类型） */
 export type ApprovalDecision =
   | { action: 'allow_once' }
-  | { action: 'allow_always'; rule: RuleValue }
+  | { action: 'allow_always'; rule: RuleValueView }
   | { action: 'deny' }
-  | { action: 'deny_always'; rule: RuleValue }
+  | { action: 'deny_always'; rule: RuleValueView }
 
 /** session.resolve_question 的 answers 元素：按问题的 id 交回选中的下标，custom 是自由文本 */
 export interface QuestionAnswer {

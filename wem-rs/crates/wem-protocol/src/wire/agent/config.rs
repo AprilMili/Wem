@@ -15,7 +15,7 @@ use ts_rs::TS;
 /// 段里是什么形状由用户的文件决定：daemon 不校验、前端保留不认识的字段，
 /// 所以只有外层这一个键进类型。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct AgentSection {
+pub struct AgentSectionView {
     pub agent: Value,
 }
 
@@ -57,9 +57,6 @@ pub struct AgentConfig {
     /// 随 agent_joined 事件持久化（会话恢复不掉档）。
     #[serde(default)]
     pub thinking: Option<String>,
-    /// 容灾备选模型（主模型重试耗尽后切它重试一次；取消会话级创建设置）
-    #[serde(default)]
-    pub fallback_model: Option<String>,
     /// 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制。
     #[serde(default)]
     #[ts(type = "number | null")]
@@ -80,7 +77,6 @@ impl Default for AgentConfig {
             context_policy: None,
             is_global: false,
             thinking: None,
-            fallback_model: None,
             budget_tokens: None,
             enabled_sources: Vec::new(),
         }

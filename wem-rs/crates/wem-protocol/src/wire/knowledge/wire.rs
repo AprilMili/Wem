@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{BlockNode, DocTree};
+use super::{BlockNodeView, DocTreeView};
 
 /// 一个打开着的工作空间：一个文件夹，加它的 .wem 目录。
 ///
@@ -11,7 +11,7 @@ use super::{BlockNode, DocTree};
 /// 因为路径在 Windows 上有大小写、分隔符、长路径前缀几种写法，同一个文件夹能写出
 /// 几个不同的串。root 是规范之后的路径，给界面显示用。句柄只在这一个 daemon 进程里有效。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct WorkspaceInfo {
+pub struct WorkspaceInfoView {
     pub id: String,
     pub root: String,
     /// 文件夹的名字，界面上的工作空间列表用它。
@@ -27,12 +27,12 @@ pub struct WorkspacesOpenParams {
 /// workspaces.open 的返回。这个文件夹已经打开过时，交回的是原来那个句柄。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspacesOpenResult {
-    pub workspace: WorkspaceInfo,
+    pub workspace: WorkspaceInfoView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspacesListResult {
-    pub workspaces: Vec<WorkspaceInfo>,
+    pub workspaces: Vec<WorkspaceInfoView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -51,14 +51,14 @@ pub struct DocumentSummary {
 /// 知识库的工作空间交回的也是它，线上和内部是同一个类型。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct DocumentSnapshot {
-    pub document: DocTree,
+    pub document: DocTreeView,
     /// 这一版的版本号，是这一版正文的哈希。再改这篇文档的时候带上它，
     /// 文档此后被别人改过就会被拒绝。
     pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct SearchHit {
+pub struct SearchHitView {
     pub block_id: String,
     pub doc_id: String,
     pub body: String,
@@ -72,19 +72,19 @@ pub struct DocumentList {
 
 /// blocks.search 的返回：命中的块，带回正文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct BlockSearch {
-    pub hits: Vec<SearchHit>,
+pub struct BlockSearchView {
+    pub hits: Vec<SearchHitView>,
 }
 
 /// blocks.lookup 的一项：一个块，和它在哪篇文档里。找不到的块，doc_id、doc_title 和 block
 /// 都是 null。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct BlockLookup {
+pub struct BlockLookupView {
     pub block_id: String,
     pub doc_id: Option<String>,
     pub doc_title: Option<String>,
     /// 这个块本身，连子块一起。
-    pub block: Option<BlockNode>,
+    pub block: Option<BlockNodeView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -96,7 +96,7 @@ pub struct BlocksLookupParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct BlocksLookupResult {
     /// 和传入的 ID 一一对应，顺序相同。
-    pub blocks: Vec<BlockLookup>,
+    pub blocks: Vec<BlockLookupView>,
 }
 
 /// assets.put 的参数。data 是资源的字节写成 base64；mime 可以不给，扩展名从内容的

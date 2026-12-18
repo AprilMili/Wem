@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use wem_protocol::wire::ack::Ack;
-use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, SessionList};
+use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, SessionListView};
 
 use super::session::SessionIdParams;
 use crate::api::error::AppError;
@@ -55,9 +55,6 @@ pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError>
             .agent_defaults
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        if config.fallback_model.is_none() {
-            config.fallback_model = defaults.fallback_model.clone();
-        }
         if config.budget_tokens.is_none() {
             config.budget_tokens = defaults.budget_tokens;
         }
@@ -75,7 +72,7 @@ pub(crate) fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let empty = json!({});
     let p: ListSessionsParams = decode(if params.is_null() { &empty } else { params })?;
     let folder = p.folder.as_deref().filter(|w| !w.is_empty());
-    to_value(SessionList {
+    to_value(SessionListView {
         sessions: state
             .daemon
             .session_manager

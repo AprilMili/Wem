@@ -9,15 +9,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { applyEvent, emptyContext, entriesOf, type Entry } from './chat-kit.ts'
 import type { AgentEvent } from '../api/generated/AgentEvent.ts'
-import type { AgentHistoryPage } from '../api/generated/AgentHistoryPage.ts'
-import type { ContentBlock } from '../api/generated/ContentBlock.ts'
-import type { Message } from '../api/generated/Message.ts'
+import type { AgentHistoryPageView } from '../api/generated/AgentHistoryPageView.ts'
+import type { ContentBlockView } from '../api/generated/ContentBlockView.ts'
+import type { MessageView } from '../api/generated/MessageView.ts'
 
 /** 造一条协议消息：sender 决定归到谁，kind 决定语义类别 */
 function message(
   kind: 'user' | 'assistant',
-  content: ContentBlock[],
-): Message {
+  content: ContentBlockView[],
+): MessageView {
   return {
     sender: kind === 'assistant' ? 'wem' : 'user',
     kind,
@@ -27,7 +27,7 @@ function message(
 }
 
 /** 一段「助手想了、说了、调了 read_file，结果回来」的完整历史 */
-function readFileHistory(): AgentHistoryPage {
+function readFileHistory(): AgentHistoryPageView {
   return {
     next_cursor: null,
     entries: [
@@ -134,7 +134,7 @@ test('工具是自己一行：结果、状态、落盘引用都在它身上，�
 })
 
 test('只有工具调用的助手消息不留空行（那行由工具卡片自己占）', () => {
-  const page: AgentHistoryPage = {
+  const page: AgentHistoryPageView = {
     next_cursor: null,
     entries: [
       {
@@ -150,14 +150,14 @@ test('只有工具调用的助手消息不留空行（那行由工具卡片自�
 })
 
 test('不认识的块保留成 raw：有东西发生过，就不能静默少一段', () => {
-  const page: AgentHistoryPage = {
+  const page: AgentHistoryPageView = {
     next_cursor: null,
     entries: [
       {
         type: 'message',
         seq: 4,
         message: message('assistant', [
-          { type: 'video', url: 'https://example.com/a.mp4' } as unknown as ContentBlock,
+          { type: 'video', url: 'https://example.com/a.mp4' } as unknown as ContentBlockView,
         ]),
       },
     ],
@@ -171,7 +171,7 @@ test('不认识的块保留成 raw：有东西发生过，就不能静默少一�
 })
 
 test('图片块是占位卡的数据（保留路径），不是写进正文的一行字', () => {
-  const page: AgentHistoryPage = {
+  const page: AgentHistoryPageView = {
     next_cursor: null,
     entries: [
       {
@@ -193,7 +193,7 @@ test('图片块是占位卡的数据（保留路径），不是写进正文的�
 })
 
 test('工具结果里的图片也保留成图片块', () => {
-  const page: AgentHistoryPage = {
+  const page: AgentHistoryPageView = {
     next_cursor: null,
     entries: [
       {

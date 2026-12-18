@@ -1,4 +1,4 @@
-//! 账本 — 内核这一侧的「一条消息」，它用的词汇，以及往账本里写什么。
+//! 消息记录 — 内核这一侧的「一条消息」，它用的词汇，以及往消息记录里写什么。
 //!
 //! sender 与 kind 各有同名的一份出线在 wem-protocol，由 daemon 投影。
 
@@ -10,6 +10,6 @@ mod write;
 
 pub use history::{HistoryAction, RunEnded, RunOutcome};
 pub use kind::MessageKind;
-pub use message::LedgerMessage;
+pub use message::Message;
 pub use sender::MessageSender;
 pub use write::{HistoryWrite, InputCommand, InputPersistFn, PersistFn};

@@ -4,11 +4,11 @@ import type {
   QuestionAnswer,
   SessionSummary,
 } from './types'
-import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { AgentSnapshotView } from './generated/AgentSnapshotView'
 import type { ContextSnapshot } from './generated/ContextSnapshot'
 import type { CreatedSession } from './generated/CreatedSession'
-import type { ModelList } from './generated/ModelList'
-import type { SessionList } from './generated/SessionList'
+import type { ModelListView } from './generated/ModelListView'
+import type { SessionListView } from './generated/SessionListView'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
 
@@ -22,13 +22,13 @@ export interface ModelChoices {
 }
 
 export async function listModels(): Promise<ModelChoices> {
-  const result = await rpc<ModelList>('agent.model.list')
+  const result = await rpc<ModelListView>('agent.model.list')
   const models = result.models ?? []
   return { models, defaultModel: result.model ?? models[0] ?? '' }
 }
 
 export async function listSessions(folder: string): Promise<SessionSummary[]> {
-  const result = await rpc<SessionList>('sessions.list', {
+  const result = await rpc<SessionListView>('sessions.list', {
     folder,
   })
   return (result.sessions ?? []).filter((session) => session.folder)
@@ -58,8 +58,8 @@ export async function subscribeAgent(
   agentId: string,
   cursor?: string,
   limit = 100,
-): Promise<AgentSnapshot> {
-  return rpc<AgentSnapshot>(rpcMethods.agent_subscribe, {
+): Promise<AgentSnapshotView> {
+  return rpc<AgentSnapshotView>(rpcMethods.agent_subscribe, {
     session_id: sessionId,
     agent_id: agentId,
     cursor,

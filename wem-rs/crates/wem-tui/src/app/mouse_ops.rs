@@ -491,10 +491,12 @@ mod tests {
     #[tokio::test]
     async fn click_unit_bar_after_real_render_switches_observe() {
         use crate::app::ObserveTarget;
-        use wem_protocol::wire::agent::session::{RosterEntry, RosterStatus, SessionRoster};
+        use wem_protocol::wire::agent::session::{
+            RosterEntryView, RosterStatus, SessionRosterView,
+        };
 
         let mut app = test_app().await;
-        let e = |id: &str, status: RosterStatus| RosterEntry {
+        let e = |id: &str, status: RosterStatus| RosterEntryView {
             id: id.into(),
             agent_id: Some(id.into()),
             name: String::new(),
@@ -506,7 +508,7 @@ mod tests {
             finished_at: None,
             exit_code: None,
         };
-        app.units.apply_roster(SessionRoster {
+        app.units.apply_roster(SessionRosterView {
             main_agent: e("main", RosterStatus::Idle),
             sub_agents: vec![e("s1", RosterStatus::Running)],
             tasks: vec![],

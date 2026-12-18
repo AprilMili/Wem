@@ -92,7 +92,7 @@ pub struct Session {
     pub(super) metadata_tx: broadcast::Sender<String>,
     /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionRegistry
     pub(crate) deps: SessionDeps,
-    /// 逐 agent 的活配置表（与 RegisteredRouter 同一份 Arc）：创建/派发写入，
+    /// 逐 agent 的活配置表（与 ConfigSelector 同一份 Arc）：创建/派发写入，
     /// `/model`、`/thinking` 与配置更新改写，roster 投影从这里读
     pub(crate) configs: crate::agent::endpoints::AgentConfigTable,
     /// 已启用的可选来源 id：与 SessionToolSurface 共享同一份（来源开关写它）
@@ -208,7 +208,7 @@ impl Session {
         self.main_agent.event_tx.clone()
     }
 
-    /// 一个子 Agent 的新事件流：带着它自己账本的入口，补发工具事件时回账本取正文。
+    /// 一个子 Agent 的新事件流：带着它自己消息记录的入口，补发工具事件时回消息记录取正文。
     /// 新成员出生时建；重建的成员先认领停泊的流（见 SessionChannels）
     pub(crate) fn new_member_stream(&self, agent_id: &str) -> AgentEventStream {
         AgentEventStream::new_with_ledger_and_normalizer(

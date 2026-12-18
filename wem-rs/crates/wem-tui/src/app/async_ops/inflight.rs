@@ -165,14 +165,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::wire::agent::event::QuestionReply;
+    use wem_protocol::wire::agent::event::QuestionReplyView;
 
     #[test]
     fn single_flight_result_is_not_rejected_by_latest_tracking() {
         let mut state = AsyncState::default();
         assert!(state.enqueue(BackendCommand::Question {
             session_id: "s1".into(),
-            reply: QuestionReply::default(),
+            reply: QuestionReplyView::default(),
         }));
         let envelope = state.outbox.pop().expect("question command");
         let result = CommandResult {

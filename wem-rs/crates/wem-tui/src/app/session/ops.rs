@@ -1,24 +1,24 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use wem_protocol::ContentBlock;
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_protocol::ContentBlockView;
+use wem_protocol::wire::agent::message::{MessageKind, MessageView};
 use wem_protocol::wire::agent::session::SessionSnapshot;
-use wem_protocol::wire::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryEntryView, AgentHistoryPageView};
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState, project_message};
 
 /// 快照里的历史页：条目 + 更早一页的游标（None = 已经到底）
-pub(crate) fn snapshot_history(snapshot: &SessionSnapshot) -> AgentHistoryPage {
+pub(crate) fn snapshot_history(snapshot: &SessionSnapshot) -> AgentHistoryPageView {
     snapshot.main_agent.history.clone()
 }
 
-fn page_messages(page: &AgentHistoryPage) -> Vec<Message> {
+fn page_messages(page: &AgentHistoryPageView) -> Vec<MessageView> {
     page.entries
         .iter()
         .filter_map(|entry| match entry {
-            AgentHistoryEntry::Message { message, .. } => Some(message.clone()),
+            AgentHistoryEntryView::Message { message, .. } => Some(message.clone()),
             _ => None,
         })
         .collect()
@@ -69,7 +69,7 @@ impl App {
         self.needs_redraw = true;
     }
 
-    pub(crate) fn apply_older_history(&mut self, page: AgentHistoryPage) {
+    pub(crate) fn apply_older_history(&mut self, page: AgentHistoryPageView) {
         let entries = self.history_window.prepend_page(&page);
         if entries.is_empty() {
             return;
@@ -389,14 +389,14 @@ const HISTORY_PAGE_BYTES: usize = 96 * 1024;
 /// 一次性解析成 Markdown；先投影最近一段，用户滚到顶端再向前追加。
 #[derive(Default)]
 pub(crate) struct HistoryWindow {
-    messages: Vec<Message>,
+    messages: Vec<MessageView>,
     start: usize,
     /// 更早一页的游标（快照与前缀分页接口给）；None = 已经到底
     older_cursor: Option<String>,
 }
 
 impl HistoryWindow {
-    pub(crate) fn new(messages: Vec<Message>) -> Self {
+    pub(crate) fn new(messages: Vec<MessageView>) -> Self {
         let start = choose_history_start(
             &messages,
             messages.len(),
@@ -410,7 +410,7 @@ impl HistoryWindow {
         }
     }
 
-    pub(crate) fn from_page(page: &AgentHistoryPage) -> Self {
+    pub(crate) fn from_page(page: &AgentHistoryPageView) -> Self {
         let mut window = Self::new(page_messages(page));
         window.older_cursor = page.next_cursor.clone();
         window
@@ -455,7 +455,7 @@ impl HistoryWindow {
 
     /// 前插一页远端更早历史，返回要插到顶部的条目。
     /// 已装载窗口整体后移：start 同步加上新插入的条数
-    pub(crate) fn prepend_page(&mut self, page: &AgentHistoryPage) -> Vec<ChatEntry> {
+    pub(crate) fn prepend_page(&mut self, page: &AgentHistoryPageView) -> Vec<ChatEntry> {
         let older = page_messages(page);
         self.older_cursor = page.next_cursor.clone();
         if older.is_empty() {
@@ -472,7 +472,7 @@ impl HistoryWindow {
 /// end > 0 时返回值必小于 end：enough 判据只在 start < end 时可能为真，
 /// 首轮必回退至少一格——调用方无需处理 start == end 的返回
 fn choose_history_start(
-    messages: &[Message],
+    messages: &[MessageView],
     end: usize,
     max_messages: usize,
     max_bytes: usize,
@@ -496,34 +496,34 @@ fn choose_history_start(
     start
 }
 
-fn is_user_turn_start(message: &Message) -> bool {
+fn is_user_turn_start(message: &MessageView) -> bool {
     message.kind() == MessageKind::User
         && message
             .content()
             .iter()
-            .any(|block| matches!(block, ContentBlock::Text { .. }))
+            .any(|block| matches!(block, ContentBlockView::Text { .. }))
         && !message
             .content()
             .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+            .any(|block| matches!(block, ContentBlockView::ToolResult { .. }))
 }
 
-fn message_cost(message: &Message) -> usize {
+fn message_cost(message: &MessageView) -> usize {
     message
         .content()
         .iter()
         .map(|block| match block {
-            ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => text.len(),
-            ContentBlock::ToolUse { input, name, .. } => name.len() + input.to_string().len(),
-            ContentBlock::ToolResult { content, .. } => content
+            ContentBlockView::Text { text } | ContentBlockView::Thinking { text, .. } => text.len(),
+            ContentBlockView::ToolUse { input, name, .. } => name.len() + input.to_string().len(),
+            ContentBlockView::ToolResult { content, .. } => content
                 .iter()
                 .map(|sub| match sub {
-                    ContentBlock::Text { text } => text.len(),
-                    ContentBlock::Image { path } => path.len(),
+                    ContentBlockView::Text { text } => text.len(),
+                    ContentBlockView::Image { path } => path.len(),
                     _ => 0,
                 })
                 .sum(),
-            ContentBlock::Image { path } => path.len(),
+            ContentBlockView::Image { path } => path.len(),
         })
         .sum()
 }
@@ -532,7 +532,7 @@ fn message_cost(message: &Message) -> usize {
 /// 文字类条目经 project_message 投影——与实时路径（InputClaimed）同一份
 /// 显示协议；工具卡是跨消息的配对逻辑（tool_use 建卡、tool_result 回填），
 /// 单条投影装不下，留在本函数
-pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
+pub(crate) fn rebuild_entries(messages: &[MessageView]) -> Vec<ChatEntry> {
     let mut entries = Vec::new();
     let mut tool_index: HashMap<String, usize> = HashMap::new();
     for msg in messages {
@@ -544,7 +544,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
         match msg.kind() {
             MessageKind::Assistant => {
                 for block in msg.content() {
-                    let ContentBlock::ToolUse { id, name, input } = block else {
+                    let ContentBlockView::ToolUse { id, name, input } = block else {
                         continue;
                     };
                     tool_index.insert(id.clone(), entries.len());
@@ -569,7 +569,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
             // tool_result 挂在 user 侧（非 assistant 消息）——按 id 回填卡片
             _ => {
                 for block in msg.content() {
-                    let ContentBlock::ToolResult {
+                    let ContentBlockView::ToolResult {
                         tool_use_id,
                         content,
                         is_error,
@@ -592,8 +592,8 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                         let mut text = String::new();
                         for sub in content {
                             match sub {
-                                ContentBlock::Text { text: t } => text.push_str(t),
-                                ContentBlock::Image { path } => {
+                                ContentBlockView::Text { text: t } => text.push_str(t),
+                                ContentBlockView::Image { path } => {
                                     text.push_str(&format!("\n[image] {path}"));
                                 }
                                 _ => {}
@@ -625,7 +625,7 @@ impl App {
 
     pub(crate) fn apply_permissions_result(
         &mut self,
-        result: Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String>,
+        result: Result<wem_protocol::wire::agent::permission::PermissionSnapshotView, String>,
     ) {
         match result {
             Ok(snapshot) => {
@@ -643,14 +643,14 @@ impl App {
                 }
                 for rule in rules {
                     let behavior = match rule.behavior {
-                        wem_protocol::wire::agent::permission::Behavior::Deny => "deny",
-                        wem_protocol::wire::agent::permission::Behavior::Ask => "ask",
-                        wem_protocol::wire::agent::permission::Behavior::Allow => "allow",
+                        wem_protocol::wire::agent::permission::BehaviorView::Deny => "deny",
+                        wem_protocol::wire::agent::permission::BehaviorView::Ask => "ask",
+                        wem_protocol::wire::agent::permission::BehaviorView::Allow => "allow",
                     };
                     let source = match rule.source {
-                        wem_protocol::wire::agent::permission::RuleSource::Global => "global",
-                        wem_protocol::wire::agent::permission::RuleSource::Folder => "folder",
-                        wem_protocol::wire::agent::permission::RuleSource::Session => "session",
+                        wem_protocol::wire::agent::permission::RuleSourceView::Global => "global",
+                        wem_protocol::wire::agent::permission::RuleSourceView::Folder => "folder",
+                        wem_protocol::wire::agent::permission::RuleSourceView::Session => "session",
                     };
                     let content = rule
                         .value
@@ -699,7 +699,7 @@ mod tests {
     use crate::app::ObserveTarget;
     use crate::app::async_ops::BackendCommand;
     use crate::tests::test_app;
-    use wem_protocol::wire::agent::message::Message;
+    use wem_protocol::wire::agent::message::MessageView;
     use wem_protocol::wire::agent::session::CreateSessionRequest;
 
     #[tokio::test]
@@ -800,8 +800,8 @@ mod tests {
     fn history_window_starts_on_a_user_turn_and_pages_backward() {
         let mut messages = Vec::new();
         for i in 0..300 {
-            messages.push(Message::user(format!("user-{i}")));
-            messages.push(Message::assistant(format!("assistant-{i}")));
+            messages.push(MessageView::user(format!("user-{i}")));
+            messages.push(MessageView::assistant(format!("assistant-{i}")));
         }
 
         let mut history = HistoryWindow::new(messages);

@@ -4,11 +4,11 @@ use crate::wire::agent::kind::MAIN_AGENT_ID;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::wire::agent::message::Message;
+use crate::wire::agent::message::MessageView;
 
 /// 排队等待投递的一条输入。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct QueuedInput {
+pub struct QueuedInputView {
     pub id: String,
     pub text: String,
     /// "next_step" 或 "next_turn"
@@ -18,7 +18,7 @@ pub struct QueuedInput {
 /// session.dequeue 的返回：撤回的那条排队输入的正文（客户端塞回输入框，
 /// 让用户接着改）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DequeuedInput {
+pub struct DequeuedInputView {
     pub text: String,
 }
 
@@ -59,7 +59,7 @@ pub enum DeliveryMode {
 /// 客户端据此选渲染样式，队列据此排优先级。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum InboundSource {
+pub enum InboundSourceView {
     /// 用户输入（唯一可撤回、可编辑的来源）
     User,
     /// 后台任务完成 / 失败
@@ -74,7 +74,7 @@ pub enum InboundSource {
     System,
 }
 
-impl InboundSource {
+impl InboundSourceView {
     /// 是否在对话流里显示。机器事件（任务完成、定时唤醒）人类不想读——
     /// 它们进上下文但不进界面；用户输入与子 agent 汇报照常显示
     pub fn shown_in_chat(&self) -> bool {
@@ -85,29 +85,31 @@ impl InboundSource {
     ///
     /// 来源与消息身份（类别 + 发送者）的对应只此一份：服务端落库与客户端
     /// 实时投影都从它取，两边不会各判各的
-    pub fn message(&self, text: impl Into<String>) -> Message {
-        use crate::wire::agent::content::ContentBlock;
-        use crate::wire::agent::sender::MessageSender;
+    pub fn message(&self, text: impl Into<String>) -> MessageView {
+        use crate::wire::agent::content::ContentBlockView;
+        use crate::wire::agent::sender::MessageSenderView;
         let text = text.into();
         match self {
-            Self::User => Message::user_blocks(
-                MessageSender::agent(MAIN_AGENT_ID),
-                vec![ContentBlock::Text { text }],
+            Self::User => MessageView::user_blocks(
+                MessageSenderView::agent(MAIN_AGENT_ID),
+                vec![ContentBlockView::Text { text }],
             ),
-            Self::Task { id } => Message::notice(MessageSender::new(format!("task:{id}")), text),
-            Self::TaskProgress { id } => {
-                Message::notice(MessageSender::new(format!("task-progress:{id}")), text)
+            Self::Task { id } => {
+                MessageView::notice(MessageSenderView::new(format!("task:{id}")), text)
             }
-            Self::SubAgent { id, .. } => Message::sub_agent(MessageSender::agent(id), text),
-            Self::Timer => Message::notice(MessageSender::new("timer"), text),
-            Self::System => Message::notice(MessageSender::new("system"), text),
+            Self::TaskProgress { id } => {
+                MessageView::notice(MessageSenderView::new(format!("task-progress:{id}")), text)
+            }
+            Self::SubAgent { id, .. } => MessageView::sub_agent(MessageSenderView::agent(id), text),
+            Self::Timer => MessageView::notice(MessageSenderView::new("timer"), text),
+            Self::System => MessageView::notice(MessageSenderView::new("system"), text),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::InboundSource;
+    use super::InboundSourceView;
     use crate::wire::agent::message::MessageKind;
 
     /// 任务进度是过程信息：不进对话流（人类不想读机器心跳）。
@@ -115,14 +117,14 @@ mod tests {
     /// 「有哪些变体 + 各自的数据」——两端不各写一份同样的方法体
     #[test]
     fn task_progress_never_wakes_and_stays_out_of_chat() {
-        let source = InboundSource::TaskProgress { id: "bg-1".into() };
+        let source = InboundSourceView::TaskProgress { id: "bg-1".into() };
         assert!(!source.shown_in_chat());
         let message = source.message("60%");
         assert_eq!(message.kind(), MessageKind::Notice);
         assert_eq!(message.sender().as_str(), "task-progress:bg-1");
 
         // 对照组：完成通知照常进上下文（行为在 core，线上只投影形状）
-        let done = InboundSource::Task { id: "bg-1".into() };
+        let done = InboundSourceView::Task { id: "bg-1".into() };
         assert_eq!(done.message("完成").sender().as_str(), "task:bg-1");
     }
 }

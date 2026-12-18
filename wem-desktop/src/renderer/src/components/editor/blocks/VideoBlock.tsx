@@ -6,13 +6,13 @@
  */
 
 import { useState } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { mediaUrl } from '@/api/assets'
 import { useEditorSession } from '../core/session'
 import { VideoIcon } from 'lucide-react'
 
 interface VideoBlockProps {
-  block: BlockNode
+  block: BlockNodeView
 }
 
 /** 判断是否为嵌入型视频链接（YouTube / Bilibili / Vimeo） */

@@ -1,7 +1,7 @@
-//! 历史 — 账本上消息之外的第二类事实
+//! 历史 — 消息记录上消息之外的第二类事实
 //!
 //! 消息只保存实际内容；清空、压缩、回退和运行结束作为辅助索引，与消息列表分开
-//! 存储，并在读取时共同参与投影。这几个形状住在账本这一层：写侧（HistoryWrite）
+//! 存储，并在读取时共同参与投影。这几个形状住在消息记录这一层：写侧（HistoryWrite）
 //! 与读侧（repo 的折叠）都认识它们，谁都不必抬头去看会话域。
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ pub enum RunOutcome {
     Failed,
 }
 
-/// 写入对话日志的 Run 终态事实。随 HistoryAction 落进账本，所以字段名与
+/// 写入对话日志的 Run 终态事实。随 HistoryAction 落进消息记录，所以字段名与
 /// 序列化形状是持久形状的一部分（出线那份在 wem-protocol，由 daemon 投影）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunEnded {

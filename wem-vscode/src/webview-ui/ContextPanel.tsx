@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { compactSession, fetchContext } from './api'
 import type { CompactStatus } from './generated/CompactStatus'
-import type { ContextEntry } from './generated/ContextEntry'
+import type { ContextEntryView } from './generated/ContextEntryView'
 import type { ContextSnapshot } from './generated/ContextSnapshot'
-import type { ContextTokenUsage } from './generated/ContextTokenUsage'
-import type { Message as ProtocolMessage } from './generated/Message'
+import type { ContextTokenUsageView } from './generated/ContextTokenUsageView'
+import type { MessageView as ProtocolMessage } from './generated/MessageView'
 import type { MessageKind } from './generated/MessageKind'
 
 // ─── 常量与标签 ────────────────────────────────
@@ -86,7 +86,7 @@ interface ContextRow {
 }
 
 function environmentRow(
-  entry: Exclude<ContextEntry, { type: 'message' }>,
+  entry: Exclude<ContextEntryView, { type: 'message' }>,
   index: number,
 ): ContextRow {
   if (entry.type === 'system') {
@@ -112,7 +112,7 @@ function environmentRow(
   }
 }
 
-function buildRows(entries: ContextEntry[]): {
+function buildRows(entries: ContextEntryView[]): {
   messages: ContextRow[]
   environment: ContextRow[]
 } {
@@ -299,7 +299,7 @@ export function ContextPanel({
 
 // ─── 区块 ──────────────────────────────────────
 
-function TokenComposition({ tokens }: { tokens: ContextTokenUsage }): React.ReactElement {
+function TokenComposition({ tokens }: { tokens: ContextTokenUsageView }): React.ReactElement {
   // 堆叠宽度以「总量与预算中的较大者」为标尺：条尾的空隙就是剩余预算
   const scale = Math.max(tokens.total, tokens.budget, 1)
   const ratio = percentOf(tokens.total, tokens.budget)

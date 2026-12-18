@@ -32,7 +32,7 @@ use super::state::{AgentEntry, AgentTransition, Session};
 //
 // 出线用的 AgentSnapshot / SessionSnapshot 住在 wem-protocol，由 daemon 从这里
 // 投影过去：形状一致是刻意的（界面看到的样子不因内核怎么存而变），差别只有
-// 消息与种类——这里带的是账本消息与内核枚举。resumed_from 不在这里：那是订阅
+// 消息与种类——这里带的是消息记录与内核枚举。resumed_from 不在这里：那是订阅
 // 续传的事，属于出线那一刻才知道的事实，由 daemon 填。
 
 /// 一个成员的完整可恢复状态（内核形状）。
@@ -57,7 +57,7 @@ pub struct AgentView {
     pub last_run: Option<RunEnded>,
 }
 
-/// 会话的完整读模型（内核形状）：主 agent 的快照里历史带着账本消息。
+/// 会话的完整读模型（内核形状）：主 agent 的快照里历史带着消息记录。
 pub struct SessionView {
     pub session_id: String,
     pub folder: Option<String>,
@@ -749,7 +749,7 @@ mod tests {
         runtime.lock().await.enqueue(
             crate::agent::inbox::DeliveryTiming::NextTurn,
             "q1".into(),
-            crate::agent::ledger::LedgerMessage::user("queued"),
+            crate::agent::ledger::Message::user("queued"),
             std::sync::Arc::new(crate::agent::sessions::InboundSource::User),
         );
 
@@ -774,7 +774,7 @@ mod tests {
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let log = session.agent_message_log();
-        log.append(&crate::agent::ledger::LedgerMessage::user("hello"))
+        log.append(&crate::agent::ledger::Message::user("hello"))
             .unwrap();
         log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
             run: crate::agent::ledger::RunEnded {

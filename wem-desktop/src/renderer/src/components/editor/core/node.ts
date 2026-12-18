@@ -5,7 +5,7 @@
  * 造一个新块并按协议的格式生成 ID，把动态的属性读成确定的类型，判断一个父块能不能装
  * 某种子块。最后一条和后端 rules.rs 的规则是同一份，界面靠它提前拦住会被拒绝的拖放。
  */
-import type { BlockNode, BlockType } from '@/types/knowledge'
+import type { BlockNodeView, BlockType } from '@/types/knowledge'
 
 // ─── ID ──────────────────────────────────────────────────────────
 
@@ -41,15 +41,15 @@ export function newBlockId(at: Date = new Date()): string {
 export function makeNode(
   type: BlockType,
   fields: { content?: string; ref?: string; props?: Record<string, unknown> } = {},
-): BlockNode {
-  const node: BlockNode = { id: newBlockId(), type, props: fields.props ?? {}, children: [] }
+): BlockNodeView {
+  const node: BlockNodeView = { id: newBlockId(), type, props: fields.props ?? {}, children: [] }
   if (fields.content !== undefined) node.content = fields.content
   if (fields.ref !== undefined) node.ref = fields.ref
   return node
 }
 
 /** 复制一棵子树，每一块都换新的 ID。 */
-export function cloneSubtree(node: BlockNode): BlockNode {
+export function cloneSubtree(node: BlockNodeView): BlockNodeView {
   return {
     ...node,
     id: newBlockId(),
@@ -61,24 +61,24 @@ export function cloneSubtree(node: BlockNode): BlockNode {
 // ─── 属性读取 ────────────────────────────────────────────────────
 
 /** 标题的级别，1 到 6。没写按一级。 */
-export function headingLevel(block: BlockNode): number {
+export function headingLevel(block: BlockNodeView): number {
   const level = block.props.level
   return typeof level === 'number' && level >= 1 && level <= 6 ? level : 1
 }
 
 /** 列表是不是有序的。没写按无序。 */
-export function listOrdered(block: BlockNode): boolean {
+export function listOrdered(block: BlockNodeView): boolean {
   return block.props.ordered === true
 }
 
 /** 代码块的语言。没写按纯文本。 */
-export function codeLanguage(block: BlockNode): string {
+export function codeLanguage(block: BlockNodeView): string {
   const language = block.props.language
   return typeof language === 'string' && language.length > 0 ? language : 'plaintext'
 }
 
 /** 提示块的图标。没写用默认的那个。 */
-export function calloutEmoji(block: BlockNode): string {
+export function calloutEmoji(block: BlockNodeView): string {
   const emoji = block.props.emoji
   return typeof emoji === 'string' && emoji.length > 0 ? emoji : '💡'
 }
@@ -89,7 +89,7 @@ export function calloutEmoji(block: BlockNode): string {
 const HOLDS_ANY: ReadonlySet<string> = new Set(['list_item', 'blockquote', 'callout'])
 
 /** 父块能不能装这种子块。parent 为 null 指文档根。 */
-export function canHold(parent: BlockNode | null, childType: BlockType): boolean {
+export function canHold(parent: BlockNodeView | null, childType: BlockType): boolean {
   if (!parent) return true
   if (parent.type === 'list') return childType === 'list_item'
   return HOLDS_ANY.has(parent.type)
@@ -114,14 +114,14 @@ export function isTextBlock(type: BlockType): boolean {
 
 /** 一棵树里按 ID 找块、找父块的索引。建一次，查多少次都是常数。 */
 export interface TreeIndex {
-  node: (id: string) => BlockNode | null
-  parent: (id: string) => BlockNode | null
+  node: (id: string) => BlockNodeView | null
+  parent: (id: string) => BlockNodeView | null
 }
 
-export function indexTree(tree: BlockNode[]): TreeIndex {
-  const nodes = new Map<string, BlockNode>()
-  const parents = new Map<string, BlockNode>()
-  const walk = (blocks: BlockNode[], parent: BlockNode | null) => {
+export function indexTree(tree: BlockNodeView[]): TreeIndex {
+  const nodes = new Map<string, BlockNodeView>()
+  const parents = new Map<string, BlockNodeView>()
+  const walk = (blocks: BlockNodeView[], parent: BlockNodeView | null) => {
     for (const block of blocks) {
       nodes.set(block.id, block)
       if (parent) parents.set(block.id, parent)
@@ -136,13 +136,13 @@ export function indexTree(tree: BlockNode[]): TreeIndex {
 }
 
 /** 一个块是不是另一个块自己，或者在它的子树里。 */
-export function isWithin(ancestorId: string, block: BlockNode): boolean {
+export function isWithin(ancestorId: string, block: BlockNodeView): boolean {
   if (block.id === ancestorId) return true
   return block.children.some((child) => isWithin(ancestorId, child))
 }
 
 /** 一棵子树里第一段有文字的内容。预览一个块时用。 */
-export function textOf(node: BlockNode): string {
+export function textOf(node: BlockNodeView): string {
   if (node.content) return node.content
   for (const child of node.children) {
     const found = textOf(child)

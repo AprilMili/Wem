@@ -1,4 +1,4 @@
-//! agent.*：模型清单与统计、模型配置读写、服务商探测、历史与上下文、取消子 agent。
+﻿//! agent.*：模型清单与统计、模型配置读写、服务商探测、历史与上下文、取消子 agent。
 
 use std::collections::BTreeMap;
 
@@ -6,9 +6,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use wem_protocol::wire::ack::Ack;
-use wem_protocol::wire::agent::config::{AgentConfigSummary, AgentSection};
+use wem_protocol::wire::agent::config::{AgentConfigSummary, AgentSectionView};
 use wem_protocol::wire::agent::mcp::McpStatus;
-use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
+use wem_protocol::wire::agent::model::{ModelListView, ProviderModelsView};
 
 use super::secrets::{mask_secrets, restore_api_keys, restore_mcp_secrets};
 use crate::api::error::{AppError, map_snapshot_error};
@@ -108,7 +108,7 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
 
 pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
-    to_value(ModelList {
+    to_value(ModelListView {
         models: hub.list_models(),
         model: hub.model_selection(),
     })
@@ -125,7 +125,7 @@ pub(crate) fn config_read() -> Result<Value, AppError> {
     if let Some(agent) = value.get_mut("agent") {
         mask_secrets(agent);
     }
-    to_value(AgentSection {
+    to_value(AgentSectionView {
         agent: value.get("agent").cloned().unwrap_or(json!({})),
     })
 }
@@ -199,7 +199,7 @@ pub(crate) async fn endpoint_models(params: &Value) -> Result<Value, AppError> {
     let models = wem_agent::agent::endpoints::discovery::fetch_model_list(&info)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(ProviderModels { models })
+    to_value(ProviderModelsView { models })
 }
 
 #[cfg(test)]

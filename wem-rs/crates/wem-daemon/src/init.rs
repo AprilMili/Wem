@@ -79,7 +79,7 @@ fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
 
 fn build_model_registry(cfg: &Config) -> Catalog {
     let settings = crate::config::translate::agent_settings(&cfg.agent);
-    match wem_agent::agent::endpoints::build_router(
+    match wem_agent::agent::endpoints::build_catalog(
         &settings,
         &wem_agent::agent::sessions::prompt_text::DefaultPrompt,
     ) {
@@ -135,7 +135,6 @@ fn build_daemon_state(
         session_manager,
         mcp_align,
         agent_defaults: std::sync::Arc::new(std::sync::RwLock::new(crate::state::AgentDefaults {
-            fallback_model: cfg.agent.fallback_model.clone(),
             budget_tokens: cfg.agent.budget_tokens,
         })),
     })

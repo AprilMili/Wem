@@ -271,7 +271,7 @@ impl SessionRegistry {
         Ok(id)
     }
 
-    /// 主 Agent 的事件流：带着主 Agent 账本的入口，补发工具事件时回账本取正文
+    /// 主 Agent 的事件流：带着主 Agent 消息记录的入口，补发工具事件时回消息记录取正文
     fn new_main_stream(&self, session_id: &str) -> AgentEventStream {
         AgentEventStream::new_with_ledger_and_normalizer(
             session_id,
@@ -292,7 +292,7 @@ impl SessionRegistry {
         id: String,
         config: AgentConfig,
         folder: Option<String>,
-        viewed: Vec<crate::agent::ledger::LedgerMessage>,
+        viewed: Vec<crate::agent::ledger::Message>,
         channels: SessionChannels,
     ) -> SessionChannels {
         let session_cancel = tokio_util::sync::CancellationToken::new();
@@ -466,7 +466,7 @@ impl SessionRegistry {
                 return false;
             }
         };
-        // 崩溃恢复重投：读取账本、写消息、更新索引、销账在同一事务里完成。
+        // 崩溃恢复重投：读取消息记录、写消息、更新索引、销账在同一事务里完成。
         match history.claim_pending_queued_inputs(id) {
             Ok(messages) => viewed.extend(messages),
             Err(error) => {
@@ -838,7 +838,7 @@ impl SessionRegistry {
     ///（正在跑的不中断）。配置文件的读取是 daemon 的职责，core 不自己读。
     /// 经 SessionDeps 的共享句柄替换——全部 Session 立即可见
     pub fn reload_config(&self, cfg: &AgentSettings) -> Result<ReloadSummary, String> {
-        let endpoints = crate::agent::endpoints::build_router(cfg, self.deps.prompt.as_ref())?;
+        let endpoints = crate::agent::endpoints::build_catalog(cfg, self.deps.prompt.as_ref())?;
         let summary = ReloadSummary {
             model: cfg.model.clone(),
             default_provider: endpoints

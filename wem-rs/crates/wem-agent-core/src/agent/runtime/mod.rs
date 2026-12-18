@@ -3,18 +3,18 @@
 //! tool_gate 是一次工具调用的唯一入口（权限 → 并发与超时 → 执行 → 审计）；
 //! panic 隔离出口的文案提取在 error.rs，循环、工具闸门、会话通知层共用。
 //!
-//! 账本的形状在 agent::ledger、落盘在 wem-agent 的会话层，上下文组装在
+//! 消息记录的形状在 agent::ledger、落盘在 wem-agent 的会话层，上下文组装在
 //! agent::context——本域只管「跑起来」。
 
-pub use model_router::ModelRouter;
-pub use model_router::{RouteFailure, TurnModel};
+pub use model_selector::ModelSelector;
+pub use model_selector::ResolveFailure;
 
 pub mod agent;
 pub mod checkpoint;
 pub mod error;
 pub mod interaction_slot;
 pub mod loop_runner;
-pub mod model_router;
+pub mod model_selector;
 pub mod request_ledger;
 pub mod resources;
 pub mod tool_batch;

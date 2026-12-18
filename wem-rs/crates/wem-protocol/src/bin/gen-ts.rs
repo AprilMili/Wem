@@ -6,27 +6,28 @@ use std::path::{Path, PathBuf};
 
 use ts_rs::TS;
 use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig};
-use wem_protocol::wire::agent::audio::AudioSection;
-use wem_protocol::wire::agent::config::AgentSection;
+use wem_protocol::wire::agent::audio::AudioSectionView;
+use wem_protocol::wire::agent::config::AgentSectionView;
 use wem_protocol::wire::agent::context::ContextSnapshot;
 use wem_protocol::wire::agent::event::AgentStreamEvent;
 use wem_protocol::wire::agent::files::{
-    DirectoryEntry, DirectoryListing, FileContent, FileWriteConflict, FileWriteOutcome,
+    DirectoryEntryView, DirectoryListingView, FileContentView, FileWriteConflictView,
+    FileWriteOutcome,
 };
 use wem_protocol::wire::agent::mcp::McpStatus;
-use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
+use wem_protocol::wire::agent::model::{ModelListView, ProviderModelsView};
 use wem_protocol::wire::agent::session::{
-    AgentErrorNotification, CreatedSession, RosterStatus, SessionList, SessionMetadataNotification,
-    SessionSnapshot,
+    AgentErrorNotification, CreatedSession, RosterStatus, SessionListView,
+    SessionMetadataNotification, SessionSnapshot,
 };
-use wem_protocol::wire::agent::snapshot::TaskOutputResult;
-use wem_protocol::wire::server_info::{DaemonActivity, ServerInfo};
+use wem_protocol::wire::agent::snapshot::TaskOutputResultView;
+use wem_protocol::wire::server_info::{DaemonActivityView, ServerInfo};
 
 use wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
 use wem_protocol::wire::knowledge::{
-    AssetsPutParams, AssetsPutResult, BlockChange, BlockLookup, BlockSearch, BlocksLookupParams,
-    BlocksLookupResult, DocumentChangeNotification, DocumentList, DocumentSnapshot,
-    DocumentSummary, Position, SearchHit, WorkspaceInfo,
+    AssetsPutParams, AssetsPutResult, BlockChange, BlockLookupView, BlockSearchView,
+    BlocksLookupParams, BlocksLookupResult, DocumentChangeNotification, DocumentList,
+    DocumentSnapshot, DocumentSummary, Position, SearchHitView, WorkspaceInfoView,
 };
 use wem_protocol::wire::rpc::{methods, notifications};
 
@@ -48,45 +49,45 @@ fn main() {
         }
         export::<SessionSnapshot>(&dir);
         export::<AgentStreamEvent>(&dir);
-        export::<wem_protocol::wire::agent::snapshot::EventCursor>(&dir);
+        export::<wem_protocol::wire::agent::snapshot::EventCursorView>(&dir);
         export::<SessionMetadataNotification>(&dir);
-        export::<TaskOutputResult>(&dir);
+        export::<TaskOutputResultView>(&dir);
         export::<ContextSnapshot>(&dir);
-        export::<SessionList>(&dir);
+        export::<SessionListView>(&dir);
         export::<CreatedSession>(&dir);
         export::<AgentErrorNotification>(&dir);
         // 执行单元状态：客户端按它分支，不再解析 status 文案
         export::<RosterStatus>(&dir);
         // 文件系统只读视图（fs.list / fs.read）：桌面端文件树与代码预览
-        export::<DirectoryListing>(&dir);
-        export::<DirectoryEntry>(&dir);
-        export::<FileContent>(&dir);
+        export::<DirectoryListingView>(&dir);
+        export::<DirectoryEntryView>(&dir);
+        export::<FileContentView>(&dir);
         // fs.write 的返回：成功与冲突都走正常返回
         export::<FileWriteOutcome>(&dir);
-        export::<FileWriteConflict>(&dir);
+        export::<FileWriteConflictView>(&dir);
         // daemon.activity：桌面端退出前判断能不能收 daemon
-        export::<DaemonActivity>(&dir);
+        export::<DaemonActivityView>(&dir);
         // server.info：协议版本（能不能连）+ 构建哈希（只显示）
         export::<ServerInfo>(&dir);
-        export::<AgentSection>(&dir);
-        export::<AudioSection>(&dir);
+        export::<AgentSectionView>(&dir);
+        export::<AudioSectionView>(&dir);
         export::<McpStatus>(&dir);
-        export::<ModelList>(&dir);
-        export::<ProviderModels>(&dir);
+        export::<ModelListView>(&dir);
+        export::<ProviderModelsView>(&dir);
         export::<DocumentSnapshot>(&dir);
         export::<DocumentList>(&dir);
         export::<DocumentChangeNotification>(&dir);
         export::<DocumentSummary>(&dir);
-        export::<SearchHit>(&dir);
-        export::<BlockSearch>(&dir);
+        export::<SearchHitView>(&dir);
+        export::<BlockSearchView>(&dir);
         export::<Position>(&dir);
         export::<BlockChange>(&dir);
-        export::<BlockLookup>(&dir);
+        export::<BlockLookupView>(&dir);
         export::<BlocksLookupParams>(&dir);
         export::<BlocksLookupResult>(&dir);
         export::<AssetsPutParams>(&dir);
         export::<AssetsPutResult>(&dir);
-        export::<WorkspaceInfo>(&dir);
+        export::<WorkspaceInfoView>(&dir);
         export::<McpServerConfig>(&dir);
         let method_entries = methods::ALL
             .iter()

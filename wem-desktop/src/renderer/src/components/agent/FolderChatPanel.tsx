@@ -19,7 +19,7 @@ import { ChatView, type ChatCommand } from './ChatView'
 import { TaskCard } from './TaskCard'
 import { emptyContext, type Entry, type ThinkingLevel } from '@/stores/chat-kit'
 import type { ApprovalDecision, QuestionAnswer } from '@/api/types'
-import type { RosterEntry } from '@/api/generated/RosterEntry'
+import type { RosterEntryView } from '@/api/generated/RosterEntryView'
 import type { ReactNode } from 'react'
 
 const FOLDER_COMMANDS: ChatCommand[] = [
@@ -90,8 +90,8 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
   )
   const entryExtra = useMemo(() => {
     if (mine.length === 0) return undefined
-    const anchored = new Map<string, RosterEntry[]>()
-    const leftovers: RosterEntry[] = []
+    const anchored = new Map<string, RosterEntryView[]>()
+    const leftovers: RosterEntryView[] = []
     for (const task of mine) {
       const hit = ctx.entries.find((entry) => entry.kind === 'tool' && entry.taskId === task.id)
       if (hit === undefined) {
@@ -154,7 +154,7 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
   )
 }
 
-const EMPTY_TASKS: RosterEntry[] = []
+const EMPTY_TASKS: RosterEntryView[] = []
 
 /** 会话页头部：只有当前对话的标题。切换、新建都在侧边栏的对话列表，这里不再放一份 */
 function SessionTitle({ tabKey }: { tabKey: string }) {

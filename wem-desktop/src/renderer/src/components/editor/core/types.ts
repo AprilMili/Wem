@@ -1,4 +1,4 @@
-import type { BlockNode, BlockType } from '@/types/knowledge'
+import type { BlockNodeView, BlockType } from '@/types/knowledge'
 import type { BlockAction as BlockLayerAction } from '@/components/block/BlockActionLayer'
 
 // ─── Editor Selection ───
@@ -32,7 +32,7 @@ export interface DragState {
   dropTarget: DropTarget | null
 }
 
-// ─── BlockNode Actions ───
+// ─── BlockNodeView Actions ───
 
 /** 文本块键盘/交互操作 */
 export type BlockAction =
@@ -96,7 +96,7 @@ export type BlockAction =
 
 /** 文本块组件共享 Props */
 export interface TextBlockProps {
-  block: BlockNode
+  block: BlockNodeView
   readonly: boolean
   placeholder?: string
   /** 被选中的块 ID 集合（跨块选中时使用） */

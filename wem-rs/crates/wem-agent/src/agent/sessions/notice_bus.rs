@@ -15,7 +15,7 @@ use tokio_util::task::TaskTracker;
 use wem_agent_core::agent::background::{
     BackgroundNotice, BackgroundNoticeKind, BackgroundNotify, BackgroundTask,
 };
-use wem_agent_core::agent::ledger::LedgerMessage;
+use wem_agent_core::agent::ledger::Message;
 use wem_agent_core::agent::prompt_text::PromptText;
 
 use super::MAIN_AGENT_ID;
@@ -125,7 +125,7 @@ impl Notice {
     /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份（种类 + 发送者）
     /// 由来源定。主 agent（inject_and_start）与子 agent（deliver_to_sub_agent）两条
     /// 投递路径共用——标签拼写与消息形态只此一份
-    pub fn to_message(&self) -> LedgerMessage {
+    pub fn to_message(&self) -> Message {
         let label = self.source.label();
         let text = if label.is_empty() {
             self.text.clone()
@@ -293,7 +293,7 @@ fn dispatch(
 pub fn interruption_notice(
     running: &[Arc<BackgroundTask>],
     prompt: &dyn PromptText,
-) -> Option<LedgerMessage> {
+) -> Option<Message> {
     let lines: Vec<wem_agent_core::agent::prompt_text::TaskLine<'_>> = running
         .iter()
         // 每条都带 id：重跑与 task_output 靠它认任务，光有摘要认不出来
@@ -303,7 +303,7 @@ pub fn interruption_notice(
         })
         .collect();
     prompt.task_interruption(&lines).map(|text| {
-        LedgerMessage::notice(
+        Message::notice(
             wem_agent_core::agent::ledger::MessageSender::new("system"),
             text,
         )

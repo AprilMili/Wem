@@ -118,7 +118,7 @@ flowchart TB
 | `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态              | 这台机器上的约定，agent、daemon、tui 三家同一份 | 任何依赖              |
 | `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）      | 它是两边的接口，在最底下                    | 任何一端的实现与规则        |
 | `wem-db`        | SQLite 的连接和公共设置                            | 会话库和知识库的索引库都要它，不在两边各写一份         | 表和表里的业务           |
-| `wem-agent-core` | 引擎：循环骨架、上下文装配与压缩、事件序号、计量、权限门、工具平台、框架钩子，以及模型接口（三家协议适配）与词汇。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
+| `wem-agent-core` | 引擎：循环骨架、上下文装配与压缩、事件序号、计量、权限门、工具平台、框架钩子，以及模型接口（三家协议适配）与词汇。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-agent-core与可装配harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
 | `wem-agent`     | 会话与应用层：装配、文案、工具实现、后台执行、存储实现、环境探针 | 它认识业务，也认识 core；core 不认识它 | 知识库、daemon、界面 |
 | `wem-doc`       | 文档内核：wemd 的解析与写回、块级操作与并发提交（块版本、占位、按提交撤销）   | 一篇文档的格式与块操作只有一份实现，知识库和将来的编辑入口共用 | 知识库、agent、界面      |
 | `wem-knowledge` | 知识库的领域语义与索引：块树、编辑规则、从包算出的索引行、工作空间          | 知识库是另一条能力，不依赖 agent             | agent、daemon、界面   |
@@ -207,33 +207,36 @@ wem-rs/crates/wem-layout/src/
 
 跑 git、向上找仓库根这类采集动作不在这里，在业务侧的环境探针（`wem-agent` 的 `agent/folder.rs`，实现 core 的 `EnvironmentProbe`）；core 只拿探针采回来的事实，自己不跑 git。两端传的形状（`FolderInfo`、`FolderSummary`）在接口层里。
 
-#### 模型接入：core 的 `model_api/`，端点与选择在业务
+#### 模型接入：core 的 `model/`，端点与选择在业务
 
 core 只留协议适配这一层：把三家的报文收成同一套内部形状。谁来决定用哪家、用哪个模型，那是业务的事，住在 `wem-agent/src/agent/endpoints/`。
 
-- `vocabulary/`：内容块、角色、发给模型的消息（`ModelMessage`）、用量。引擎与三家协议共用
-- `model_api/`：模型接口 `ModelApi` 与它要的输入（`ModelMessage`、`ToolDef`），三家协议各一个实现文件，连同流事件、错误、重试、HTTP 与 SSE
-- 端点、模型表与选择串在业务：`EndpointInfo` 是端点声明，`Endpoint` 把端点 id 挂在模型接口外面，`Catalog` 是模型名的表，`parse_model_selection` 读选择串，`RegisteredRouter` 实现 core 的 `ModelRouter`
+模型接入整块在 `wem-agent-core/src/model/`，它不依赖 `agent/` 下的任何东西，别的地方也能直接拿它用。
+
+- `model.rs`：`Model`——这一轮用的模型对象（名字、能力、`api`）
+- `api.rs`：契约 `ModelApi`（`stream_generation` / `complete_generation`），`api/` 下三家报文各一个实现文件
+- `kind.rs`：`ModelApiKind`——一家服务商用哪种报文，由调用方传给 `build_model_api`，不在 `EndpointConfig` 里
+- `capabilities.rs`：能力声明 `ModelCapabilities`、`ModelInput`、`ModelCost`
+- `config.rs`：`EndpointConfig`（地址、凭据、模型、生成参数）、`normalize_model`
+- `vocabulary/`：内容块、角色、发给模型的消息（`ModelMessage`）、用量。引擎与三家报文共用
+- 端点、模型表与选择串在业务：`EndpointInfo` 是端点声明，`Endpoint` 把端点 id 挂在模型接口外面，`Catalog` 是模型名的表，`parse_model_selection` 读选择串，`ConfigSelector` 实现 core 的 `ModelSelector`
 
 ```
-wem-rs/crates/wem-agent-core/src/
-├── vocabulary/
-│   ├── content.rs       内容块与产物引用
-│   ├── role.rs          角色
-│   ├── model_message.rs 发给模型的一条消息
-│   └── usage.rs         用量
-├── agent/model.rs       模型能力声明：ModelCapabilities、ModelInput、ModelCost
-└── model_api/
-    ├── model_api.rs     ModelApi 接口：stream_generation / complete_generation / name
-    ├── factory.rs       ModelApiFactory 与 build_model_api：按协议造实例
-    ├── config.rs        EndpointConfig 构造参数、ModelApiKind、normalize_model
-    ├── event.rs         GenerationEvent 与 GenerationEventStream
-    ├── stream.rs        聚合句柄：事件流 + finish，聚合只有一份
-    ├── error.rs         ModelApiError（超窗与断流的归类在这里）
-    ├── tool_def.rs      工具声明与 Chat / Responses 两种 schema
-    ├── http.rs          共享 HTTP 客户端、header、状态码映射、SSE 拆帧
-    ├── retry.rs         指数退避（建立阶段与流内共用同一口径）
-    └── api/             chat.rs / responses.rs / anthropic.rs，一个协议一个文件
+wem-rs/crates/wem-agent-core/src/model/
+├── model.rs          Model：名字 / api / 能力
+├── api.rs            ModelApi 契约（stream_generation / complete_generation）
+├── api/              chat.rs / responses.rs / anthropic.rs / image.rs
+├── kind.rs           ModelApiKind：一家服务商用哪种报文
+├── capabilities.rs   ModelCapabilities、ModelInput、ModelCost
+├── config.rs         EndpointConfig、normalize_model
+├── vocabulary/       content.rs / role.rs / model_message.rs / usage.rs
+├── factory.rs        ModelApiFactory 与 build_model_api：按报文种类造实例
+├── event.rs          GenerationEvent 与 GenerationEventStream
+├── stream.rs         聚合句柄：事件流 + finish，聚合只有一份
+├── error.rs          ModelApiError（超窗与断流的归类在这里）
+├── tool_def.rs       工具声明与 Chat / Responses 两种 schema
+├── http.rs           共享 HTTP 客户端、header、状态码映射、SSE 拆帧
+└── retry.rs          指数退避（建立阶段与流内共用同一口径）
 ```
 
 `Usage` 是这一层内部的单次上报，只有它认得三家协议的原始字段。要出线时由 daemon 的投影翻成接口对象的 `UsageReport`，两边不互相依赖。
@@ -241,7 +244,7 @@ wem-rs/crates/wem-agent-core/src/
 
 #### 引擎：wem-agent-core
 
-与业务无关、与 agent 怎么配置无关的那一层。判断标准见 `03-agent-core/01-harness` 一篇的「边界：core 不认识什么」：它知不知道业务、知不知道配置？知道就不该在这。
+与业务无关、与 agent 怎么配置无关的那一层。判断标准见 `03-agent-core/01-agent-core与可装配harness` 一篇的「边界：core 不认识什么」：它知不知道业务、知不知道配置？知道就不该在这。
 
 ```
 wem-rs/crates/wem-agent-core/src/
@@ -254,7 +257,7 @@ wem-rs/crates/wem-agent-core/src/
 │   │                 （decide 判据、masking 折叠、compact 摘要、transform 三个触点、unit 单元），
 │   │                 metering 是计量（usage、limits、estimate），fold 是消息折叠
 │   ├── events/       内核事件：AgentUpdate 与 LoopPhase
-│   ├── ledger/       账本的词汇：消息、种类、发送者、历史、写入
+│   ├── ledger/       消息记录的词汇：消息、种类、发送者、历史、写入
 │   ├── permission/   权限引擎：规则、引擎、决策链、危险命令
 │   ├── tools/        工具平台：Tool trait、参数、调用环境、结果、登记表、规格、
 │   │                 可见性、编辑守卫、编辑快照、产物存储、结果配对
@@ -274,7 +277,7 @@ wem-rs/crates/wem-agent/src/
 ├── agent/
 │   ├── sessions/     应用层。session/ 是一个会话自己的事；registry 管会话集合与生命周期；
 │   │                 commands 是会话级命令的落点；catalog 是活跃会话的内存目录；
-│   │                 history 是不属于消息的账本记录（清空/压缩/回退/收尾）；
+│   │                 history 是不属于消息的消息记录记录（清空/压缩/回退/收尾）；
 │   │                 prompt_text 是文案实现，artifact_store 与 edit_snapshot 是存储实现
 │   ├── tools/        具体工具：builtin 一个工具一个文件，shared 是共用的概念，
 │   │                 mcp 是外部来源的客户端
@@ -424,7 +427,7 @@ wem-vscode/src/
 | 执行     | 一轮怎么跑：一步 = 要输入、调模型、跑工具、记事件            | runtime                                               |
 | 领域     | 规则和状态：权限、钩子、上下文、工具的规则、任务登记         | permission、hooks、context、tools、tasks              |
 | 基础设施 | 和外面打交道：模型服务商、进程、会话库                       | 模型接口、shell、repo                                 |
-| 共用     | 几层都要用、但谁也不属于的东西：账本的写入形状、排队输入的记录、事件流、来源标识 | agent 顶层几个谁也不认识的文件，现在还散在各处 |
+| 共用     | 几层都要用、但谁也不属于的东西：消息记录的写入形状、排队输入的记录、事件流、来源标识 | agent 顶层几个谁也不认识的文件，现在还散在各处 |
 
 ```mermaid
 flowchart TB

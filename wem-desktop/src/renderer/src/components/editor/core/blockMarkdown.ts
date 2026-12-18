@@ -4,7 +4,7 @@
  * 复制、剪切块走这里：整棵子树（含子列表、表格、代码、公式）写成 Markdown 进剪贴板，
  * 粘贴时照旧走智能粘贴切回块，嵌套就通了。行内格式原样留在正文里。
  */
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { headingLevel } from './node.ts'
 
 function fence(content: string, language: string): string {
@@ -14,7 +14,7 @@ function fence(content: string, language: string): string {
   return `${mark}${language}\n${content}\n${mark}`
 }
 
-export function blockToMarkdown(block: BlockNode): string {
+export function blockToMarkdown(block: BlockNodeView): string {
   switch (block.type) {
     case 'paragraph':
       return block.content ?? ''
@@ -52,11 +52,11 @@ export function blockToMarkdown(block: BlockNode): string {
 }
 
 /** 几块用空行隔开（整条回复、多选复制的形状） */
-export function blocksToMarkdown(blocks: BlockNode[]): string {
+export function blocksToMarkdown(blocks: BlockNodeView[]): string {
   return blocks.map(blockToMarkdown).join('\n\n')
 }
 
-function listToMarkdown(list: BlockNode, depth: number): string {
+function listToMarkdown(list: BlockNodeView, depth: number): string {
   const ordered = list.props.ordered === true
   const start = typeof list.props.start === 'number' ? list.props.start : 1
   return list.children
@@ -64,7 +64,7 @@ function listToMarkdown(list: BlockNode, depth: number): string {
     .join('\n')
 }
 
-function itemToMarkdown(item: BlockNode, marker: string, depth: number): string {
+function itemToMarkdown(item: BlockNodeView, marker: string, depth: number): string {
   const indent = '  '.repeat(depth)
   const check = typeof item.props.checked === 'boolean' ? `[${item.props.checked ? 'x' : ' '}] ` : ''
   const lines = [`${indent}${marker}${check}${item.content ?? ''}`]

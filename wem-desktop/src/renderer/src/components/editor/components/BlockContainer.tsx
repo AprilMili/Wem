@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { BlockActionLayer } from '@/components/block/BlockActionLayer'
 import { BlockView, type BlockFeatures } from '@/components/block/BlockView'
 import type { BlockRendererProps } from '../core/types'
@@ -22,13 +22,13 @@ import { focusBlock } from '../core/SelectionManager'
 import { EditorErrorBoundary } from '../contexts/EditorErrorBoundary'
 import { matchEvent } from '../core/shortcuts/registry'
 
-// ─── BlockNode Type → Component 路由 ───
+// ─── BlockNodeView Type → Component 路由 ───
 
 /** 代码块和表格走 BlockView：按能力选实现，这里要的是可编辑 */
 const EDITING: BlockFeatures = { editing: true, streaming: false }
 
 interface ContentRouterProps extends BlockRendererProps {
-  block: BlockNode
+  block: BlockNodeView
 }
 
 function BlockContentRouter({ block, ...props }: ContentRouterProps) {
@@ -80,13 +80,13 @@ function DropIndicator({ position }: { position: 'before' | 'after' }) {
 // ─── BlockContainer ───
 
 interface BlockContainerProps extends BlockRendererProps {
-  block: BlockNode
+  block: BlockNodeView
   /** 嵌套深度：list_item 在 list 中的层级，0-based */
   listItemDepth?: number
 }
 
 /** 判断一个块是否可折叠（heading 且有子块） */
-function isCollapsible(block: BlockNode): boolean {
+function isCollapsible(block: BlockNodeView): boolean {
   return (
     (block.type === 'heading' || block.type === 'list') &&
     (block.children ?? []).length > 0
@@ -98,12 +98,12 @@ const NON_TEXT_BLOCK_TYPES = new Set([
   'thematic_break', 'math_block', 'image', 'video', 'audio', 'iframe', 'embed',
 ])
 
-function isNonTextBlock(block: BlockNode): boolean {
+function isNonTextBlock(block: BlockNodeView): boolean {
   return NON_TEXT_BLOCK_TYPES.has(block.type)
 }
 
 /** 获取 List 块的 ordered 属性（用于 CSS data 属性） */
-function getListOrderedAttr(block: BlockNode): string | undefined {
+function getListOrderedAttr(block: BlockNodeView): string | undefined {
   if (block.type === 'list') return String(listOrdered(block))
   return undefined
 }

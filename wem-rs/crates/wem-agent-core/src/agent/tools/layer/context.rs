@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 use crate::agent::permission::Clearance;
 use crate::agent::tools::question::{Question, QuestionReply};
 
@@ -54,7 +54,7 @@ pub trait AskSink: Send + Sync {
 #[async_trait::async_trait]
 pub trait EventSink: Send + Sync {
     /// 引擎每产生一个事实就调一次。实现必须等自己的事办完再返回——
-    /// 账本在这里落盘，返回时消息必须已经写进库，否则断电会少一条
+    /// 消息记录在这里落盘，返回时消息必须已经写进库，否则断电会少一条
     async fn emit(&self, update: AgentUpdate);
 }
 
@@ -73,7 +73,7 @@ pub struct HistoryRecord {
     pub seq: i64,
     /// 落库时刻（UTC Unix 毫秒）：检索结果按时间标注
     pub created_at_ms: i64,
-    pub message: LedgerMessage,
+    pub message: Message,
 }
 
 /// 一条命中及其相邻上下文。上下文按追加顺序取邻域，不参与查询匹配。

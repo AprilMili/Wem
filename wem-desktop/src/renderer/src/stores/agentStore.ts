@@ -31,7 +31,7 @@ import {
 } from '@/api/agent'
 import type { AgentErrorNotification, SessionSummary } from '@/api/types'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
-import type { AgentSnapshot } from '@/api/generated/AgentSnapshot'
+import type { AgentSnapshotView } from '@/api/generated/AgentSnapshotView'
 import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
@@ -119,7 +119,7 @@ function withAgentSnapshot(
   key: string,
   sessionId: string,
   agentId: string,
-  snapshot: AgentSnapshot,
+  snapshot: AgentSnapshotView,
 ): Record<string, ChatShard> {
   return patchShard(chats, key, () => ({
     ctx: {

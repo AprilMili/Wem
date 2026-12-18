@@ -7,7 +7,7 @@
  * - 升级：列表在某个列表项里（嵌套）→ 选中项一起挪到那个列表项的后面；
  *   列表在顶层 → 各是一条，交给退出列表（项变段落）。
  */
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { findBlockById, parentOf } from './BlockOperations.ts'
 
 export type ListIndentPlan =
@@ -21,7 +21,7 @@ export type ListOutdentPlan =
   | { kind: 'exit'; itemIds: string[] }
 
 /** 选中的块都在同一个列表里、连成一段，按列表里的顺序排好交回来 */
-function itemsOfOneList(tree: BlockNode[], blockIds: readonly string[]): { list: BlockNode; items: BlockNode[] } | null {
+function itemsOfOneList(tree: BlockNodeView[], blockIds: readonly string[]): { list: BlockNodeView; items: BlockNodeView[] } | null {
   if (blockIds.length === 0 || new Set(blockIds).size !== blockIds.length) return null
   const nodes = blockIds.map((id) => findBlockById(tree, id))
   if (nodes.some((node) => !node || node.type !== 'list_item')) return null
@@ -34,7 +34,7 @@ function itemsOfOneList(tree: BlockNode[], blockIds: readonly string[]): { list:
   return { list, items: indices.map((index) => list.children[index]) }
 }
 
-export function planListItemIndent(tree: BlockNode[], blockIds: readonly string[]): ListIndentPlan {
+export function planListItemIndent(tree: BlockNodeView[], blockIds: readonly string[]): ListIndentPlan {
   const found = itemsOfOneList(tree, blockIds)
   if (!found) return { kind: 'none' }
   const order = found.list.children.map((child) => child.id)
@@ -52,7 +52,7 @@ export function planListItemIndent(tree: BlockNode[], blockIds: readonly string[
   }
 }
 
-export function planListItemOutdent(tree: BlockNode[], blockIds: readonly string[]): ListOutdentPlan {
+export function planListItemOutdent(tree: BlockNodeView[], blockIds: readonly string[]): ListOutdentPlan {
   const found = itemsOfOneList(tree, blockIds)
   if (!found) return { kind: 'none' }
   const itemIds = found.items.map((item) => item.id)

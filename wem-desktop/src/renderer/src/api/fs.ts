@@ -10,29 +10,29 @@
  * 不许静默截断。写按版本：读到时的 version 原样交回，磁盘上那份变了就回 conflict，不覆盖。
  */
 
-import type { DirectoryListing } from './generated/DirectoryListing'
-import type { FileContent } from './generated/FileContent'
+import type { DirectoryListingView } from './generated/DirectoryListingView'
+import type { FileContentView } from './generated/FileContentView'
 import type { FileWriteOutcome } from './generated/FileWriteOutcome'
 import { rpcMethods } from './generated/rpcMethods'
 import { wemBridge } from './wemBridge'
 import { wsClient } from './ws'
 
-export type { DirectoryEntry } from './generated/DirectoryEntry'
-export type { DirectoryListing } from './generated/DirectoryListing'
-export type { FileContent } from './generated/FileContent'
+export type { DirectoryEntryView } from './generated/DirectoryEntryView'
+export type { DirectoryListingView } from './generated/DirectoryListingView'
+export type { FileContentView } from './generated/FileContentView'
 export type { FileWriteOutcome } from './generated/FileWriteOutcome'
 
 /** 列一层目录。path 为空串 = 文件夹本身 */
-export function listDir(folder: string, path = ''): Promise<DirectoryListing> {
-  return wsClient.rpc<DirectoryListing>(rpcMethods.fs_list, { folder, path })
+export function listDir(folder: string, path = ''): Promise<DirectoryListingView> {
+  return wsClient.rpc<DirectoryListingView>(rpcMethods.fs_list, { folder, path })
 }
 
 /**
  * 读一个文件。超过 daemon 的上限时 content 是前一段，truncated 为真。
  * version 是整段字节的内容指纹（blake3），保存时原样交回做版本检查
  */
-export function readFile(folder: string, path: string): Promise<FileContent> {
-  return wsClient.rpc<FileContent>(rpcMethods.fs_read, { folder, path })
+export function readFile(folder: string, path: string): Promise<FileContentView> {
+  return wsClient.rpc<FileContentView>(rpcMethods.fs_read, { folder, path })
 }
 
 /**

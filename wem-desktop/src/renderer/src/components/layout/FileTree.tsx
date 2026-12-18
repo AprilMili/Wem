@@ -20,7 +20,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, File, Folder, FolderOpen, FolderTree } from 'lucide-react'
 import { listDir } from '@/api/fs'
-import type { DirectoryListing } from '@/api/fs'
+import type { DirectoryListingView } from '@/api/fs'
 import { isElectron } from '@/api/fs'
 import { isBinaryPath } from '@/api/fileKind'
 import { CACHE_KEYS, isStale, listCache } from '@/api/listCache'
@@ -68,13 +68,13 @@ function TreeNode({
   onUnsupported,
 }: {
   folder: string
-  entry: DirectoryListing['entries'][number]
+  entry: DirectoryListingView['entries'][number]
   depth: number
   /** 点了打不开的文件：交一句说明给树顶 */
   onUnsupported(name: string): void
 }) {
   const [expanded, setExpanded] = useState(() => expandedSet(folder).has(entry.path))
-  const [listing, setListing] = useState<DirectoryListing | null>(null)
+  const [listing, setListing] = useState<DirectoryListingView | null>(null)
   const [listingAt, setListingAt] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const isActive = useWindowStore((s) => s.panes.tabs[entry.path] !== undefined)
@@ -86,7 +86,7 @@ function TreeNode({
   /** 拉子目录：先读缓存立刻画，再 fs.list 替换；失败时只在这个目录没东西可看时报错 */
   const load = async (fromCache: boolean): Promise<void> => {
     if (fromCache && listing === null) {
-      const cached = listCache.read<DirectoryListing>(key)
+      const cached = listCache.read<DirectoryListingView>(key)
       if (cached !== null) {
         setListing(cached.value)
         setListingAt(cached.at)
@@ -177,7 +177,7 @@ function TreeNode({
 export function FileTree() {
   const folder = useFolderStore((s) => s.dir)
   const openError = useWorkspaceStore((s) => s.error)
-  const [listing, setListing] = useState<DirectoryListing | null>(null)
+  const [listing, setListing] = useState<DirectoryListingView | null>(null)
   /** 这份 listing 是什么时候拿到的（缓存命中时是写入缓存那刻；null = 没有数据） */
   const [listingAt, setListingAt] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -200,7 +200,8 @@ export function FileTree() {
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   if (loadedFor !== folder) {
     setLoadedFor(folder)
-    const cached = folder === null ? null : listCache.read<DirectoryListing>(CACHE_KEYS.dir(folder, ''))
+    const cached =
+      folder === null ? null : listCache.read<DirectoryListingView>(CACHE_KEYS.dir(folder, ''))
     setListing(cached?.value ?? null)
     setListingAt(cached?.at ?? null)
     setError(null)

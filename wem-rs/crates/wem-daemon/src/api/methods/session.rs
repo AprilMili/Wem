@@ -4,11 +4,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use wem_protocol::wire::ack::Ack;
-use wem_protocol::wire::agent::context::UserContext;
-use wem_protocol::wire::agent::permission::ApprovalDecision;
-use wem_protocol::wire::agent::run::DequeuedInput;
-use wem_protocol::wire::agent::session::SessionSearch;
-use wem_protocol::wire::agent::snapshot::TaskStopped;
+use wem_protocol::wire::agent::context::UserContextView;
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
+use wem_protocol::wire::agent::run::DequeuedInputView;
+use wem_protocol::wire::agent::session::SessionSearchView;
+use wem_protocol::wire::agent::snapshot::TaskStoppedView;
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
@@ -51,7 +51,7 @@ struct ResolvePermissionParams {
     session_id: String,
     /// PermissionRequired 事件里的全局唯一审批 id
     approval_id: String,
-    decision: ApprovalDecision,
+    decision: ApprovalDecisionView,
 }
 
 #[derive(Deserialize)]
@@ -59,7 +59,7 @@ struct ResolveQuestionParams {
     session_id: String,
     /// 提问回执：每问的答案（按 id 映射：选中索引 + 「其它」自由文本）
     /// 加上结束原因（用户作答 / 超时自动继续 / 用户放弃）
-    reply: wem_protocol::wire::agent::event::QuestionReply,
+    reply: wem_protocol::wire::agent::event::QuestionReplyView,
 }
 
 #[derive(Deserialize)]
@@ -100,7 +100,7 @@ struct SearchParams {
 #[derive(Deserialize)]
 struct UpdateContextParams {
     session_id: String,
-    context: UserContext,
+    context: UserContextView,
 }
 
 /// session.send：启动一轮对话。成功即返回，事件经这条连接的转发任务推送；
@@ -179,7 +179,7 @@ pub(crate) async fn dequeue(params: &Value, state: &WsState) -> Result<Value, Ap
         .dequeue_input(&p.session_id, &p.id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(DequeuedInput { text })
+    to_value(DequeuedInputView { text })
 }
 
 /// session.permissions：权限快照（规则 deny 组在前、组内按来源优先级 + bypass 开关）
@@ -230,10 +230,10 @@ pub(crate) async fn resolve_question(params: &Value, state: &WsState) -> Result<
 /// 回执的内核形状：答案与结束原因逐档翻（内核那一份是 ask_user 的词汇）。
 /// 线上叫法不进内核——边界的参数翻译只在这一处发生
 fn question_reply(
-    reply: &wem_protocol::wire::agent::event::QuestionReply,
+    reply: &wem_protocol::wire::agent::event::QuestionReplyView,
 ) -> wem_agent::agent::tools::question::QuestionReply {
     use wem_agent::agent::tools::question::QuestionResolution;
-    use wem_protocol::wire::agent::event::QuestionResolution as WireResolution;
+    use wem_protocol::wire::agent::event::QuestionResolutionView as WireResolution;
 
     wem_agent::agent::tools::question::QuestionReply {
         answers: reply
@@ -294,7 +294,7 @@ pub(crate) async fn search(params: &Value, state: &WsState) -> Result<Value, App
         .search_history(&p.session_id, &p.query, p.limit.unwrap_or(30))
         .await
         .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
-    to_value(SessionSearch { hits })
+    to_value(SessionSearchView { hits })
 }
 
 /// session.task_output：读长任务输出（/agents 面板；与模型侧 task_output 同一入口）
@@ -318,7 +318,7 @@ pub(crate) async fn task_terminate(params: &Value, state: &WsState) -> Result<Va
         .terminate_task(&p.session_id, &p.task_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(TaskStopped { stopped })
+    to_value(TaskStoppedView { stopped })
 }
 
 /// session.update_context：更新用户上下文

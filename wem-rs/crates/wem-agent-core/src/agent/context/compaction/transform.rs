@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::model_api::ModelApi;
+use crate::model::ModelApi;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -118,9 +118,9 @@ impl ContextTransform for ContextCompactor {
 mod tests {
     use super::*;
     use crate::agent::context::{ContextManager, ContextPolicy, ContextTransform};
-    use crate::agent::ledger::{HistoryWrite, LedgerMessage, MessageKind};
-    use crate::model_api::{GenerationStream, ModelApiError, ToolDef};
-    use crate::vocabulary::ModelMessage;
+    use crate::agent::ledger::{HistoryWrite, Message, MessageKind};
+    use crate::model::vocabulary::ModelMessage;
+    use crate::model::{GenerationStream, ModelApiError, ToolDef};
 
     /// 摘要替身：要么给一段短摘要，要么失败
     struct SummaryProvider {
@@ -174,11 +174,7 @@ mod tests {
             Arc::new(crate::tests::TestPrompt::default()),
             Arc::new(crate::tests::TestProbe),
         );
-        cm.set_messages(
-            (0..6)
-                .map(|_| LedgerMessage::user("字".repeat(20_000)))
-                .collect(),
-        );
+        cm.set_messages((0..6).map(|_| Message::user("字".repeat(20_000))).collect());
         cm
     }
 
@@ -223,7 +219,7 @@ mod tests {
             Arc::new(crate::tests::TestPrompt::default()),
             Arc::new(crate::tests::TestProbe),
         );
-        cm.calibrate(crate::vocabulary::Usage {
+        cm.calibrate(crate::model::vocabulary::Usage {
             input_tokens: 900,
             output_tokens: 10,
             ..Default::default()

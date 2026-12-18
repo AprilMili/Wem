@@ -75,7 +75,7 @@
 
 49. **名字说是什么，不说怎么用，不自造缩写**：不删字（message 不写 msg），常见缩写可用（id、url、ref）。类型是名词（LedgerMessage、MessageKind），trait 是能力（Provider），newtype 与内层同义（MessageSender 不叫 SenderWrap）。
 50. **数字带单位，布尔带判断词**：created_at_ms、original_bytes、max_tokens；布尔用 is_ / has_ / should_，不用 flag、check、enabled_only。
-51. **同一概念出现两套时，两边名字都要自解释**：禁止 Dto、Wire、Inner、Entity 这类后缀区分内外。对外那份用领域裸名（Message），内部那份用说明处境的名字（LedgerMessage、provider::Usage）。靠别名 use ... as 消歧是症状，不是解法。
+51. **接口对象按角色命名，内部对象用领域裸名**：接口层（`wem-protocol` 的 `settings/` 与 `wire/`）的类型名要带角色词，说出它在交互里扮演什么：`…Request` / `…Response`（方法参数与返回）、`…Event`（事件）、`…View`（客户端读到的形状）、`…Snapshot`（一次快照）、`…Summary`（摘要）、`…Report`（上报）、`…Status`（状态）、`…Result` / `…Outcome`（结果）、`…Config` / `…Settings`（配置形状）、`…Info`（一条声明）、`…Kind`（种类）。内核与业务的内部类型不带角色词，用领域裸名（`Message`、`ContentBlock`、`Usage`、`EndpointConfig`）。一个概念两边都有时，接口那份必须带角色词、不许跟内部同名，也不要在内部那份上加处境词来回避（`LedgerMessage` 那种）。禁止 Dto、VO、Entity、Wire、Inner 这类不表达角色的后缀；靠 `use ... as` 别名消歧是症状，不是解法。
 52. **原子对象用领域裸名，不带域前缀**：ContentBlock、Role、ToolArtifactRef 不属于任何一层，所以不叫 CoreContentBlock、SharedContentBlock。
 53. **文件名 = 主类型名（snake_case），一个概念一个文件**：MessageSender 的文件叫 sender.rs 或 message_sender.rs，不许塞进 id.rs 凑数。入口 mod.rs、lib.rs 只声明与转出。
 54. **方法与构造器按标准库约定**：as_ 借用转引用、to_ 生成新值（有代价）、into_ 消费自身、take_ 取走并置空、set_、with_（闭包访问）、replace_；构造器 new 唯一，多个用 new_with_，返回 Result 的用 try_new_；值转换优先 from_ 配 From 实现。clippy 的 wrong_self_convention、new_without_default 已在盯。

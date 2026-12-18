@@ -7,28 +7,28 @@
  * 打开一篇文档拿到整棵树和版本号。每一次改动都可以带上版本号，交回改完的树和新的
  * 版本号。文档在调用方读过之后被别人改过，带上旧版本号的改动会被拒绝，见 isStale。
  */
-import type { BlockLookup } from './generated/BlockLookup'
-import type { BlockSearch } from './generated/BlockSearch'
+import type { BlockLookupView } from './generated/BlockLookupView'
+import type { BlockSearchView } from './generated/BlockSearchView'
 import type { DocumentChangeNotification } from './generated/DocumentChangeNotification'
 import type { DocumentList } from './generated/DocumentList'
 import { rpcMethods, rpcNotifications } from './generated/rpcMethods'
 import { RpcError, wsClient } from './ws'
 import type {
   BlockChange,
-  BlockNode,
+  BlockNodeView,
   DocumentSnapshot,
   DocumentSummary,
   Position,
-  SearchHit,
-  WorkspaceInfo,
+  SearchHitView,
+  WorkspaceInfoView,
 } from '@/types/knowledge'
 
 // ─── 工作空间 ────────────────────────────────────────────────────────
 
 /** 打开一个文件夹成为工作空间。文件夹必须已经在；已经打开着的交回原来的句柄。 */
-export function openWorkspace(path: string): Promise<WorkspaceInfo> {
+export function openWorkspace(path: string): Promise<WorkspaceInfoView> {
   return wsClient
-    .rpc<{ workspace: WorkspaceInfo }>(rpcMethods.workspaces_open, { path })
+    .rpc<{ workspace: WorkspaceInfoView }>(rpcMethods.workspaces_open, { path })
     .then((result) => result.workspace)
 }
 
@@ -79,7 +79,7 @@ export function insertBlock(
   workspace: string,
   docId: string,
   at: Position,
-  block: BlockNode,
+  block: BlockNodeView,
   version?: string | null,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.blocks_insert, {
@@ -152,9 +152,9 @@ export function searchBlocks(
   query: string,
   docId?: string,
   limit?: number,
-): Promise<SearchHit[]> {
+): Promise<SearchHitView[]> {
   return wsClient
-    .rpc<BlockSearch>(rpcMethods.blocks_search, { workspace, query, doc_id: docId, limit })
+    .rpc<BlockSearchView>(rpcMethods.blocks_search, { workspace, query, doc_id: docId, limit })
     .then((result) => result.hits)
 }
 
@@ -178,9 +178,9 @@ export const DOCUMENT_DELETED = rpcNotifications.document_deleted
  * 按 ID 找块：它所在的文档，和块本身。给悬浮预览和失效引用检查用。
  * 找不到的块交回 block 为 null。
  */
-export function lookupBlocks(workspace: string, blockIds: string[]): Promise<BlockLookup[]> {
+export function lookupBlocks(workspace: string, blockIds: string[]): Promise<BlockLookupView[]> {
   return wsClient
-    .rpc<{ blocks: BlockLookup[] }>(rpcMethods.blocks_lookup, { workspace, block_ids: blockIds })
+    .rpc<{ blocks: BlockLookupView[] }>(rpcMethods.blocks_lookup, { workspace, block_ids: blockIds })
     .then((result) => result.blocks)
 }
 

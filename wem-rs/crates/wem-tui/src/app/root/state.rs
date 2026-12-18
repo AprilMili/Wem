@@ -238,7 +238,7 @@ impl App {
             }
             None if start_in_session_picker => (
                 String::new(),
-                wem_protocol::wire::agent::snapshot::AgentHistoryPage::default(),
+                wem_protocol::wire::agent::snapshot::AgentHistoryPageView::default(),
                 model.clone(),
                 None,
             ),
@@ -246,7 +246,7 @@ impl App {
             // 由下面的首次引导把用户送进设置界面
             None if models_missing => (
                 String::new(),
-                wem_protocol::wire::agent::snapshot::AgentHistoryPage::default(),
+                wem_protocol::wire::agent::snapshot::AgentHistoryPageView::default(),
                 model.clone(),
                 None,
             ),
@@ -255,7 +255,7 @@ impl App {
                 //（见 request_main_agent）
                 (
                     String::new(),
-                    wem_protocol::wire::agent::snapshot::AgentHistoryPage::default(),
+                    wem_protocol::wire::agent::snapshot::AgentHistoryPageView::default(),
                     model.clone(),
                     None,
                 )

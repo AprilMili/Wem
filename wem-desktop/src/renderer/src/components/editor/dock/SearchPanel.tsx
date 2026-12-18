@@ -8,7 +8,7 @@ import { Search } from 'lucide-react'
 import { listDocuments, searchBlocks } from '@/api/knowledge'
 import { useEditorSession } from '@/components/editor/core/session'
 import { Input } from '@/components/ui/input'
-import type { SearchHit } from '@/types/knowledge'
+import type { SearchHitView } from '@/types/knowledge'
 import { cn } from '@/lib/utils'
 import { openDocAtBlock } from './openDocAtBlock'
 
@@ -19,10 +19,10 @@ const HINT = 'px-3 py-4 text-center text-xs text-muted-foreground'
 interface HitGroup {
   docId: string
   title: string
-  hits: SearchHit[]
+  hits: SearchHitView[]
 }
 
-function groupByDoc(hits: SearchHit[], titles: ReadonlyMap<string, string>): HitGroup[] {
+function groupByDoc(hits: SearchHitView[], titles: ReadonlyMap<string, string>): HitGroup[] {
   const groups = new Map<string, HitGroup>()
   for (const hit of hits) {
     const group = groups.get(hit.doc_id)
@@ -36,7 +36,7 @@ export function SearchPanel() {
   const workspace = useEditorSession((s) => s.workspace)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
-  const [result, setResult] = useState<{ query: string; hits: SearchHit[] } | null>(null)
+  const [result, setResult] = useState<{ query: string; hits: SearchHitView[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
   const trimmed = query.trim()

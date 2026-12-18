@@ -1,4 +1,4 @@
-//! MessageIndex — 从 LedgerMessage 列表派生的分类索引。
+//! MessageIndex — 从 Message 列表派生的分类索引。
 //!
 //! 索引不保存消息正文，也不承担持久事实；消息列表变化后重新计算即可。
 
@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::agent::ledger::MessageKind;
 
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 
 #[derive(Debug, Clone, Default)]
 pub struct MessageIndex {
@@ -16,7 +16,7 @@ pub struct MessageIndex {
 }
 
 impl MessageIndex {
-    pub fn from_messages(messages: &[LedgerMessage]) -> Self {
+    pub fn from_messages(messages: &[Message]) -> Self {
         let mut index = Self::default();
         for message in messages {
             index.message_count += 1;
@@ -37,13 +37,13 @@ mod tests {
     use crate::agent::ledger::MessageSender;
     use crate::agent::sessions::message_label;
 
-    use crate::agent::ledger::LedgerMessage;
+    use crate::agent::ledger::Message;
 
     #[test]
     fn classifies_custom_senders_and_kinds() {
         let messages = [
-            LedgerMessage::notice(MessageSender::source("shell"), ""),
-            LedgerMessage::custom(
+            Message::notice(MessageSender::source("shell"), ""),
+            Message::custom(
                 MessageSender::source("shell"),
                 message_label::SUB_AGENT_REPORT,
                 "",

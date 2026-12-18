@@ -3,11 +3,11 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { blockToMarkdown, blocksToMarkdown } from './blockMarkdown.ts'
 import { markdownToBlocks } from '../../block/markdownToBlocks.ts'
 
-function node(type: BlockNode['type'], content: string, props: Record<string, unknown> = {}, children: BlockNode[] = []): BlockNode {
+function node(type: BlockNodeView['type'], content: string, props: Record<string, unknown> = {}, children: BlockNodeView[] = []): BlockNodeView {
   return { id: `id-${type}`, type, content, props, children }
 }
 
@@ -40,7 +40,7 @@ test('嵌套列表：每层两个空格缩进，有序带起始号，任务项�
 })
 
 /** 块的形状：去掉解析出来的偏移 ID，只留会写进协议的那几个键 */
-function shape(blocks: BlockNode[]): unknown[] {
+function shape(blocks: BlockNodeView[]): unknown[] {
   return blocks.map((block) => ({
     type: block.type,
     ...(block.content === undefined ? {} : { content: block.content }),
@@ -51,7 +51,7 @@ function shape(blocks: BlockNode[]): unknown[] {
 }
 
 test('写出去再粘贴回来：嵌套列表、任务项、代码块的形状不变', () => {
-  const blocks: BlockNode[] = [
+  const blocks: BlockNodeView[] = [
     node('paragraph', '上文'),
     node('list', '', { ordered: false }, [
       node('list_item', '甲', {}, [node('list', '', { ordered: false }, [node('list_item', '子')])]),

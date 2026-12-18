@@ -14,13 +14,13 @@
 //! - 压缩天然友好：上一条被摘要掉了，窗口里就没有可折叠的对象，不会出现
 //!   stub 指向一条已经不在上下文里的全文。
 //!
-//! 折叠只作用于发往模型的那份请求：组装拿的是消息列表的副本，账本、界面、
+//! 折叠只作用于发往模型的那份请求：组装拿的是消息列表的副本，消息记录、界面、
 //! 回退看到的仍是完整记录。
 
 use std::collections::HashMap;
 
-use crate::agent::ledger::LedgerMessage;
-use crate::vocabulary::ContentBlock;
+use crate::agent::ledger::Message;
+use crate::model::vocabulary::ContentBlock;
 
 /// 折叠窗口内完全重复的只读工具结果。
 ///
@@ -30,7 +30,7 @@ use crate::vocabulary::ContentBlock;
 /// 哪些工具可折由工具自己声明（Tool::repeat_safe），这里只问本 Step 的工具面；
 /// 判定归工具，机制归组装
 pub(crate) fn collapse_repeat_results(
-    messages: &mut [LedgerMessage],
+    messages: &mut [Message],
     prompt: &dyn crate::agent::prompt_text::PromptText,
     tool_set: &crate::agent::tools::AgentToolSet,
 ) {
@@ -142,7 +142,7 @@ mod tests {
     /// 折叠的判据在工具面上：用例用探针注册表解析一份（read_file 探针声明可折，
     /// 其余默认不折），调用点保持两参数
     fn collapse_repeat_results(
-        messages: &mut [LedgerMessage],
+        messages: &mut [Message],
         prompt: &dyn crate::agent::prompt_text::PromptText,
     ) {
         let registry = crate::tests::probe_registry();
@@ -152,8 +152,8 @@ mod tests {
     }
 
     /// 一次模型调用的集合：calls = (tool_use_id, 工具名, 参数)
-    fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> LedgerMessage {
-        LedgerMessage::assistant_blocks(
+    fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> Message {
+        Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             calls
                 .iter()
@@ -167,8 +167,8 @@ mod tests {
     }
 
     /// 一条工具结果消息（每个 id 一条 Text 结果）
-    fn result_message(results: &[(&str, &str)]) -> LedgerMessage {
-        LedgerMessage::tool_results(
+    fn result_message(results: &[(&str, &str)]) -> Message {
+        Message::tool_results(
             MessageSender::new(MessageSender::TOOL),
             results
                 .iter()
@@ -188,7 +188,7 @@ mod tests {
     }
 
     /// 窗口内每条工具结果的文字内容（子块拼起来）
-    fn result_texts(messages: &[LedgerMessage]) -> Vec<String> {
+    fn result_texts(messages: &[Message]) -> Vec<String> {
         messages
             .iter()
             .flat_map(|message| message.content())
@@ -208,7 +208,7 @@ mod tests {
     }
 
     /// 一次 read_file 的完整往返（调用 + 结果）
-    fn read_round(id: &str, args: serde_json::Value, body: &str) -> Vec<LedgerMessage> {
+    fn read_round(id: &str, args: serde_json::Value, body: &str) -> Vec<Message> {
         vec![
             call_message(&[(id, "read_file", args)]),
             result_message(&[(id, body)]),

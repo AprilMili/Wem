@@ -521,7 +521,7 @@ entries  {}{}{}",
 
 /// 任务耗时（「12s · 」；两个时间戳都解析得出才给——渲染不拿本机时钟量，
 /// 时间戳缺一个就只报状态不报耗时）
-fn task_duration(e: &wem_protocol::wire::agent::session::RosterEntry) -> String {
+fn task_duration(e: &wem_protocol::wire::agent::session::RosterEntryView) -> String {
     let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
     let (Some(start), Some(end)) = (
         e.started_at.as_deref().and_then(parse),
@@ -796,7 +796,7 @@ mod tests {
     /// /tasks：底部条只留在跑的任务，终态从这里查——命令、状态词、退出码一个不少
     #[tokio::test]
     async fn tasks_command_lists_finished_tasks_with_exit_code() {
-        use wem_protocol::wire::agent::session::{RosterStatus, SessionRoster};
+        use wem_protocol::wire::agent::session::{RosterStatus, SessionRosterView};
 
         let mut app = crate::tests::test_app().await;
         let mut done = crate::tests::roster_entry("t-done", RosterStatus::Done);
@@ -809,7 +809,7 @@ mod tests {
         failed.agent_id = Some("main".into());
         failed.summary = "cargo test".into();
         failed.exit_code = Some(3);
-        app.units.apply_roster(SessionRoster {
+        app.units.apply_roster(SessionRosterView {
             main_agent: crate::tests::roster_entry("main", RosterStatus::Idle),
             sub_agents: Vec::new(),
             tasks: vec![done, failed],

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 
 use crate::app::{App, AppPhase, OverlayKind};
 
@@ -186,7 +186,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => {
-                self.request_permission(ApprovalDecision::AllowOnce);
+                self.request_permission(ApprovalDecisionView::AllowOnce);
             }
             KeyCode::Char('a') => {
                 // 没有可固化的规则时 a 键不动作：卡片本身就不显示这个键
@@ -205,7 +205,7 @@ impl App {
                     self.needs_redraw = true;
                     return;
                 };
-                self.request_permission(ApprovalDecision::AllowAlways { rule });
+                self.request_permission(ApprovalDecisionView::AllowAlways { rule });
             }
             // d：拒绝并始终（同一建议规则值，方向为 deny）
             KeyCode::Char('d') => {
@@ -222,10 +222,10 @@ impl App {
                     self.needs_redraw = true;
                     return;
                 };
-                self.request_permission(ApprovalDecision::DenyAlways { rule });
+                self.request_permission(ApprovalDecisionView::DenyAlways { rule });
             }
             KeyCode::Char('n') | KeyCode::Esc => {
-                self.request_permission(ApprovalDecision::Deny);
+                self.request_permission(ApprovalDecisionView::Deny);
             }
             _ => {}
         }
@@ -247,18 +247,18 @@ mod tests {
             agent_id: "main".into(),
             model: "test".into(),
             entries: vec![
-                wem_protocol::wire::agent::context::ContextEntry::System("system".into()),
-                wem_protocol::wire::agent::context::ContextEntry::Message(
-                    wem_protocol::wire::agent::message::Message::user("问题"),
+                wem_protocol::wire::agent::context::ContextEntryView::System("system".into()),
+                wem_protocol::wire::agent::context::ContextEntryView::Message(
+                    wem_protocol::wire::agent::message::MessageView::user("问题"),
                 ),
             ],
-            stats: wem_protocol::wire::agent::context::ContextEntryStats {
+            stats: wem_protocol::wire::agent::context::ContextEntryStatsView {
                 environment_count: 1,
                 message_count: 1,
                 message_by_kind: vec![(wem_protocol::wire::agent::message::MessageKind::User, 1)],
                 message_by_sender: vec![("user".into(), 1)],
             },
-            tokens: wem_protocol::wire::agent::context::ContextTokenUsage {
+            tokens: wem_protocol::wire::agent::context::ContextTokenUsageView {
                 system: 2,
                 tools: 0,
                 runtime: 0,
@@ -355,7 +355,7 @@ mod tests {
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),
-            wem_protocol::wire::agent::permission::DecisionReason::Default,
+            wem_protocol::wire::agent::permission::DecisionReasonView::Default,
             vec![],
         ));
         app.handle_approval_key(key(KeyCode::Enter));
@@ -373,7 +373,7 @@ mod tests {
             "shell_exec".into(),
             serde_json::json!({"command": "rm -rf /tmp/x"}),
             "需要确认".into(),
-            wem_protocol::wire::agent::permission::DecisionReason::Default,
+            wem_protocol::wire::agent::permission::DecisionReasonView::Default,
             vec![],
         );
         ctx.shown_at = Instant::now() - std::time::Duration::from_secs(1);

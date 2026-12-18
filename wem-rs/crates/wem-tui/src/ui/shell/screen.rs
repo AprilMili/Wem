@@ -421,7 +421,7 @@ mod tests {
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),
-            wem_protocol::wire::agent::permission::DecisionReason::Default,
+            wem_protocol::wire::agent::permission::DecisionReasonView::Default,
             vec![],
         ));
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
@@ -468,24 +468,24 @@ mod tests {
     async fn question_panel_sits_below_history() {
         use crate::app::ChatEntry;
         use crate::app::root::agent_comm::PendingQuestion;
-        use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+        use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
 
         let mut app = test_app().await;
         app.main.chat.push_entry(ChatEntry::UserMessage {
             text: "HISTORY-ROW-MARKER".into(),
         });
         app.agent.pending_question = Some(PendingQuestion {
-            questions: vec![UserQuestion {
+            questions: vec![UserQuestionView {
                 id: "scope".into(),
                 header: "范围".into(),
                 question: "选哪个范围".into(),
                 detail: None,
                 options: vec![
-                    QuestionOption {
+                    QuestionOptionView {
                         label: "全部".into(),
                         description: String::new(),
                     },
-                    QuestionOption {
+                    QuestionOptionView {
                         label: "部分".into(),
                         description: String::new(),
                     },
@@ -552,24 +552,24 @@ mod tests {
     #[tokio::test]
     async fn question_free_text_cursor_and_wrap() {
         use crate::app::root::agent_comm::{FreeText, PendingQuestion};
-        use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+        use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
 
         let mut app = test_app().await;
         let mut free = FreeText::new();
         free.text = format!("{}END", "x".repeat(30));
         free.move_to_end();
         app.agent.pending_question = Some(PendingQuestion {
-            questions: vec![UserQuestion {
+            questions: vec![UserQuestionView {
                 id: "q".into(),
                 header: "范围".into(),
                 question: "选哪个".into(),
                 detail: None,
                 options: vec![
-                    QuestionOption {
+                    QuestionOptionView {
                         label: "全部".into(),
                         description: String::new(),
                     },
-                    QuestionOption {
+                    QuestionOptionView {
                         label: "部分".into(),
                         description: String::new(),
                     },

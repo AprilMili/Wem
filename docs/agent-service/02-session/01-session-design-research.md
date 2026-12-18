@@ -102,7 +102,7 @@ flowchart TB
 
 取舍：档案和现场合在一起，模型简单，恢复就是接着文件聊；重试、续写、压缩都收在循环内部，用户不容易看到中间错误。代价是循环很大，恢复、重试、压缩、工具执行都挤在同一个执行路径里。
 
-### zcode：Session 很薄，事实、投影、输入账本分开
+### zcode：Session 很薄，事实、投影、输入记录分开
 
 你打开一个会话时，zcode 先读消息表恢复正文，再用事件日志算出当前状态，最后把一份快照发给客户端。
 
@@ -112,7 +112,7 @@ flowchart TB
     events["EventStore<br/>事件日志"]
     projection["Projection<br/>当前状态"]
     messages["SQLite 消息表<br/>持久正文"]
-    ledger["session_input<br/>输入账本"]
+    ledger["session_input<br/>输入记录"]
     client["客户端<br/>快照 + 增量"]
 
     session --> events
@@ -128,9 +128,9 @@ flowchart TB
 - **运行现场**：`apps/zcode-cli/packages/contracts/src/interfaces/session.port.ts` 的 `Session` 只有 `id`、`config`、`eventStore`、`projection`、`eventReducer` 这几样核心成员；投影是从事件算出来的“当前状态”。
 - **Agent 与子 agent**：没有独立的 Agent 对象，session 就是这个 agent；子 agent 是独立子会话，列在父会话的 `subagents.childSessionIds` 里。
 
-客户端拿的是快照和增量：快照是整份当前状态，增量是只发发生变化的部分。每条输入还有一份 `session_input` 账本，状态从 `admitted` 到 `promoted`、`cancelled`、`discarded` 或 `failed`，避免“队列消失了、但也没进历史”。
+客户端拿的是快照和增量：快照是整份当前状态，增量是只发发生变化的部分。每条输入还有一份 `session_input` 消息记录，状态从 `admitted` 到 `promoted`、`cancelled`、`discarded` 或 `failed`，避免“队列消失了、但也没进历史”。
 
-取舍：多客户端和崩溃恢复更稳，客户端不用自己重放事件；代价是 Session、事件日志、投影、消息表、输入账本之间要保持一致，对象更多。
+取舍：多客户端和崩溃恢复更稳，客户端不用自己重放事件；代价是 Session、事件日志、投影、消息表、输入记录之间要保持一致，对象更多。
 
 ### Pi：会话是一棵树，执行是树上的游标
 
@@ -178,7 +178,7 @@ flowchart TB
 |---|---|---|---|
 | Codex | InputQueue | Op/Event | Thread |
 | Claude Code | QueryEngine 排队 | 生成器事件流 | session |
-| zcode | 输入账本 + 队列 | 快照 + 增量 | session + 消息表 |
+| zcode | 输入记录 + 队列 | 快照 + 增量 | session + 消息表 |
 | Pi | lane 队列 + 回调取消息 | harness 事件 | session 树 + leaf |
 
 四家的形状可以归纳成三种：
@@ -187,7 +187,7 @@ flowchart TB
 - **档案就是现场**：Claude Code。session 既是记录文件，也是运行入口；复杂度集中在循环里。
 - **会话是树，执行是游标**：Pi。历史是一棵树，执行者是停在某个 leaf 上的 lane。
 
-zcode 归不进这三种形状，它有两处单独值得看：“投影 + 输入账本”。前者解决客户端如何拿到当前状态，后者解决输入如何不静默丢失。
+zcode 归不进这三种形状，它有两处单独值得看：“投影 + 输入记录”。前者解决客户端如何拿到当前状态，后者解决输入如何不静默丢失。
 
 ## 四、四个可复用的设计模式
 
@@ -196,9 +196,9 @@ zcode 归不进这三种形状，它有两处单独值得看：“投影 + 输�
 | 档案与现场分离 | 恢复、分叉、多客户端不必把执行状态塞进档案 | 多一层概念，读代码要区分两个对象 | Codex 的 Thread / Session |
 | 当前状态投影 + 快照/增量 | 客户端不用自己重放事件、算当前状态 | 服务端要维护读模型，并保证投影可重建 | zcode 的 `projection` 与客户端快照 |
 | 会话树 + 游标 | 历史可以分叉，多个执行者可以停在同树的不同节点 | 存储和恢复要处理 entry、leaf、lane 和 operation | Pi 的 entry 树与 lane |
-| 输入账本 + 可恢复队列 | 输入不会因为进程崩溃或队列消失而静默丢失 | 多一套状态和终态要维护 | zcode 的 `session_input` |
+| 输入记录 + 可恢复队列 | 输入不会因为进程崩溃或队列消失而静默丢失 | 多一套状态和终态要维护 | zcode 的 `session_input` |
 
-这四个模式不是互斥的。Codex 用了分离；zcode 在分离之外又加了投影和账本；Pi 用树和游标把“历史位置”与“执行位置”拆开。
+这四个模式不是互斥的。Codex 用了分离；zcode 在分离之外又加了投影和消息记录；Pi 用树和游标把“历史位置”与“执行位置”拆开。
 
 ## 五、两种子 agent 模型
 
@@ -232,5 +232,5 @@ flowchart LR
 
 1. **先分清档案、现场和 Agent 身份，再谈 session 里放什么。** 名字相同不代表职责相同。
 2. **Session 的职责决定它的形状。** 它可以只是身份，也可以兼做档案或运行入口，但没有统一答案。
-3. **投影、会话树、输入账本都是为解决特定问题。** 它们不是默认配置，只有对应的问题出现时才值得引入。
+3. **投影、会话树、输入记录都是为解决特定问题。** 它们不是默认配置，只有对应的问题出现时才值得引入。
 4. **多执行者有两种基本组织方式。** 同会话成员和独立子会话，选哪种由产品决定。

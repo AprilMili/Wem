@@ -438,7 +438,7 @@ mod tests {
         let session = crate::tests::unique_scope_id("gate");
         let deps = RuntimeDeps {
             agent_id: None,
-            router: Arc::new(crate::tests::TestRouter::empty()),
+            selector: Arc::new(crate::tests::TestSelector::empty()),
             compaction_protocol: None,
             working_dir: working_dir.to_path_buf(),
             budget_tokens: None,

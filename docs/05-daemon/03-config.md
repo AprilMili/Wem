@@ -28,7 +28,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | 段 | 内容 |
 |---|---|
 | `database` | `path`——数据库文件位置，默认数据根下的 `wem.db`。启动时打开一次，**改了要重启**。 |
-| `agent` | 主体：模型路由、工具、hooks、MCP、上下文策略（逐字段见下） |
+| `agent` | 主体：模型与路由、工具、hooks、MCP、上下文策略（逐字段见下） |
 | `audio` | 语音识别：`default`（用哪个 provider）+ `providers` 列表（`id` / `name` / `wire`（`openai` 或 `local`）/ `base_url` / `api_key` / `env_key` / `model`）。生效规则：`default` 指定且存在就用它，否则本地 provider 兜底，再否则第一个 |
 
 ### agent 段字段表
@@ -47,7 +47,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `idle_timeout_secs` | 空闲多久释放内存（秒）：子 agent 空闲休眠与会话闲置卸载共用 | 300 | 热重载 |
 | `shell` | shell 可执行文件（支持 powershell / pwsh / cmd / bash / sh） | 无（Windows 用 powershell、Unix 用 sh） | **要重启** |
 | `mcp_servers` | MCP 服务器列表（stdio：`name` + `command`/`args`/`env`；HTTP：`name` + `url` + `headers`，逐字段见下） | 空 | 热重载，但连接在后台对齐（新加的连上，删掉的断开，配置变了的按新配置重连）；保存不等连接完成 |
-| `fallback_model` | 主模型失败后的备选模型 | 无 | **要重启**（启动时拍进快照，只影响之后新建的会话） |
+
 | `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口 | 无（不限） | 需要重启 |
 | `context_limits` | 主/子 Agent 各自可用的上下文额度；装配时业务按角色取其中一个数交给内核，内核再与模型窗口取较小值 | 无（跟随模型窗口） | 热重载，新装配的 agent 生效（已在内存的沿用装配时那一个数） |
 | `context_policy` | 上下文策略的全局默认（压缩阈值、保留尾部等；会话可覆盖） | 代码默认 | **要重启** |
@@ -175,7 +175,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 
 生效的机制是两阶段提交：
 
-1. **构建**：重读文件、解析、套环境变量覆盖，然后把 `endpoints` 合流成新的模型表（`wem-agent` 的 `agent::endpoints::build_router`），重建 hooks；
+1. **构建**：重读文件、解析、套环境变量覆盖，然后把 `endpoints` 合流成新的模型表（`wem-agent` 的 `agent::endpoints::build_catalog`），重建 hooks；
 2. **提交**：全部构建成功，才把注册表、hooks、子 agent 池参数替换进运行时共享句柄，并更新进程内的配置快照和 audio 段。
 
 任何一步失败都保留旧态，避免出现「配置文件是新的、运行时是旧的」这种分裂。
@@ -190,7 +190,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 
 ## 装配链：配置到运行时
 
-「配置 → 能用的模型接口」之间有两段：core 的 `model_api` 只用已合流的 `EndpointConfig` 构造模型接口，把配置读进来、合流、装进运行时的那一段在这里。
+「配置 → 能用的模型接口」之间有两段：core 的 `model` 只用已合流的 `EndpointConfig` 构造模型接口，把配置读进来、合流、装进运行时的那一段在这里。
 
 ```mermaid
 flowchart TB
@@ -198,13 +198,13 @@ flowchart TB
     cfg["Config 结构（settings 面的接口对象）"]
     reg["Catalog（模型名 → 本轮 ModelApi）"]
     share["放进运行时共享句柄"]
-    use["每一步组装上下文前解析路由（模型名 → 端点）"]
+    use["每一步组装上下文前解析选择（模型名 → 端点）"]
     f -- "daemon：查找、解析、环境变量覆盖（config/file）" --> cfg
-    cfg -- "wem-agent 的 endpoints：合流 + 构造（build_router）<br/>每个端点的局域字段覆盖 agent 段全局值" --> reg
+    cfg -- "wem-agent 的 endpoints：合流 + 构造（build_catalog）<br/>每个端点的局域字段覆盖 agent 段全局值" --> reg
     reg --> share --> use
 ```
 
-启动装配与热重载走的是同一个入口（`build_router`），所以「启动能用」与「改完能用」不会有两套行为。
+启动装配与热重载走的是同一个入口（`build_catalog`），所以「启动能用」与「改完能用」不会有两套行为。
 
 ## 另外两份文件（与 wem.json 无关）
 

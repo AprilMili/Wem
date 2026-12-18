@@ -14,10 +14,10 @@
 //! 索引行缺了要建时走 recovery.rs 的 materialize_in（幂等 INSERT）：folder 的
 //! 推导只住在那里一处，这里不再按同一套规则推第二份。
 
-use wem_agent_core::vocabulary::ContentBlock;
+use wem_agent_core::model::vocabulary::ContentBlock;
 use wem_db::{Db, NewMessage, RepoError, Store};
 
-use crate::agent::ledger::{HistoryAction, HistoryWrite, LedgerMessage, MessageKind};
+use crate::agent::ledger::{HistoryAction, HistoryWrite, Message, MessageKind};
 
 use super::projection::{exists, fold_entries, load_actions, load_messages};
 use super::recovery::materialize_in;
@@ -29,7 +29,7 @@ pub fn append(
     db: &Db,
     agent_id: &str,
     session_id: Option<&str>,
-    message: &LedgerMessage,
+    message: &Message,
     now: &str,
 ) -> Result<i64, RepoError> {
     db.transaction(|tx| append_in_transaction(tx, agent_id, session_id, message, now))
@@ -40,7 +40,7 @@ pub(crate) fn append_in_transaction(
     store: &dyn Store,
     agent_id: &str,
     session_id: Option<&str>,
-    message: &LedgerMessage,
+    message: &Message,
     now: &str,
 ) -> Result<i64, RepoError> {
     let kind = message.kind();
@@ -235,7 +235,7 @@ fn insert_action(
 
 /// 消息首块文本（title 派生：首条 user 消息截 80 字符）
 fn first_text(payload: &str) -> String {
-    let Ok(message) = serde_json::from_str::<LedgerMessage>(payload) else {
+    let Ok(message) = serde_json::from_str::<Message>(payload) else {
         return String::new();
     };
     for block in message.content() {

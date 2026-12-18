@@ -3,19 +3,19 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { removeBlock } from './BlockOperations.ts'
 import { planListItemDelete } from './listItemDelete.ts'
 
-function item(id: string, content: string, children: BlockNode[] = []): BlockNode {
+function item(id: string, content: string, children: BlockNodeView[] = []): BlockNodeView {
   return { id, type: 'list_item', content, props: {}, children }
 }
 
-function list(id: string, children: BlockNode[]): BlockNode {
+function list(id: string, children: BlockNodeView[]): BlockNodeView {
   return { id, type: 'list', props: { ordered: false }, children }
 }
 
-function paragraph(id: string, content: string): BlockNode {
+function paragraph(id: string, content: string): BlockNodeView {
   return { id, type: 'paragraph', content, props: {}, children: [] }
 }
 

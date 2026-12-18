@@ -521,7 +521,7 @@ mod tests {
     #[tokio::test]
     async fn dismiss_marks_reply_as_dismissed_without_answers() {
         use crate::app::async_ops::BackendCommand;
-        use wem_protocol::wire::agent::event::QuestionResolution;
+        use wem_protocol::wire::agent::event::QuestionResolutionView;
 
         let mut app = test_app().await;
         app.phase = AppPhase::WaitingQuestion;
@@ -542,7 +542,7 @@ mod tests {
                 _ => None,
             })
             .expect("应发出提问回执");
-        assert_eq!(reply.resolution, QuestionResolution::Dismissed);
+        assert_eq!(reply.resolution, QuestionResolutionView::Dismissed);
         assert!(reply.answers.is_empty(), "放弃不带答案");
     }
 }

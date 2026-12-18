@@ -10,13 +10,13 @@
 //! 通知实时不显示、重启后冒出来）。显示决策收敛到这里之后，这类漂移在
 //! 结构上不可能再发生。
 
-use wem_protocol::wire::agent::message::{Message, MessageKind};
-use wem_protocol::{ContentBlock, MessageSender};
+use wem_protocol::wire::agent::message::{MessageKind, MessageView};
+use wem_protocol::{ContentBlockView, MessageSenderView};
 
 use super::ChatEntry;
 
 /// 压缩摘要的固定前缀（写入侧见 wem-core compact.rs：内存里是 User 形态，
-/// 落账本时改标 kind = Compact）。它不是谁说的话，是折叠历史的可见替身，
+/// 落消息记录时改标 kind = Compact）。它不是谁说的话，是折叠历史的可见替身，
 /// 按 SystemInfo 呈现——两种形态都认
 const COMPACT_SUMMARY_PREFIX: &str = "[Summary of earlier conversation:";
 
@@ -31,15 +31,15 @@ const COMPACT_SUMMARY_PREFIX: &str = "[Summary of earlier conversation:";
 ///   系统来源的排队输入——不能一条 sender 过滤连带埋掉）
 /// - Environment / Hook / Compact（不进对话流的注入类；压缩摘要是例外）
 /// - ToolResult 单独处理（由工具卡渲染，不在这里）
-pub fn project_message(msg: &Message) -> Option<ChatEntry> {
+pub fn project_message(msg: &MessageView) -> Option<ChatEntry> {
     // 注入类（环境注入等）：SYSTEM sender 且非 Notice。判据顺序与上面注释
     // 一致——先放行 Notice 形态的系统提示，再拦真正的注入
-    if msg.sender().as_str() == MessageSender::SYSTEM && msg.kind() != MessageKind::Notice {
+    if msg.sender().as_str() == MessageSenderView::SYSTEM && msg.kind() != MessageKind::Notice {
         return None;
     }
     // 机器事件：Notice 且非 system 来源 = 任务完成 / 定时唤醒 / 进度报告。
     // 进上下文不进对话流——人类不想读机器心跳，界面上它们只是静默的状态变化
-    if msg.kind() == MessageKind::Notice && msg.sender().as_str() != MessageSender::SYSTEM {
+    if msg.kind() == MessageKind::Notice && msg.sender().as_str() != MessageSenderView::SYSTEM {
         return None;
     }
     let text = visible_text(msg);
@@ -70,12 +70,12 @@ pub fn project_message(msg: &Message) -> Option<ChatEntry> {
 /// 消息的可显示文本：Text 块逐条拼接；图片以占位行并入——图片是消息的
 /// 一部分，不是独立提示条（终端内嵌图片渲染是后续课题）。Thinking /
 /// ToolUse / ToolResult 块不是文本，跳过
-fn visible_text(msg: &Message) -> String {
+fn visible_text(msg: &MessageView) -> String {
     let mut lines = Vec::new();
     for block in msg.content() {
         match block {
-            ContentBlock::Text { text } => lines.push(text.clone()),
-            ContentBlock::Image { path } => lines.push(format!("[image] {path}")),
+            ContentBlockView::Text { text } => lines.push(text.clone()),
+            ContentBlockView::Image { path } => lines.push(format!("[image] {path}")),
             _ => {}
         }
     }
@@ -107,13 +107,13 @@ fn strip_system_label(text: &str) -> &str {
 /// 不独立成条；纯思考轮（流截断时出现）用空正文承载，不丢显示。
 /// ToolUse 块不在这里——它与后续消息的 tool_result 跨消息配对成工具卡，
 /// 由 rebuild_entries 的配对逻辑渲染
-fn assistant_entry(msg: &Message) -> Option<ChatEntry> {
+fn assistant_entry(msg: &MessageView) -> Option<ChatEntry> {
     let thinking = msg.content().iter().find_map(|b| match b {
-        ContentBlock::Thinking { text, .. } => Some(text.clone()),
+        ContentBlockView::Thinking { text, .. } => Some(text.clone()),
         _ => None,
     });
     let text = msg.content().iter().find_map(|b| match b {
-        ContentBlock::Text { text } if !text.trim().is_empty() => Some(text.clone()),
+        ContentBlockView::Text { text } if !text.trim().is_empty() => Some(text.clone()),
         _ => None,
     });
     // 无正文也无思考（纯工具轮）：没有对话条目，只有工具卡
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn user_message_projects_to_user_entry() {
         assert!(matches!(
-            project_message(&Message::user("你好")),
+            project_message(&MessageView::user("你好")),
             Some(ChatEntry::UserMessage { text }) if text == "你好"
         ));
     }
@@ -148,8 +148,8 @@ mod tests {
     #[test]
     fn system_notice_folders_with_label_stripped() {
         assert!(matches!(
-            project_message(&Message::notice(
-                MessageSender::new(MessageSender::SYSTEM),
+            project_message(&MessageView::notice(
+                MessageSenderView::new(MessageSenderView::SYSTEM),
                 "[system] 连接已恢复"
             )),
             Some(ChatEntry::SystemInfo { text }) if text == "ℹ 连接已恢复"
@@ -160,8 +160,8 @@ mod tests {
     #[test]
     fn rewind_notice_projects_as_is() {
         assert!(matches!(
-            project_message(&Message::notice(
-                MessageSender::new(MessageSender::SYSTEM),
+            project_message(&MessageView::notice(
+                MessageSenderView::new(MessageSenderView::SYSTEM),
                 "已撤销到快照点 p1"
             )),
             Some(ChatEntry::SystemInfo { text }) if text == "ℹ 已撤销到快照点 p1"
@@ -172,8 +172,8 @@ mod tests {
     /// 不冒充用户消息
     #[test]
     fn sub_agent_report_becomes_named_line() {
-        let report = Message::sub_agent(
-            MessageSender::agent("sub-1"),
+        let report = MessageView::sub_agent(
+            MessageSenderView::agent("sub-1"),
             "[sub agent 检索员] 找到了三个候选",
         );
         assert!(matches!(
@@ -186,7 +186,10 @@ mod tests {
     #[test]
     fn sub_agent_without_label_displays_raw_text() {
         assert!(matches!(
-            project_message(&Message::sub_agent(MessageSender::agent("sub-1"), "裸汇报")),
+            project_message(&MessageView::sub_agent(
+                MessageSenderView::agent("sub-1"),
+                "裸汇报",
+            )),
             Some(ChatEntry::SystemInfo { text }) if text == "裸汇报"
         ));
     }
@@ -194,14 +197,14 @@ mod tests {
     /// 助手消息：正文成条，思考挂在正文下面（不独立成条）
     #[test]
     fn assistant_text_carries_thinking() {
-        let m = Message::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
+        let m = MessageView::assistant_blocks(
+            MessageSenderView::new(MessageSenderView::ASSISTANT),
             vec![
-                ContentBlock::Thinking {
+                ContentBlockView::Thinking {
                     text: "先想一下".into(),
                     signature: None,
                 },
-                ContentBlock::Text {
+                ContentBlockView::Text {
                     text: "结论".into(),
                 },
             ],
@@ -216,9 +219,9 @@ mod tests {
     /// 纯思考轮（流截断）：空正文承载思考，不丢显示
     #[test]
     fn assistant_thinking_only_survives_with_empty_text() {
-        let m = Message::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            vec![ContentBlock::Thinking {
+        let m = MessageView::assistant_blocks(
+            MessageSenderView::new(MessageSenderView::ASSISTANT),
+            vec![ContentBlockView::Thinking {
                 text: "只想到一半".into(),
                 signature: None,
             }],
@@ -233,9 +236,9 @@ mod tests {
     /// 纯工具轮：没有对话条目（工具卡由 rebuild_entries 的配对逻辑渲染）
     #[test]
     fn assistant_tool_only_has_no_chat_entry() {
-        let m = Message::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            vec![ContentBlock::ToolUse {
+        let m = MessageView::assistant_blocks(
+            MessageSenderView::new(MessageSenderView::ASSISTANT),
+            vec![ContentBlockView::ToolUse {
                 id: "t1".into(),
                 name: "read_file".into(),
                 input: serde_json::json!({"path": "a.rs"}),
@@ -245,13 +248,13 @@ mod tests {
     }
 
     /// 压缩摘要：历史折叠的替身，按系统信息呈现。内存里是 User 形态、
-    /// 账本里是 Compact 形态，两种都认
+    /// 消息记录里是 Compact 形态，两种都认
     #[test]
     fn compact_summary_renders_as_system_info() {
         let summary = "[Summary of earlier conversation: 做完了重构]";
         for m in [
-            Message::user(summary),
-            Message::compact(MessageSender::new(MessageSender::USER), summary),
+            MessageView::user(summary),
+            MessageView::compact(MessageSenderView::new(MessageSenderView::USER), summary),
         ] {
             assert!(
                 matches!(
@@ -268,13 +271,13 @@ mod tests {
     /// 用户消息的图片附件并入正文（占位行）：图片是消息的一部分
     #[test]
     fn user_image_folds_into_the_message() {
-        let m = Message::user_blocks(
-            MessageSender::new(MessageSender::USER),
+        let m = MessageView::user_blocks(
+            MessageSenderView::new(MessageSenderView::USER),
             vec![
-                ContentBlock::Text {
+                ContentBlockView::Text {
                     text: "看这张图".into(),
                 },
-                ContentBlock::Image {
+                ContentBlockView::Image {
                     path: "C:/up/a.png".into(),
                 },
             ],
@@ -292,22 +295,22 @@ mod tests {
     #[test]
     fn machine_notices_stay_out() {
         assert!(
-            project_message(&Message::notice(
-                MessageSender::new("task:t1"),
+            project_message(&MessageView::notice(
+                MessageSenderView::new("task:t1"),
                 "[task t1] 构建完成"
             ))
             .is_none()
         );
         assert!(
-            project_message(&Message::notice(
-                MessageSender::new("task-progress:t1"),
+            project_message(&MessageView::notice(
+                MessageSenderView::new("task-progress:t1"),
                 "[task t1 progress] 60%"
             ))
             .is_none()
         );
         assert!(
-            project_message(&Message::notice(
-                MessageSender::new("timer"),
+            project_message(&MessageView::notice(
+                MessageSenderView::new("timer"),
                 "[timer] 回来看看"
             ))
             .is_none()
@@ -317,10 +320,10 @@ mod tests {
     /// 注入类：Environment / Compact 不是对话内容
     #[test]
     fn injection_kinds_stay_out() {
-        assert!(project_message(&Message::environment("cwd 变了")).is_none());
+        assert!(project_message(&MessageView::environment("cwd 变了")).is_none());
         assert!(
-            project_message(&Message::compact(
-                MessageSender::new(MessageSender::USER),
+            project_message(&MessageView::compact(
+                MessageSenderView::new(MessageSenderView::USER),
                 "普通压缩检查点"
             ))
             .is_none()
@@ -333,8 +336,8 @@ mod tests {
     #[test]
     fn system_sender_non_notice_stays_out() {
         assert!(
-            project_message(&Message::sub_agent(
-                MessageSender::new(MessageSender::SYSTEM),
+            project_message(&MessageView::sub_agent(
+                MessageSenderView::new(MessageSenderView::SYSTEM),
                 "注入"
             ))
             .is_none()
@@ -344,6 +347,6 @@ mod tests {
     /// ToolResult 不在投影里：由工具卡配对逻辑渲染
     #[test]
     fn tool_result_is_left_to_tool_cards() {
-        assert!(project_message(&Message::tool_result("t1", "输出", false)).is_none());
+        assert!(project_message(&MessageView::tool_result("t1", "输出", false)).is_none());
     }
 }

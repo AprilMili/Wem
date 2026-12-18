@@ -6,7 +6,7 @@
 use wem_db::{AgentStore, Db, NewAgent, RepoError};
 
 use crate::agent::config::AgentConfig;
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 
 /// 主 agent 的持久键前缀。会话内逻辑 id 仍是 main。
 pub(crate) const MAIN_AGENT_KEY_PREFIX: &str = "main-";
@@ -28,7 +28,7 @@ pub(crate) struct SubAgentStart<'a> {
     pub name: &'a str,
     pub summary: &'a str,
     pub config: &'a AgentConfig,
-    pub initial_messages: &'a [LedgerMessage],
+    pub initial_messages: &'a [Message],
     pub started_at: &'a str,
 }
 
@@ -289,7 +289,7 @@ mod tests {
             "a1".into(),
             Some(db.clone()),
         )
-        .append(&crate::agent::ledger::LedgerMessage::user("调查过程"))
+        .append(&crate::agent::ledger::Message::user("调查过程"))
         .unwrap();
 
         release_agent(&db, "a1", "调查完成").unwrap();
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(row.status, "released");
         assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
 
-        let messages: Vec<crate::agent::ledger::LedgerMessage> =
+        let messages: Vec<crate::agent::ledger::Message> =
             crate::repo::session_repo::load_messages(&db, "a1")
                 .unwrap()
                 .into_iter()

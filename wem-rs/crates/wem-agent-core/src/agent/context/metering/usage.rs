@@ -7,9 +7,9 @@ use std::collections::VecDeque;
 
 use crate::agent::context::CompactStatus;
 use crate::agent::ledger::MessageKind;
-use crate::vocabulary::ContentBlock;
+use crate::model::vocabulary::ContentBlock;
 
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 
 use crate::agent::context::ContextEntry;
 use crate::agent::estimate::{estimate_text_tokens, estimate_tools};
@@ -117,7 +117,7 @@ impl ContextUsage {
         self.estimate.tools > budget
     }
 
-    /// 记录对账锚点。调用方必须先过滤空回报（vocabulary::has_any）：四个分量
+    /// 记录对账锚点。调用方必须先过滤空回报（model::vocabulary::has_any）：四个分量
     /// 全 0 时这里会记下一次无意义的校准。
     pub(crate) fn calibrate(
         &mut self,
@@ -227,7 +227,7 @@ impl ContextUsage {
     /// 只按消息视图重算消息项（视图折叠 / 整表替换后立刻调用）。
     /// 固定项（system、工具声明、环境、hook）保持上次组装的值——折叠改的是
     /// 消息，不是它们；清零会让占用凭空掉一截，等下次组装再涨回来
-    pub(crate) fn reestimate_view(&mut self, view: &[LedgerMessage]) {
+    pub(crate) fn reestimate_view(&mut self, view: &[Message]) {
         let (messages, by_kind) = tally_messages(view.iter());
         self.estimate.messages = messages;
         self.by_kind = by_kind;
@@ -236,7 +236,7 @@ impl ContextUsage {
 
 /// 消息的分账：总量 + 按来源降序（吃掉预算最多的来源排前面）
 fn tally_messages<'a>(
-    messages: impl Iterator<Item = &'a LedgerMessage>,
+    messages: impl Iterator<Item = &'a Message>,
 ) -> (u32, Vec<(MessageKind, u32)>) {
     let mut total = 0u32;
     let mut by_kind: Vec<(MessageKind, u32)> = Vec::new();
@@ -252,7 +252,7 @@ fn tally_messages<'a>(
     (total, by_kind)
 }
 
-pub(crate) fn estimate_tokens(messages: &[LedgerMessage]) -> u32 {
+pub(crate) fn estimate_tokens(messages: &[Message]) -> u32 {
     let mut total = 0u32;
     for msg in messages {
         for block in msg.content() {
@@ -289,13 +289,11 @@ pub(crate) fn estimate_tokens(messages: &[LedgerMessage]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CompactStatus, ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SAMPLE_LIMIT,
-    };
+    use super::{CompactStatus, ContextEntry, ContextUsage, Message, RECENT_USAGE_SAMPLE_LIMIT};
     use crate::agent::context::manager::ModelContext;
     use crate::agent::estimate::estimate_tools;
     use crate::agent::tools::{AgentToolSet, ToolRegistry};
-    use crate::model_api::ToolDef;
+    use crate::model::ToolDef;
 
     /// 只关心条目的测试上下文：空 system、空工具面（两项估算都为 0）
     fn context_of(entries: Vec<ContextEntry>) -> ModelContext {
@@ -307,8 +305,8 @@ mod tests {
     }
 
     /// 估算到 1 字 1 token 的一段正文（CJK 按字计）
-    fn prose(units: usize) -> LedgerMessage {
-        LedgerMessage::user("字".repeat(units))
+    fn prose(units: usize) -> Message {
+        Message::user("字".repeat(units))
     }
 
     /// 显示与压缩触发必须同源：provider 记的 token 比本地估算多时 used 采信

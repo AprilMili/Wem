@@ -1,22 +1,22 @@
-//! 账本写入的指令与落盘回调。谁往账本写什么由这几个形状说了算；落在哪张表、
+//! 消息记录写入的指令与落盘回调。谁往消息记录写什么由这几个形状说了算；落在哪张表、
 //! 怎么落归会话与存储实现，指令本身谁都可以引用。
 
 use std::sync::Arc;
 
 use super::history::RunEnded;
 
-use super::LedgerMessage;
+use super::Message;
 
 /// 写入历史时使用的命令；Message 与其余变体落在不同的存储。
 #[derive(Debug, Clone)]
 pub enum HistoryWrite {
-    Message(LedgerMessage),
+    Message(Message),
     Compact {
-        /// 必须是 Compact 消息（LedgerMessage::compact 构造）：重放靠种类认出
+        /// 必须是 Compact 消息（Message::compact 构造）：重放靠种类认出
         /// 压缩边界，写入侧不改它的种类
-        summary: LedgerMessage,
+        summary: Message,
         /// 被取代的前导消息条数（从当前消息列表头部算起）；0 = 只写了压缩消息。
-        /// 账本据此换算成边界 seq，尾部内容不复制
+        /// 消息记录据此换算成边界 seq，尾部内容不复制
         replaced_messages: usize,
     },
     Clear,
@@ -24,7 +24,7 @@ pub enum HistoryWrite {
         target_seq: i64,
         snapshot_point: Option<String>,
         reason: String,
-        notice: LedgerMessage,
+        notice: Message,
     },
     RunEnded {
         run: RunEnded,
@@ -39,7 +39,7 @@ pub enum InputCommand {
     Enqueue {
         id: String,
         delivery: crate::agent::inbox::DeliveryTiming,
-        message: LedgerMessage,
+        message: Message,
     },
     Claim {
         ids: Vec<String>,

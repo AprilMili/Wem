@@ -3,7 +3,7 @@
 //! 上层（wem-agent 的会话库、wem-knowledge 的索引库）只认识 store 里的契约与
 //! rows 里的行类型，不认识 SQLite：连接由 SqliteDb 自己持有，不往外发；错误在
 //! 边界上翻成 RepoError。行里只存定位列与 JSON 正文，JSON 到领域对象的折叠留在
-//! 上层——存储层不知道 AgentConfig、LedgerMessage 是什么。
+//! 上层——存储层不知道 AgentConfig、Message 是什么。
 //!
 //! 模块：rows（行类型）、store（存储契约，按领域操作切而不按表切）、sqlite（实现：
 //! SQL、行映射、建表）、init（打开与建表）。
@@ -81,7 +81,7 @@ pub enum DbInitError {
 pub enum RepoError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    /// 存的是坏的：行在、但正文解析不出来，或账本里的位置对不上调用方的假设
+    /// 存的是坏的：行在、但正文解析不出来，或消息记录里的位置对不上调用方的假设
     #[error("{0}")]
     Corrupt(String),
 }

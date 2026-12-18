@@ -1,4 +1,4 @@
-﻿//! Agentic Loop — 编排核心
+//! Agentic Loop — 编排核心
 //!
 //! 给定一输入，驱动 "输入信息->LLM 思考 → 工具调用 → 结果反馈 → 再思考-" 的循环，直至LLM主动结束循环。
 //!
@@ -49,13 +49,13 @@ use crate::agent::context::{
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::ledger::{MessageSender, RunEnded, RunOutcome};
 
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
 use crate::agent::runtime::AgentRunState;
-use crate::model_api::retry::{self, RetryPolicy};
-use crate::model_api::{GenerationEvent, ModelApiError};
-use crate::vocabulary::ContentBlock;
-use crate::vocabulary::{Usage, has_any};
+use crate::model::retry::{self, RetryPolicy};
+use crate::model::vocabulary::ContentBlock;
+use crate::model::vocabulary::{Usage, has_any};
+use crate::model::{GenerationEvent, ModelApiError};
 
 use super::agent::RuntimeDeps;
 use super::error::{AgentError, panic_message};
@@ -85,7 +85,7 @@ struct StepInput {
     // 怎么调（本步定格）
     model: String,
     /// 本 Turn 解析出的协议适配器；None = 模型未注册
-    api: Option<Arc<dyn crate::model_api::ModelApi>>,
+    api: Option<Arc<dyn crate::model::ModelApi>>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + 工具声明面）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
@@ -96,14 +96,14 @@ struct StepInput {
 /// 外部修改会话模型或思考档位只影响下一个 Turn。
 struct Turn {
     model: String,
-    api: Option<Arc<dyn crate::model_api::ModelApi>>,
+    api: Option<Arc<dyn crate::model::ModelApi>>,
     context_budget_tokens: u32,
 }
 
 /// LLM 单次响应的解析结果
 struct ModelOutput {
     text_response: String,              // LLM 的文本回复
-    thinking: String, // 思考链全文（工具步必须回传，见 vocabulary::content 的头注释）
+    thinking: String, // 思考链全文（工具步必须回传，见 model::vocabulary::content 的头注释）
     thinking_signature: Option<String>, // 思考签名（Anthropic 系；落盘后原样回传）
     tool_calls: Vec<PendingToolCall>, // LLM 请求的工具调用列表
     usage: Option<Usage>, // 本次调用的 token 用量（供状态栏显示）
@@ -193,8 +193,7 @@ struct LoopState {
     report_nudges: u32,
     /// 模型连续几次返回不完整的工具调用
     invalid_calls: u32,
-    /// 本轮是否已切过备选模型，只切一次
-    fallback_tried: bool,
+
     /// 本轮已用的 token
     budget_used: u64,
     /// 单轮 token 上限，None 表示不限
@@ -211,7 +210,6 @@ impl LoopState {
             stop_denials: 0,
             report_nudges: 0,
             invalid_calls: 0,
-            fallback_tried: false,
             budget_used: 0,
             budget,
             budget_exhausted: false,
@@ -224,7 +222,7 @@ impl AgentLoop {
         (self.deps.persist_fn)(write).map_err(AgentError::EventLog)
     }
 
-    async fn persist_message(&self, message: LedgerMessage) -> Result<(), AgentError> {
+    async fn persist_message(&self, message: Message) -> Result<(), AgentError> {
         self.persist(HistoryWrite::Message(message.clone()))?;
         self.context_manager.lock().await.append_message(message);
         Ok(())
@@ -235,11 +233,11 @@ impl AgentLoop {
     async fn resolve_turn_model(&self) -> Turn {
         let (model, api, model_window) = match self
             .deps
-            .router
+            .selector
             .resolve(self.deps.agent_id.as_deref().unwrap_or(""))
         {
             Ok(route) => (
-                route.model,
+                route.name,
                 Some(route.api),
                 Some(route.capabilities.context_window),
             ),
@@ -458,13 +456,13 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// 拿到这一步的模型输出，连同三条兜底：超窗就压缩后重发一次；断流先保住已生成
-    /// 的内容再收尾；主模型失败且配了备选，切备选重试一次
+    /// 拿到这一步的模型输出，连同两条兜底：超窗就压缩后重发一次；断流先保住已生成
+    /// 的内容再收尾。模型调用失败照常上抛（换模型由业务在下一轮决定）
     async fn generate_with_recovery(
         &self,
         input: &StepInput,
         turn: &Turn,
-        state: &mut LoopState,
+        _state: &mut LoopState,
     ) -> Result<ModelOutput, AgentError> {
         let first = match self.generate_model_output(input).await {
             Ok(output) => return Ok(output),
@@ -499,23 +497,6 @@ impl AgentLoop {
                     "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
                 ))
             }
-            error if !state.fallback_tried => match self.fallback_input(input).await {
-                Some(retry_input) => {
-                    state.fallback_tried = true;
-                    tracing::warn!(error = %error, fallback = %retry_input.model, "主模型失败，切备选模型重试");
-                    self.deps
-                        .sink
-                        .emit(AgentUpdate::SystemNotice {
-                            text: format!(
-                                "主模型调用失败（{error}），已切换备选模型 {} 重试",
-                                retry_input.model
-                            ),
-                        })
-                        .await;
-                    self.generate_model_output(&retry_input).await
-                }
-                None => Err(error),
-            },
             error => Err(error),
         }
     }
@@ -537,10 +518,8 @@ impl AgentLoop {
         if !text.is_empty() {
             content_blocks.push(ContentBlock::Text { text });
         }
-        let message = LedgerMessage::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            content_blocks,
-        );
+        let message =
+            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
         self.persist_message(message).await
     }
 
@@ -566,7 +545,7 @@ impl AgentLoop {
         {
             if !state.budget_exhausted {
                 state.budget_exhausted = true;
-                let notice = LedgerMessage::notice(
+                let notice = Message::notice(
                     MessageSender::new("runtime-nudge"),
                     self.deps.prompt.budget_exceeded(cap),
                 );
@@ -585,7 +564,8 @@ impl AgentLoop {
                 ));
             }
         }
-        self.broadcast_usage(input, reported, output.endpoint.clone()).await;
+        self.broadcast_usage(input, reported, output.endpoint.clone())
+            .await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
         self.deps
             .transform
@@ -612,7 +592,7 @@ impl AgentLoop {
                 malformed.join("；")
             )));
         }
-        let notice = LedgerMessage::notice(
+        let notice = Message::notice(
             MessageSender::new("runtime-nudge"),
             self.deps
                 .prompt
@@ -654,9 +634,8 @@ impl AgentLoop {
         };
         if !leftover.is_empty() {
             self.persist_queued_inputs(leftover).await?;
-            // 新输入可能换了模型：路由与切备选的机会都重新算
+            // 新输入可能换了模型：路由重新算
             *turn = self.resolve_turn_model().await;
-            state.fallback_tried = false;
             return Ok(false);
         }
         self.advance_phase(phase, LoopPhase::Completed).await?;
@@ -678,7 +657,7 @@ impl AgentLoop {
         state.report_nudges += 1;
         // 发送者用专属名而不是 system：投影层按「Notice 且非 system」隐藏机器催促，
         // 它是对模型的私话，不进对话流
-        let nudge = LedgerMessage::notice(
+        let nudge = Message::notice(
             MessageSender::new("runtime-nudge"),
             self.deps.prompt.nudge_stalled(),
         );
@@ -706,7 +685,7 @@ impl AgentLoop {
             state.stop_denials += 1;
             if state.stop_denials <= MAX_STOP_DENIALS {
                 let text = self.deps.prompt.stop_hook_block(&reason);
-                self.persist_message(LedgerMessage::user(text)).await?;
+                self.persist_message(Message::user(text)).await?;
                 return Ok(true);
             }
             self.deps
@@ -910,10 +889,10 @@ impl AgentLoop {
     /// 「流中断且尚无产出」标成可重试，其余一律不重试
     async fn attempt_generation(
         &self,
-        api: &Arc<dyn crate::model_api::ModelApi>,
+        api: &Arc<dyn crate::model::ModelApi>,
         system: &str,
-        messages: &[crate::vocabulary::ModelMessage],
-        tool_defs: &[crate::model_api::ToolDef],
+        messages: &[crate::model::vocabulary::ModelMessage],
+        tool_defs: &[crate::model::ToolDef],
     ) -> Result<ModelOutput, GenerationFailure> {
         let mut stream = match api.stream_generation(system, messages, tool_defs).await {
             Ok(s) => s,
@@ -1037,10 +1016,8 @@ impl AgentLoop {
             });
         }
 
-        let msg = LedgerMessage::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            content_blocks,
-        );
+        let msg =
+            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1067,7 +1044,7 @@ impl AgentLoop {
                 task_id: None,
             })
             .collect();
-        let msg = LedgerMessage::tool_results(MessageSender::new(MessageSender::TOOL), content);
+        let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1099,12 +1076,12 @@ impl AgentLoop {
             })
             .collect();
         {
-            let msg = LedgerMessage::tool_results(MessageSender::new(MessageSender::TOOL), content);
+            let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
             self.persist_message(msg).await?;
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
         // result_summary 是截断的内容（见 tool_call_end_summary）。结果先落盘、
-        // 事件后发：补发时从账本重建这一条，取到的就是这次的结果
+        // 事件后发：补发时从消息记录重建这一条，取到的就是这次的结果
         for o in results {
             self.deps
                 .sink
@@ -1210,24 +1187,6 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// 备选模型的 StepInput（容灾切备用）。无备选、备选未注册、或当前
-    /// 已是备选时返回 None——同一份组装产物复用，不重新组装
-    async fn fallback_input(&self, input: &StepInput) -> Option<StepInput> {
-        // 备选模型由业务配置（ModelRouter::fallback）；已是备选则不再切
-        let route = self
-            .deps
-            .router
-            .fallback(self.deps.agent_id.as_deref().unwrap_or(""))?;
-        if route.model == input.model {
-            return None;
-        }
-        Some(StepInput {
-            model: route.model,
-            api: Some(route.api),
-            context: input.context.clone(),
-        })
-    }
-
     /// 失败落定：先广播 Error（出了什么事），再走公共落定段（这一轮结束了）；
     /// 错误原样返回（调用点统一写 return Err(self.settle_failed(e).await)，
     /// 错误文案直达调用方）
@@ -1262,7 +1221,7 @@ mod tests {
 
     use crate::agent::context::{ContextPolicy, ContextProjector};
     use crate::agent::inbox::DeliveryTiming;
-    use crate::agent::ledger::LedgerMessage;
+    use crate::agent::ledger::Message;
     use crate::agent::permission::PermissionEngine;
     use crate::agent::runtime::tool_gate::ToolGate;
     use crate::agent::runtime::{AgentRuntime, ExecutionResources};
@@ -1271,17 +1230,17 @@ mod tests {
         EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, ToolRegistry, ToolResult,
     };
 
-    use crate::model_api::{GenerationEventStream, ModelApiError};
+    use crate::model::{GenerationEventStream, ModelApiError};
     use crate::tests::{NoCompaction, ScriptedProvider, call_stream, reply_stream};
 
     /// 流中断包成 Retryable：重不重试、等多久都听底层错误的（同一条策略），
     /// 已有产出的中断与超长一律不重试
     #[test]
     fn stream_interruption_follows_the_underlying_retry_hints() {
-        use crate::model_api::retry::Retryable;
+        use crate::model::retry::Retryable;
 
         let rate_limited =
-            GenerationFailure::EmptyStream(crate::model_api::rate_limit_error(Some("7")));
+            GenerationFailure::EmptyStream(crate::model::rate_limit_error(Some("7")));
         assert!(rate_limited.is_retryable(), "429 可重试");
         assert_eq!(
             rate_limited.retry_after(),
@@ -1290,7 +1249,7 @@ mod tests {
         );
 
         let unauthorized =
-            GenerationFailure::EmptyStream(crate::model_api::api_error(401, "bad key".to_string()));
+            GenerationFailure::EmptyStream(crate::model::api_error(401, "bad key".to_string()));
         assert!(!unauthorized.is_retryable(), "鉴权错误不该重发");
 
         let partial = GenerationFailure::PartialOutput {
@@ -1303,7 +1262,7 @@ mod tests {
     #[test]
     fn tool_result_event_includes_artifact_reference() {
         let mut result = ToolResult::ok("preview");
-        result.artifact = Some(crate::vocabulary::ToolArtifactRef {
+        result.artifact = Some(crate::model::vocabulary::ToolArtifactRef {
             path: "/tmp/tool-result.txt".into(),
             original_bytes: 42_000,
         });
@@ -1414,12 +1373,12 @@ mod tests {
         crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let provider = Arc::new(ScriptedProvider::new(script));
-        let router = crate::tests::TestRouter::with("mock-1", provider);
+        let selector = crate::tests::TestSelector::with("mock-1", provider);
         let recorder = Arc::new(RecordingSink::default());
         let sink: Arc<dyn EventSink> = recorder.clone();
         let deps = RuntimeDeps {
             agent_id: None,
-            router: Arc::new(router),
+            selector: Arc::new(selector),
             compaction_protocol: None,
             working_dir: dir.path().to_path_buf(),
             budget_tokens: None,
@@ -1461,7 +1420,7 @@ mod tests {
             rt.enqueue(
                 DeliveryTiming::NextStep,
                 "input-1".to_string(),
-                LedgerMessage::user("你好"),
+                Message::user("你好"),
                 crate::tests::test_source(1, "user"),
             );
         }

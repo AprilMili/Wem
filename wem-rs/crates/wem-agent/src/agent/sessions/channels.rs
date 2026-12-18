@@ -29,7 +29,7 @@ pub(crate) struct SessionChannels {
 
 impl SessionChannels {
     /// 新会话的通道：全新的纪元。主 Agent 的事件流由调用方建——它带着主 Agent
-    /// 的账本入口，那不是通道自己的事
+    /// 的消息记录入口，那不是通道自己的事
     pub(crate) fn fresh(main: AgentEventStream) -> Self {
         Self {
             main,

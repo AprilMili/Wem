@@ -1,9 +1,9 @@
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 
 /**
  * 未知块类型降级渲染
  */
-export function UnknownBlock({ block }: { block: BlockNode }) {
+export function UnknownBlock({ block }: { block: BlockNodeView }) {
   return (
     <div className="wem-unknown-block">
       <p className="text-muted-foreground text-sm">

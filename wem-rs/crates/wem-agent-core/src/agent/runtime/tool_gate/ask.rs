@@ -239,7 +239,7 @@ mod tests {
     async fn runtime() -> Arc<Mutex<AgentRuntime>> {
         let deps = RuntimeDeps {
             agent_id: None,
-            router: Arc::new(crate::tests::TestRouter::empty()),
+            selector: Arc::new(crate::tests::TestSelector::empty()),
             compaction_protocol: None,
             working_dir: std::env::temp_dir(),
             budget_tokens: None,

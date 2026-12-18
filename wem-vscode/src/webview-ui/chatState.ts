@@ -1,8 +1,8 @@
 import type { ChatState, ChatUsage, Entry } from './types'
 import type { AgentEvent } from './generated/AgentEvent'
-import type { AgentHistoryEntry } from './generated/AgentHistoryEntry'
-import type { AgentUsageSnapshot } from './generated/AgentUsageSnapshot'
-import type { Message as ProtocolMessage } from './generated/Message'
+import type { AgentHistoryEntryView } from './generated/AgentHistoryEntryView'
+import type { AgentUsageSnapshotView } from './generated/AgentUsageSnapshotView'
+import type { MessageView as ProtocolMessage } from './generated/MessageView'
 
 let entrySequence = 0
 
@@ -30,7 +30,7 @@ export function emptyChatState(sessionId: string | null = null): ChatState {
 }
 
 /** 订阅快照里的上一轮占用：打开会话即可显示百分比，不必等下一条 usage 事件。 */
-export function usageFromSnapshot(usage: AgentUsageSnapshot): ChatUsage {
+export function usageFromSnapshot(usage: AgentUsageSnapshotView): ChatUsage {
   // 没有样本时四个 token 是 null：不显示数字，也不拿 0 冒充一次测量
   const reported = usage.input_tokens != null || usage.output_tokens != null
   return {
@@ -111,7 +111,7 @@ const BOUNDARY_LABELS = {
  * 把历史条目投影成时间线：压缩/清空/回退边界落成一行分隔，
  * 其余按消息内容块展开成用户、助手与工具条目。
  */
-export function historyToEntries(history: AgentHistoryEntry[]): Entry[] {
+export function historyToEntries(history: AgentHistoryEntryView[]): Entry[] {
   const entries: Entry[] = []
   const toolIndexes = new Map<string, number>()
 

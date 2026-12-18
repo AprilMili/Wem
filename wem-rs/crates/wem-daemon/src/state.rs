@@ -11,8 +11,6 @@ use crate::mcp_align::McpAligner;
 /// 会话默认值快照（wem.json [agent] 的相关字段；新建会话时填进 AgentConfig）
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentDefaults {
-    /// 容灾备选模型（主模型重试耗尽后切它重试一次）
-    pub fallback_model: Option<String>,
     /// 单次 Run 的 token 预算（input+output 累计；超限暂停本轮）
     pub budget_tokens: Option<u64>,
 }

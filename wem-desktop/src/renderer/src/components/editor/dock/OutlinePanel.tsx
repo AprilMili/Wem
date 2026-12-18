@@ -8,7 +8,7 @@ import { headingLevel } from '@/components/editor/core/node'
 import { goTo, useEditorSession } from '@/components/editor/core/session'
 import { computeHeadingNumbers } from '@/components/editor/contexts/HeadingNumbering'
 import { useSettingsStore } from '@/stores/settingsStore'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 
 interface Outline {
   items: TocItem[]
@@ -29,11 +29,11 @@ function plainText(markdown: string): string {
 }
 
 /** 标题按出现顺序列成大纲；编号对整棵树算一次，子块接着上面的编号往下数。 */
-function collectOutline(blocks: BlockNode[], focusBlockId: string | null, numbered: boolean): Outline {
+function collectOutline(blocks: BlockNodeView[], focusBlockId: string | null, numbered: boolean): Outline {
   const outline: Outline = { items: [], activeId: undefined }
   const numbers = numbered ? computeHeadingNumbers(blocks) : null
   // section 是当前所在的标题块，往下传给子块
-  const walk = (blocks: BlockNode[], section: string | undefined) => {
+  const walk = (blocks: BlockNodeView[], section: string | undefined) => {
     for (const block of blocks) {
       const current = block.type === 'heading' ? block.id : section
       if (block.type === 'heading') {

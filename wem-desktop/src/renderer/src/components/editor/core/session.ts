@@ -5,7 +5,7 @@
  * 办法打开那一篇，再写下要停的块，编辑器拿到树之后滚过去、聚焦。
  */
 import { create } from 'zustand'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 
 interface EditorSession {
   /** 打开的文档。没有打开的是 null。 */
@@ -14,7 +14,7 @@ interface EditorSession {
   workspace: string | null
   title: string
   /** 文档根下的块。 */
-  tree: BlockNode[]
+  tree: BlockNodeView[]
   /** 光标所在的块。 */
   focusBlockId: string | null
   /** 要跳过去停下的块。 */

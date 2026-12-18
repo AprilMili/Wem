@@ -240,10 +240,10 @@ mod tests {
         (0..100).map(|x| buf[(x, 0)].symbol()).collect()
     }
 
-    fn roster_with_sub(model: &str) -> wem_protocol::wire::agent::session::SessionRoster {
+    fn roster_with_sub(model: &str) -> wem_protocol::wire::agent::session::SessionRosterView {
         let entry =
             |id: &str, status: wem_protocol::wire::agent::session::RosterStatus, model: &str| {
-                wem_protocol::wire::agent::session::RosterEntry {
+                wem_protocol::wire::agent::session::RosterEntryView {
                     id: id.into(),
                     agent_id: Some(id.into()),
                     name: "修复登录".into(),
@@ -256,7 +256,7 @@ mod tests {
                     exit_code: None,
                 }
             };
-        wem_protocol::wire::agent::session::SessionRoster {
+        wem_protocol::wire::agent::session::SessionRosterView {
             main_agent: entry(
                 "main",
                 wem_protocol::wire::agent::session::RosterStatus::Idle,

@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::config::AgentConfig;
-use super::run::QueuedInput;
-use super::snapshot::AgentSnapshot;
+use super::run::QueuedInputView;
+use super::snapshot::AgentSnapshotView;
 
 /// 历史会话摘要（列表 / 恢复用）
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -26,13 +26,13 @@ pub struct SessionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SessionMetadataNotification {
     pub session_id: String,
-    pub roster: SessionRoster,
-    pub queued_inputs: Vec<QueuedInput>,
+    pub roster: SessionRosterView,
+    pub queued_inputs: Vec<QueuedInputView>,
 }
 
 /// sessions.list 的返回：会话摘要清单。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct SessionList {
+pub struct SessionListView {
     pub sessions: Vec<SessionSummary>,
 }
 
@@ -44,7 +44,7 @@ pub struct CreatedSession {
 
 /// session.search 的返回：命中的消息正文，按时间顺序。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionSearch {
+pub struct SessionSearchView {
     pub hits: Vec<String>,
 }
 
@@ -65,9 +65,9 @@ pub struct AgentErrorNotification {
 pub struct SessionSnapshot {
     pub session_id: String,
     pub folder: Option<String>,
-    pub roster: SessionRoster,
-    pub queued_inputs: Vec<QueuedInput>,
-    pub main_agent: AgentSnapshot,
+    pub roster: SessionRosterView,
+    pub queued_inputs: Vec<QueuedInputView>,
+    pub main_agent: AgentSnapshotView,
 }
 
 /// 创建会话的请求（客户端发给服务端，可选字段覆盖默认 AgentConfig）
@@ -149,7 +149,7 @@ pub enum RosterStatus {
 
 /// 单个执行单元的登记条目（主 agent / Sub agent / 后台 bash 通用）
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct RosterEntry {
+pub struct RosterEntryView {
     pub id: String,
     /// 拥有这条记录的 agent；主/子 agent 行是自身，任务行是发起者
     #[serde(default)]
@@ -187,11 +187,11 @@ pub struct RosterEntry {
 /// 会话名下执行单元的一览（进程表视图；客户端执行单元条的数据源）。
 /// 主 agent 与 Sub 由内核内存侧产出，后台 bash 由登记表补齐
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct SessionRoster {
-    pub main_agent: RosterEntry,
+pub struct SessionRosterView {
+    pub main_agent: RosterEntryView,
     /// fork 出生 / 派发出生的 Sub agent
-    pub sub_agents: Vec<RosterEntry>,
+    pub sub_agents: Vec<RosterEntryView>,
     /// 后台 bash（登记表行投影）
     /// 会话的长任务（后台命令；子 agent 在 sub_agents）
-    pub tasks: Vec<RosterEntry>,
+    pub tasks: Vec<RosterEntryView>,
 }

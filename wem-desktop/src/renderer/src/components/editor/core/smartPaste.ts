@@ -5,7 +5,7 @@
  * 挪到最后。界面先改，落盘排进编辑器的队列。切成块的那份解析在 components/block，
  * 与对话渲染同一份——粘贴看到什么形状，画出来就是什么形状。
  */
-import type { BlockNode, BlockType } from '@/types/knowledge'
+import type { BlockNodeView, BlockType } from '@/types/knowledge'
 import * as api from '@/api/knowledge'
 import { markdownToBlocks } from '@/components/block/markdownToBlocks'
 import type { CommandContext } from './Commands'
@@ -24,7 +24,7 @@ import {
  * 把解析出来的块变成真正的块：带着子块，ID 都是新的。
  * 解析给的 ID 只是块在原文里的偏移，两次粘贴会撞，所以一个都不能沿用。
  */
-function toNodes(parsed: BlockNode[]): BlockNode[] {
+function toNodes(parsed: BlockNodeView[]): BlockNodeView[] {
   return parsed.map((block) => ({
     ...makeNode(block.type, { content: block.content, ref: block.ref, props: block.props }),
     children: toNodes(block.children),
@@ -36,7 +36,7 @@ function toNodes(parsed: BlockNode[]): BlockNode[] {
  * 段落要排在那个列表的后面。
  */
 function hostFor(
-  tree: BlockNode[],
+  tree: BlockNodeView[],
   blockId: string,
   type: BlockType,
 ): { anchor: string; parent: string | undefined } {

@@ -3,80 +3,89 @@
 //! 入线方向在 inbound.rs，事件方向在 events.rs。
 
 use wem_agent::agent::context::ContextView;
-use wem_agent::agent::ledger::LedgerMessage;
+use wem_agent::agent::ledger::Message;
 use wem_agent::agent::sessions::message_label;
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
-use wem_protocol::wire::agent::audio::{ActiveBackend, AudioStatus};
+use wem_protocol::wire::agent::audio::{ActiveBackendView, AudioStatus};
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::{
-    CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
-    ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextUsageSample,
+    CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
+    ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
 };
-use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::event::{AgentRunStateView, QuestionOptionView, UserQuestionView};
 use wem_protocol::wire::agent::files::{
-    DirectoryEntry, DirectoryListing, FileContent, FileWriteConflict, FileWriteOutcome,
+    DirectoryEntryView, DirectoryListingView, FileContentView, FileWriteConflictView,
+    FileWriteOutcome,
 };
 use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use wem_protocol::wire::agent::permission::{
-    Behavior, DecisionReason, PermissionRule, PermissionSnapshot, RuleSource, RuleUpdate, RuleValue,
+    BehaviorView, DecisionReasonView, PermissionRuleView, PermissionSnapshotView, RuleSourceView,
+    RuleUpdateView, RuleValueView,
 };
-use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
+use wem_protocol::wire::agent::rewind::{RewindPointKind, RewindPointView};
 use wem_protocol::wire::agent::run::{
-    DeliveryMode, InboundSource, QueuedInput, RunEnded, RunOutcome,
+    DeliveryMode, InboundSourceView, QueuedInputView, RunEnded, RunOutcome,
 };
 use wem_protocol::wire::agent::session::{
-    RosterEntry, RosterStatus, SessionMetadataNotification, SessionRoster, SessionSnapshot,
+    RosterEntryView, RosterStatus, SessionMetadataNotification, SessionRosterView, SessionSnapshot,
     SessionSummary,
 };
-use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
+use wem_protocol::wire::agent::snapshot::AgentUsageSnapshotView;
 use wem_protocol::wire::agent::snapshot::{
-    AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, TaskOutputResult,
+    AgentHistoryEntryView, AgentHistoryPageView, AgentSnapshotView, TaskOutputResultView,
 };
 use wem_protocol::wire::agent::stats::StatsSnapshot;
 use wem_protocol::wire::knowledge::{
-    AssetsPutResult, BlockLookup, BlockNode, DocTree, DocumentSnapshot, DocumentSummary, SearchHit,
+    AssetsPutResult, BlockLookupView, BlockNodeView, DocTreeView, DocumentSnapshot,
+    DocumentSummary, SearchHitView,
 };
-use wem_protocol::{ContentBlock, Message, MessageKind, MessageSender, ToolArtifactRef};
+use wem_protocol::{
+    ContentBlockView, MessageKind, MessageSenderView, MessageView, ToolArtifactRefView,
+};
 
 // ─── 消息 ───────────────────────────────────────────────────────
 
-/// 一条账本消息 → 线上消息。种类在两边各有一份，这里用内核那一份做 match，
+/// 一条消息记录 → 线上消息。种类在两边各有一份，这里用内核那一份做 match，
 /// 每一档走线上那一档自己的构造入口：种类与内容块的搭配仍由接口对象把关。
-pub(crate) fn message_view(message: &LedgerMessage) -> Message {
-    // 三个部件一次取齐（内核那边是穷尽解构：账本消息加字段时那边先编译不过）
+pub(crate) fn message_view(message: &Message) -> MessageView {
+    // 三个部件一次取齐（内核那边是穷尽解构：消息记录里加字段时那边先编译不过）
     let (sender, kind, content) = message.parts();
     let sender = sender_view(sender);
     let blocks = content.iter().map(block_view).collect::<Vec<_>>();
     match kind {
         // 块式入口：正文与附件图片、思考与工具调用原样带走
-        wem_agent::agent::ledger::MessageKind::User => Message::user_blocks(sender, blocks),
+        wem_agent::agent::ledger::MessageKind::User => MessageView::user_blocks(sender, blocks),
         wem_agent::agent::ledger::MessageKind::Assistant => {
-            Message::assistant_blocks(sender, blocks)
+            MessageView::assistant_blocks(sender, blocks)
         }
-        wem_agent::agent::ledger::MessageKind::ToolResult => Message::tool_results(sender, blocks),
-        // 文本类：这几档只装正文（账本侧构造纪律已核），正文拼回一段。环境与
+        wem_agent::agent::ledger::MessageKind::ToolResult => {
+            MessageView::tool_results(sender, blocks)
+        }
+        // 文本类：这几档只装正文（消息记录一侧的构造纪律已核），正文拼回一段。环境与
         // hook 的发送者在接口对象里是固定的一份，照它自己的入口定
         wem_agent::agent::ledger::MessageKind::Environment => {
-            Message::environment(text_of(&blocks))
+            MessageView::environment(text_of(&blocks))
         }
         wem_agent::agent::ledger::MessageKind::Compact => {
-            Message::compact(sender, text_of(&blocks))
+            MessageView::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Notice => Message::notice(sender, text_of(&blocks)),
+        wem_agent::agent::ledger::MessageKind::Notice => {
+            MessageView::notice(sender, text_of(&blocks))
+        }
         // 业务自己的种类：查表出线，线上仍是产品的那几档；不认识的落 notice 并留痕
         wem_agent::agent::ledger::MessageKind::Custom(label) => match business_kind_view(label) {
-            MessageKind::SubAgent => Message::sub_agent(sender, text_of(&blocks)),
-            _ => Message::notice(sender, text_of(&blocks)),
+            MessageKind::SubAgent => MessageView::sub_agent(sender, text_of(&blocks)),
+            _ => MessageView::notice(sender, text_of(&blocks)),
         },
     }
 }
 
-fn sender_view(sender: &wem_agent::agent::ledger::MessageSender) -> MessageSender {
-    MessageSender::new(sender.as_str())
+fn sender_view(sender: &wem_agent::agent::ledger::MessageSender) -> MessageSenderView {
+    MessageSenderView::new(sender.as_str())
 }
 
 /// 种类级投影：八档一一对应。消息本体按档分支构造（见 message_view），
@@ -93,7 +102,7 @@ pub(crate) fn kind_view(kind: &wem_agent::agent::ledger::MessageKind) -> Message
     }
 }
 
-/// 业务自己的账本消息标签 → 线上那一档。查表覆盖业务现有的全部标签；不认识的
+/// 业务自己的消息记录标签 → 线上那一档。查表覆盖业务现有的全部标签；不认识的
 /// 落 notice（线上没有「未知」档，取最接近的机器消息）并留一条 warn
 fn business_kind_view(label: &str) -> MessageKind {
     match label {
@@ -106,25 +115,25 @@ fn business_kind_view(label: &str) -> MessageKind {
 }
 
 /// 块级投影：五种块一一对应。工具结果里的子块与 artifact 引用递归翻。
-fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock {
+fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> ContentBlockView {
     match block {
-        wem_agent_core::vocabulary::ContentBlock::Text { text } => {
-            ContentBlock::Text { text: text.clone() }
+        wem_agent_core::model::vocabulary::ContentBlock::Text { text } => {
+            ContentBlockView::Text { text: text.clone() }
         }
-        wem_agent_core::vocabulary::ContentBlock::Thinking { text, signature } => {
-            ContentBlock::Thinking {
+        wem_agent_core::model::vocabulary::ContentBlock::Thinking { text, signature } => {
+            ContentBlockView::Thinking {
                 text: text.clone(),
                 signature: signature.clone(),
             }
         }
-        wem_agent_core::vocabulary::ContentBlock::ToolUse { id, name, input } => {
-            ContentBlock::ToolUse {
+        wem_agent_core::model::vocabulary::ContentBlock::ToolUse { id, name, input } => {
+            ContentBlockView::ToolUse {
                 id: id.clone(),
                 name: name.clone(),
                 input: input.clone(),
             }
         }
-        wem_agent_core::vocabulary::ContentBlock::ToolResult {
+        wem_agent_core::model::vocabulary::ContentBlock::ToolResult {
             tool_use_id,
             content,
             is_error,
@@ -132,38 +141,40 @@ fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock 
             // 附加事实是不透明字符串：这一版不搬它（线上还没有承载它的字段）
             metadata: _,
             task_id,
-        } => ContentBlock::ToolResult {
+        } => ContentBlockView::ToolResult {
             tool_use_id: tool_use_id.clone(),
             content: content.iter().map(block_view).collect(),
             is_error: *is_error,
             artifact: artifact.as_ref().map(artifact_view),
             task_id: task_id.clone(),
         },
-        wem_agent_core::vocabulary::ContentBlock::Image { path } => {
-            ContentBlock::Image { path: path.clone() }
+        wem_agent_core::model::vocabulary::ContentBlock::Image { path } => {
+            ContentBlockView::Image { path: path.clone() }
         }
     }
 }
 
-fn artifact_view(artifact: &wem_agent_core::vocabulary::ToolArtifactRef) -> ToolArtifactRef {
-    let wem_agent_core::vocabulary::ToolArtifactRef {
+fn artifact_view(
+    artifact: &wem_agent_core::model::vocabulary::ToolArtifactRef,
+) -> ToolArtifactRefView {
+    let wem_agent_core::model::vocabulary::ToolArtifactRef {
         path,
         original_bytes,
     } = artifact;
-    ToolArtifactRef {
+    ToolArtifactRefView {
         path: path.clone(),
         original_bytes: *original_bytes,
     }
 }
 
-/// 文本类消息的正文：这几档只装正文块（账本侧构造纪律已核），多个正文块拼成
-/// 一段。真碰上非正文块（老账本里的坏行）就留痕跳过——不为一行坏数据丢掉整条
+/// 文本类消息的正文：这几档只装正文块（消息记录一侧的构造纪律已核），多个正文块拼成
+/// 一段。真碰上非正文块（老消息记录里的坏行）就留痕跳过——不为一行坏数据丢掉整条
 /// 消息，也不静默把内容吞掉
-fn text_of(blocks: &[ContentBlock]) -> String {
+fn text_of(blocks: &[ContentBlockView]) -> String {
     let mut text = String::new();
     for block in blocks {
         match block {
-            ContentBlock::Text { text: part } => text.push_str(part),
+            ContentBlockView::Text { text: part } => text.push_str(part),
             other => tracing::warn!(block = ?other, "文本类消息里出现非正文块，已跳过"),
         }
     }
@@ -172,35 +183,37 @@ fn text_of(blocks: &[ContentBlock]) -> String {
 
 // ─── 历史页 ─────────────────────────────────────────────────────
 
-pub(crate) fn history_page_view(page: &HistoryPage) -> AgentHistoryPage {
+pub(crate) fn history_page_view(page: &HistoryPage) -> AgentHistoryPageView {
     let HistoryPage {
         entries,
         next_cursor,
     } = page;
-    AgentHistoryPage {
+    AgentHistoryPageView {
         entries: entries.iter().map(history_entry_view).collect(),
         next_cursor: next_cursor.clone(),
     }
 }
 
-fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
+fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntryView {
     match entry {
-        HistoryEntry::Message { seq, message } => AgentHistoryEntry::Message {
+        HistoryEntry::Message { seq, message } => AgentHistoryEntryView::Message {
             seq: *seq,
             message: message_view(message),
         },
-        HistoryEntry::CompactBoundary { seq } => AgentHistoryEntry::CompactBoundary { seq: *seq },
-        HistoryEntry::Cleared { seq } => AgentHistoryEntry::Cleared { seq: *seq },
+        HistoryEntry::CompactBoundary { seq } => {
+            AgentHistoryEntryView::CompactBoundary { seq: *seq }
+        }
+        HistoryEntry::Cleared { seq } => AgentHistoryEntryView::Cleared { seq: *seq },
         HistoryEntry::Rewound {
             seq,
             target_seq,
             reason,
-        } => AgentHistoryEntry::Rewound {
+        } => AgentHistoryEntryView::Rewound {
             seq: *seq,
             target_seq: *target_seq,
             reason: reason.clone(),
         },
-        HistoryEntry::RunEnded { seq, run } => AgentHistoryEntry::RunEnded {
+        HistoryEntry::RunEnded { seq, run } => AgentHistoryEntryView::RunEnded {
             seq: *seq,
             run: run_ended_view(run),
         },
@@ -209,7 +222,7 @@ fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
 
 // ─── 成员快照与会话快照 ─────────────────────────────────────────
 
-pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
+pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
     let AgentView {
         session_id,
         agent_id,
@@ -227,7 +240,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
         usage,
         last_run,
     } = view;
-    AgentSnapshot {
+    AgentSnapshotView {
         session_id: session_id.clone(),
         agent_id: agent_id.clone(),
         kind: agent_kind_view(*kind),
@@ -270,7 +283,7 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
 /// 登记条目 → 线上行：七个字段一一对应。
 pub(crate) fn roster_entry_view(
     entry: &wem_agent::agent::sessions::session::RosterEntry,
-) -> RosterEntry {
+) -> RosterEntryView {
     let wem_agent::agent::sessions::session::RosterEntry {
         id,
         agent_id,
@@ -283,7 +296,7 @@ pub(crate) fn roster_entry_view(
         finished_at,
         exit_code,
     } = entry;
-    RosterEntry {
+    RosterEntryView {
         id: id.clone(),
         agent_id: agent_id.clone(),
         name: name.clone(),
@@ -316,13 +329,13 @@ fn roster_status_view(status: wem_agent::agent::sessions::session::RosterStatus)
 /// 名册 → 线上名册：主 agent、子 agent、后台任务三组行各自逐行翻。
 pub(crate) fn roster_view(
     roster: &wem_agent::agent::sessions::session::SessionRoster,
-) -> SessionRoster {
+) -> SessionRosterView {
     let wem_agent::agent::sessions::session::SessionRoster {
         main_agent,
         sub_agents,
         tasks,
     } = roster;
-    SessionRoster {
+    SessionRosterView {
         main_agent: roster_entry_view(main_agent),
         sub_agents: sub_agents.iter().map(roster_entry_view).collect(),
         tasks: tasks.iter().map(roster_entry_view).collect(),
@@ -379,7 +392,7 @@ fn question_request_view(
 }
 
 /// 内核提问 → 线上提问：七个字段一一对应。事件流与挂起快照共用这一份。
-pub(crate) fn user_question_view(question: &Question) -> UserQuestion {
+pub(crate) fn user_question_view(question: &Question) -> UserQuestionView {
     let Question {
         id,
         header,
@@ -388,14 +401,14 @@ pub(crate) fn user_question_view(question: &Question) -> UserQuestion {
         options,
         multi_select,
     } = question;
-    UserQuestion {
+    UserQuestionView {
         id: id.clone(),
         header: header.clone(),
         question: question.clone(),
         detail: detail.clone(),
         options: options
             .iter()
-            .map(|option| QuestionOption {
+            .map(|option| QuestionOptionView {
                 label: option.label.clone(),
                 description: option.description.clone(),
             })
@@ -433,8 +446,8 @@ pub(crate) fn context_view(
     } = usage;
     // 线上形状把 system 与工具声明也排成条目（界面按条目渲染）；它们在内核里是
     // 字段，恒在且固定在最前两位
-    let mut entries: Vec<ContextEntry> = Vec::with_capacity(context.entries.len() + 2);
-    entries.push(ContextEntry::System(context.system.clone()));
+    let mut entries: Vec<ContextEntryView> = Vec::with_capacity(context.entries.len() + 2);
+    entries.push(ContextEntryView::System(context.system.clone()));
     entries.push(tool_set_view(&context.tool_set));
     entries.extend(context.entries.iter().map(context_entry_view));
     ContextSnapshot {
@@ -442,7 +455,7 @@ pub(crate) fn context_view(
         agent_id: agent_id.to_string(),
         model: model.clone(),
         entries,
-        stats: ContextEntryStats {
+        stats: ContextEntryStatsView {
             environment_count: stats.environment_count,
             message_count: stats.message_count,
             message_by_kind: stats
@@ -453,7 +466,7 @@ pub(crate) fn context_view(
             message_by_sender: stats.by_sender.clone(),
         },
         // 线上是「按项占用 + 总量 + 预算」一组：内核那边就是这一次的用量快照
-        tokens: ContextTokenUsage {
+        tokens: ContextTokenUsageView {
             system: *system_tokens,
             tools: *tools_tokens,
             runtime: *runtime_tokens,
@@ -478,7 +491,7 @@ pub(crate) fn compact_view(status: wem_agent::agent::context::CompactStatus) -> 
 }
 
 /// 一次用量样本 → 线上样本：十一个字段一一对应。
-fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> ContextUsageSample {
+fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> ContextUsageSampleView {
     let wem_agent::agent::context::UsageSample {
         input_tokens,
         output_tokens,
@@ -491,7 +504,7 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
         runtime_tokens,
         messages_tokens,
     } = sample;
-    ContextUsageSample {
+    ContextUsageSampleView {
         input_tokens: *input_tokens,
         output_tokens: *output_tokens,
         cached_input_tokens: *cached_input_tokens,
@@ -505,29 +518,29 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
     }
 }
 
-fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntry {
+fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntryView {
     match entry {
         wem_agent::agent::context::ContextEntry::Runtime { initial, content } => {
-            ContextEntry::Runtime(ContextRuntime {
+            ContextEntryView::Runtime(ContextRuntimeView {
                 initial: *initial,
                 content: content.clone(),
             })
         }
         wem_agent::agent::context::ContextEntry::Message(message) => {
-            ContextEntry::Message(message_view(message))
+            ContextEntryView::Message(message_view(message))
         }
     }
 }
 
 /// 工具声明 → 线上条目（界面按它渲染「工具」那一行）
-fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEntry {
-    ContextEntry::ToolSet(ContextToolSet {
+fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEntryView {
+    ContextEntryView::ToolSet(ContextToolSetView {
         generation: tool_set.generation(),
         deferred_sources: tool_set.deferred_source_ids().to_vec(),
         tools: tool_set
             .defs()
             .iter()
-            .map(|tool| ContextToolDefinition {
+            .map(|tool| ContextToolDefinitionView {
                 name: tool.name.clone(),
                 description: tool.description.clone(),
                 input_schema: tool.input_schema.clone(),
@@ -587,8 +600,8 @@ pub(crate) fn session_summary_view(
 
 /// 任务输出读取 → 线上形状。内核用 None 说「这次没读到内容」（首拉时来源
 /// 还是空的），线上用 has_output 带同一件事：界面据此保持空态，不追加占位
-pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
-    TaskOutputResult {
+pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResultView {
+    TaskOutputResultView {
         output: output.unwrap_or_default().to_string(),
         has_output: output.is_some(),
     }
@@ -605,13 +618,15 @@ pub(crate) fn agent_kind_view(kind: wem_agent::agent::AgentKind) -> AgentKind {
 }
 
 /// 运行状态五档一一对应
-pub(crate) fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunState {
+pub(crate) fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunStateView {
     match state {
-        wem_agent::agent::runtime::AgentRunState::Idle => AgentRunState::Idle,
-        wem_agent::agent::runtime::AgentRunState::Running => AgentRunState::Running,
-        wem_agent::agent::runtime::AgentRunState::WaitingForUser => AgentRunState::WaitingForUser,
-        wem_agent::agent::runtime::AgentRunState::Settled => AgentRunState::Settled,
-        wem_agent::agent::runtime::AgentRunState::Error => AgentRunState::Error,
+        wem_agent::agent::runtime::AgentRunState::Idle => AgentRunStateView::Idle,
+        wem_agent::agent::runtime::AgentRunState::Running => AgentRunStateView::Running,
+        wem_agent::agent::runtime::AgentRunState::WaitingForUser => {
+            AgentRunStateView::WaitingForUser
+        }
+        wem_agent::agent::runtime::AgentRunState::Settled => AgentRunStateView::Settled,
+        wem_agent::agent::runtime::AgentRunState::Error => AgentRunStateView::Error,
     }
 }
 
@@ -626,7 +641,7 @@ pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) 
         context_policy,
         is_global,
         thinking,
-        fallback_model,
+
         budget_tokens,
         enabled_sources,
         // 压缩策略是装配期的事，不是能力面：线上配置没有这一格
@@ -641,7 +656,7 @@ pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) 
         context_policy: context_policy.as_ref().map(context_policy_view),
         is_global: *is_global,
         thinking: thinking.clone(),
-        fallback_model: fallback_model.clone(),
+
         budget_tokens: *budget_tokens,
         enabled_sources: enabled_sources.clone(),
     }
@@ -689,9 +704,9 @@ pub(crate) fn run_outcome_view(outcome: wem_agent::agent::ledger::RunOutcome) ->
 }
 
 /// 排队输入 → 线上条目：档位在线上是那两个字符串（接口形状的约定），内核用枚举
-pub(crate) fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInput {
+pub(crate) fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInputView {
     let wem_agent::agent::inbox::QueuedInput { id, text, timing } = input;
-    QueuedInput {
+    QueuedInputView {
         id: id.clone(),
         text: text.clone(),
         timing: match timing {
@@ -714,43 +729,45 @@ pub(crate) fn delivery_mode_view(timing: wem_agent::agent::inbox::DeliveryTiming
 /// 查表出线。不认识的、或缺身份的，落 system 并留一条 warn
 pub(crate) fn inbound_source_view(
     source: &dyn wem_agent::agent::inbox::InboundSource,
-) -> InboundSource {
+) -> InboundSourceView {
     match source.kind() {
-        "user" => InboundSource::User,
+        "user" => InboundSourceView::User,
         "task" => match source.id() {
-            Some(id) => InboundSource::Task { id: id.to_string() },
+            Some(id) => InboundSourceView::Task { id: id.to_string() },
             None => missing_identity("task"),
         },
         "task_progress" => match source.id() {
-            Some(id) => InboundSource::TaskProgress { id: id.to_string() },
+            Some(id) => InboundSourceView::TaskProgress { id: id.to_string() },
             None => missing_identity("task_progress"),
         },
         "sub_agent" => match source.id() {
-            Some(id) => InboundSource::SubAgent {
+            Some(id) => InboundSourceView::SubAgent {
                 id: id.to_string(),
                 name: source.display_name().unwrap_or_default().to_string(),
             },
             None => missing_identity("sub_agent"),
         },
-        "timer" => InboundSource::Timer,
-        "system" => InboundSource::System,
+        "timer" => InboundSourceView::Timer,
+        "system" => InboundSourceView::System,
         other => {
             tracing::warn!(kind = other, "未知的入站来源种类，出线按 system 投影");
-            InboundSource::System
+            InboundSourceView::System
         }
     }
 }
 
 /// 有身份的那几档缺 id：线上没有「缺身份」的形状，落 system 并留痕
-fn missing_identity(kind: &str) -> InboundSource {
+fn missing_identity(kind: &str) -> InboundSourceView {
     tracing::warn!(kind, "入站来源缺身份（id），出线按 system 投影");
-    InboundSource::System
+    InboundSourceView::System
 }
 
 /// 用量观测 → 线上快照：只出六个数。分账与采样历史在 ContextSnapshot 与
 /// Usage 事件里各有一份归属，快照不带它们
-pub(crate) fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshot {
-    AgentUsageSnapshot {
+pub(crate) fn usage_view(
+    samples: &wem_agent::agent::context::UsageSamples,
+) -> AgentUsageSnapshotView {
+    AgentUsageSnapshotView {
         // 没有样本就是 null：不拿 0 冒充一次测量（界面据此不显示数字）
         input_tokens: samples.last_usage.map(|usage| usage.input_tokens),
         output_tokens: samples.last_usage.map(|usage| usage.output_tokens),
@@ -768,83 +785,85 @@ pub(crate) fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> A
 /// 权限快照：免打扰开关 + 规则列表，逐条翻
 pub(crate) fn permission_snapshot_view(
     snapshot: &wem_agent::agent::permission::PermissionSnapshot,
-) -> PermissionSnapshot {
+) -> PermissionSnapshotView {
     let wem_agent::agent::permission::PermissionSnapshot { bypass, rules } = snapshot;
-    PermissionSnapshot {
+    PermissionSnapshotView {
         bypass: *bypass,
         rules: rules.iter().map(permission_rule_view).collect(),
     }
 }
 
-fn permission_rule_view(rule: &wem_agent::agent::permission::PermissionRule) -> PermissionRule {
+fn permission_rule_view(rule: &wem_agent::agent::permission::PermissionRule) -> PermissionRuleView {
     let wem_agent::agent::permission::PermissionRule {
         source,
         behavior,
         value,
     } = rule;
-    PermissionRule {
+    PermissionRuleView {
         source: rule_source_view(*source),
         behavior: behavior_view(*behavior),
         value: rule_value_view(value),
     }
 }
 
-fn rule_value_view(value: &wem_agent::agent::permission::RuleValue) -> RuleValue {
+fn rule_value_view(value: &wem_agent::agent::permission::RuleValue) -> RuleValueView {
     let wem_agent::agent::permission::RuleValue {
         tool_name,
         rule_content,
     } = value;
-    RuleValue {
+    RuleValueView {
         tool_name: tool_name.clone(),
         rule_content: rule_content.clone(),
     }
 }
 
-fn rule_source_view(source: wem_agent::agent::permission::RuleSource) -> RuleSource {
+fn rule_source_view(source: wem_agent::agent::permission::RuleSource) -> RuleSourceView {
     match source {
-        wem_agent::agent::permission::RuleSource::Global => RuleSource::Global,
-        wem_agent::agent::permission::RuleSource::Folder => RuleSource::Folder,
-        wem_agent::agent::permission::RuleSource::Session => RuleSource::Session,
+        wem_agent::agent::permission::RuleSource::Global => RuleSourceView::Global,
+        wem_agent::agent::permission::RuleSource::Folder => RuleSourceView::Folder,
+        wem_agent::agent::permission::RuleSource::Session => RuleSourceView::Session,
     }
 }
 
-fn behavior_view(behavior: wem_agent::agent::permission::Behavior) -> Behavior {
+fn behavior_view(behavior: wem_agent::agent::permission::Behavior) -> BehaviorView {
     match behavior {
-        wem_agent::agent::permission::Behavior::Allow => Behavior::Allow,
-        wem_agent::agent::permission::Behavior::Deny => Behavior::Deny,
-        wem_agent::agent::permission::Behavior::Ask => Behavior::Ask,
+        wem_agent::agent::permission::Behavior::Allow => BehaviorView::Allow,
+        wem_agent::agent::permission::Behavior::Deny => BehaviorView::Deny,
+        wem_agent::agent::permission::Behavior::Ask => BehaviorView::Ask,
     }
 }
 
 /// 决策原因四档一一对应
 pub(crate) fn decision_reason_view(
     reason: &wem_agent::agent::permission::DecisionReason,
-) -> DecisionReason {
+) -> DecisionReasonView {
     match reason {
-        wem_agent::agent::permission::DecisionReason::Rule { rule } => DecisionReason::Rule {
+        wem_agent::agent::permission::DecisionReason::Rule { rule } => DecisionReasonView::Rule {
             rule: permission_rule_view(rule),
         },
         wem_agent::agent::permission::DecisionReason::SafetyCheck { reason } => {
-            DecisionReason::SafetyCheck {
+            DecisionReasonView::SafetyCheck {
                 reason: reason.clone(),
             }
         }
-        wem_agent::agent::permission::DecisionReason::Hook { reason } => DecisionReason::Hook {
+        wem_agent::agent::permission::DecisionReason::Hook { reason } => DecisionReasonView::Hook {
             reason: reason.clone(),
         },
-        wem_agent::agent::permission::DecisionReason::Bypass => DecisionReason::Bypass,
-        wem_agent::agent::permission::DecisionReason::Default => DecisionReason::Default,
+        wem_agent::agent::permission::DecisionReason::Bypass => DecisionReasonView::Bypass,
+        wem_agent::agent::permission::DecisionReason::Default => DecisionReasonView::Default,
     }
 }
 
 /// 规则变更两档一一对应
-pub(crate) fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate) -> RuleUpdate {
+pub(crate) fn rule_update_view(
+    update: &wem_agent::agent::permission::RuleUpdate,
+) -> RuleUpdateView {
     match update {
         wem_agent::agent::permission::RuleUpdate::AddRules {
             destination,
             rules,
             behavior,
-        } => RuleUpdate::AddRules {
+        } => RuleUpdateView::AddRules {
             destination: rule_source_view(*destination),
             rules: rules.iter().map(rule_value_view).collect(),
             behavior: behavior_view(*behavior),
@@ -853,7 +872,7 @@ pub(crate) fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate
             destination,
             rules,
             behavior,
-        } => RuleUpdate::RemoveRules {
+        } => RuleUpdateView::RemoveRules {
             destination: rule_source_view(*destination),
             rules: rules.iter().map(rule_value_view).collect(),
             behavior: behavior_view(*behavior),
@@ -866,7 +885,7 @@ pub(crate) fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate
 /// 语音后端状态 → 线上形状：生效后端逐档翻，本地就绪原样带走
 pub(crate) fn audio_status_view(status: &wem_agent::audio::AudioStatus) -> AudioStatus {
     AudioStatus {
-        active: status.active.as_ref().map(|active| ActiveBackend {
+        active: status.active.as_ref().map(|active| ActiveBackendView {
             id: active.id.clone(),
             wire: match active.wire {
                 wem_agent::audio::AudioBackend::Openai => {
@@ -885,7 +904,7 @@ pub(crate) fn audio_status_view(status: &wem_agent::audio::AudioStatus) -> Audio
 /// fs.list 的一项：名字、路径、种类、大小、修改时间一一对应
 pub(crate) fn directory_entry_view(
     entry: &wem_agent::agent::sessions::DirectoryEntry,
-) -> DirectoryEntry {
+) -> DirectoryEntryView {
     let wem_agent::agent::sessions::DirectoryEntry {
         name,
         path,
@@ -893,7 +912,7 @@ pub(crate) fn directory_entry_view(
         size_bytes,
         modified_at,
     } = entry;
-    DirectoryEntry {
+    DirectoryEntryView {
         name: name.clone(),
         path: path.clone(),
         is_directory: *is_directory,
@@ -905,15 +924,17 @@ pub(crate) fn directory_entry_view(
 /// fs.list 的返回：条目逐条投影，「后面还有」原样带过去
 pub(crate) fn directory_listing_view(
     listing: &wem_agent::agent::sessions::DirectoryListing,
-) -> DirectoryListing {
-    DirectoryListing {
+) -> DirectoryListingView {
+    DirectoryListingView {
         entries: listing.entries.iter().map(directory_entry_view).collect(),
         has_more: listing.has_more,
     }
 }
 
 /// fs.read 的返回：编码由「是不是二进制」翻成线上那一档，不做转码
-pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileReadResult) -> FileContent {
+pub(crate) fn file_content_view(
+    file: &wem_agent::agent::sessions::FileReadResult,
+) -> FileContentView {
     let wem_agent::agent::sessions::FileReadResult {
         path,
         version,
@@ -923,7 +944,7 @@ pub(crate) fn file_content_view(file: &wem_agent::agent::sessions::FileReadResul
         truncated,
         returned_bytes,
     } = file;
-    FileContent {
+    FileContentView {
         path: path.clone(),
         version: version.clone(),
         size_bytes: *size_bytes,
@@ -947,7 +968,7 @@ pub(crate) fn file_write_outcome_view(
                 current_version,
                 content,
             } = conflict;
-            FileWriteConflict {
+            FileWriteConflictView {
                 current_version: current_version.clone(),
                 content: content.clone(),
             }
@@ -956,7 +977,9 @@ pub(crate) fn file_write_outcome_view(
 }
 
 /// 回退点：六个字段一一对应
-pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoint) -> RewindPoint {
+pub(crate) fn rewind_point_view(
+    point: &wem_agent::repo::session_repo::RewindPoint,
+) -> RewindPointView {
     let wem_agent::repo::session_repo::RewindPoint {
         id,
         kind,
@@ -965,7 +988,7 @@ pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoi
         snapshot_point,
         files,
     } = point;
-    RewindPoint {
+    RewindPointView {
         id: id.clone(),
         kind: match kind {
             wem_agent::repo::session_repo::RewindPointKind::UserMessage => {
@@ -988,14 +1011,14 @@ pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoi
 // 不用为整棵树复制一遍。
 
 /// 一篇文档的块树 → 线上的树，连子块一层层搬。
-pub(crate) fn doc_tree_view(tree: wem_knowledge::tree::DocTree) -> DocTree {
+pub(crate) fn doc_tree_view(tree: wem_knowledge::tree::DocTree) -> DocTreeView {
     let wem_knowledge::tree::DocTree {
         id,
         title,
         props,
         children,
     } = tree;
-    DocTree {
+    DocTreeView {
         id,
         // 根的类型是文件格式里的常数，不是树里的数据
         block_type: wem_knowledge::tree::DocTree::KIND.to_string(),
@@ -1006,7 +1029,7 @@ pub(crate) fn doc_tree_view(tree: wem_knowledge::tree::DocTree) -> DocTree {
 }
 
 /// 一个块 → 线上的块：五个字段一一对应，子块跟着走
-pub(crate) fn block_node_view(node: wem_knowledge::tree::BlockNode) -> BlockNode {
+pub(crate) fn block_node_view(node: wem_knowledge::tree::BlockNode) -> BlockNodeView {
     let wem_knowledge::tree::BlockNode {
         id,
         block_type,
@@ -1015,7 +1038,7 @@ pub(crate) fn block_node_view(node: wem_knowledge::tree::BlockNode) -> BlockNode
         props,
         children,
     } = node;
-    BlockNode {
+    BlockNodeView {
         id,
         block_type,
         content,
@@ -1058,13 +1081,13 @@ pub(crate) fn document_summary_view(doc: wem_knowledge::index::DocEntry) -> Docu
 }
 
 /// 一条检索命中 → 线上的命中：三个字段一一对应
-pub(crate) fn search_hit_view(hit: wem_knowledge::index::SearchHit) -> SearchHit {
+pub(crate) fn search_hit_view(hit: wem_knowledge::index::SearchHit) -> SearchHitView {
     let wem_knowledge::index::SearchHit {
         block_id,
         doc_id,
         body,
     } = hit;
-    SearchHit {
+    SearchHitView {
         block_id,
         doc_id,
         body,
@@ -1072,14 +1095,14 @@ pub(crate) fn search_hit_view(hit: wem_knowledge::index::SearchHit) -> SearchHit
 }
 
 /// 取块的一项 → 线上的一项：找不到的块是 None，线上就是 null
-pub(crate) fn block_lookup_view(entry: wem_knowledge::workspace::BlockLookup) -> BlockLookup {
+pub(crate) fn block_lookup_view(entry: wem_knowledge::workspace::BlockLookup) -> BlockLookupView {
     let wem_knowledge::workspace::BlockLookup {
         block_id,
         doc_id,
         doc_title,
         block,
     } = entry;
-    BlockLookup {
+    BlockLookupView {
         block_id,
         doc_id,
         doc_title,
@@ -1101,8 +1124,8 @@ pub(crate) fn assets_put_result_view(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use wem_agent::agent::ledger::{LedgerMessage, MessageSender};
-    use wem_agent_core::vocabulary::{ContentBlock, ToolArtifactRef};
+    use wem_agent::agent::ledger::{Message, MessageSender};
+    use wem_agent_core::model::vocabulary::{ContentBlock, ToolArtifactRef};
 
     /// 五种块、八种种类各自翻成线上形状：断言的是整条 JSON（字段名与结构），
     /// 哪天真把线上字段改了，这条先红
@@ -1110,7 +1133,7 @@ mod tests {
     fn message_view_carries_every_block_and_kind_to_the_wire() {
         let cases = vec![
             (
-                LedgerMessage::user_blocks(
+                Message::user_blocks(
                     MessageSender::agent("main"),
                     vec![
                         ContentBlock::Text {
@@ -1131,7 +1154,7 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::assistant_blocks(
+                Message::assistant_blocks(
                     MessageSender::new(MessageSender::ASSISTANT),
                     vec![
                         ContentBlock::Thinking {
@@ -1164,7 +1187,7 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::tool_results(
+                Message::tool_results(
                     MessageSender::tool("shell"),
                     vec![ContentBlock::ToolResult {
                         tool_use_id: "call-1".into(),
@@ -1192,7 +1215,7 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::environment("cwd 变了"),
+                Message::environment("cwd 变了"),
                 json!({
                     "sender": "environment",
                     "kind": "environment",
@@ -1200,7 +1223,7 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::compact(MessageSender::new(MessageSender::SYSTEM), "摘要"),
+                Message::compact(MessageSender::new(MessageSender::SYSTEM), "摘要"),
                 json!({
                     "sender": "system",
                     "kind": "compact",
@@ -1208,7 +1231,7 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::custom(
+                Message::custom(
                     MessageSender::agent("sub-1"),
                     wem_agent::agent::sessions::message_label::SUB_AGENT_REPORT,
                     "干完了",
@@ -1220,7 +1243,7 @@ mod tests {
                 }),
             ),
             (
-                LedgerMessage::notice(MessageSender::source("shell"), "命令结束"),
+                Message::notice(MessageSender::source("shell"), "命令结束"),
                 json!({
                     "sender": "source:shell",
                     "kind": "notice",
@@ -1250,30 +1273,30 @@ mod tests {
     #[test]
     fn inbound_sources_reach_the_wire_with_their_identity() {
         use wem_agent::agent::sessions::InboundSource as SessionSource;
-        use wem_protocol::wire::agent::run::InboundSource;
+        use wem_protocol::wire::agent::run::InboundSourceView;
 
         let cases = [
             (
                 SessionSource::Task { id: "bg-1".into() },
-                InboundSource::Task { id: "bg-1".into() },
+                InboundSourceView::Task { id: "bg-1".into() },
             ),
             (
                 SessionSource::TaskProgress { id: "bg-1".into() },
-                InboundSource::TaskProgress { id: "bg-1".into() },
+                InboundSourceView::TaskProgress { id: "bg-1".into() },
             ),
             (
                 SessionSource::SubAgent {
                     id: "sub-1".into(),
                     name: "worker".into(),
                 },
-                InboundSource::SubAgent {
+                InboundSourceView::SubAgent {
                     id: "sub-1".into(),
                     name: "worker".into(),
                 },
             ),
-            (SessionSource::User, InboundSource::User),
-            (SessionSource::Timer, InboundSource::Timer),
-            (SessionSource::System, InboundSource::System),
+            (SessionSource::User, InboundSourceView::User),
+            (SessionSource::Timer, InboundSourceView::Timer),
+            (SessionSource::System, InboundSourceView::System),
         ];
         for (source, expected) in cases {
             assert_eq!(super::inbound_source_view(&source), expected);

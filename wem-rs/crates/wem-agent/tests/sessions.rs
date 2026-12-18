@@ -1,4 +1,4 @@
-﻿//! 会话的端到端场景测试：从一句话进入，到工具执行、压缩、收尾，横跨多个模块。
+//! 会话的端到端场景测试：从一句话进入，到工具执行、压缩、收尾，横跨多个模块。
 //!
 //! mock provider 按脚本吐事件（文本 / 工具调用 / 错误），装配完整
 //! SessionRegistry（内存 DB + mock 路由 + 真实工具集），从 start_chat 起步
@@ -16,11 +16,11 @@ use wem_agent::agent::endpoints::Catalog;
 
 use wem_agent::agent::sessions::session::RosterStatus;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
-use wem_agent_core::model_api::{
+use wem_agent_core::model::vocabulary::Usage;
+use wem_agent_core::model::{
     EndpointConfig, GenerationEvent, GenerationEventStream, GenerationStream, ModelApi,
     ModelApiError,
 };
-use wem_agent_core::vocabulary::Usage;
 
 // ─── 测试隔离 ─────────────────────────────────────────────────
 
@@ -93,8 +93,8 @@ impl ModelApi for MockProtocol {
     async fn stream_generation(
         &self,
         _system: &str,
-        messages: &[wem_agent_core::vocabulary::ModelMessage],
-        _tools: &[wem_agent_core::model_api::ToolDef],
+        messages: &[wem_agent_core::model::vocabulary::ModelMessage],
+        _tools: &[wem_agent_core::model::ToolDef],
     ) -> Result<GenerationStream, ModelApiError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
@@ -159,8 +159,8 @@ impl ModelApi for MockProtocol {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[wem_agent_core::vocabulary::ModelMessage],
-        _tools: &[wem_agent_core::model_api::ToolDef],
+        _messages: &[wem_agent_core::model::vocabulary::ModelMessage],
+        _tools: &[wem_agent_core::model::ToolDef],
     ) -> Result<String, ModelApiError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())
@@ -199,22 +199,22 @@ fn build_hub_with_models(
         .iter()
         .map(|id| wem_agent::agent::endpoints::ModelInfo {
             id: (*id).to_string(),
-            capabilities: Some(wem_agent_core::agent::ModelCapabilities {
+            capabilities: Some(wem_agent_core::model::ModelCapabilities {
                 context_window: ctx.unwrap_or(200_000),
                 max_output: 8_192,
-                input: wem_agent_core::agent::ModelInput {
+                input: wem_agent_core::model::ModelInput {
                     text: true,
                     image: false,
                 },
                 reasoning: false,
                 thinking_levels: Vec::new(),
-                cost: wem_agent_core::agent::ModelCost::default(),
+                cost: wem_agent_core::model::ModelCost::default(),
             }),
         })
         .collect();
     let registry = Catalog::from_endpoints_with(
         vec![(EndpointConfig::default(), info)],
-        Arc::new(move |_: &EndpointConfig| provider.clone() as Arc<dyn ModelApi>),
+        Arc::new(move |_, _: &EndpointConfig| provider.clone() as Arc<dyn ModelApi>),
     )
     .expect("装配测试用的模型登记表");
     let db = wem_agent::repo::init_memory_db();
@@ -259,16 +259,16 @@ fn build_hub_with_two_providers(
     let models = |id: &str| {
         vec![wem_agent::agent::endpoints::ModelInfo {
             id: id.to_string(),
-            capabilities: Some(wem_agent_core::agent::ModelCapabilities {
+            capabilities: Some(wem_agent_core::model::ModelCapabilities {
                 context_window: 200_000,
                 max_output: 8_192,
-                input: wem_agent_core::agent::ModelInput {
+                input: wem_agent_core::model::ModelInput {
                     text: true,
                     image: false,
                 },
                 reasoning: false,
                 thinking_levels: Vec::new(),
-                cost: wem_agent_core::agent::ModelCost::default(),
+                cost: wem_agent_core::model::ModelCost::default(),
             }),
         }]
     };
@@ -290,7 +290,7 @@ fn build_hub_with_two_providers(
             (EndpointConfig::default(), main_info),
             (sub_config, sub_info),
         ],
-        Arc::new(move |config: &EndpointConfig| {
+        Arc::new(move |_, config: &EndpointConfig| {
             if config.base_url.is_empty() {
                 main_provider.clone() as Arc<dyn ModelApi>
             } else {

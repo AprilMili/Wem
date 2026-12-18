@@ -47,7 +47,7 @@ import type {
 } from './types'
 import type { AgentStreamEvent } from './generated/AgentStreamEvent'
 import type { CompactStatus } from './generated/CompactStatus'
-import type { RosterEntry } from './generated/RosterEntry'
+import type { RosterEntryView } from './generated/RosterEntryView'
 import type { SessionMetadataNotification } from './generated/SessionMetadataNotification'
 import { rpcNotifications } from './generated/rpcMethods'
 
@@ -105,7 +105,7 @@ export function ChatApp(): React.ReactElement {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [followOutput, setFollowOutput] = useState(true)
-  const [agents, setAgents] = useState<RosterEntry[]>([])
+  const [agents, setAgents] = useState<RosterEntryView[]>([])
   const [selectedAgent, setSelectedAgent] = useState('main')
   const [contextOpen, setContextOpen] = useState(false)
 

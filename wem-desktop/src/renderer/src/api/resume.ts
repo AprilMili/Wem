@@ -5,11 +5,11 @@
  * 内核重启过或者隔得太久就补不了，这时订阅回的是一份完整快照。
  */
 
-import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { AgentSnapshotView } from './generated/AgentSnapshotView'
 import type { AgentStreamEvent } from './generated/AgentStreamEvent'
-import type { EventCursor } from './generated/EventCursor'
+import type { EventCursorView } from './generated/EventCursorView'
 
-const cursors = new Map<string, EventCursor>()
+const cursors = new Map<string, EventCursorView>()
 
 function key(sessionId: string, agentId: string): string {
   return `${sessionId}:${agentId}`
@@ -21,7 +21,7 @@ export function rememberEvent(event: AgentStreamEvent): void {
 }
 
 /** 取续传位置。没收到过这个成员的事件就没有 */
-export function cursorOf(sessionId: string, agentId: string): EventCursor | undefined {
+export function cursorOf(sessionId: string, agentId: string): EventCursorView | undefined {
   return cursors.get(key(sessionId, agentId))
 }
 
@@ -29,7 +29,11 @@ export function cursorOf(sessionId: string, agentId: string): EventCursor | unde
  * 订阅回来一份快照。续传上了，位置不动，等补发的事件来更新；没续传上，界面从这份
  * 快照建起来，「看到第几条了」就是它记的那一条
  */
-export function adoptSnapshot(sessionId: string, agentId: string, snapshot: AgentSnapshot): void {
+export function adoptSnapshot(
+  sessionId: string,
+  agentId: string,
+  snapshot: AgentSnapshotView,
+): void {
   if (snapshot.resumed_from != null) return
   cursors.set(key(sessionId, agentId), { epoch: snapshot.stream_epoch, seq: snapshot.last_seq })
 }

@@ -50,8 +50,10 @@ pub(super) async fn resume_or_snapshot(
     };
     // 位置认不出来就当没带：退回快照，不让一个坏参数把订阅挡住
     let Some(cursor) = since.and_then(|value| {
-        serde_json::from_value::<wem_protocol::wire::agent::snapshot::EventCursor>(value.clone())
-            .ok()
+        serde_json::from_value::<wem_protocol::wire::agent::snapshot::EventCursorView>(
+            value.clone(),
+        )
+        .ok()
     }) else {
         return fallback();
     };

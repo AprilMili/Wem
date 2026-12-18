@@ -5,16 +5,16 @@
  * 插入和移动的定位规则和后端 ops.rs 是同一份：挂到哪个父块下、排在哪个锚点的前后。
  * 界面先按同一份规则算一遍，乐观更新出来的树才和落盘的一致。
  */
-import type { BlockNode, Position } from '@/types/knowledge'
+import type { BlockNodeView, Position } from '@/types/knowledge'
 // 带 .ts 后缀：这个文件要在 node --test 里跑，Node 的 ESM 不给相对导入补扩展名
 import { canHold, indexTree } from './node.ts'
 
 // ─── 查找 ────────────────────────────────────────────────────────
 
 /** 深度优先排平，先序：父块在它的子块前面。 */
-export function flattenTree(tree: BlockNode[]): BlockNode[] {
-  const result: BlockNode[] = []
-  const walk = (blocks: BlockNode[]) => {
+export function flattenTree(tree: BlockNodeView[]): BlockNodeView[] {
+  const result: BlockNodeView[] = []
+  const walk = (blocks: BlockNodeView[]) => {
     for (const block of blocks) {
       result.push(block)
       walk(block.children)
@@ -24,7 +24,7 @@ export function flattenTree(tree: BlockNode[]): BlockNode[] {
   return result
 }
 
-export function findBlockById(tree: BlockNode[], blockId: string): BlockNode | null {
+export function findBlockById(tree: BlockNodeView[], blockId: string): BlockNodeView | null {
   for (const block of tree) {
     if (block.id === blockId) return block
     const found = findBlockById(block.children, blockId)
@@ -37,9 +37,9 @@ export function findBlockById(tree: BlockNode[], blockId: string): BlockNode | n
  * 深度优先顺序里的前一个能放光标的块。list 是纯容器、没有正文，光标落不上去，跳过：
  * 列表第一项的前一块是列表上面那一段，不是装它的列表。
  */
-export function findPrevBlock(tree: BlockNode[], blockId: string): BlockNode | null {
-  let previous: BlockNode | null = null
-  const walk = (blocks: BlockNode[]): boolean => {
+export function findPrevBlock(tree: BlockNodeView[], blockId: string): BlockNodeView | null {
+  let previous: BlockNodeView | null = null
+  const walk = (blocks: BlockNodeView[]): boolean => {
     for (const block of blocks) {
       if (block.id === blockId) return true
       if (block.type !== 'list') previous = block
@@ -52,10 +52,10 @@ export function findPrevBlock(tree: BlockNode[], blockId: string): BlockNode | n
 }
 
 /** 深度优先顺序里的后一个能放光标的块（list 容器跳过，见 findPrevBlock）。 */
-export function findNextBlock(tree: BlockNode[], blockId: string): BlockNode | null {
+export function findNextBlock(tree: BlockNodeView[], blockId: string): BlockNodeView | null {
   let found = false
-  let result: BlockNode | null = null
-  const walk = (blocks: BlockNode[]): boolean => {
+  let result: BlockNodeView | null = null
+  const walk = (blocks: BlockNodeView[]): boolean => {
     for (const block of blocks) {
       if (result) return true
       if (found) {
@@ -73,7 +73,7 @@ export function findNextBlock(tree: BlockNode[], blockId: string): BlockNode | n
 }
 
 /** 一个块的父块。文档根下的块返回 null。 */
-export function parentOf(tree: BlockNode[], blockId: string): BlockNode | null {
+export function parentOf(tree: BlockNodeView[], blockId: string): BlockNodeView | null {
   return indexTree(tree).parent(blockId)
 }
 
@@ -84,9 +84,9 @@ export function parentOf(tree: BlockNode[], blockId: string): BlockNode | null {
  * 子块先于父块被访问，所以父块拿到的 children 已经是处理过的。
  */
 function mapTree(
-  blocks: BlockNode[],
-  visit: (block: BlockNode) => BlockNode | null,
-): BlockNode[] {
+  blocks: BlockNodeView[],
+  visit: (block: BlockNodeView) => BlockNodeView | null,
+): BlockNodeView[] {
   let changed = false
   const next = blocks.map((block) => {
     const children = mapTree(block.children, visit)
@@ -111,7 +111,7 @@ function mapTree(
  * 不给父块就是文档根。after 和 before 是同一层里的锚点，两个都给时 after 优先，
  * 都不给就排到最后。
  */
-export function placeNode(tree: BlockNode[], node: BlockNode, at: Position): BlockNode[] | null {
+export function placeNode(tree: BlockNodeView[], node: BlockNodeView, at: Position): BlockNodeView[] | null {
   const index = indexTree(tree)
   const parent = at.parent ? index.node(at.parent) : null
   if (at.parent && !parent) return null
@@ -120,7 +120,7 @@ export function placeNode(tree: BlockNode[], node: BlockNode, at: Position): Blo
   const anchor = at.after ?? at.before ?? null
   if (anchor && (index.parent(anchor)?.id ?? null) !== (at.parent ?? null)) return null
 
-  const put = (siblings: BlockNode[]): BlockNode[] => {
+  const put = (siblings: BlockNodeView[]): BlockNodeView[] => {
     if (!anchor) return [...siblings, node]
     const position = siblings.findIndex((sibling) => sibling.id === anchor)
     if (position < 0) return siblings
@@ -137,35 +137,35 @@ export function placeNode(tree: BlockNode[], node: BlockNode, at: Position): Blo
 
 /** 插到一个块的后面，和它做兄弟。放不了交回原来的树。 */
 export function insertAfter(
-  tree: BlockNode[],
+  tree: BlockNodeView[],
   afterId: string,
-  node: BlockNode,
-): BlockNode[] {
+  node: BlockNodeView,
+): BlockNodeView[] {
   const parent = parentOf(tree, afterId)
   return placeNode(tree, node, { parent: parent?.id, after: afterId }) ?? tree
 }
 
 /** 插到一个块的前面。 */
-export function insertBefore(tree: BlockNode[], beforeId: string, node: BlockNode): BlockNode[] {
+export function insertBefore(tree: BlockNodeView[], beforeId: string, node: BlockNodeView): BlockNodeView[] {
   const parent = parentOf(tree, beforeId)
   return placeNode(tree, node, { parent: parent?.id, before: beforeId }) ?? tree
 }
 
 /** 成为某个块的最后一个子块。 */
-export function insertAsLastChild(tree: BlockNode[], parentId: string, node: BlockNode): BlockNode[] {
+export function insertAsLastChild(tree: BlockNodeView[], parentId: string, node: BlockNodeView): BlockNodeView[] {
   return placeNode(tree, node, { parent: parentId }) ?? tree
 }
 
 // ─── 删除 ────────────────────────────────────────────────────────
 
 /** 移除一个块，连同它的子块。 */
-export function removeBlock(tree: BlockNode[], blockId: string): BlockNode[] {
+export function removeBlock(tree: BlockNodeView[], blockId: string): BlockNodeView[] {
   return removeBlocks(tree, new Set([blockId]))
 }
 
 /** 一次移除多个块，连同它们各自的子块。 */
-export function removeBlocks(tree: BlockNode[], ids: ReadonlySet<string>): BlockNode[] {
-  const filter = (blocks: BlockNode[]): BlockNode[] => {
+export function removeBlocks(tree: BlockNodeView[], ids: ReadonlySet<string>): BlockNodeView[] {
+  const filter = (blocks: BlockNodeView[]): BlockNodeView[] => {
     let changed = false
     const next = blocks.map((block) => {
       if (ids.has(block.id)) {
@@ -180,7 +180,7 @@ export function removeBlocks(tree: BlockNode[], ids: ReadonlySet<string>): Block
       return block
     })
     if (!changed) return blocks
-    return next.filter((block): block is BlockNode => block !== null)
+    return next.filter((block): block is BlockNodeView => block !== null)
   }
   return filter(tree)
 }
@@ -199,13 +199,13 @@ export interface BlockPatch {
  * 没找到这个块时交回原来的树。
  */
 export function updateBlockInTree(
-  tree: BlockNode[],
+  tree: BlockNodeView[],
   blockId: string,
   patch: BlockPatch,
-): BlockNode[] {
+): BlockNodeView[] {
   return mapTree(tree, (block) => {
     if (block.id !== blockId) return null
-    const next: BlockNode = { ...block }
+    const next: BlockNodeView = { ...block }
     if ('content' in patch) {
       if (patch.content === undefined) delete next.content
       else next.content = patch.content
@@ -222,10 +222,10 @@ export function updateBlockInTree(
 
 /** 把一个块整个换成另一个块。 */
 export function replaceBlockInTree(
-  tree: BlockNode[],
+  tree: BlockNodeView[],
   targetId: string,
-  replacement: BlockNode,
-): BlockNode[] {
+  replacement: BlockNodeView,
+): BlockNodeView[] {
   return mapTree(tree, (block) => (block.id === targetId ? replacement : null))
 }
 
@@ -236,10 +236,10 @@ export function replaceBlockInTree(
  * 位置不成立，或者锚点是它自己、在它的子树里。
  */
 export function moveSubtree(
-  tree: BlockNode[],
+  tree: BlockNodeView[],
   blockId: string,
   at: Position,
-): BlockNode[] | null {
+): BlockNodeView[] | null {
   const moving = findBlockById(tree, blockId)
   if (!moving) return null
   // 摘掉它之后，它子树里的块都不在了，不能再拿它们当锚点

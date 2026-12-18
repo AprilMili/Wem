@@ -1,6 +1,6 @@
-//! 内核报告「正在发生什么」的更新。
+﻿//! 内核报告「正在发生什么」的更新。
 //!
-//! 字段一律用内核自己的类型：账本的消息种类、provider 上报的用量、内核的
+//! 字段一律用内核自己的类型：消息记录里的消息种类、provider 上报的用量、内核的
 //! 提问词汇、循环阶段。出线的形状是 wem-protocol 的 AgentEvent，由 daemon 逐档
 //! 投影——两边各一份，内核加一种更新时投影先编译不过。
 //!
@@ -14,12 +14,12 @@ use std::sync::Arc;
 use crate::agent::inbox::{DeliveryTiming, InboundSource};
 use crate::agent::permission::{DecisionReason, RuleUpdate};
 
-use crate::vocabulary::Usage;
+use crate::model::vocabulary::Usage;
 
 use crate::agent::context::CompactStatus;
 use crate::agent::ledger::{MessageKind, RunOutcome};
 use crate::agent::tools::question::Question;
-use crate::vocabulary::ToolArtifactRef;
+use crate::model::vocabulary::ToolArtifactRef;
 
 use super::LoopPhase;
 
@@ -127,8 +127,8 @@ pub enum AgentUpdate {
 /// 完整 diff；更长的全文在落盘产物里，恢复会话时界面另从持久化消息取）。
 /// 错误结果带 Error 前缀，有落盘产物就附上引用。
 ///
-/// 只认账本里也有的三样（正文、是否标红、产物引用）：实时发事件与断线补发
-/// 从账本重建事件，走的必须是同一个式子，补回来的才和当时发出去的一样
+/// 只认消息记录里也有的三样（正文、是否标红、产物引用）：实时发事件与断线补发
+/// 从消息记录重建事件，走的必须是同一个式子，补回来的才和当时发出去的一样
 pub(crate) fn tool_call_end_summary(
     content: &str,
     is_error: bool,

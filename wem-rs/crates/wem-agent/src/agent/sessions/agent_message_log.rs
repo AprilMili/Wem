@@ -1,14 +1,14 @@
-//! 一个 Agent 的 append-only LedgerMessage 历史门面。
+//! 一个 Agent 的 append-only Message 历史门面。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use wem_agent_core::vocabulary::ContentBlock;
+use wem_agent_core::model::vocabulary::ContentBlock;
 
 use crate::agent::events::event_stream::{
     ToolCallBodies, ToolCallLedger, ToolDeclaration, ToolResultBody,
 };
-use crate::agent::ledger::{HistoryWrite, InputCommand, LedgerMessage};
+use crate::agent::ledger::{HistoryWrite, InputCommand, Message};
 use crate::repo::Db;
 
 use crate::repo::session_repo::HistoryPage;
@@ -25,7 +25,7 @@ pub(crate) struct MessageRecord {
     pub seq: i64,
     /// 落库时刻（UTC Unix 毫秒）：检索结果按时间标注
     pub created_at_ms: i64,
-    pub message: LedgerMessage,
+    pub message: Message,
 }
 
 #[derive(Debug, Clone)]
@@ -52,7 +52,7 @@ impl AgentMessageLog {
         }
     }
 
-    pub fn append(&self, message: &LedgerMessage) -> Result<i64, String> {
+    pub fn append(&self, message: &Message) -> Result<i64, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(-1);
         };
@@ -101,14 +101,14 @@ impl AgentMessageLog {
         .map_err(|e| e.to_string())
     }
 
-    pub fn effective_messages(&self) -> Result<Vec<LedgerMessage>, String> {
+    pub fn effective_messages(&self) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
         crate::repo::session_repo::effective_messages(db, &self.agent_id).map_err(|e| e.to_string())
     }
 
-    pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<LedgerMessage>, String> {
+    pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -142,10 +142,7 @@ impl AgentMessageLog {
     }
 
     /// 原子领取未消费输入：成功返回需要并入内存窗口的消息。
-    pub fn claim_pending_queued_inputs(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<LedgerMessage>, String> {
+    pub fn claim_pending_queued_inputs(&self, session_id: &str) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -168,7 +165,7 @@ impl AgentMessageLog {
             .map_err(|error| error.to_string())
     }
 
-    pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<LedgerMessage>, String> {
+    pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -199,7 +196,7 @@ impl AgentMessageLog {
         Ok(search_rows(&rows, query, limit, context))
     }
 
-    /// 事件流补发取正文的入口：按工具调用 id 回这个 agent 的账本查声明与结果。
+    /// 事件流补发取正文的入口：按工具调用 id 回这个 agent 的消息记录查声明与结果。
     /// 事件流拿着它，不认识存储
     pub(crate) fn tool_call_ledger(&self) -> ToolCallLedger {
         let log = self.clone();
@@ -220,13 +217,13 @@ impl AgentMessageLog {
             Ok(rows) => rows,
             Err(error) => {
                 // 读不出来就当取不到：补发整段放弃、退回快照，不拿半份正文凑数
-                tracing::warn!(agent = %self.agent_id, %error, "补发取工具事件正文：读账本失败");
+                tracing::warn!(agent = %self.agent_id, %error, "补发取工具事件正文：读消息记录失败");
                 return HashMap::new();
             }
         };
         let wanted: HashSet<&str> = call_ids.iter().map(String::as_str).collect();
         let mut bodies: HashMap<String, ToolCallBodies> = HashMap::new();
-        // 读回来的新的在前：倒着走，同一个调用以更晚的账本行为准
+        // 读回来的新的在前：倒着走，同一个调用以更晚的那行消息记录为准
         for row in rows.iter().rev() {
             for block in row.message.content() {
                 match block {
@@ -301,11 +298,11 @@ fn record(row: &crate::repo::session_repo::LoadedMessage) -> MessageRecord {
 ///
 /// 两个检索入口（时间线内搜索 / 归档搜索）共用这一份——分开写会一个只看
 /// 正文、一个看全部内容，同一个 query 给出不同结果
-fn message_matches(message: &LedgerMessage, needle_lower: &str) -> bool {
+fn message_matches(message: &Message, needle_lower: &str) -> bool {
     searchable_text(message).contains(needle_lower)
 }
 
-fn searchable_text(message: &LedgerMessage) -> String {
+fn searchable_text(message: &Message) -> String {
     let mut out = String::new();
     for block in message.content() {
         match block {
@@ -346,16 +343,16 @@ mod tests {
     use super::*;
     use crate::agent::ledger::MessageKind;
     use crate::agent::ledger::MessageSender;
-    use wem_agent_core::vocabulary::ContentBlock;
+    use wem_agent_core::model::vocabulary::ContentBlock;
 
     #[test]
     fn archive_recovers_messages_removed_from_model_context() {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
-        log.append(&LedgerMessage::user("keep src/old_path.rs in mind"))
+        log.append(&Message::user("keep src/old_path.rs in mind"))
             .unwrap();
         log.write(&HistoryWrite::Compact {
-            summary: LedgerMessage::compact(
+            summary: Message::compact(
                 MessageSender::new(MessageSender::SYSTEM),
                 "Earlier work was summarized.",
             ),
@@ -388,9 +385,9 @@ mod tests {
     fn clear_changes_timeline_but_preserves_archive() {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
-        log.append(&LedgerMessage::user("cleared-needle")).unwrap();
+        log.append(&Message::user("cleared-needle")).unwrap();
         log.write(&HistoryWrite::Clear).unwrap();
-        log.append(&LedgerMessage::user("current message")).unwrap();
+        log.append(&Message::user("current message")).unwrap();
         assert!(
             log.search_timeline("cleared-needle", 10)
                 .unwrap()
@@ -407,7 +404,7 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let main = AgentMessageLog::new("agent-main".into(), Some(db.clone()));
         let sub = AgentMessageLog::new("agent-sub".into(), Some(db));
-        main.append(&LedgerMessage::assistant_blocks(
+        main.append(&Message::assistant_blocks(
             MessageSender::ASSISTANT,
             vec![
                 ContentBlock::Thinking {
@@ -422,13 +419,13 @@ mod tests {
             ],
         ))
         .unwrap();
-        main.append(&LedgerMessage::tool_result(
+        main.append(&Message::tool_result(
             "call-1",
             "result-needle from the compiler",
             false,
         ))
         .unwrap();
-        sub.append(&LedgerMessage::user("sub-only-needle")).unwrap();
+        sub.append(&Message::user("sub-only-needle")).unwrap();
 
         assert_eq!(archive_hits(&main, "trace-needle").len(), 1);
         assert_eq!(archive_hits(&main, "args-needle").len(), 1);
@@ -441,7 +438,7 @@ mod tests {
         log.search_archive(query, 10, 0).unwrap()
     }
 
-    /// 按调用 id 取账本里的两半：声明取自 tool_use 块，结果取自 tool_result 块
+    /// 按调用 id 取消息记录里的两半：声明取自 tool_use 块，结果取自 tool_result 块
     /// （正文与落盘引用）；没查的 id 不出现。只读最近一段——被更新的调用挤出
     /// 那一段之后就取不到，补发据此退回快照
     #[test]
@@ -449,7 +446,7 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
         let call = |id: &str| {
-            LedgerMessage::assistant_blocks(
+            Message::assistant_blocks(
                 MessageSender::new(MessageSender::ASSISTANT),
                 vec![ContentBlock::ToolUse {
                     id: id.into(),
@@ -465,14 +462,14 @@ mod tests {
             blocks.push(ContentBlock::Image {
                 path: "shot.png".into(),
             });
-            LedgerMessage::tool_results(
+            Message::tool_results(
                 MessageSender::new(MessageSender::TOOL),
                 vec![ContentBlock::ToolResult {
                     tool_use_id: id.into(),
                     content: blocks,
                     is_error: true,
                     task_id: None,
-                    artifact: Some(wem_agent_core::vocabulary::ToolArtifactRef {
+                    artifact: Some(wem_agent_core::model::vocabulary::ToolArtifactRef {
                         path: "out.log".into(),
                         original_bytes: 9,
                     }),

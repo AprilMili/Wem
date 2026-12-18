@@ -6,16 +6,16 @@
 
 use crate::agent::ledger::MessageKind;
 
-use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::Message;
 
 use crate::agent::context::projection;
 use crate::agent::context::{ContextEntry, ModelContext};
 use crate::agent::tools::AgentToolSet;
 use crate::agent::tools::sanitize_model_messages;
-use crate::vocabulary::ModelMessage;
+use crate::model::vocabulary::ModelMessage;
 
 pub(crate) struct CompositionInput {
-    pub(crate) messages: Vec<LedgerMessage>,
+    pub(crate) messages: Vec<Message>,
     pub(crate) system: String,
     pub(crate) runtime: String,
     pub(crate) tool_set: AgentToolSet,
@@ -110,7 +110,7 @@ impl ContextProject for ContextProjector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vocabulary::Role;
+    use crate::model::vocabulary::Role;
 
     /// 带一个可选来源（mcp:demo）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现
@@ -133,14 +133,10 @@ mod tests {
     #[test]
     fn static_headers_come_first_and_dynamic_updates_stay_in_the_tail() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        let update = LedgerMessage::environment("<environment-update>drift</environment-update>");
+        let update = Message::environment("<environment-update>drift</environment-update>");
         let context = compose(
             CompositionInput {
-                messages: vec![
-                    LedgerMessage::user("q"),
-                    LedgerMessage::assistant("a"),
-                    update,
-                ],
+                messages: vec![Message::user("q"), Message::assistant("a"), update],
                 system: "STATIC".into(),
                 runtime: "<environment>base</environment>".into(),
                 tool_set: tool_set_with_optional_source(&registry),
@@ -182,7 +178,7 @@ mod tests {
         assert!(
             matches!(
                 messages[2].content.as_slice(),
-                [crate::vocabulary::ContentBlock::Text { text }]
+                [crate::model::vocabulary::ContentBlock::Text { text }]
                     if text == "<environment-update>drift</environment-update>"
             ),
             "动态更新原样投影为尾部一条 user 消息"
@@ -233,7 +229,7 @@ mod tests {
     fn history_is_append_only_so_the_prefix_never_moves() {
         let registry = crate::agent::tools::ToolRegistry::new();
         let set = tool_set_with_optional_source(&registry);
-        let turn = |messages: Vec<LedgerMessage>| {
+        let turn = |messages: Vec<Message>| {
             compose(
                 CompositionInput {
                     messages,
@@ -246,15 +242,12 @@ mod tests {
             )
         };
 
-        let first = turn(vec![
-            LedgerMessage::user("q1"),
-            LedgerMessage::assistant("a1"),
-        ]);
+        let first = turn(vec![Message::user("q1"), Message::assistant("a1")]);
         let second = turn(vec![
-            LedgerMessage::user("q1"),
-            LedgerMessage::assistant("a1"),
-            LedgerMessage::user("q2"),
-            LedgerMessage::assistant("a2"),
+            Message::user("q1"),
+            Message::assistant("a1"),
+            Message::user("q2"),
+            Message::assistant("a2"),
         ]);
 
         assert_eq!(
@@ -289,10 +282,10 @@ mod tests {
         let tool_set =
             crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let text = "1234567890".to_string();
-        let assistant = LedgerMessage::assistant(text.clone());
+        let assistant = Message::assistant(text.clone());
         let context = compose(
             CompositionInput {
-                messages: vec![LedgerMessage::user(text.clone()), assistant],
+                messages: vec![Message::user(text.clone()), assistant],
                 system: text.clone(),
                 runtime: String::new(),
                 tool_set,
@@ -311,25 +304,25 @@ mod tests {
         let registry = crate::agent::tools::ToolRegistry::new();
         let tool_set =
             crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
-        let call = LedgerMessage::assistant_blocks(
+        let call = Message::assistant_blocks(
             crate::agent::ledger::MessageSender::new(
                 crate::agent::ledger::MessageSender::ASSISTANT,
             ),
-            vec![crate::vocabulary::ContentBlock::ToolUse {
+            vec![crate::model::vocabulary::ContentBlock::ToolUse {
                 id: "call-1".into(),
                 name: "shell_exec".into(),
                 input: serde_json::json!({}),
             }],
         );
-        let result = LedgerMessage::tool_results(
+        let result = Message::tool_results(
             crate::agent::ledger::MessageSender::tool("shell_exec"),
-            vec![crate::vocabulary::ContentBlock::ToolResult {
+            vec![crate::model::vocabulary::ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
-                content: vec![crate::vocabulary::ContentBlock::Text {
+                content: vec![crate::model::vocabulary::ContentBlock::Text {
                     text: "x".repeat(20_000),
                 }],
                 is_error: false,
-                artifact: Some(crate::vocabulary::ToolArtifactRef {
+                artifact: Some(crate::model::vocabulary::ToolArtifactRef {
                     path: "C:/tools/result.txt".into(),
                     original_bytes: 50_000,
                 }),
@@ -352,12 +345,17 @@ mod tests {
         let block = projected
             .iter()
             .flat_map(|message| &message.content)
-            .find(|block| matches!(block, crate::vocabulary::ContentBlock::ToolResult { .. }))
+            .find(|block| {
+                matches!(
+                    block,
+                    crate::model::vocabulary::ContentBlock::ToolResult { .. }
+                )
+            })
             .expect("expected tool result");
-        let crate::vocabulary::ContentBlock::ToolResult { content, .. } = block else {
+        let crate::model::vocabulary::ContentBlock::ToolResult { content, .. } = block else {
             panic!("expected tool result");
         };
-        let crate::vocabulary::ContentBlock::Text { text } = &content[0] else {
+        let crate::model::vocabulary::ContentBlock::Text { text } = &content[0] else {
             panic!("expected artifact reference");
         };
         assert!(text.contains("C:/tools/result.txt"));

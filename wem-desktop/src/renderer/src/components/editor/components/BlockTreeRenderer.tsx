@@ -1,11 +1,11 @@
 import { memo, useMemo } from 'react'
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { EditableLayerProvider } from '@/components/block/EditableLayer'
 import type { BlockRendererProps } from '../core/types'
 import { BlockContainer } from './BlockContainer'
 
 /**
- * 递归渲染 BlockNode[] 物理树
+ * 递归渲染 BlockNodeView[] 物理树
  *
  * 编辑器是块渲染器的 EditableLayer：改内容的回调从这里注入下去，代码块和表格交给 BlockView
  * 按 editing 能力画（见 docs/06-clients/desktop/05-block-renderer.md）。
@@ -17,7 +17,7 @@ const BlockTreeRenderer = memo(function BlockTreeRenderer({
   onContentChange,
   onAction,
   ...props
-}: { blocks: BlockNode[] } & BlockRendererProps) {
+}: { blocks: BlockNodeView[] } & BlockRendererProps) {
   const layer = useMemo(
     () => ({ readonly, placeholder, onContentChange, onAction }),
     [readonly, placeholder, onContentChange, onAction],

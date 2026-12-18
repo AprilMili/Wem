@@ -25,7 +25,7 @@ import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@cod
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { searchKeymap } from '@codemirror/search'
 
-import type { BlockNode } from '@/types/knowledge'
+import type { BlockNodeView } from '@/types/knowledge'
 import { useSettingsStore } from '@/stores/settingsStore'
 import type { BlockAction } from '../core/types'
 import { codeLanguage } from '../core/node'
@@ -44,7 +44,7 @@ const syncingViews = new WeakSet<EditorView>()
 // ── Props ──
 
 interface CodeBlockProps {
-  block: BlockNode
+  block: BlockNodeView
   readonly: boolean
   placeholder?: string
   onContentChange: (blockId: string, content: string) => void

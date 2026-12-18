@@ -15,11 +15,11 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use wem_protocol::ContentBlock;
+use wem_protocol::ContentBlockView;
 use wem_protocol::wire::agent::context::{
-    CompactStatus, ContextEntry, ContextSnapshot, ContextTokenUsage,
+    CompactStatus, ContextEntryView, ContextSnapshot, ContextTokenUsageView,
 };
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{MessageKind, MessageView};
 
 use crate::app::root::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
 use crate::app::{ContextSection, ContextViewState};
@@ -140,7 +140,7 @@ fn render_messages(
     let width = area.width.saturating_sub(2) as usize;
     let tool_names = collect_tool_names(snapshot);
     let messages = snapshot.entries.iter().filter_map(|entry| match entry {
-        ContextEntry::Message(message) => Some(message),
+        ContextEntryView::Message(message) => Some(message),
         _ => None,
     });
     let mut lines = Vec::with_capacity(snapshot.stats.message_count.saturating_mul(2));
@@ -170,12 +170,12 @@ fn render_environment(
     let mut lines = Vec::new();
     for entry in &snapshot.entries {
         match entry {
-            ContextEntry::System(content) => {
+            ContextEntryView::System(content) => {
                 push_environment_heading(&mut lines, "SYSTEM", None);
                 push_text(&mut lines, content, width);
                 lines.push(Line::raw(""));
             }
-            ContextEntry::ToolSet(tool_set) => {
+            ContextEntryView::ToolSet(tool_set) => {
                 push_environment_heading(
                     &mut lines,
                     "TOOL SET",
@@ -202,7 +202,7 @@ fn render_environment(
                     lines.push(Line::raw(""));
                 }
             }
-            ContextEntry::Runtime(runtime) => {
+            ContextEntryView::Runtime(runtime) => {
                 push_environment_heading(
                     &mut lines,
                     "RUNTIME",
@@ -215,7 +215,7 @@ fn render_environment(
                 push_text(&mut lines, &runtime.content, width);
                 lines.push(Line::raw(""));
             }
-            ContextEntry::Message(_) => {}
+            ContextEntryView::Message(_) => {}
         }
     }
     if lines.is_empty() {
@@ -259,7 +259,7 @@ fn push_text(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
 
 fn message_lines(
     index: usize,
-    message: &Message,
+    message: &MessageView,
     width: usize,
     tool_names: &HashMap<String, String>,
 ) -> [Line<'static>; 2] {
@@ -294,14 +294,14 @@ fn message_lines(
     [Line::from(header), preview]
 }
 
-fn message_identity(message: &Message) -> (String, Option<&'static str>) {
+fn message_identity(message: &MessageView) -> (String, Option<&'static str>) {
     match (message.sender().as_str(), message.kind()) {
         ("user", MessageKind::User) => ("user".into(), None),
         ("assistant", MessageKind::Assistant)
             if message
                 .content()
                 .iter()
-                .any(|block| matches!(block, ContentBlock::ToolUse { .. })) =>
+                .any(|block| matches!(block, ContentBlockView::ToolUse { .. })) =>
         {
             ("assistant".into(), Some("tool call"))
         }
@@ -327,7 +327,7 @@ fn kind_label(kind: MessageKind) -> &'static str {
 }
 
 fn content_summary(
-    message: &Message,
+    message: &MessageView,
     max_width: usize,
     tool_names: &HashMap<String, String>,
 ) -> String {
@@ -340,21 +340,25 @@ fn content_summary(
 
     let mut blocks = message.content().iter().collect::<Vec<_>>();
     blocks.sort_by_key(|block| match block {
-        ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. } => PreviewPriority::Action,
-        ContentBlock::Text { .. } => PreviewPriority::Content,
-        ContentBlock::Thinking { .. } | ContentBlock::Image { .. } => PreviewPriority::Context,
+        ContentBlockView::ToolUse { .. } | ContentBlockView::ToolResult { .. } => {
+            PreviewPriority::Action
+        }
+        ContentBlockView::Text { .. } => PreviewPriority::Content,
+        ContentBlockView::Thinking { .. } | ContentBlockView::Image { .. } => {
+            PreviewPriority::Context
+        }
     });
     let mut parts = Vec::new();
     for block in blocks {
         let part = match block {
-            ContentBlock::Text { text: value } => normalize_preview(value, max_width),
-            ContentBlock::Thinking { text: value, .. } => {
+            ContentBlockView::Text { text: value } => normalize_preview(value, max_width),
+            ContentBlockView::Thinking { text: value, .. } => {
                 format!(
                     "thinking · {}",
                     normalize_preview(value, max_width.saturating_sub(11))
                 )
             }
-            ContentBlock::ToolUse { name, input, .. } => {
+            ContentBlockView::ToolUse { name, input, .. } => {
                 let args = normalize_preview(&input.to_string(), max_width.saturating_sub(12));
                 if args == "{}" {
                     name.clone()
@@ -362,7 +366,7 @@ fn content_summary(
                     format!("{name}  {args}")
                 }
             }
-            ContentBlock::ToolResult {
+            ContentBlockView::ToolResult {
                 tool_use_id,
                 content,
                 is_error,
@@ -380,7 +384,7 @@ fn content_summary(
                 let status = if *is_error { "error · " } else { "" };
                 format!("{status}{name} · {body}")
             }
-            ContentBlock::Image { path } => format!("image · {path}"),
+            ContentBlockView::Image { path } => format!("image · {path}"),
         };
         if !part.is_empty() {
             parts.push(part);
@@ -396,11 +400,11 @@ fn content_summary(
 fn collect_tool_names(snapshot: &ContextSnapshot) -> HashMap<String, String> {
     let mut names = HashMap::new();
     for message in snapshot.entries.iter().filter_map(|entry| match entry {
-        ContextEntry::Message(message) => Some(message),
+        ContextEntryView::Message(message) => Some(message),
         _ => None,
     }) {
         for block in message.content() {
-            if let ContentBlock::ToolUse { id, name, .. } = block {
+            if let ContentBlockView::ToolUse { id, name, .. } = block {
                 names.insert(id.clone(), name.clone());
             }
         }
@@ -408,17 +412,17 @@ fn collect_tool_names(snapshot: &ContextSnapshot) -> HashMap<String, String> {
     names
 }
 
-fn tool_result_body(content: &[ContentBlock], max_width: usize) -> String {
+fn tool_result_body(content: &[ContentBlockView], max_width: usize) -> String {
     let mut parts = Vec::new();
     for block in content {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlockView::Text { text } => {
                 let text = normalize_preview(text, max_width);
                 if !text.is_empty() {
                     parts.push(text);
                 }
             }
-            ContentBlock::Image { path } => {
+            ContentBlockView::Image { path } => {
                 let name = std::path::Path::new(path)
                     .file_name()
                     .and_then(|value| value.to_str())
@@ -625,7 +629,7 @@ fn summary_heading(label: &str) -> Line<'static> {
     ))
 }
 
-fn compact_line(tokens: &ContextTokenUsage, width: usize) -> Line<'static> {
+fn compact_line(tokens: &ContextTokenUsageView, width: usize) -> Line<'static> {
     // 占用率取自本快照的 token 数（不是 EnvInfo 的实时窗口），但阈值与状态栏
     // 芯片同一组——同一会话在两处不会一个黄一个红
     let percent = tokens
@@ -653,7 +657,7 @@ fn compact_line(tokens: &ContextTokenUsage, width: usize) -> Line<'static> {
     ])
 }
 
-fn token_usage_line(tokens: &ContextTokenUsage) -> Line<'static> {
+fn token_usage_line(tokens: &ContextTokenUsageView) -> Line<'static> {
     Line::from(vec![Span::styled(
         format!(
             "  {} / {}",
@@ -664,7 +668,7 @@ fn token_usage_line(tokens: &ContextTokenUsage) -> Line<'static> {
     )])
 }
 
-fn token_component_lines(tokens: &ContextTokenUsage) -> [Line<'static>; 3] {
+fn token_component_lines(tokens: &ContextTokenUsageView) -> [Line<'static>; 3] {
     let style = Style::default().fg(theme::subtle());
     [
         Line::from(Span::styled(
@@ -823,21 +827,21 @@ mod tests {
     use crate::app::App;
     use crate::tests::test_app;
     use wem_protocol::wire::agent::context::{
-        CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
-        ContextTokenUsage, ContextToolDefinition, ContextToolSet,
+        CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView,
+        ContextSnapshot, ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView,
     };
-    use wem_protocol::wire::agent::message::{Message, MessageKind};
-    use wem_protocol::{ContentBlock, MessageSender};
+    use wem_protocol::wire::agent::message::{MessageKind, MessageView};
+    use wem_protocol::{ContentBlockView, MessageSenderView};
 
     #[test]
     fn combines_content_blocks_for_the_list_preview() {
-        let message = Message::assistant_blocks(
-            MessageSender::agent("sub-1"),
+        let message = MessageView::assistant_blocks(
+            MessageSenderView::agent("sub-1"),
             vec![
-                ContentBlock::Text {
+                ContentBlockView::Text {
                     text: "  先读取\n配置文件 ".into(),
                 },
-                ContentBlock::ToolUse {
+                ContentBlockView::ToolUse {
                     id: "call-1".into(),
                     name: "read_file".into(),
                     input: serde_json::json!({"path": "wem.json"}),
@@ -852,15 +856,15 @@ mod tests {
 
     #[test]
     fn tool_previews_include_arguments_and_result_body() {
-        let call = Message::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            vec![ContentBlock::ToolUse {
+        let call = MessageView::assistant_blocks(
+            MessageSenderView::new(MessageSenderView::ASSISTANT),
+            vec![ContentBlockView::ToolUse {
                 id: "call-1".into(),
                 name: "read_file".into(),
                 input: serde_json::json!({"path": "main.ts"}),
             }],
         );
-        let result = Message::tool_result("call-1", "文件第一行\n文件第二行", false);
+        let result = MessageView::tool_result("call-1", "文件第一行\n文件第二行", false);
         let names = HashMap::from([("call-1".to_string(), "read_file".to_string())]);
 
         assert_eq!(
@@ -902,44 +906,44 @@ mod tests {
     #[tokio::test]
     async fn page_renders_messages_and_summary() {
         let mut app = test_app().await;
-        let user = Message::user("检查上下文").with_created_at_ms(1_700_000_000_000);
-        let call = Message::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            vec![ContentBlock::ToolUse {
+        let user = MessageView::user("检查上下文").with_created_at_ms(1_700_000_000_000);
+        let call = MessageView::assistant_blocks(
+            MessageSenderView::new(MessageSenderView::ASSISTANT),
+            vec![ContentBlockView::ToolUse {
                 id: "call-1".into(),
                 name: "read_file".into(),
                 input: serde_json::json!({"path": "main.ts"}),
             }],
         );
-        let result = Message::tool_result("call-1", "工具返回的正文", false);
+        let result = MessageView::tool_result("call-1", "工具返回的正文", false);
         app.context_view.open(ContextSnapshot {
             session_id: "session-1".into(),
             agent_id: "main".into(),
             model: "test".into(),
             entries: vec![
-                ContextEntry::System("system prompt".into()),
-                ContextEntry::ToolSet(ContextToolSet {
+                ContextEntryView::System("system prompt".into()),
+                ContextEntryView::ToolSet(ContextToolSetView {
                     generation: 7,
                     deferred_sources: Vec::new(),
-                    tools: vec![ContextToolDefinition {
+                    tools: vec![ContextToolDefinitionView {
                         name: "read_file".into(),
                         description: "read a file".into(),
                         input_schema: serde_json::json!({"type": "object"}),
                     }],
                 }),
-                ContextEntry::Runtime(ContextRuntime {
+                ContextEntryView::Runtime(ContextRuntimeView {
                     initial: true,
                     content: "folder main".into(),
                 }),
-                ContextEntry::Message(user),
-                ContextEntry::Message(call),
-                ContextEntry::Runtime(ContextRuntime {
+                ContextEntryView::Message(user),
+                ContextEntryView::Message(call),
+                ContextEntryView::Runtime(ContextRuntimeView {
                     initial: false,
                     content: "folder changed".into(),
                 }),
-                ContextEntry::Message(result),
+                ContextEntryView::Message(result),
             ],
-            stats: ContextEntryStats {
+            stats: ContextEntryStatsView {
                 environment_count: 4,
                 message_count: 3,
                 message_by_kind: vec![
@@ -953,7 +957,7 @@ mod tests {
                     ("tool".into(), 1),
                 ],
             },
-            tokens: ContextTokenUsage {
+            tokens: ContextTokenUsageView {
                 system: 1_000,
                 tools: 500,
                 runtime: 400,
