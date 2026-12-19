@@ -114,7 +114,7 @@ impl AnthropicMessages {
         resp.text().await.map_err(crate::model::network_error)
     }
 
-    /// 将内部 Message 列表转换为 Anthropic API 要求的 JSON 格式
+    /// 将内部 AgentMessage 列表转换为 Anthropic API 要求的 JSON 格式
     ///
     /// 关键差异：
     /// - Anthropic 的 system prompt 不在 messages 里（放在请求体的顶层 system 字段）

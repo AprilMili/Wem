@@ -10,6 +10,6 @@ mod write;
 
 pub use history::{HistoryAction, RunEnded, RunOutcome};
 pub use kind::MessageKind;
-pub use message::Message;
+pub use message::AgentMessage;
 pub use sender::MessageSender;
 pub use write::{HistoryWrite, InputCommand, InputPersistFn, PersistFn};

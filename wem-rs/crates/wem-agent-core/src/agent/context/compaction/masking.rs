@@ -15,7 +15,7 @@
 use crate::agent::ledger::MessageKind;
 use crate::model::vocabulary::ContentBlock;
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 
 use crate::agent::context::estimate_text_tokens;
 use crate::agent::context::fold::MessageFold;
@@ -53,7 +53,7 @@ impl FoldPlan {
 /// 前缀换一遍（下一次请求的缓存全废、消息记录多一条「取代」记录），那种历史只有摘要
 /// 压得下去。
 pub(crate) fn plan(
-    messages: &[Message],
+    messages: &[AgentMessage],
     cutoff: usize,
     prompt: &dyn crate::agent::prompt_text::PromptText,
 ) -> Option<FoldPlan> {
@@ -125,7 +125,7 @@ pub(crate) fn plan(
 
 /// 一条消息的「正文」：只取 Text 块（Thinking / ToolUse / ToolResult / Image
 /// 都是过程或附件，不进来）；空白正文视为没有正文
-fn prose(message: &Message) -> Option<String> {
+fn prose(message: &AgentMessage) -> Option<String> {
     let text: String = message
         .content()
         .iter()
@@ -144,8 +144,8 @@ mod tests {
     use crate::agent::ledger::MessageSender;
     use serde_json::json;
 
-    fn tool_result(id: &str, text: &str, is_error: bool) -> Message {
-        Message::tool_results(
+    fn tool_result(id: &str, text: &str, is_error: bool) -> AgentMessage {
+        AgentMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
@@ -160,8 +160,8 @@ mod tests {
         )
     }
 
-    fn read_call(id: &str, path: &str) -> Message {
-        Message::assistant_blocks(
+    fn read_call(id: &str, path: &str) -> AgentMessage {
+        AgentMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: id.into(),
@@ -175,11 +175,11 @@ mod tests {
     #[test]
     fn fold_hands_kept_prose_to_the_prompt_in_order() {
         let messages = vec![
-            Message::user("先看 a.rs"),
-            Message::assistant("结论：a.rs 里是旧实现，需要替换"),
+            AgentMessage::user("先看 a.rs"),
+            AgentMessage::assistant("结论：a.rs 里是旧实现，需要替换"),
             read_call("t1", "a.rs"),
             tool_result("t1", &"x".repeat(3_000), false),
-            Message::user("继续"),
+            AgentMessage::user("继续"),
         ];
         // 热区只留最后一条 → 前面四条进入压缩
         let prompt = crate::tests::TestPrompt::default();
@@ -207,7 +207,7 @@ mod tests {
         let messages = vec![
             read_call("t1", "a.rs"),
             tool_result("t1", &"x".repeat(3_000), false),
-            Message::user("继续"),
+            AgentMessage::user("继续"),
         ];
         let prompt = crate::tests::TestPrompt::default();
         plan(&messages, 2, &prompt).expect("应产出摘要");
@@ -222,7 +222,7 @@ mod tests {
         let messages = vec![
             read_call("t1", "a.rs"),
             tool_result("t1", "error: boom", true),
-            Message::user("继续"),
+            AgentMessage::user("继续"),
         ];
         let prompt = crate::tests::TestPrompt::default();
         plan(&messages, 2, &prompt).expect("应产出摘要");
@@ -234,14 +234,14 @@ mod tests {
     /// 推理草稿只计数交给文案、不留正文
     #[test]
     fn fold_counts_reasoning_for_the_prompt() {
-        let thinking = Message::assistant_blocks(
+        let thinking = AgentMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::Thinking {
                 text: "我应该先读一下".into(),
                 signature: None,
             }],
         );
-        let messages = vec![thinking, Message::user("继续")];
+        let messages = vec![thinking, AgentMessage::user("继续")];
         let prompt = crate::tests::TestPrompt::default();
         plan(&messages, 1, &prompt).expect("应产出摘要");
         let fold = &prompt.folds()[0];
@@ -253,8 +253,9 @@ mod tests {
     /// 整段前缀换一遍（缓存全废、消息记录多一条记录）。这种历史只有摘要压得下去
     #[test]
     fn plan_returns_none_when_nothing_can_be_dropped() {
-        let digest = Message::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
-        let messages = vec![digest, Message::user("字".repeat(10_000))];
+        let digest =
+            AgentMessage::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
+        let messages = vec![digest, AgentMessage::user("字".repeat(10_000))];
 
         assert!(
             plan(&messages, 1, &crate::tests::TestPrompt::default()).is_none(),

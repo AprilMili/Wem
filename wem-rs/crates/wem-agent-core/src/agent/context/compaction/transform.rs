@@ -118,7 +118,7 @@ impl ContextTransform for ContextCompactor {
 mod tests {
     use super::*;
     use crate::agent::context::{ContextManager, ContextPolicy, ContextTransform};
-    use crate::agent::ledger::{HistoryWrite, Message, MessageKind};
+    use crate::agent::ledger::{AgentMessage, HistoryWrite, MessageKind};
     use crate::model::vocabulary::ModelMessage;
     use crate::model::{GenerationStream, ModelApiError, ToolDef};
 
@@ -174,7 +174,11 @@ mod tests {
             Arc::new(crate::tests::TestPrompt::default()),
             Arc::new(crate::tests::TestProbe),
         );
-        cm.set_messages((0..6).map(|_| Message::user("字".repeat(20_000))).collect());
+        cm.set_messages(
+            (0..6)
+                .map(|_| AgentMessage::user("字".repeat(20_000)))
+                .collect(),
+        );
         cm
     }
 

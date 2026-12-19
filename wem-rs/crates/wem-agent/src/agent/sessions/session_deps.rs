@@ -311,7 +311,7 @@ fn compaction_strategy_of(
 mod tests {
     use super::*;
     use crate::agent::endpoints::Catalog;
-    use crate::agent::ledger::Message;
+    use crate::agent::ledger::AgentMessage;
 
     /// 配了 `[agent].compaction.model` 就按它造接口（接口与模型成对）；没配 = None
     #[test]
@@ -410,10 +410,10 @@ mod tests {
             crate::repo::agent_repo::main_agent_key("session-1"),
             Some(db.clone()),
         )
-        .append(&Message::user("main-only-needle"))
+        .append(&AgentMessage::user("main-only-needle"))
         .unwrap();
         AgentMessageLog::new("agent-sub".into(), Some(db.clone()))
-            .append(&Message::user("sub-only-needle"))
+            .append(&AgentMessage::user("sub-only-needle"))
             .unwrap();
         let source = SessionHistoryQuery { db: Some(db) };
 

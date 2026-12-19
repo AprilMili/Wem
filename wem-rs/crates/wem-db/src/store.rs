@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::rows::*;
 
-/// 追加的一条消息：正文是 Message 的 JSON。
+/// 追加的一条消息：正文是 AgentMessage 的 JSON。
 /// folder 给出 = 这条消息开启会话（首条用户消息，物化索引行，folder 从配置推一次）；
 /// counted = 这条消息计入会话索引的消息数（历史里可见的种类）。两者都是领域规则，
 /// 由调用方判定

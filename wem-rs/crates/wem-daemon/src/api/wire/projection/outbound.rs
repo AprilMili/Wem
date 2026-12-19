@@ -3,7 +3,7 @@
 //! 入线方向在 inbound.rs，事件方向在 events.rs。
 
 use wem_agent::agent::context::ContextView;
-use wem_agent::agent::ledger::Message;
+use wem_agent::agent::ledger::AgentMessage;
 use wem_agent::agent::sessions::message_label;
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
 use wem_agent::agent::tools::question::Question;
@@ -51,7 +51,7 @@ use wem_protocol::{
 
 /// 一条消息记录 → 线上消息。种类在两边各有一份，这里用内核那一份做 match，
 /// 每一档走线上那一档自己的构造入口：种类与内容块的搭配仍由接口对象把关。
-pub(crate) fn message_view(message: &Message) -> MessageView {
+pub(crate) fn message_view(message: &AgentMessage) -> MessageView {
     // 三个部件一次取齐（内核那边是穷尽解构：消息记录里加字段时那边先编译不过）
     let (sender, kind, content) = message.parts();
     let sender = sender_view(sender);
@@ -1124,7 +1124,7 @@ pub(crate) fn assets_put_result_view(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use wem_agent::agent::ledger::{Message, MessageSender};
+    use wem_agent::agent::ledger::{AgentMessage, MessageSender};
     use wem_agent_core::model::vocabulary::{ContentBlock, ToolArtifactRef};
 
     /// 五种块、八种种类各自翻成线上形状：断言的是整条 JSON（字段名与结构），
@@ -1133,7 +1133,7 @@ mod tests {
     fn message_view_carries_every_block_and_kind_to_the_wire() {
         let cases = vec![
             (
-                Message::user_blocks(
+                AgentMessage::user_blocks(
                     MessageSender::agent("main"),
                     vec![
                         ContentBlock::Text {
@@ -1154,7 +1154,7 @@ mod tests {
                 }),
             ),
             (
-                Message::assistant_blocks(
+                AgentMessage::assistant_blocks(
                     MessageSender::new(MessageSender::ASSISTANT),
                     vec![
                         ContentBlock::Thinking {
@@ -1187,7 +1187,7 @@ mod tests {
                 }),
             ),
             (
-                Message::tool_results(
+                AgentMessage::tool_results(
                     MessageSender::tool("shell"),
                     vec![ContentBlock::ToolResult {
                         tool_use_id: "call-1".into(),
@@ -1215,7 +1215,7 @@ mod tests {
                 }),
             ),
             (
-                Message::environment("cwd 变了"),
+                AgentMessage::environment("cwd 变了"),
                 json!({
                     "sender": "environment",
                     "kind": "environment",
@@ -1223,7 +1223,7 @@ mod tests {
                 }),
             ),
             (
-                Message::compact(MessageSender::new(MessageSender::SYSTEM), "摘要"),
+                AgentMessage::compact(MessageSender::new(MessageSender::SYSTEM), "摘要"),
                 json!({
                     "sender": "system",
                     "kind": "compact",
@@ -1231,7 +1231,7 @@ mod tests {
                 }),
             ),
             (
-                Message::custom(
+                AgentMessage::custom(
                     MessageSender::agent("sub-1"),
                     wem_agent::agent::sessions::message_label::SUB_AGENT_REPORT,
                     "干完了",
@@ -1243,7 +1243,7 @@ mod tests {
                 }),
             ),
             (
-                Message::notice(MessageSender::source("shell"), "命令结束"),
+                AgentMessage::notice(MessageSender::source("shell"), "命令结束"),
                 json!({
                     "sender": "source:shell",
                     "kind": "notice",

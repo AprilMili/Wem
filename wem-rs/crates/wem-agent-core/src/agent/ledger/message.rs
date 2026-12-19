@@ -1,6 +1,6 @@
 //! 消息记录里的一条消息。
 //!
-//! 内核自己用的那一份。出线的另一份在 wem-protocol（Message，多一个时间戳），
+//! 内核自己用的那一份。出线的另一份在 wem-protocol（AgentMessage，多一个时间戳），
 //! 由 daemon 在出线处逐块、逐档投影。时刻不在这里：它属于持久层
 //! （agent_messages 的 created_at_ms 列），同一条消息在内存里没有「什么时候
 //! 写的」这个问题。
@@ -19,7 +19,7 @@ use super::{MessageKind, MessageSender};
 // 字段私有：种类与内容块能不能搭配，由构造函数说了算；反序列化不设防——
 // 历史数据按当时写下的样子还原
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Message {
+pub struct AgentMessage {
     /// 谁发出了这条消息。该字段开放，供来源、工具和插件扩展。
     sender: MessageSender,
     /// 消息在上下文中的语义类别。该字段封闭，驱动 Provider 投影和历史重放。
@@ -27,7 +27,7 @@ pub struct Message {
     content: Vec<ContentBlock>,
 }
 
-impl Message {
+impl AgentMessage {
     // ─── 构造 ─────────────────────────────────────────────
     //
     // 每个种类一个入口，种类与内容形状在入口处配好。发送者在构造时定下：
@@ -190,7 +190,7 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
-    use super::Message;
+    use super::AgentMessage;
     use crate::agent::ledger::{MessageKind, MessageSender};
     use crate::model::vocabulary::ContentBlock;
 
@@ -198,7 +198,7 @@ mod tests {
     /// agent_messages 的列上，不在消息自己身上
     #[test]
     fn ledger_message_serializes_as_three_fields() {
-        let encoded = serde_json::to_value(Message::user("hi")).unwrap();
+        let encoded = serde_json::to_value(AgentMessage::user("hi")).unwrap();
         assert_eq!(
             encoded,
             serde_json::json!({
@@ -213,7 +213,7 @@ mod tests {
     #[should_panic(expected = "不接受这些内容块")]
     fn tool_result_rejects_a_bare_text_block() {
         // 这条用例断言的就是 panic：返回的 Err 正是「不接受」那一句
-        let _ = Message::tool_results(
+        let _ = AgentMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::Text { text: "x".into() }],
         );
@@ -229,7 +229,7 @@ mod tests {
             "content": [{ "type": "text", "text": "old row" }],
             "created_at_ms": 42,
         });
-        let message: Message = serde_json::from_value(payload).unwrap();
+        let message: AgentMessage = serde_json::from_value(payload).unwrap();
         assert_eq!(message.kind(), &MessageKind::User);
         assert_eq!(message.text_content(), Some("old row"));
     }

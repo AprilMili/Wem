@@ -1,4 +1,4 @@
-//! 消息投影 — Message 到 ChatEntry 的唯一显示协议
+//! 消息投影 — AgentMessage 到 ChatEntry 的唯一显示协议
 //!
 //! 两条渲染路径共用这一份投影，同一条消息无论从哪条路径来都长一个样：
 //! - 实时：handle_agent_event 收到 InputClaimed，按服务端落库的同一形态

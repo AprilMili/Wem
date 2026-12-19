@@ -10,7 +10,7 @@
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
 //! Provider 客户端只消费这份冻结产物。
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 
 use super::composer::{self, CompositionInput};
 use super::environment::collect_environment;
@@ -43,7 +43,7 @@ enum HeadMode {
 /// 压缩循环只在组装侧继续，首段本身两边完全同一条路
 struct Head {
     environment_section: String,
-    inject: Vec<Message>,
+    inject: Vec<AgentMessage>,
     latest_tools: crate::agent::tools::AgentToolSet,
     system: String,
 }
@@ -55,7 +55,7 @@ async fn build_head(
     mode: HeadMode,
 ) -> Head {
     let mut environment_section = String::new();
-    let mut inject: Vec<Message> = Vec::new();
+    let mut inject: Vec<AgentMessage> = Vec::new();
     let (commit_environment, freeze_guide_tools, refresh_guide_first) = match mode {
         HeadMode::Preview => (false, false, false),
         HeadMode::Assemble { compacted } => (true, true, compacted),
@@ -79,7 +79,7 @@ async fn build_head(
                 environment_section = format!("\n\n{}", cm.prompt().environment_block(&env));
             }
             EnvironmentDelta::Changed(update) => {
-                inject.push(Message::environment(update));
+                inject.push(AgentMessage::environment(update));
             }
             EnvironmentDelta::Unchanged => {}
         }
@@ -341,7 +341,7 @@ pub(crate) async fn assemble(
 
 fn compose_current(
     cm: &ContextManager,
-    inject: &[Message],
+    inject: &[AgentMessage],
     system: &str,
     runtime: &str,
     tool_set: &crate::agent::tools::AgentToolSet,
@@ -462,8 +462,8 @@ mod tests {
 
     /// 只有推理草稿的消息：机械压缩丢掉推理（prose 只取正文），
     /// 所以它属于「折得下去」的内容
-    fn reasoning(units: usize) -> Message {
-        Message::assistant_blocks(
+    fn reasoning(units: usize) -> AgentMessage {
+        AgentMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::Thinking {
                 text: cjk(units),
@@ -473,8 +473,8 @@ mod tests {
     }
 
     /// 一条带工具调用的 assistant 消息（机械压缩连同它的结果一起折掉）
-    fn tool_call(id: &str) -> Message {
-        Message::assistant_blocks(
+    fn tool_call(id: &str) -> AgentMessage {
+        AgentMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: id.into(),
@@ -485,8 +485,8 @@ mod tests {
     }
 
     /// 工具输出：机械压缩的主要弃物
-    fn tool_result(id: &str, units: usize) -> Message {
-        Message::tool_results(
+    fn tool_result(id: &str, units: usize) -> AgentMessage {
+        AgentMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
@@ -632,9 +632,9 @@ mod tests {
             std::sync::Arc::new(crate::tests::TestProbe),
         );
         // 80k 推理草稿（折得掉）+ 16k 正文尾部（落在热区里，保留）
-        let mut messages: Vec<Message> = (0..4).map(|_| reasoning(20_000)).collect();
-        messages.push(Message::user(cjk(8_000)));
-        messages.push(Message::assistant(cjk(8_000)));
+        let mut messages: Vec<AgentMessage> = (0..4).map(|_| reasoning(20_000)).collect();
+        messages.push(AgentMessage::user(cjk(8_000)));
+        messages.push(AgentMessage::assistant(cjk(8_000)));
         cm.set_messages(messages);
         // 前提：占用越过压缩线、又没到窗口上限
         assert!(cm.snapshot().used > COMPACT_LINE);
@@ -666,12 +666,12 @@ mod tests {
         );
         // 上一版压缩摘要（正文 57k）+ 新跑的一轮工具（输出 20k，折得掉）
         // + 最近一段正文（10k，落在热区里，保留）
-        let digest = Message::compact(MessageSender::new(MessageSender::USER), cjk(57_000));
+        let digest = AgentMessage::compact(MessageSender::new(MessageSender::USER), cjk(57_000));
         let messages = vec![
             digest,
             tool_call("t1"),
             tool_result("t1", 20_000),
-            Message::user(cjk(10_000)),
+            AgentMessage::user(cjk(10_000)),
         ];
         cm.set_messages(messages);
         assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
@@ -705,8 +705,8 @@ mod tests {
         );
         // 80k 正文（该进摘要）+ 13k 正文尾部（热区内保留）
         cm.set_messages(vec![
-            Message::user(format!("{PROSE_MARK}{}", cjk(80_000))),
-            Message::user(cjk(13_000)),
+            AgentMessage::user(format!("{PROSE_MARK}{}", cjk(80_000))),
+            AgentMessage::user(cjk(13_000)),
         ]);
         assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
 
@@ -765,7 +765,10 @@ mod tests {
             self, CompactStep, Progress, SummaryGate, View,
         };
         let prompt = crate::tests::TestPrompt::default();
-        let messages = vec![Message::user(cjk(60_000)), Message::user(cjk(13_000))];
+        let messages = vec![
+            AgentMessage::user(cjk(60_000)),
+            AgentMessage::user(cjk(13_000)),
+        ];
         let step = decide::decide(View {
             used: 90_000,
             budget: BUDGET,
@@ -805,11 +808,11 @@ mod tests {
         );
         // 120k 正文（机械压缩只丢工具输出与推理，正文丢不掉，只能交模型摘要）
         // + 16k 正文尾部（热区）
-        let mut messages: Vec<Message> = (0..5)
-            .map(|i| Message::user(format!("{}{i}", cjk(24_000))))
+        let mut messages: Vec<AgentMessage> = (0..5)
+            .map(|i| AgentMessage::user(format!("{}{i}", cjk(24_000))))
             .collect();
-        messages.push(Message::user(cjk(8_000)));
-        messages.push(Message::assistant(cjk(8_000)));
+        messages.push(AgentMessage::user(cjk(8_000)));
+        messages.push(AgentMessage::assistant(cjk(8_000)));
         cm.set_messages(messages);
         assert!(
             cm.snapshot().used > cm.context_budget_tokens(),
@@ -833,12 +836,12 @@ mod tests {
     }
 
     /// 正文-only 的历史凑到指定 token 数：多条消息，每条最多 1000
-    fn prose_total(units: u32) -> Vec<Message> {
+    fn prose_total(units: u32) -> Vec<AgentMessage> {
         let mut messages = Vec::new();
         let mut left = units as usize;
         while left > 0 {
             let take = left.min(1_000) as usize;
-            messages.push(Message::user(cjk(take)));
+            messages.push(AgentMessage::user(cjk(take)));
             left -= take;
         }
         messages
@@ -881,15 +884,15 @@ mod tests {
             std::sync::Arc::new(crate::tests::TestProbe),
         );
         let messages = vec![
-            Message::compact(
+            AgentMessage::compact(
                 MessageSender::new(MessageSender::USER),
                 "旧摘要：结论是 X。".repeat(2_000),
             ),
             // 可丢的过程用推理草稿而不是工具输出：出口会先截断过长的工具结果，
             // 决策看到的就不是原始消息上的那个数了
             reasoning(50_000),
-            Message::user(cjk(12_000)),
-            Message::assistant(cjk(12_000)),
+            AgentMessage::user(cjk(12_000)),
+            AgentMessage::assistant(cjk(12_000)),
         ];
         cm.set_messages(messages);
         assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
@@ -926,7 +929,10 @@ mod tests {
             std::sync::Arc::new(crate::tests::TestPrompt::default()),
             std::sync::Arc::new(crate::tests::TestProbe),
         );
-        cm.set_messages(vec![Message::user("先看一眼"), Message::assistant("好的")]);
+        cm.set_messages(vec![
+            AgentMessage::user("先看一眼"),
+            AgentMessage::assistant("好的"),
+        ]);
         let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
         let tools = Arc::new(crate::tests::probe_registry());
         let tool_names = tools.all_names();

@@ -10,13 +10,13 @@
 //! ——回退之后还要能往回看。
 //!
 //! 行从 wem-db 来，正文是 JSON：坏行的告警与到领域对象的折叠都在这里，
-//! 存储层不知道 Message、HistoryAction 是什么。
+//! 存储层不知道 AgentMessage、HistoryAction 是什么。
 
 use wem_db::{HistoryActionRow, MessageRow, RepoError, SessionStore};
 
 use wem_agent_core::model::vocabulary::ContentBlock;
 
-use crate::agent::ledger::{HistoryAction, Message, MessageKind, RunEnded};
+use crate::agent::ledger::{AgentMessage, HistoryAction, MessageKind, RunEnded};
 
 /// 一条从日志里读出来的消息及其存储位置。
 #[derive(Clone)]
@@ -26,7 +26,7 @@ pub struct LoadedMessage {
     pub created_at: String,
     /// 写入时刻（UTC Unix 毫秒）：时间范围筛选与检索回报用
     pub created_at_ms: i64,
-    pub message: Message,
+    pub message: AgentMessage,
 }
 
 /// 一条读出来的历史操作及其落点：在哪个消息序号处生效。
@@ -72,7 +72,7 @@ pub fn load_recent_tool_calls(
 /// 一行 → 一条消息。损坏行要告警：静默跳过会留下孤儿 tool_use（协议 400）且无从排查
 fn parse_messages(rows: Vec<MessageRow>) -> Vec<LoadedMessage> {
     rows.into_iter()
-        .filter_map(|row| match serde_json::from_str::<Message>(&row.payload) {
+        .filter_map(|row| match serde_json::from_str::<AgentMessage>(&row.payload) {
             Ok(message) => Some(LoadedMessage {
                 seq: row.seq,
                 created_at: row.created_at,
@@ -160,7 +160,7 @@ pub fn rewind_committed_after(
 
 // ─── 重放：有效视图（模型上下文）────────────────────────────────
 
-/// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 Message / 压缩边界 /
+/// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 AgentMessage / 压缩边界 /
 /// 清空边界 / 对话回退，得到「当前有效」的消息窗口。tool 配对不变量由
 /// 写入侧保证（boundary 只落在配对完整边界）。重放产物喂给 ContextManager。
 ///
@@ -169,7 +169,7 @@ pub fn rewind_committed_after(
 pub fn effective_messages(
     store: &dyn SessionStore,
     agent_id: &str,
-) -> Result<Vec<Message>, RepoError> {
+) -> Result<Vec<AgentMessage>, RepoError> {
     let actions = load_actions(store, agent_id)?;
     let rows = load_messages_after(store, agent_id, fold_start(&actions))?;
     Ok(fold_messages(&rows, &actions))
@@ -227,7 +227,7 @@ pub fn effective_messages_up_to(
     store: &dyn SessionStore,
     agent_id: &str,
     up_to_seq: i64,
-) -> Result<Vec<Message>, RepoError> {
+) -> Result<Vec<AgentMessage>, RepoError> {
     let mut rows = load_messages(store, agent_id)?;
     rows.retain(|row| row.seq <= up_to_seq);
     let actions = load_actions(store, agent_id)?
@@ -237,8 +237,8 @@ pub fn effective_messages_up_to(
     Ok(fold_messages(&rows, &actions))
 }
 
-/// 折叠 Message 列表为「当前有效消息视图」。
-fn fold_messages(rows: &[LoadedMessage], actions: &[HistoryActionEntry]) -> Vec<Message> {
+/// 折叠 AgentMessage 列表为「当前有效消息视图」。
+fn fold_messages(rows: &[LoadedMessage], actions: &[HistoryActionEntry]) -> Vec<AgentMessage> {
     fold_entries(rows, actions)
         .into_iter()
         .map(|(_, message)| message)
@@ -252,13 +252,13 @@ fn fold_messages(rows: &[LoadedMessage], actions: &[HistoryActionEntry]) -> Vec<
 pub(super) fn fold_entries(
     rows: &[LoadedMessage],
     actions: &[HistoryActionEntry],
-) -> Vec<(i64, Message)> {
+) -> Vec<(i64, AgentMessage)> {
     let summaries = rows
         .iter()
         .filter(|row| row.message.kind() == &MessageKind::Compact)
         .map(|row| (row.seq, row.message.clone()))
         .collect::<std::collections::HashMap<_, _>>();
-    let mut out: Vec<(i64, Message)> = Vec::new();
+    let mut out: Vec<(i64, AgentMessage)> = Vec::new();
     let mut action_idx = 0;
     let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
     while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
@@ -284,11 +284,11 @@ pub(super) fn fold_entries(
 }
 
 fn apply_action_to_view(
-    out: &mut Vec<(i64, Message)>,
+    out: &mut Vec<(i64, AgentMessage)>,
     rows: &[LoadedMessage],
     actions: &[HistoryActionEntry],
     action_idx: usize,
-    summaries: &std::collections::HashMap<i64, Message>,
+    summaries: &std::collections::HashMap<i64, AgentMessage>,
 ) {
     match &actions[action_idx].action {
         HistoryAction::Compact {
@@ -336,7 +336,7 @@ pub fn timeline_rows(
     Ok(display_message_rows(&rows, &actions))
 }
 
-/// 展示视图：保留原始 Message，但应用清空与回退边界；压缩只影响模型视图。
+/// 展示视图：保留原始 AgentMessage，但应用清空与回退边界；压缩只影响模型视图。
 fn display_message_rows(
     rows: &[LoadedMessage],
     actions: &[HistoryActionEntry],
@@ -395,7 +395,7 @@ fn apply_action_to_display(out: &mut Vec<&LoadedMessage>, action: &HistoryAction
 pub enum HistoryEntry {
     Message {
         seq: i64,
-        message: Message,
+        message: AgentMessage,
     },
     CompactBoundary {
         seq: i64,
@@ -613,7 +613,7 @@ struct ToolPairCursor {
 }
 
 impl ToolPairCursor {
-    fn observe(&mut self, message: &Message) {
+    fn observe(&mut self, message: &AgentMessage) {
         for block in message.content() {
             match block {
                 ContentBlock::ToolUse { id, .. } => {
@@ -686,7 +686,7 @@ pub fn rewind_candidates(
 /// 工具调用与结果的配对完整性：截断后的消息里每个 ToolUse 都有对应的
 /// ToolResult，反之亦然。rewind 边界校验用——拆散配对会导致
 /// Anthropic/DeepSeek 端点 400
-pub(crate) fn tool_pairs_complete(messages: &[Message]) -> bool {
+pub(crate) fn tool_pairs_complete(messages: &[AgentMessage]) -> bool {
     use std::collections::HashSet;
     let mut uses: HashSet<&str> = HashSet::new();
     let mut results: HashSet<&str> = HashSet::new();
@@ -763,12 +763,12 @@ mod tests {
     use wem_db::Db;
 
     /// 回退动作写下的装饰行：正文为空，不参与「视图里还剩哪些对话」的断言
-    fn empty_notice() -> Message {
-        Message::notice(MessageSender::new(MessageSender::SYSTEM), "")
+    fn empty_notice() -> AgentMessage {
+        AgentMessage::notice(MessageSender::new(MessageSender::SYSTEM), "")
     }
 
     /// 视图里的对话正文：空正文（回退动作的装饰行）不算对话内容
-    fn view_texts(messages: &[Message]) -> Vec<&str> {
+    fn view_texts(messages: &[AgentMessage]) -> Vec<&str> {
         messages
             .iter()
             .filter_map(|message| message.text_content())
@@ -776,7 +776,7 @@ mod tests {
             .collect()
     }
 
-    fn search_timeline(db: &Db, agent_id: &str, query: &str, limit: usize) -> Vec<Message> {
+    fn search_timeline(db: &Db, agent_id: &str, query: &str, limit: usize) -> Vec<AgentMessage> {
         timeline_rows(db, agent_id)
             .unwrap()
             .into_iter()
@@ -795,9 +795,23 @@ mod tests {
     #[test]
     fn cleared_boundary_resets_replay() {
         let db = crate::repo::init_memory_db();
-        append(&db, "s1", Some("s1"), &Message::user("清空前的话"), "t").unwrap();
+        append(
+            &db,
+            "s1",
+            Some("s1"),
+            &AgentMessage::user("清空前的话"),
+            "t",
+        )
+        .unwrap();
         write_history(&db, "s1", Some("s1"), &HistoryWrite::Clear, "t").unwrap();
-        append(&db, "s1", Some("s1"), &Message::user("清空后的话"), "t").unwrap();
+        append(
+            &db,
+            "s1",
+            Some("s1"),
+            &AgentMessage::user("清空后的话"),
+            "t",
+        )
+        .unwrap();
 
         let derived = effective_messages(&db, "s1").unwrap();
         assert_eq!(derived.len(), 1, "只该剩清空之后那条: {derived:?}");
@@ -807,7 +821,7 @@ mod tests {
             "清空边界之前的消息不能重放回来"
         );
 
-        let shown: Vec<Message> = timeline_rows(&db, "s1")
+        let shown: Vec<AgentMessage> = timeline_rows(&db, "s1")
             .unwrap()
             .into_iter()
             .map(|row| row.message)
@@ -821,18 +835,20 @@ mod tests {
     #[test]
     fn compact_replay_keeps_messages_added_after_snapshot() {
         let db = crate::repo::init_memory_db();
-        let snapshot: Vec<Message> = (0..6).map(|i| Message::user(format!("m{i}"))).collect();
+        let snapshot: Vec<AgentMessage> = (0..6)
+            .map(|i| AgentMessage::user(format!("m{i}")))
+            .collect();
         for message in &snapshot {
             append(&db, "s1", Some("s1"), message, "t").unwrap();
         }
-        append(&db, "s1", Some("s1"), &Message::user("after-1"), "t").unwrap();
-        append(&db, "s1", Some("s1"), &Message::user("after-2"), "t").unwrap();
+        append(&db, "s1", Some("s1"), &AgentMessage::user("after-1"), "t").unwrap();
+        append(&db, "s1", Some("s1"), &AgentMessage::user("after-2"), "t").unwrap();
         write_history(
             &db,
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 // 取代前 4 条（m0..m3），保留尾部 m4、m5
                 replaced_messages: snapshot.len() - 2,
             },
@@ -841,7 +857,10 @@ mod tests {
         .unwrap();
 
         let derived = effective_messages(&db, "s1").unwrap();
-        let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
+        let texts: Vec<&str> = derived
+            .iter()
+            .filter_map(AgentMessage::text_content)
+            .collect();
         assert_eq!(texts, ["summary", "m4", "m5", "after-1", "after-2"]);
     }
 
@@ -850,7 +869,14 @@ mod tests {
     fn compact_replay_uses_seq_boundary_not_row_count() {
         let db = crate::repo::init_memory_db();
         for i in 0..6 {
-            append(&db, "s1", Some("s1"), &Message::user(format!("m{i}")), "t").unwrap();
+            append(
+                &db,
+                "s1",
+                Some("s1"),
+                &AgentMessage::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
         }
         // 回退到 m2：m3..m5 留在消息记录上，但已经不在视图里
         write_history(
@@ -861,7 +887,7 @@ mod tests {
                 target_seq: 2,
                 snapshot_point: None,
                 reason: "test".into(),
-                notice: Message::user("rewound"),
+                notice: AgentMessage::user("rewound"),
             },
             "t",
         )
@@ -873,7 +899,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 // 只取代回退后视图的第一条，边界落在 seq 0
                 replaced_messages: 1,
             },
@@ -882,7 +908,10 @@ mod tests {
         .unwrap();
 
         let derived = effective_messages(&db, "s1").unwrap();
-        let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
+        let texts: Vec<&str> = derived
+            .iter()
+            .filter_map(AgentMessage::text_content)
+            .collect();
         assert_eq!(
             texts.len(),
             view_len,
@@ -902,14 +931,21 @@ mod tests {
     fn history_page_keeps_messages_before_compact_boundary() {
         let db = crate::repo::init_memory_db();
         for i in 0..6 {
-            append(&db, "s1", Some("s1"), &Message::user(format!("m{i}")), "t").unwrap();
+            append(
+                &db,
+                "s1",
+                Some("s1"),
+                &AgentMessage::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
         }
         write_history(
             &db,
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 replaced_messages: 4,
             },
             "t",
@@ -942,13 +978,20 @@ mod tests {
     #[test]
     fn compact_boundary_carries_no_summary_text() {
         let db = crate::repo::init_memory_db();
-        append(&db, "s1", Some("s1"), &Message::user("before compact"), "t").unwrap();
+        append(
+            &db,
+            "s1",
+            Some("s1"),
+            &AgentMessage::user("before compact"),
+            "t",
+        )
+        .unwrap();
         write_history(
             &db,
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(
+                summary: AgentMessage::compact(
                     MessageSender::new(MessageSender::USER),
                     "x".repeat(100_000),
                 ),
@@ -978,7 +1021,14 @@ mod tests {
     fn history_page_counts_messages_not_markers() {
         let db = crate::repo::init_memory_db();
         for i in 0..5 {
-            append(&db, "s1", Some("s1"), &Message::user(format!("m{i}")), "t").unwrap();
+            append(
+                &db,
+                "s1",
+                Some("s1"),
+                &AgentMessage::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
         }
         // 尾部堆 30 条运行结束标记（实拍会话里就有 99 条连续标记）
         for _ in 0..30 {
@@ -1019,7 +1069,7 @@ mod tests {
     #[test]
     fn history_page_reports_read_failures_instead_of_an_empty_page() {
         let db = crate::repo::init_memory_db();
-        append(&db, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        append(&db, "s1", Some("s1"), &AgentMessage::user("hi"), "t").unwrap();
         db.with_connection(|conn| conn.execute("DROP TABLE agent_messages", []).unwrap());
 
         let error = history_page(&db, "s1", None, 100)
@@ -1037,7 +1087,14 @@ mod tests {
     fn second_compaction_boundary_follows_the_view_head() {
         let db = crate::repo::init_memory_db();
         for i in 0..6 {
-            append(&db, "s1", Some("s1"), &Message::user(format!("m{i}")), "t").unwrap();
+            append(
+                &db,
+                "s1",
+                Some("s1"),
+                &AgentMessage::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
         }
         // 第一次：取代前 4 条（m0..m3），视图变 [S1, m4, m5]
         write_history(
@@ -1045,7 +1102,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "S1"),
+                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "S1"),
                 replaced_messages: 4,
             },
             "t",
@@ -1057,7 +1114,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "S2"),
+                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "S2"),
                 replaced_messages: 2,
             },
             "t",
@@ -1082,14 +1139,21 @@ mod tests {
     fn compact_with_zero_replaced_only_prepends_summary() {
         let db = crate::repo::init_memory_db();
         for i in 0..3 {
-            append(&db, "s1", Some("s1"), &Message::user(format!("m{i}")), "t").unwrap();
+            append(
+                &db,
+                "s1",
+                Some("s1"),
+                &AgentMessage::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
         }
         write_history(
             &db,
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 replaced_messages: 0,
             },
             "t",
@@ -1117,9 +1181,9 @@ mod tests {
     #[test]
     fn rewind_truncates_effective_history_and_keeps_physical_rows() {
         let db = crate::repo::init_memory_db();
-        let seq_a = append(&db, "s1", Some("s1"), &Message::user("A"), "t").unwrap();
-        let seq_b = append(&db, "s1", Some("s1"), &Message::user("B"), "t").unwrap();
-        let seq_c = append(&db, "s1", Some("s1"), &Message::user("C"), "t").unwrap();
+        let seq_a = append(&db, "s1", Some("s1"), &AgentMessage::user("A"), "t").unwrap();
+        let seq_b = append(&db, "s1", Some("s1"), &AgentMessage::user("B"), "t").unwrap();
+        let seq_c = append(&db, "s1", Some("s1"), &AgentMessage::user("C"), "t").unwrap();
         // 回退到 B（含），把 C 回退掉
         write_history(
             &db,
@@ -1135,7 +1199,7 @@ mod tests {
         )
         .unwrap();
         // 回退后继续追加：D 应该接在 B 之后
-        let seq_d = append(&db, "s1", Some("s1"), &Message::user("D"), "t").unwrap();
+        let seq_d = append(&db, "s1", Some("s1"), &AgentMessage::user("D"), "t").unwrap();
 
         // 有效视图 = A, B, D（C 被回退掉，D 续上）
         let derived = effective_messages(&db, "s1").unwrap();
@@ -1154,7 +1218,7 @@ mod tests {
         assert!(events.iter().any(|e| e.seq == seq_c), "被回退的 C 仍在盘上");
 
         // 展示视图也截断（不展示被回退掉的 C）
-        let shown: Vec<Message> = timeline_rows(&db, "s1")
+        let shown: Vec<AgentMessage> = timeline_rows(&db, "s1")
             .unwrap()
             .into_iter()
             .map(|row| row.message)
@@ -1192,7 +1256,7 @@ mod tests {
         let db = crate::repo::init_memory_db();
 
         // 一轮完整工具交互：assistant tool_use + tool_result
-        let use_msg = Message::assistant_blocks(
+        let use_msg = AgentMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: "call_1".into(),
@@ -1200,7 +1264,7 @@ mod tests {
                 input: serde_json::json!({}),
             }],
         );
-        let result_msg = Message::tool_results(
+        let result_msg = AgentMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
@@ -1211,7 +1275,7 @@ mod tests {
                 task_id: None,
             }],
         );
-        let seq_user = append(&db, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        let seq_user = append(&db, "s1", Some("s1"), &AgentMessage::user("hi"), "t").unwrap();
         let seq_use = append(&db, "s1", Some("s1"), &use_msg, "t").unwrap();
         let seq_result = append(&db, "s1", Some("s1"), &result_msg, "t").unwrap();
 
@@ -1244,7 +1308,7 @@ mod tests {
                     &db,
                     "s1",
                     Some("s1"),
-                    &Message::user(format!("message-{index}")),
+                    &AgentMessage::user(format!("message-{index}")),
                     "t",
                 )
                 .unwrap(),
@@ -1262,9 +1326,9 @@ mod tests {
     #[test]
     fn rewind_stacks_in_order() {
         let db = crate::repo::init_memory_db();
-        let seq_a = append(&db, "s1", Some("s1"), &Message::user("A"), "t").unwrap();
-        let seq_b = append(&db, "s1", Some("s1"), &Message::user("B"), "t").unwrap();
-        let seq_c = append(&db, "s1", Some("s1"), &Message::user("C"), "t").unwrap();
+        let seq_a = append(&db, "s1", Some("s1"), &AgentMessage::user("A"), "t").unwrap();
+        let seq_b = append(&db, "s1", Some("s1"), &AgentMessage::user("B"), "t").unwrap();
+        let seq_c = append(&db, "s1", Some("s1"), &AgentMessage::user("C"), "t").unwrap();
         write_history(
             &db,
             "s1",
@@ -1278,7 +1342,7 @@ mod tests {
             "t",
         )
         .unwrap();
-        append(&db, "s1", Some("s1"), &Message::user("D"), "t").unwrap();
+        append(&db, "s1", Some("s1"), &AgentMessage::user("D"), "t").unwrap();
         // 再回退到 A：A/B/C/D 全被截掉，只剩 A
         write_history(
             &db,
@@ -1303,7 +1367,7 @@ mod tests {
     // ─── 下界装载 ──────────────────────────────────────────────────
 
     /// 对照口径：读全部原始行再折叠（下界装载之前的做法）
-    fn full_fold(db: &Db, agent_id: &str) -> Vec<Message> {
+    fn full_fold(db: &Db, agent_id: &str) -> Vec<AgentMessage> {
         fold_messages(
             &load_messages(db, agent_id).unwrap(),
             &load_actions(db, agent_id).unwrap(),
@@ -1311,7 +1375,7 @@ mod tests {
     }
 
     fn user(db: &Db, agent_id: &str, text: &str) {
-        append(db, agent_id, None, &Message::user(text), "t").unwrap();
+        append(db, agent_id, None, &AgentMessage::user(text), "t").unwrap();
     }
 
     fn compact(db: &Db, agent_id: &str, replaced_messages: usize) {
@@ -1320,7 +1384,7 @@ mod tests {
             agent_id,
             None,
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "摘要"),
+                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "摘要"),
                 replaced_messages,
             },
             "t",
@@ -1337,7 +1401,7 @@ mod tests {
                 target_seq,
                 snapshot_point: None,
                 reason: "test".into(),
-                notice: Message::notice(MessageSender::new(MessageSender::SYSTEM), "已回退"),
+                notice: AgentMessage::notice(MessageSender::new(MessageSender::SYSTEM), "已回退"),
             },
             "t",
         )
@@ -1520,7 +1584,7 @@ mod tests {
                             &db,
                             &agent_id,
                             None,
-                            &Message::environment(format!("env {}", last_seq + 1)),
+                            &AgentMessage::environment(format!("env {}", last_seq + 1)),
                             "t",
                         )
                         .unwrap();
@@ -1528,9 +1592,9 @@ mod tests {
                     roll if roll < 62 => {
                         let text = format!("m{}", last_seq + 1);
                         let message = if last_seq % 2 == 0 {
-                            Message::user(text)
+                            AgentMessage::user(text)
                         } else {
-                            Message::assistant(text)
+                            AgentMessage::assistant(text)
                         };
                         append(&db, &agent_id, None, &message, "t").unwrap();
                     }
@@ -1544,7 +1608,7 @@ mod tests {
                             &agent_id,
                             None,
                             &HistoryWrite::Compact {
-                                summary: Message::compact(
+                                summary: AgentMessage::compact(
                                     MessageSender::new(MessageSender::USER),
                                     format!("摘要 {history}"),
                                 ),

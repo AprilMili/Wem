@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::agent::permission::Clearance;
 use crate::agent::tools::question::{Question, QuestionReply};
 
@@ -73,7 +73,7 @@ pub struct HistoryRecord {
     pub seq: i64,
     /// 落库时刻（UTC Unix 毫秒）：检索结果按时间标注
     pub created_at_ms: i64,
-    pub message: Message,
+    pub message: AgentMessage,
 }
 
 /// 一条命中及其相邻上下文。上下文按追加顺序取邻域，不参与查询匹配。

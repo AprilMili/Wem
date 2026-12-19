@@ -1,4 +1,4 @@
-﻿//! OpenAI Chat Completions 兼容协议客户端（手动 reqwest + SSE）。
+//! OpenAI Chat Completions 兼容协议客户端（手动 reqwest + SSE）。
 //!
 //! 手动 SSE 解析（而非 SDK 强类型 delta），从而能拿到 reasoning_content
 //! （GLM/DeepSeek/Kimi 的思考链）、cache 命中等任意字段——delta 是 serde_json::Value，
@@ -62,7 +62,7 @@ impl OpenaiCompletions {
         }
     }
 
-    /// 内部 Message → OpenAI Chat messages JSON
+    /// 内部 AgentMessage → OpenAI Chat messages JSON
     ///
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
     /// assistant 工具调用用 tool_calls 数组；思考链按端点实际用的字段名回传到

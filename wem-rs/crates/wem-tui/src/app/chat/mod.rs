@@ -1,7 +1,7 @@
 //! 对话状态机（模块入口）。
 //!
 //! 纯对话显示逻辑，不依赖 input/agent。一个对话视图 = 条目状态 + 滚动状态：
-//! 条目与工具卡分组在 entry，逐块渲染缓存在 blocks，Message 到 ChatEntry 的唯一
+//! 条目与工具卡分组在 entry，逐块渲染缓存在 blocks，AgentMessage 到 ChatEntry 的唯一
 //! 投影在 projection（实时与重建两条路径共用），流式正文的匀速显形泵在
 //! stream_pacer，滚动与选区在 scroll。
 

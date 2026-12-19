@@ -27,7 +27,7 @@ use crate::agent::context::{ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::events::AgentUpdate;
 use crate::agent::hook::HookEngine;
 use crate::agent::inbox::DeliveryTiming;
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::runtime::ModelSelector;
@@ -129,7 +129,7 @@ pub enum PendingInteraction {
 }
 
 /// 待投递的消息：内容 + 投递时机 + 来源（三者并列的字段；来源不藏在
-/// Message 里——盘上的 Message 只有 sender / kind / content）。
+/// AgentMessage 里——盘上的 AgentMessage 只有 sender / kind / content）。
 /// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）；
 /// 来源只给两件事：队列内优先级（内核按它排）与日志里的称呼（见 InboundSource）
 #[derive(Debug, Clone)]
@@ -137,7 +137,7 @@ pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: crate::agent::ledger::Message,
+    pub message: crate::agent::ledger::AgentMessage,
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
     /// 来源：排序权重与界面渲染都看它
@@ -147,7 +147,7 @@ pub struct PendingMessage {
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: crate::agent::ledger::Message,
+    pub message: crate::agent::ledger::AgentMessage,
     /// 来源：谁发的（排序与渲染依据）
     pub source: Arc<dyn crate::agent::inbox::InboundSource>,
     /// 投递档位：并入当前轮 / 等本轮结束
@@ -447,7 +447,7 @@ pub struct AgentRuntimeInit {
     pub window: Option<u32>,
     pub permission: Option<Arc<Mutex<PermissionEngine>>>,
     pub global_policy: ContextPolicy,
-    pub initial_context: Vec<Message>,
+    pub initial_context: Vec<AgentMessage>,
     pub scope_cancel: CancellationToken,
     pub deps: RuntimeDeps,
 }
@@ -710,7 +710,7 @@ impl AgentRuntime {
         &mut self,
         timing: DeliveryTiming,
         id: String,
-        message: crate::agent::ledger::Message,
+        message: crate::agent::ledger::AgentMessage,
         source: Arc<dyn crate::agent::inbox::InboundSource>,
     ) -> usize {
         // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
@@ -854,7 +854,7 @@ mod tests {
         rt.enqueue(
             timing,
             id.to_string(),
-            Message::user(id),
+            AgentMessage::user(id),
             crate::tests::test_source(1, "user"),
         );
     }
@@ -928,7 +928,7 @@ mod tests {
             rt.enqueue(
                 DeliveryTiming::NextStep,
                 id.to_string(),
-                Message::user(id),
+                AgentMessage::user(id),
                 source,
             );
         }
@@ -953,7 +953,7 @@ mod tests {
         use crate::agent::inbox::DeliveryTiming;
 
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
-            message: Message::user(text),
+            message: AgentMessage::user(text),
             source: crate::tests::test_source(1, "user"),
             mode: DeliveryTiming::NextTurn,
             request_id: request_id.map(str::to_string),

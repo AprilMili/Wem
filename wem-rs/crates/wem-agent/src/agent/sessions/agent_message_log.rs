@@ -1,4 +1,4 @@
-//! 一个 Agent 的 append-only Message 历史门面。
+//! 一个 Agent 的 append-only AgentMessage 历史门面。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use wem_agent_core::model::vocabulary::ContentBlock;
 use crate::agent::events::event_stream::{
     ToolCallBodies, ToolCallLedger, ToolDeclaration, ToolResultBody,
 };
-use crate::agent::ledger::{HistoryWrite, InputCommand, Message};
+use crate::agent::ledger::{AgentMessage, HistoryWrite, InputCommand};
 use crate::repo::Db;
 
 use crate::repo::session_repo::HistoryPage;
@@ -25,7 +25,7 @@ pub(crate) struct MessageRecord {
     pub seq: i64,
     /// 落库时刻（UTC Unix 毫秒）：检索结果按时间标注
     pub created_at_ms: i64,
-    pub message: Message,
+    pub message: AgentMessage,
 }
 
 #[derive(Debug, Clone)]
@@ -52,7 +52,7 @@ impl AgentMessageLog {
         }
     }
 
-    pub fn append(&self, message: &Message) -> Result<i64, String> {
+    pub fn append(&self, message: &AgentMessage) -> Result<i64, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(-1);
         };
@@ -101,14 +101,14 @@ impl AgentMessageLog {
         .map_err(|e| e.to_string())
     }
 
-    pub fn effective_messages(&self) -> Result<Vec<Message>, String> {
+    pub fn effective_messages(&self) -> Result<Vec<AgentMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
         crate::repo::session_repo::effective_messages(db, &self.agent_id).map_err(|e| e.to_string())
     }
 
-    pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<Message>, String> {
+    pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<AgentMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -142,7 +142,10 @@ impl AgentMessageLog {
     }
 
     /// 原子领取未消费输入：成功返回需要并入内存窗口的消息。
-    pub fn claim_pending_queued_inputs(&self, session_id: &str) -> Result<Vec<Message>, String> {
+    pub fn claim_pending_queued_inputs(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<AgentMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -165,7 +168,7 @@ impl AgentMessageLog {
             .map_err(|error| error.to_string())
     }
 
-    pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<Message>, String> {
+    pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<AgentMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -298,11 +301,11 @@ fn record(row: &crate::repo::session_repo::LoadedMessage) -> MessageRecord {
 ///
 /// 两个检索入口（时间线内搜索 / 归档搜索）共用这一份——分开写会一个只看
 /// 正文、一个看全部内容，同一个 query 给出不同结果
-fn message_matches(message: &Message, needle_lower: &str) -> bool {
+fn message_matches(message: &AgentMessage, needle_lower: &str) -> bool {
     searchable_text(message).contains(needle_lower)
 }
 
-fn searchable_text(message: &Message) -> String {
+fn searchable_text(message: &AgentMessage) -> String {
     let mut out = String::new();
     for block in message.content() {
         match block {
@@ -349,10 +352,10 @@ mod tests {
     fn archive_recovers_messages_removed_from_model_context() {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
-        log.append(&Message::user("keep src/old_path.rs in mind"))
+        log.append(&AgentMessage::user("keep src/old_path.rs in mind"))
             .unwrap();
         log.write(&HistoryWrite::Compact {
-            summary: Message::compact(
+            summary: AgentMessage::compact(
                 MessageSender::new(MessageSender::SYSTEM),
                 "Earlier work was summarized.",
             ),
@@ -385,9 +388,9 @@ mod tests {
     fn clear_changes_timeline_but_preserves_archive() {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
-        log.append(&Message::user("cleared-needle")).unwrap();
+        log.append(&AgentMessage::user("cleared-needle")).unwrap();
         log.write(&HistoryWrite::Clear).unwrap();
-        log.append(&Message::user("current message")).unwrap();
+        log.append(&AgentMessage::user("current message")).unwrap();
         assert!(
             log.search_timeline("cleared-needle", 10)
                 .unwrap()
@@ -404,7 +407,7 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let main = AgentMessageLog::new("agent-main".into(), Some(db.clone()));
         let sub = AgentMessageLog::new("agent-sub".into(), Some(db));
-        main.append(&Message::assistant_blocks(
+        main.append(&AgentMessage::assistant_blocks(
             MessageSender::ASSISTANT,
             vec![
                 ContentBlock::Thinking {
@@ -419,13 +422,13 @@ mod tests {
             ],
         ))
         .unwrap();
-        main.append(&Message::tool_result(
+        main.append(&AgentMessage::tool_result(
             "call-1",
             "result-needle from the compiler",
             false,
         ))
         .unwrap();
-        sub.append(&Message::user("sub-only-needle")).unwrap();
+        sub.append(&AgentMessage::user("sub-only-needle")).unwrap();
 
         assert_eq!(archive_hits(&main, "trace-needle").len(), 1);
         assert_eq!(archive_hits(&main, "args-needle").len(), 1);
@@ -446,7 +449,7 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
         let call = |id: &str| {
-            Message::assistant_blocks(
+            AgentMessage::assistant_blocks(
                 MessageSender::new(MessageSender::ASSISTANT),
                 vec![ContentBlock::ToolUse {
                     id: id.into(),
@@ -462,7 +465,7 @@ mod tests {
             blocks.push(ContentBlock::Image {
                 path: "shot.png".into(),
             });
-            Message::tool_results(
+            AgentMessage::tool_results(
                 MessageSender::new(MessageSender::TOOL),
                 vec![ContentBlock::ToolResult {
                     tool_use_id: id.into(),

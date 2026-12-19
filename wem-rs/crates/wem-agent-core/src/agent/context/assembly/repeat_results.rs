@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::model::vocabulary::ContentBlock;
 
 /// 折叠窗口内完全重复的只读工具结果。
@@ -30,7 +30,7 @@ use crate::model::vocabulary::ContentBlock;
 /// 哪些工具可折由工具自己声明（Tool::repeat_safe），这里只问本 Step 的工具面；
 /// 判定归工具，机制归组装
 pub(crate) fn collapse_repeat_results(
-    messages: &mut [Message],
+    messages: &mut [AgentMessage],
     prompt: &dyn crate::agent::prompt_text::PromptText,
     tool_set: &crate::agent::tools::AgentToolSet,
 ) {
@@ -142,7 +142,7 @@ mod tests {
     /// 折叠的判据在工具面上：用例用探针注册表解析一份（read_file 探针声明可折，
     /// 其余默认不折），调用点保持两参数
     fn collapse_repeat_results(
-        messages: &mut [Message],
+        messages: &mut [AgentMessage],
         prompt: &dyn crate::agent::prompt_text::PromptText,
     ) {
         let registry = crate::tests::probe_registry();
@@ -152,8 +152,8 @@ mod tests {
     }
 
     /// 一次模型调用的集合：calls = (tool_use_id, 工具名, 参数)
-    fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> Message {
-        Message::assistant_blocks(
+    fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> AgentMessage {
+        AgentMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             calls
                 .iter()
@@ -167,8 +167,8 @@ mod tests {
     }
 
     /// 一条工具结果消息（每个 id 一条 Text 结果）
-    fn result_message(results: &[(&str, &str)]) -> Message {
-        Message::tool_results(
+    fn result_message(results: &[(&str, &str)]) -> AgentMessage {
+        AgentMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             results
                 .iter()
@@ -188,7 +188,7 @@ mod tests {
     }
 
     /// 窗口内每条工具结果的文字内容（子块拼起来）
-    fn result_texts(messages: &[Message]) -> Vec<String> {
+    fn result_texts(messages: &[AgentMessage]) -> Vec<String> {
         messages
             .iter()
             .flat_map(|message| message.content())
@@ -208,7 +208,7 @@ mod tests {
     }
 
     /// 一次 read_file 的完整往返（调用 + 结果）
-    fn read_round(id: &str, args: serde_json::Value, body: &str) -> Vec<Message> {
+    fn read_round(id: &str, args: serde_json::Value, body: &str) -> Vec<AgentMessage> {
         vec![
             call_message(&[(id, "read_file", args)]),
             result_message(&[(id, body)]),

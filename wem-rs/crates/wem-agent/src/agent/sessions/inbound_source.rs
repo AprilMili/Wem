@@ -5,7 +5,7 @@
 //! 形状、来源定下什么消息身份——都在业务这一侧。
 
 use wem_agent_core::agent::inbox::InboundSource as CoreInboundSource;
-use wem_agent_core::agent::ledger::{Message, MessageSender};
+use wem_agent_core::agent::ledger::{AgentMessage, MessageSender};
 use wem_agent_core::model::vocabulary::ContentBlock;
 
 use super::MAIN_AGENT_ID;
@@ -51,23 +51,25 @@ impl InboundSource {
 
     /// 来源 → 消息记录里的一条消息：种类与发送者由来源定，正文由调用方给（已带来源前缀）。
     /// 客户端那份同名映射在 wem-protocol 的 InboundSource::message（实时投影用）
-    pub fn message(&self, text: String) -> Message {
+    pub fn message(&self, text: String) -> AgentMessage {
         match self {
-            Self::User => Message::user_blocks(
+            Self::User => AgentMessage::user_blocks(
                 MessageSender::agent(MAIN_AGENT_ID),
                 vec![ContentBlock::Text { text }],
             ),
-            Self::Task { id } => Message::notice(MessageSender::new(format!("task:{id}")), text),
-            Self::TaskProgress { id } => {
-                Message::notice(MessageSender::new(format!("task-progress:{id}")), text)
+            Self::Task { id } => {
+                AgentMessage::notice(MessageSender::new(format!("task:{id}")), text)
             }
-            Self::SubAgent { id, .. } => Message::custom(
+            Self::TaskProgress { id } => {
+                AgentMessage::notice(MessageSender::new(format!("task-progress:{id}")), text)
+            }
+            Self::SubAgent { id, .. } => AgentMessage::custom(
                 MessageSender::agent(id),
                 message_label::SUB_AGENT_REPORT,
                 text,
             ),
-            Self::Timer => Message::notice(MessageSender::new("timer"), text),
-            Self::System => Message::notice(MessageSender::new("system"), text),
+            Self::Timer => AgentMessage::notice(MessageSender::new("timer"), text),
+            Self::System => AgentMessage::notice(MessageSender::new("system"), text),
         }
     }
 }

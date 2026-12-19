@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
 use crate::agent::inbox::QueuedInput;
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::agent::ledger::MessageSender;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
@@ -126,9 +126,9 @@ impl Session {
         &self,
         user_msg: String,
         attachments: &[String],
-    ) -> Option<Message> {
+    ) -> Option<AgentMessage> {
         if attachments.is_empty() {
-            return (!user_msg.trim().is_empty()).then_some(Message::user(user_msg));
+            return (!user_msg.trim().is_empty()).then_some(AgentMessage::user(user_msg));
         }
         let paths = self.materialize_uploads(attachments).await;
         let mut content: Vec<wem_agent_core::model::vocabulary::ContentBlock> = Vec::new();
@@ -138,7 +138,7 @@ impl Session {
         for p in paths {
             content.push(wem_agent_core::model::vocabulary::ContentBlock::Image { path: p });
         }
-        (!content.is_empty()).then_some(Message::user_blocks(
+        (!content.is_empty()).then_some(AgentMessage::user_blocks(
             MessageSender::new(MessageSender::USER),
             content,
         ))

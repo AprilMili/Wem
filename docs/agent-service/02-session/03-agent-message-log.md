@@ -2,10 +2,10 @@
 
 模型每一轮该看到什么、界面上回退一次要退到哪、历史检索从哪里查，这几件事都要从同一份记录算出来。这份记录就是 `AgentMessageLog`：一个 Agent 的有序消息历史，主 Agent 和每个子 Agent 各有一份。
 
-## Message
+## AgentMessage
 
 ```rust
-pub struct Message {
+pub struct AgentMessage {
     pub sender: MessageSender,
     pub kind: MessageKind,
     pub content: Vec<ContentBlock>,
@@ -34,7 +34,7 @@ pub struct Message {
 
 ## 历史操作
 
-清空、回退、压缩边界和运行结束不是 Message。它们保存在历史操作表中：
+清空、回退、压缩边界和运行结束不是 AgentMessage。它们保存在历史操作表中：
 
 ```rust
 pub enum HistoryAction {
@@ -58,7 +58,7 @@ pub enum HistoryAction {
 
 ## 消息列表和索引
 
-历史的事实来源只有一份 `Vec<Message>`。`MessageIndex` 是从它派生的辅助对象：
+历史的事实来源只有一份 `Vec<AgentMessage>`。`MessageIndex` 是从它派生的辅助对象：
 
 ```rust
 pub struct MessageIndex {
@@ -74,7 +74,7 @@ pub struct MessageIndex {
 
 ```mermaid
 flowchart LR
-    append["追加 Message"] --> log["AgentMessageLog<br/>唯一事实"]
+    append["追加 AgentMessage"] --> log["AgentMessageLog<br/>唯一事实"]
     log --> index["MessageIndex<br/>可重建"]
     log --> context["MessageView<br/>当前有效消息"]
     log --> history["界面历史<br/>原文和边界"]
@@ -116,7 +116,7 @@ CREATE TABLE agent_history_ops (
 
 `at_seq` 表示操作发生在哪条消息之后，`seq` 只用于同一位置的多个操作排序。消息与操作在同一事务中提交。
 
-运行时只接受当前的 `Message` 和 `HistoryAction`。旧库由一次性数据迁移转换成当前结构，daemon 启动时不解析、不转换旧格式。
+运行时只接受当前的 `AgentMessage` 和 `HistoryAction`。旧库由一次性数据迁移转换成当前结构，daemon 启动时不解析、不转换旧格式。
 
 ## 读写边界
 
@@ -124,7 +124,7 @@ CREATE TABLE agent_history_ops (
 
 ```rust
 impl AgentMessageLog {
-    pub fn append(&self, message: &Message) -> Result<i64, String>;
+    pub fn append(&self, message: &AgentMessage) -> Result<i64, String>;
     pub fn write(&self, write: &HistoryWrite) -> Result<(), String>;
 }
 ```
@@ -138,7 +138,7 @@ impl AgentMessageLog {
 
 `history_search` 不直接持有 Session 或数据库。它把模型参数和 `ToolContext` 里的 `session_id`、`agent_id` 组成 `HistoryQuery`，交给 `HistoryQuerySource`。会话装配层负责把查询落到具体的日志：主 Agent 的 `main` 映射为 `main-{session_id}`，子 Agent 直接用自己的 `agent_id`。然后调用对应 `AgentMessageLog` 的 `search_archive()`。主 Agent 和子 Agent 共用同一查询入口，读到的是各自的日志。
 
-待处理输入不属于历史。入队和销账通过 `InputCommand` 写入 `agent_inputs`；输入真正被消费时，才把对应 `Message` 追加到 `agent_messages`。
+待处理输入不属于历史。入队和销账通过 `InputCommand` 写入 `agent_inputs`；输入真正被消费时，才把对应 `AgentMessage` 追加到 `agent_messages`。
 
 ## 生命周期
 

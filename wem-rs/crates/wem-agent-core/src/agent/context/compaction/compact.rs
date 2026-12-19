@@ -8,7 +8,7 @@
 
 use tokio::time::{Duration, timeout};
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::model::vocabulary::ModelMessage;
 
 use super::unit::select_compact_split;
@@ -40,7 +40,7 @@ pub struct SummaryRequest {
 /// 拿不到前缀的入口（手动 /compact、超窗兜底）传 None：宁可那一次不命中缓存，
 /// 也不为此常驻一份状态
 pub(crate) async fn summarize(
-    messages: &[Message],
+    messages: &[AgentMessage],
     prefix: Option<&SummaryRequest>,
     api: &dyn ModelApi,
     keep_tail_messages: usize,
@@ -97,7 +97,7 @@ pub(crate) async fn compact(
 ) -> Result<(), String> {
     // 手动/同步压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
     cm.invalidate_compact();
-    let messages: Vec<Message> = cm.messages().to_vec();
+    let messages: Vec<AgentMessage> = cm.messages().to_vec();
     // 自动压缩的范围由热区定（随请求带过来）；手动 /compact 没有范围，退回策略值
     let keep_tail_messages = prefix
         .map(|prefix| prefix.keep_tail_messages)
@@ -209,8 +209,8 @@ mod tests {
             std::sync::Arc::new(crate::tests::TestProbe),
         );
         cm.set_messages(vec![
-            Message::user("问题：改 a.rs"),
-            Message::assistant_blocks(
+            AgentMessage::user("问题：改 a.rs"),
+            AgentMessage::assistant_blocks(
                 MessageSender::new(MessageSender::ASSISTANT),
                 vec![ContentBlock::ToolUse {
                     id: "t1".into(),
@@ -218,7 +218,7 @@ mod tests {
                     input: json!({ "path": "a.rs" }),
                 }],
             ),
-            Message::tool_results(
+            AgentMessage::tool_results(
                 MessageSender::new(MessageSender::TOOL),
                 vec![ContentBlock::ToolResult {
                     tool_use_id: "t1".into(),
@@ -229,7 +229,7 @@ mod tests {
                     task_id: None,
                 }],
             ),
-            Message::user("TAIL-MARK 尾部不进摘要"),
+            AgentMessage::user("TAIL-MARK 尾部不进摘要"),
         ]);
         let persist: PersistFn = std::sync::Arc::new(|_| Ok(()));
         cm.compact(

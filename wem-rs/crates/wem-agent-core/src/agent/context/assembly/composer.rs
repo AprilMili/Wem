@@ -6,7 +6,7 @@
 
 use crate::agent::ledger::MessageKind;
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 
 use crate::agent::context::projection;
 use crate::agent::context::{ContextEntry, ModelContext};
@@ -15,7 +15,7 @@ use crate::agent::tools::sanitize_model_messages;
 use crate::model::vocabulary::ModelMessage;
 
 pub(crate) struct CompositionInput {
-    pub(crate) messages: Vec<Message>,
+    pub(crate) messages: Vec<AgentMessage>,
     pub(crate) system: String,
     pub(crate) runtime: String,
     pub(crate) tool_set: AgentToolSet,
@@ -133,10 +133,14 @@ mod tests {
     #[test]
     fn static_headers_come_first_and_dynamic_updates_stay_in_the_tail() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        let update = Message::environment("<environment-update>drift</environment-update>");
+        let update = AgentMessage::environment("<environment-update>drift</environment-update>");
         let context = compose(
             CompositionInput {
-                messages: vec![Message::user("q"), Message::assistant("a"), update],
+                messages: vec![
+                    AgentMessage::user("q"),
+                    AgentMessage::assistant("a"),
+                    update,
+                ],
                 system: "STATIC".into(),
                 runtime: "<environment>base</environment>".into(),
                 tool_set: tool_set_with_optional_source(&registry),
@@ -229,7 +233,7 @@ mod tests {
     fn history_is_append_only_so_the_prefix_never_moves() {
         let registry = crate::agent::tools::ToolRegistry::new();
         let set = tool_set_with_optional_source(&registry);
-        let turn = |messages: Vec<Message>| {
+        let turn = |messages: Vec<AgentMessage>| {
             compose(
                 CompositionInput {
                     messages,
@@ -242,12 +246,15 @@ mod tests {
             )
         };
 
-        let first = turn(vec![Message::user("q1"), Message::assistant("a1")]);
+        let first = turn(vec![
+            AgentMessage::user("q1"),
+            AgentMessage::assistant("a1"),
+        ]);
         let second = turn(vec![
-            Message::user("q1"),
-            Message::assistant("a1"),
-            Message::user("q2"),
-            Message::assistant("a2"),
+            AgentMessage::user("q1"),
+            AgentMessage::assistant("a1"),
+            AgentMessage::user("q2"),
+            AgentMessage::assistant("a2"),
         ]);
 
         assert_eq!(
@@ -282,10 +289,10 @@ mod tests {
         let tool_set =
             crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let text = "1234567890".to_string();
-        let assistant = Message::assistant(text.clone());
+        let assistant = AgentMessage::assistant(text.clone());
         let context = compose(
             CompositionInput {
-                messages: vec![Message::user(text.clone()), assistant],
+                messages: vec![AgentMessage::user(text.clone()), assistant],
                 system: text.clone(),
                 runtime: String::new(),
                 tool_set,
@@ -304,7 +311,7 @@ mod tests {
         let registry = crate::agent::tools::ToolRegistry::new();
         let tool_set =
             crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
-        let call = Message::assistant_blocks(
+        let call = AgentMessage::assistant_blocks(
             crate::agent::ledger::MessageSender::new(
                 crate::agent::ledger::MessageSender::ASSISTANT,
             ),
@@ -314,7 +321,7 @@ mod tests {
                 input: serde_json::json!({}),
             }],
         );
-        let result = Message::tool_results(
+        let result = AgentMessage::tool_results(
             crate::agent::ledger::MessageSender::tool("shell_exec"),
             vec![crate::model::vocabulary::ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),

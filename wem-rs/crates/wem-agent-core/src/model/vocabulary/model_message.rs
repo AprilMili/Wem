@@ -1,6 +1,6 @@
 //! 发给模型的一条消息：来源已剥，只剩角色与内容块。
 //!
-//! 它是 Message 投影出来的形状（见 agent 的 context/projection）。
+//! 它是 AgentMessage 投影出来的形状（见 agent 的 context/projection）。
 //! 它不上任何 RPC：只进模型请求。
 
 use crate::model::vocabulary::content::ContentBlock;

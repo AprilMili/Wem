@@ -6,7 +6,7 @@
 //! 改了线上字段两处都要跟着改。
 
 use wem_agent::agent::context::ContextView;
-use wem_agent::agent::ledger::Message;
+use wem_agent::agent::ledger::AgentMessage;
 use wem_agent::agent::sessions::session::{AgentView, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
@@ -38,7 +38,7 @@ use wem_protocol::{
     ContentBlockView, MessageKind, MessageSenderView, MessageView, ToolArtifactRefView,
 };
 
-pub(crate) fn message_view(message: &Message) -> MessageView {
+pub(crate) fn message_view(message: &AgentMessage) -> MessageView {
     let (sender, kind, content) = message.parts();
     let sender = MessageSenderView::new(sender.as_str());
     let blocks = content.iter().map(block_view).collect::<Vec<_>>();

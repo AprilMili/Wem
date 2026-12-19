@@ -8,7 +8,7 @@ use crate::agent::runtime::AgentRunState;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use tokio::sync::Mutex;
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
 use crate::agent::sessions::channels::SessionChannels;
@@ -240,7 +240,7 @@ impl Session {
         let harness_prompt = harness
             .as_ref()
             .and_then(|(_, shape)| shape.prompt.as_deref());
-        let initial_message = Message::user(task.to_string());
+        let initial_message = AgentMessage::user(task.to_string());
         let (config, initial_context, checkpointed) = match origin {
             // 白纸：只给任务书
             SpawnOrigin::Fresh => {
@@ -392,7 +392,7 @@ impl Session {
         &self,
         agent_id: String,
         config: AgentConfig,
-        initial_context: Vec<Message>,
+        initial_context: Vec<AgentMessage>,
         sink: Arc<dyn EventSink>,
     ) -> AgentRuntime {
         let deps = self.deps.runtime_deps(

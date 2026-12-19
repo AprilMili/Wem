@@ -1,9 +1,9 @@
 //! 行类型：表里一行长什么样。定位列是普通字段，正文是 JSON——JSON 到领域对象的
-//! 折叠在上层，这一层不知道 Message、HistoryAction、AgentConfig 是什么。
+//! 折叠在上层，这一层不知道 AgentMessage、HistoryAction、AgentConfig 是什么。
 
 // ─── 会话事实面 ──────────────────────────────────────────────────
 
-/// agent_messages 的一行：正文是 Message 的 JSON
+/// agent_messages 的一行：正文是 AgentMessage 的 JSON
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageRow {
     pub seq: i64,
@@ -22,7 +22,7 @@ pub struct HistoryActionRow {
     pub payload: String,
 }
 
-/// agent_inputs 的一行：排队输入的 id 与 Message 的 JSON
+/// agent_inputs 的一行：排队输入的 id 与 AgentMessage 的 JSON
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputRow {
     pub id: String,

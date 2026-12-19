@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::agent::ledger::MessageSender;
 use crate::agent::runtime::AgentRunState;
 use crate::repo::agent_repo::main_agent_key;
@@ -202,7 +202,7 @@ impl Session {
 
         // 模型也需要知道用户放弃了后续走向；这条消息随 Rewound 之后进入
         // 新的有效视图，不包含被回退掉的未来内容。
-        let notice = Message::notice(
+        let notice = AgentMessage::notice(
             MessageSender::new(MessageSender::SYSTEM),
             if restored_files == 0 {
                 "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
@@ -361,8 +361,8 @@ mod tests {
         let session = mgr.get_session(&id).unwrap();
         let history = session.agent_message_log();
 
-        history.append(&crate::agent::ledger::Message::user("帮我改文件"))?;
-        history.append(&crate::agent::ledger::Message::assistant("已经改完"))?;
+        history.append(&crate::agent::ledger::AgentMessage::user("帮我改文件"))?;
+        history.append(&crate::agent::ledger::AgentMessage::assistant("已经改完"))?;
 
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let file = dir.path().join("a.txt");

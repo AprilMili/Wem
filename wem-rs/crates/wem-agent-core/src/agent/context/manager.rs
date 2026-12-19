@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::agent::context::ContextPolicy;
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::model::vocabulary::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
@@ -243,19 +243,19 @@ impl ContextManager {
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
     /// 写日志由调用方经 persist 完成（消息记录唯一写路径），本方法只动内存上下文
-    pub fn append_message(&mut self, message: Message) {
+    pub fn append_message(&mut self, message: AgentMessage) {
         self.message_view.append(message);
     }
 
     /// 恢复时整表替换（effective_messages 的重放产物喂进来）
-    pub fn set_messages(&mut self, messages: Vec<Message>) {
+    pub fn set_messages(&mut self, messages: Vec<AgentMessage>) {
         self.message_view.set(messages);
         self.usage.reset_anchor();
         self.usage.reestimate_view(self.message_view.as_slice());
     }
 
     /// 有效消息列表（pipeline 组装读；消息全程带来源）
-    pub fn messages(&self) -> &[Message] {
+    pub fn messages(&self) -> &[AgentMessage] {
         self.message_view.as_slice()
     }
 
@@ -264,7 +264,7 @@ impl ContextManager {
     /// fork 发生在工具执行过程中时，当前消息可能含尚未拿到结果的 tool_use。
     /// 转交前统一修复配对并移除空壳消息；目标 Agent 的上下文额度仍由目标
     /// ContextManager 自己应用。
-    pub(crate) fn checkpoint_messages(&self) -> Vec<Message> {
+    pub(crate) fn checkpoint_messages(&self) -> Vec<AgentMessage> {
         let mut messages = self.message_view.to_vec();
         sanitize_transferred_messages(&mut messages, self.prompt.as_ref());
         messages
@@ -889,13 +889,13 @@ mod tests {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let mut cm = cm_with(ContextPolicy::default());
         for i in 0..6 {
-            cm.append_message(Message::user(format!("m{i}")));
+            cm.append_message(AgentMessage::user(format!("m{i}")));
         }
         // 后台基于前 6 条做摘要（快照 6 条、取代前 4 条 → 尾部保 m4/m5），
         // 压缩期间又落了 2 条
-        cm.append_message(Message::user("after-1"));
+        cm.append_message(AgentMessage::user("after-1"));
         // 差量条目用另一种种类落进来（压缩期间的内容原样保留，种类也不动）
-        cm.append_message(Message::custom(
+        cm.append_message(AgentMessage::custom(
             crate::agent::ledger::MessageSender::new("probe"),
             "probe_kind",
             "after-2",
@@ -945,9 +945,9 @@ mod tests {
     fn fold_resets_usage_to_the_new_view() {
         let mut cm = cm_with(ContextPolicy::default());
         cm.set_messages(vec![
-            Message::user("字".repeat(400)),
-            Message::user("字".repeat(400)),
-            Message::user("字".repeat(200)),
+            AgentMessage::user("字".repeat(400)),
+            AgentMessage::user("字".repeat(400)),
+            AgentMessage::user("字".repeat(200)),
         ]);
         assert_eq!(cm.snapshot().used, 1_000);
         // provider 报得比估算多：锚点把占用抬到窗口上限

@@ -6,7 +6,7 @@
 //! 两个答案（一边读估算、一边读校准后的占用），压完的结论也就各说各话。
 
 use crate::agent::context::ContextPolicy;
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 
 use super::masking::{self, FoldPlan};
 use super::strategy::{CompactUnitFacts, CompactionDecision, CompactionInput, CompactionStrategy};
@@ -35,7 +35,7 @@ pub(crate) struct View<'a> {
     pub(crate) budget: u32,
     pub(crate) policy: &'a ContextPolicy,
     /// 内存视图：压缩范围与机械折叠的成品都从这里算
-    pub(crate) messages: &'a [Message],
+    pub(crate) messages: &'a [AgentMessage],
     pub(crate) progress: Progress,
     pub(crate) summary_gate: SummaryGate,
     /// 有没有模型接口：没有就只能挂后台，不能同步等
@@ -187,7 +187,7 @@ pub(crate) fn decide(view: View<'_>) -> CompactStep {
 
 /// 这条消息里可丢的过程份额（ToolResult 正文 / 推理草稿）：策略只拿它判
 /// 「这段里有没有东西可折」，不用它是多少
-fn maskable_tokens(message: &Message) -> u32 {
+fn maskable_tokens(message: &AgentMessage) -> u32 {
     use crate::model::vocabulary::ContentBlock;
     message
         .content()

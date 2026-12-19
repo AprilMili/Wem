@@ -12,7 +12,7 @@
 use wem_db::{Db, InputWrite, RepoError, SessionStore, Store};
 
 use crate::agent::config::AgentConfig;
-use crate::agent::ledger::{InputCommand, Message};
+use crate::agent::ledger::{AgentMessage, InputCommand};
 
 use super::append::append_in_transaction;
 use crate::repo::agent_repo::parse_config;
@@ -89,13 +89,13 @@ pub fn claim_pending_queued_inputs(
     agent_id: &str,
     session_id: &str,
     now: &str,
-) -> Result<Vec<Message>, String> {
+) -> Result<Vec<AgentMessage>, String> {
     db.transaction(|tx| {
-        let pending: Vec<(String, Message)> = tx
+        let pending: Vec<(String, AgentMessage)> = tx
             .pending_inputs(agent_id)?
             .into_iter()
             .map(|row| {
-                let message = serde_json::from_str::<Message>(&row.payload).map_err(|e| {
+                let message = serde_json::from_str::<AgentMessage>(&row.payload).map_err(|e| {
                     RepoError::Corrupt(format!("解析排队输入 {} 失败: {e}", row.id))
                 })?;
                 Ok((row.id, message))
@@ -135,11 +135,11 @@ mod tests {
 
     /// 未消费的排队输入（按入队序）——测试对账用；生产读取走
     /// claim_pending_queued_inputs 的事务内查询。
-    fn pending_queued_inputs(db: &Db, agent_id: &str) -> Vec<(String, Message)> {
+    fn pending_queued_inputs(db: &Db, agent_id: &str) -> Vec<(String, AgentMessage)> {
         let rows = db.pending_inputs(agent_id).expect("agent_inputs 可读");
         rows.into_iter()
             .filter_map(|row| {
-                serde_json::from_str::<Message>(&row.payload)
+                serde_json::from_str::<AgentMessage>(&row.payload)
                     .ok()
                     .map(|message| (row.id, message))
             })
@@ -154,7 +154,7 @@ mod tests {
         let queued = |id: &str, text: &str| InputCommand::Enqueue {
             id: id.into(),
             delivery: crate::agent::inbox::DeliveryTiming::NextTurn,
-            message: Message::user(text),
+            message: AgentMessage::user(text),
         };
         write_input(&db, "s1", &queued("q1", "hello"), "t").unwrap();
         write_input(&db, "s1", &queued("q2", "world"), "t").unwrap();
@@ -195,7 +195,7 @@ mod tests {
                 &InputCommand::Enqueue {
                     id: id.into(),
                     delivery: crate::agent::inbox::DeliveryTiming::NextTurn,
-                    message: Message::user(text),
+                    message: AgentMessage::user(text),
                 },
                 "t",
             )
@@ -280,7 +280,8 @@ mod tests {
     #[test]
     fn write_history_clear_and_rewind_roundtrip() {
         let db = crate::repo::init_memory_db();
-        super::super::append::append(&db, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        super::super::append::append(&db, "s1", Some("s1"), &AgentMessage::user("hi"), "t")
+            .unwrap();
         super::super::append::write_history(&db, "s1", Some("s1"), &HistoryWrite::Clear, "t")
             .unwrap();
         assert!(effective_messages(&db, "s1").unwrap().is_empty());

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::agent::tools::{
     HistoryQuery, HistoryRecord, HistorySearchHit, Tool, ToolContext, ToolResult, parse_tool_args,
     schema_for,
@@ -151,7 +151,7 @@ fn push_record(output: &mut String, label: &str, offset: i64, record: &HistoryRe
     output.push_str("\n\n");
 }
 
-fn write_message_content(out: &mut String, message: &Message) {
+fn write_message_content(out: &mut String, message: &AgentMessage) {
     for block in message.content() {
         match block {
             ContentBlock::Text { text } => {
@@ -258,17 +258,17 @@ mod tests {
                 hit: HistoryRecord {
                     seq: 7,
                     created_at_ms: 1_700_000_000_000,
-                    message: Message::user("old decision"),
+                    message: AgentMessage::user("old decision"),
                 },
                 before: vec![HistoryRecord {
                     seq: 6,
                     created_at_ms: 1_699_999_999_000,
-                    message: Message::user("earlier"),
+                    message: AgentMessage::user("earlier"),
                 }],
                 after: vec![HistoryRecord {
                     seq: 8,
                     created_at_ms: 1_700_000_001_000,
-                    message: Message::user("later"),
+                    message: AgentMessage::user("later"),
                 }],
             }])
         }

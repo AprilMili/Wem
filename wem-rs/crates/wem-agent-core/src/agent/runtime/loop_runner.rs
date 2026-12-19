@@ -49,7 +49,7 @@ use crate::agent::context::{
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::ledger::{MessageSender, RunEnded, RunOutcome};
 
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
 use crate::agent::runtime::AgentRunState;
 use crate::model::retry::{self, RetryPolicy};
@@ -222,7 +222,7 @@ impl AgentLoop {
         (self.deps.persist_fn)(write).map_err(AgentError::EventLog)
     }
 
-    async fn persist_message(&self, message: Message) -> Result<(), AgentError> {
+    async fn persist_message(&self, message: AgentMessage) -> Result<(), AgentError> {
         self.persist(HistoryWrite::Message(message.clone()))?;
         self.context_manager.lock().await.append_message(message);
         Ok(())
@@ -518,8 +518,10 @@ impl AgentLoop {
         if !text.is_empty() {
             content_blocks.push(ContentBlock::Text { text });
         }
-        let message =
-            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
+        let message = AgentMessage::assistant_blocks(
+            MessageSender::new(MessageSender::ASSISTANT),
+            content_blocks,
+        );
         self.persist_message(message).await
     }
 
@@ -545,7 +547,7 @@ impl AgentLoop {
         {
             if !state.budget_exhausted {
                 state.budget_exhausted = true;
-                let notice = Message::notice(
+                let notice = AgentMessage::notice(
                     MessageSender::new("runtime-nudge"),
                     self.deps.prompt.budget_exceeded(cap),
                 );
@@ -592,7 +594,7 @@ impl AgentLoop {
                 malformed.join("；")
             )));
         }
-        let notice = Message::notice(
+        let notice = AgentMessage::notice(
             MessageSender::new("runtime-nudge"),
             self.deps
                 .prompt
@@ -657,7 +659,7 @@ impl AgentLoop {
         state.report_nudges += 1;
         // 发送者用专属名而不是 system：投影层按「Notice 且非 system」隐藏机器催促，
         // 它是对模型的私话，不进对话流
-        let nudge = Message::notice(
+        let nudge = AgentMessage::notice(
             MessageSender::new("runtime-nudge"),
             self.deps.prompt.nudge_stalled(),
         );
@@ -685,7 +687,7 @@ impl AgentLoop {
             state.stop_denials += 1;
             if state.stop_denials <= MAX_STOP_DENIALS {
                 let text = self.deps.prompt.stop_hook_block(&reason);
-                self.persist_message(Message::user(text)).await?;
+                self.persist_message(AgentMessage::user(text)).await?;
                 return Ok(true);
             }
             self.deps
@@ -1016,8 +1018,10 @@ impl AgentLoop {
             });
         }
 
-        let msg =
-            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
+        let msg = AgentMessage::assistant_blocks(
+            MessageSender::new(MessageSender::ASSISTANT),
+            content_blocks,
+        );
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1044,7 +1048,7 @@ impl AgentLoop {
                 task_id: None,
             })
             .collect();
-        let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
+        let msg = AgentMessage::tool_results(MessageSender::new(MessageSender::TOOL), content);
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1076,7 +1080,7 @@ impl AgentLoop {
             })
             .collect();
         {
-            let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
+            let msg = AgentMessage::tool_results(MessageSender::new(MessageSender::TOOL), content);
             self.persist_message(msg).await?;
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
@@ -1221,7 +1225,7 @@ mod tests {
 
     use crate::agent::context::{ContextPolicy, ContextProjector};
     use crate::agent::inbox::DeliveryTiming;
-    use crate::agent::ledger::Message;
+    use crate::agent::ledger::AgentMessage;
     use crate::agent::permission::PermissionEngine;
     use crate::agent::runtime::tool_gate::ToolGate;
     use crate::agent::runtime::{AgentRuntime, ExecutionResources};
@@ -1420,7 +1424,7 @@ mod tests {
             rt.enqueue(
                 DeliveryTiming::NextStep,
                 "input-1".to_string(),
-                Message::user("你好"),
+                AgentMessage::user("你好"),
                 crate::tests::test_source(1, "user"),
             );
         }

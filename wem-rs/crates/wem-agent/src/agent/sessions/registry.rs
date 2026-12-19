@@ -292,7 +292,7 @@ impl SessionRegistry {
         id: String,
         config: AgentConfig,
         folder: Option<String>,
-        viewed: Vec<crate::agent::ledger::Message>,
+        viewed: Vec<crate::agent::ledger::AgentMessage>,
         channels: SessionChannels,
     ) -> SessionChannels {
         let session_cancel = tokio_util::sync::CancellationToken::new();

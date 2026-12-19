@@ -749,7 +749,7 @@ mod tests {
         runtime.lock().await.enqueue(
             crate::agent::inbox::DeliveryTiming::NextTurn,
             "q1".into(),
-            crate::agent::ledger::Message::user("queued"),
+            crate::agent::ledger::AgentMessage::user("queued"),
             std::sync::Arc::new(crate::agent::sessions::InboundSource::User),
         );
 
@@ -774,7 +774,7 @@ mod tests {
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let log = session.agent_message_log();
-        log.append(&crate::agent::ledger::Message::user("hello"))
+        log.append(&crate::agent::ledger::AgentMessage::user("hello"))
             .unwrap();
         log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
             run: crate::agent::ledger::RunEnded {

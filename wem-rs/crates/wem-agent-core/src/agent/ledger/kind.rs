@@ -59,7 +59,7 @@ impl MessageKind {
         !matches!(self, Self::Environment | Self::Compact)
     }
 
-    /// 该种类能不能装这个内容块。构造纪律只有这一份：Message::build 照它核；
+    /// 该种类能不能装这个内容块。构造纪律只有这一份：AgentMessage::build 照它核；
     /// 文本类种类「至少有正文」由各自的构造入口保证。
     pub(crate) fn accepts(&self, block: &ContentBlock) -> bool {
         match self {

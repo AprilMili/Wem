@@ -1,4 +1,4 @@
-﻿//! OpenAI Responses API（/responses）客户端。
+//! OpenAI Responses API（/responses）客户端。
 //!
 //! deepseek 的 /responses 端点同样走这里。
 
@@ -50,7 +50,7 @@ impl OpenaiResponses {
         }
     }
 
-    /// 内部 Message → Responses API input 数组
+    /// 内部 AgentMessage → Responses API input 数组
     ///
     /// 关键约定：
     /// - system 作为 input 第一条

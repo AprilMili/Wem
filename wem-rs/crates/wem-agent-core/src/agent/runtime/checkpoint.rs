@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::context::ContextPolicy;
 use crate::agent::context::UserContext;
-use crate::agent::ledger::Message;
+use crate::agent::ledger::AgentMessage;
 
 use super::agent::{AgentRuntime, RuntimeDeps};
 use crate::agent::context::{ContextManager, effective_context_budget_tokens};
@@ -33,7 +33,7 @@ use crate::agent::permission::PermissionEngine;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentCheckpoint {
     pub id: String,
-    pub context: Vec<Message>,
+    pub context: Vec<AgentMessage>,
     pub policy: ContextPolicy,
     pub user_context: UserContext,
 }
