@@ -106,12 +106,8 @@ impl Session {
             .await
             .ok_or(UpdateContextError::SessionClosing)?;
         let runtime = self.runtime();
-        runtime
-            .lock()
-            .await
-            .context_manager
-            .set_user_context(ctx)
-            .await;
+        // 用户上下文归运行时：每步随组装请求交给管理器，管理器不保管它
+        runtime.lock().await.user_context = ctx;
         Ok(())
     }
 }

@@ -20,8 +20,8 @@ use crate::agent::runtime::{
     ContextManagerInit, ContextPolicy, ContextPreview, ModelContext, PreviewRequest, UsageSamples,
     UserContext,
 };
-use wem_agent_core::agent::runtime::{RecorderBoundary, RunRecorder};
-use wem_agent_core::agent::tools::{AgentToolSet, sanitize_transferred_messages};
+use wem_agent_core::agent::runtime::{CompactMode, RecorderBoundary, RunRecorder};
+use wem_agent_core::agent::tools::AgentToolSet;
 use wem_agent_core::model::ModelApi;
 use wem_agent_core::model::vocabulary::Usage;
 
@@ -87,11 +87,10 @@ pub(crate) struct DefaultContextManager {
 /// MessageView 是历史重放出的有效消息；环境更新、system 和工具声明在组装
 /// ModelContext 时现场合成
 pub(super) struct ContextState {
-    /// 全局默认策略。会话移除 override 后必须回到这份基线。
-    default_policy: ContextPolicy,
     /// 全局助手会话这条环境事实（由装配方把界面概念翻译进来；身份文案在 AssemblyPrompt）
     is_global_assistant: bool,
-    /// 当前生效策略（会话 override 或全局默认）。
+    /// 最近一次组装请求带来的四样输入：生效策略、额度、用户上下文、名册。
+    /// 管理器不保管它们，只是组装链路与压缩判据要读，读完留在手里到下一次请求
     policy: ContextPolicy,
     context_budget_tokens: u32,
     usage: ContextUsage,
@@ -184,10 +183,11 @@ impl ContextState {
     /// 出生（生产路径走 ContextManagerDeps::born；直接构造用于测试）
     pub(crate) fn new(init: ContextManagerInit, deps: ContextManagerDeps) -> Self {
         let mut state = Self {
-            default_policy: init.policy.clone(),
             is_global_assistant: false,
-            policy: init.policy,
-            context_budget_tokens: init.context_budget_tokens,
+            // 第一次组装请求之前没有输入；读它们的只有组装链路与压缩判据，
+            // 都在请求之后
+            policy: ContextPolicy::default(),
+            context_budget_tokens: 0,
             usage: ContextUsage::default(),
             compact_state: CompactState::default(),
             message_view: MessageView::new(),
@@ -195,7 +195,7 @@ impl ContextState {
             env_baselined_at: None,
             env_rebaseline_pending: false,
             agent_roster: String::new(),
-            user_context: init.user_context,
+            user_context: UserContext::default(),
             folder_doc: None,
 
             turn_model: None,
@@ -232,16 +232,6 @@ impl ContextState {
         self.folder_doc.as_deref().unwrap_or("")
     }
 
-    /// 用户上下文（loop 组装读；环境层来源）
-    pub(super) fn user_context(&self) -> &UserContext {
-        &self.user_context
-    }
-
-    /// 更新用户上下文（update_context RPC 写这里）
-    pub(super) fn set_user_context(&mut self, ctx: UserContext) {
-        self.user_context = ctx;
-    }
-
     // ─── MessageView 的维护（持久消息记录 + 内存派生视图）───────────────
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
@@ -260,17 +250,6 @@ impl ContextState {
     /// 有效消息列表（pipeline 组装读；消息全程带来源）
     pub(super) fn messages(&self) -> &[AgentMessage] {
         self.message_view.as_slice()
-    }
-
-    /// 导出可转交给另一个 Agent 的安全上下文快照。
-    ///
-    /// fork 发生在工具执行过程中时，当前消息可能含尚未拿到结果的 tool_use。
-    /// 转交前统一修复配对并移除空壳消息；目标 Agent 的上下文额度仍由目标
-    /// 管理器自己应用。
-    pub(super) fn transferable_messages(&self) -> Vec<AgentMessage> {
-        let mut messages = self.message_view.to_vec();
-        sanitize_transferred_messages(&mut messages, &|id| self.prompt.lost_result_placeholder(id));
-        messages
     }
 
     /// 应用一次折叠：过期就整笔丢弃（消息记录与视图都不动），否则先记边界再折视图。
@@ -457,35 +436,35 @@ impl ContextState {
         self.guide_tools = Some(latest.clone());
     }
 
-    /// 设置当前 Agent 的有效上下文额度。模型窗口与角色额度已由调用方取最小值；
-    /// 额度变化会作废旧代际的待应用压缩结果。
-    pub(super) fn set_context_budget_tokens(&mut self, next: u32) {
-        if next != self.context_budget_tokens {
-            self.context_budget_tokens = next;
+    /// 记下本步请求带来的四样输入（生效策略由 observe_run_identity 记）。
+    /// 额度变化会作废旧代际的待应用压缩结果：旧结果是按另一个额度压的
+    pub(super) fn observe_step_inputs(
+        &mut self,
+        budget_tokens: u32,
+        user_context: &UserContext,
+        roster_summary: &str,
+    ) {
+        if budget_tokens != self.context_budget_tokens {
+            self.context_budget_tokens = budget_tokens;
             self.invalidate_compact();
         }
+        self.user_context = user_context.clone();
+        self.agent_roster = roster_summary.to_string();
     }
 
-    /// 每个 Step 组装前记录当前模型与策略。模型名或策略发生变化时，
+    /// 每个 Step 组装前记录当前模型与生效策略。模型名或策略发生变化时，
     /// 旧快照的压缩结果已经不再属于新运行配置，必须整组作废。
-    pub(super) fn observe_run_identity(
-        &mut self,
-        model: &str,
-        policy_override: Option<&ContextPolicy>,
-    ) {
+    pub(super) fn observe_run_identity(&mut self, model: &str, policy: &ContextPolicy) {
         let model_changed = self
             .turn_model
             .as_deref()
             .is_some_and(|current| current != model);
-        let next_policy = policy_override
-            .cloned()
-            .unwrap_or_else(|| self.default_policy.clone());
-        let policy_changed = next_policy != self.policy;
+        let policy_changed = *policy != self.policy;
 
         if model_changed || policy_changed {
             self.invalidate_compact();
         }
-        self.policy = next_policy;
+        self.policy = policy.clone();
         self.turn_model = Some(model.to_string());
     }
 
@@ -552,11 +531,6 @@ impl ContextState {
         self.env_rebaseline_pending = true;
     }
 
-    /// 写入子 agent 占用摘要（会话在成员名单变化时调用；空串 = 不显示）
-    pub(super) fn set_agent_roster(&mut self, summary: String) {
-        self.agent_roster = summary;
-    }
-
     /// 当前的子 agent 占用摘要（环境采集读取）
     pub(super) fn agent_roster(&self) -> String {
         self.agent_roster.clone()
@@ -615,11 +589,6 @@ impl ContextState {
     }
 
     /// 这个 agent 的策略：会话覆盖（None = 用全局默认）
-    pub(super) fn policy_for(&self, override_policy: Option<&ContextPolicy>) -> ContextPolicy {
-        override_policy
-            .cloned()
-            .unwrap_or_else(|| self.default_policy.clone())
-    }
 
     /// 全局助手会话这条事实（界面概念，由装配方翻译进来）：system 的身份段
     /// 据此选角色，具体说什么话仍由 AssemblyPrompt 决定
@@ -674,11 +643,14 @@ impl DefaultContextManager {
 
 #[async_trait::async_trait]
 impl ContextManager for DefaultContextManager {
-    async fn append_message(&self, message: AgentMessage) {
-        self.state.lock().await.append_message(message);
+    async fn append(&self, messages: Vec<AgentMessage>) {
+        let mut state = self.state.lock().await;
+        for message in messages {
+            state.append_message(message);
+        }
     }
 
-    async fn set_messages(&self, messages: Vec<AgentMessage>) {
+    async fn replace_all(&self, messages: Vec<AgentMessage>) {
         self.state.lock().await.set_messages(messages);
     }
 
@@ -686,48 +658,17 @@ impl ContextManager for DefaultContextManager {
         self.state.lock().await.messages().to_vec()
     }
 
-    async fn transferable_messages(&self) -> Vec<AgentMessage> {
-        self.state.lock().await.transferable_messages()
-    }
-
-    async fn clear_conversation(&self) {
+    async fn clear(&self) {
         self.state.lock().await.clear_conversation();
-    }
-
-    async fn user_context(&self) -> UserContext {
-        self.state.lock().await.user_context().clone()
-    }
-
-    async fn set_user_context(&self, ctx: UserContext) {
-        self.state.lock().await.set_user_context(ctx);
-    }
-
-    async fn set_agent_roster(&self, summary: String) {
-        // 名册是高频写入（每次元数据推送都会走）：拿不到锁就跳过——错过这轮，
-        // 下一轮补上，不为一行环境摘要去排组装的长锁
-        if let Ok(mut state) = self.state.try_lock() {
-            state.set_agent_roster(summary);
-        }
-    }
-
-    async fn policy(&self) -> ContextPolicy {
-        self.state.lock().await.policy().clone()
-    }
-
-    async fn policy_for(&self, override_policy: Option<&ContextPolicy>) -> ContextPolicy {
-        self.state.lock().await.policy_for(override_policy)
-    }
-
-    async fn context_budget_tokens(&self) -> u32 {
-        self.state.lock().await.context_budget_tokens()
-    }
-
-    async fn set_context_budget_tokens(&self, next: u32) {
-        self.state.lock().await.set_context_budget_tokens(next);
     }
 
     async fn assemble(&self, req: AssembleRequest) -> Result<ModelContext, String> {
         let mut state = self.state.lock().await;
+        state.observe_step_inputs(
+            req.context_budget_tokens,
+            &req.user_context,
+            &req.roster_summary,
+        );
         pipeline::assemble(&mut state, req).await
     }
 
@@ -736,23 +677,44 @@ impl ContextManager for DefaultContextManager {
         pipeline::preview(&mut state, req).await
     }
 
-    async fn calibrate(&self, usage: Usage) {
+    async fn record_usage(&self, usage: Usage) {
         self.state.lock().await.calibrate(usage);
     }
 
-    async fn snapshot(&self) -> UsageSamples {
+    async fn usage(&self) -> UsageSamples {
         self.state.lock().await.snapshot()
     }
 
-    async fn compact(&self, api: &dyn ModelApi) -> Result<(), String> {
-        self.state.lock().await.compact(api, None).await
+    async fn compact(&self, mode: CompactMode, run_api: Arc<dyn ModelApi>) -> Result<bool, String> {
+        match mode {
+            CompactMode::Background => {
+                self.trigger_background_compaction(run_api).await;
+                Ok(false)
+            }
+            CompactMode::Immediate => self
+                .state
+                .lock()
+                .await
+                .compact(run_api.as_ref(), None)
+                .await
+                .map(|()| true),
+            CompactMode::Recover => Ok(self.recover_overflow(run_api.as_ref()).await),
+        }
     }
 
-    async fn schedule_compaction(&self, run_api: &Option<Arc<dyn ModelApi>>) {
-        // 没有本轮接口就无从触发
-        let Some(run_api) = run_api.clone() else {
-            return;
-        };
+    async fn take_stalled_notice(&self) -> Option<String> {
+        let mut state = self.state.lock().await;
+        // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发。
+        // 标记住在状态里（组装末尾置位），这里取走交循环广播
+        state
+            .take_compact_stalled()
+            .then(|| state.prompt().compact_stalled())
+    }
+}
+
+impl DefaultContextManager {
+    /// 后台摘要：起了任务就返回，结果在下一个 step 边界应用
+    async fn trigger_background_compaction(&self, run_api: Arc<dyn ModelApi>) {
         // 压缩模型配了就用快照里造好的接口（与模型成对；用时读，热重载即生效）；
         // 没配 = 沿用本轮
         let api = load_catalog(&self.catalog)
@@ -774,15 +736,7 @@ impl ContextManager for DefaultContextManager {
         ));
     }
 
-    async fn take_stalled_notice(&self) -> Option<String> {
-        let mut state = self.state.lock().await;
-        // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发。
-        // 标记住在状态里（组装末尾置位），这里取走交循环广播
-        state
-            .take_compact_stalled()
-            .then(|| state.prompt().compact_stalled())
-    }
-
+    /// 超窗恢复：填账 → 就地压缩
     async fn recover_overflow(&self, api: &dyn ModelApi) -> bool {
         let mut state = self.state.lock().await;
         // 填账：模型接口报告超长说明真实用量已到边际，把账填满到窗口上限——
@@ -818,18 +772,19 @@ mod tests {
         }
     }
 
-    fn init_with(policy: ContextPolicy, budget: u32) -> ContextManagerInit {
+    fn init_with() -> ContextManagerInit {
         ContextManagerInit {
-            policy,
-            context_budget_tokens: budget,
-            user_context: UserContext::default(),
             initial_context: Vec::new(),
             scope_cancel: CancellationToken::new(),
         }
     }
 
+    /// 测试不走组装请求：直接把本步的输入种进状态（额度固定 1000、模型名 model-a）
     fn cm_with(policy: ContextPolicy) -> ContextState {
-        ContextState::new(init_with(policy, 1000), test_deps())
+        let mut cm = ContextState::new(init_with(), test_deps());
+        cm.observe_step_inputs(1000, &UserContext::default(), "");
+        cm.observe_run_identity("model-a", &policy);
+        cm
     }
 
     /// 环境基线只在首次 / 压缩后 / 长时间空闲后重建：普通变动（git 状态、
@@ -948,29 +903,16 @@ mod tests {
     fn model_or_policy_switch_rejects_stale_background_result() {
         let mut policy = ContextPolicy::default();
         let mut cm = cm_with(policy.clone());
-        cm.observe_run_identity("model-a", Some(&policy));
+        cm.observe_run_identity("model-a", &policy);
         let old_job = cm.mark_compact_started();
 
-        cm.observe_run_identity("model-b", Some(&policy));
+        cm.observe_run_identity("model-b", &policy);
         assert!(!cm.mark_compact_done(old_job, MessageFold::new("old".into(), 0, 0)));
 
         let switched_job = cm.mark_compact_started();
         policy.compact_keep_tail += 1;
-        cm.observe_run_identity("model-b", Some(&policy));
+        cm.observe_run_identity("model-b", &policy);
         assert!(!cm.mark_compact_done(switched_job, MessageFold::new("old".into(), 0, 0)));
-    }
-
-    #[test]
-    fn removing_session_policy_override_restores_global_default() {
-        let global = ContextPolicy::default();
-        let mut override_policy = global.clone();
-        override_policy.compact_keep_tail += 1;
-        let mut cm = cm_with(global.clone());
-
-        cm.observe_run_identity("model-a", Some(&override_policy));
-        assert_eq!(cm.policy, override_policy);
-        cm.observe_run_identity("model-a", None);
-        assert_eq!(cm.policy, global);
     }
 
     #[test]
@@ -1010,9 +952,9 @@ mod tests {
 
     #[tokio::test]
     async fn context_preview_does_not_mutate_runtime_state() {
-        let handle = test_deps().born(init_with(ContextPolicy::default(), 1_000));
+        let handle = test_deps().born(init_with());
         let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let used_before = handle.snapshot().await.used;
+        let used_before = handle.usage().await.used;
         let tools = Arc::new(crate::tests::probe_registry());
         let tool_names = tools.all_names();
 
@@ -1021,18 +963,21 @@ mod tests {
                 working_dir: working_dir.path().to_path_buf(),
                 agent_id: String::new(),
                 system_prompt_override: None,
+                context_policy: ContextPolicy::default(),
                 tools,
                 tool_names,
                 context_budget_tokens: 1_000,
+                user_context: UserContext::default(),
+                roster_summary: String::new(),
             })
             .await
             .unwrap();
 
         assert!(!ContextProjector.project(&preview.context).system.is_empty());
         assert!(preview.usage.tools_tokens > 0);
-        assert_eq!(handle.snapshot().await.used, used_before);
+        assert_eq!(handle.usage().await.used, used_before);
         assert!(
-            handle.snapshot().await.recent_usage.is_empty(),
+            handle.usage().await.recent_usage.is_empty(),
             "预览不能追加 usage 样本"
         );
         assert!(
@@ -1071,7 +1016,8 @@ mod tests {
     async fn apply_compact_keeps_messages_added_after_snapshot() {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let (deps, ledger) = compact_ledger();
-        let mut cm = ContextState::new(init_with(ContextPolicy::default(), 1000), deps);
+        let mut cm = ContextState::new(init_with(), deps);
+        cm.observe_step_inputs(1000, &UserContext::default(), "");
         for i in 0..6 {
             cm.append_message(AgentMessage::user(format!("m{i}")));
         }
@@ -1193,23 +1139,29 @@ mod tests {
     }
 
     /// 一台管理器 + 计账的记录器：落了几次 Compact 就是被调用压缩几次的证据
-    fn manager_with_ledger(budget: u32) -> (Arc<DefaultContextManager>, Arc<InMemoryRecorder>) {
+    async fn manager_with_ledger(
+        budget: u32,
+    ) -> (Arc<DefaultContextManager>, Arc<InMemoryRecorder>) {
         let compacts = Arc::new(InMemoryRecorder::default());
         let deps = ContextManagerDeps {
             recorder: compacts.clone(),
             ..test_deps()
         };
-        (
-            deps.born(init_with(ContextPolicy::default(), budget)),
-            compacts,
-        )
+        let handle = deps.born(init_with());
+        // 本步的额度由组装请求带来：测试不走请求，直接种进状态
+        handle
+            .state
+            .lock()
+            .await
+            .observe_step_inputs(budget, &UserContext::default(), "");
+        (handle, compacts)
     }
 
     /// 六条 20k 的正文（120k，装不进 100k 窗口）
     async fn overflowed_handle() -> (Arc<DefaultContextManager>, Arc<InMemoryRecorder>) {
-        let (handle, compacts) = manager_with_ledger(100_000);
+        let (handle, compacts) = manager_with_ledger(100_000).await;
         handle
-            .set_messages(
+            .replace_all(
                 (0..6)
                     .map(|_| AgentMessage::user("字".repeat(20_000)))
                     .collect(),
@@ -1225,18 +1177,23 @@ mod tests {
         let (cm, compacts) = overflowed_handle().await;
         let failing: Arc<dyn ModelApi> = Arc::new(SummaryProvider { fail: true });
         assert!(
-            !cm.recover_overflow(failing.as_ref()).await,
+            !cm.compact(CompactMode::Recover, failing)
+                .await
+                .unwrap_or(false),
             "压缩失败就放弃重发"
         );
         assert_eq!(
-            cm.snapshot().await.used,
+            cm.usage().await.used,
             100_000,
             "账已填到窗口上限，失败也不回滚"
         );
         assert_eq!(replaced_counts(&compacts).len(), 0);
 
         let ok: Arc<dyn ModelApi> = Arc::new(SummaryProvider { fail: false });
-        assert!(cm.recover_overflow(ok.as_ref()).await, "压缩成功才重发");
+        assert!(
+            cm.compact(CompactMode::Recover, ok).await.unwrap_or(false),
+            "压缩成功才重发"
+        );
         let messages = cm.messages().await;
         assert_eq!(messages.len(), 5, "摘要 + 保留的尾部 4 条");
         assert_eq!(messages[0].kind(), &MessageKind::Compact);
@@ -1245,8 +1202,8 @@ mod tests {
     /// 压不动的警告只交接一次：循环取走即清，不重复广播
     #[tokio::test]
     async fn stalled_notice_is_handed_over_once() {
-        let (cm, _) = manager_with_ledger(1_000);
-        cm.calibrate(Usage {
+        let (cm, _) = manager_with_ledger(1_000).await;
+        cm.record_usage(Usage {
             input_tokens: 900,
             output_tokens: 10,
             ..Default::default()

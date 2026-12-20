@@ -73,7 +73,6 @@ fn standalone_agent(
             user_context: Default::default(),
             scope_cancel: CancellationToken::new(),
             context_max_tokens: None,
-            window: None,
             global_policy: ContextPolicy::default(),
         },
         components,

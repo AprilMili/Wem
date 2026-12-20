@@ -184,8 +184,8 @@ impl Session {
 
         // 内存窗口同步：清空计量 / 压缩状态后填入回退后的有效视图
         let new_view = history.effective_messages()?;
-        rt.context_manager.clear_conversation().await;
-        rt.context_manager.set_messages(new_view).await;
+        rt.context_manager.clear().await;
+        rt.context_manager.replace_all(new_view).await;
 
         let _ = self.main_agent.event_tx.send(AgentUpdate::SystemNotice {
             text: if restored_files == 0 {
@@ -243,11 +243,16 @@ impl Session {
         tokio::spawn(async move {
             // 租约随任务活着：压缩做完之前会话不会被冷卸载或销毁
             let _lease = lease;
-            let result = cm.compact(provider.as_ref()).await;
+            let result = cm
+                .compact(
+                    wem_agent_core::agent::runtime::CompactMode::Immediate,
+                    provider,
+                )
+                .await;
             // 正常路径同步复位，调用方紧接着就能起新一轮
             occupancy.release().await;
             match result {
-                Ok(()) => {
+                Ok(_) => {
                     event_tx.send(AgentUpdate::SystemNotice {
                         text: "上下文已压缩：旧对话收进摘要，窗口已释放".to_string(),
                     });
@@ -281,7 +286,7 @@ impl Session {
             // start_chat / 通知注入一起拖住
             drop(rt);
             self.agent_message_log().write(&HistoryWrite::Clear)?;
-            cm.clear_conversation().await;
+            cm.clear().await;
         }
         Ok(())
     }

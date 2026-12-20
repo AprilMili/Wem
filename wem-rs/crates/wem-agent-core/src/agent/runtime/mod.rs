@@ -46,7 +46,7 @@ pub use agent_handle::{Agent, Reply};
 pub use component_set::{ComponentHandle, ComponentSet};
 pub use context_entry::{ContextEntry, ContextType};
 pub use context_manager::{
-    ContextHandle, ContextManager, ContextManagerFactory, ContextManagerInit,
+    CompactMode, ContextHandle, ContextManager, ContextManagerFactory, ContextManagerInit,
 };
 pub use context_policy::{
     ContextPolicy, DEFAULT_MAX_CONTEXT_TOKENS, UserContext, effective_context_budget_tokens,

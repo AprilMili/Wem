@@ -359,11 +359,14 @@ impl Session {
                 .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?;
             (runtime, crate::agent::AgentKind::Sub)
         };
-        let (agent_config, context_manager) = {
+        let (agent_config, context_manager, context_policy, user_context, roster_summary) = {
             let runtime = runtime.lock().await;
             (
                 self.config_of(agent_id).unwrap_or_default(),
                 runtime.context_manager.clone(),
+                runtime.effective_context_policy(),
+                runtime.user_context.clone(),
+                runtime.roster_summary.clone(),
             )
         };
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
@@ -384,9 +387,12 @@ impl Session {
                 working_dir: agent_config.working_dir.clone(),
                 agent_id: agent_id.to_string(),
                 system_prompt_override: agent_config.system_prompt_override.clone(),
+                context_policy,
                 tools: self.deps.tools.clone(),
                 tool_names,
                 context_budget_tokens,
+                user_context,
+                roster_summary,
             })
             .await?;
         // 统计口径与条目同源：环境项按条目分类数，消息按索引数（kind / sender 两轴）
@@ -479,7 +485,7 @@ impl Session {
                         pending_question,
                     )
                 };
-                let snap = cm.snapshot().await;
+                let snap = cm.usage().await;
                 (config, run_state, snap, pending_approval, pending_question)
             } else {
                 let config = self
@@ -627,10 +633,8 @@ impl Session {
         // 只在拿得到锁时写：roster 是高频调用（每次元数据推送都会走），
         // 为了一行环境摘要去排运行时的锁不值得——错过这轮，下一轮补上
         //（写法走 try_lock：实现内部的锁拿不到就跳过，语义不变）
-        if let Ok(runtime) = self.runtime().try_lock() {
-            let cm = runtime.context_manager.clone();
-            drop(runtime);
-            cm.set_agent_roster(summary).await;
+        if let Ok(mut runtime) = self.runtime().try_lock() {
+            runtime.roster_summary = summary;
         }
         roster
     }

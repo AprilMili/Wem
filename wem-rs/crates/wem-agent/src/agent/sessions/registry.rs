@@ -370,10 +370,6 @@ impl SessionRegistry {
                 context_max_tokens: settings
                     .context_limits
                     .max_tokens_for(crate::agent::AgentKind::Main),
-                window: load_catalog(&self.deps.catalog)
-                    .catalog
-                    .resolve_window(&config.model)
-                    .1,
                 global_policy: settings.context_policy.clone(),
             },
             components,

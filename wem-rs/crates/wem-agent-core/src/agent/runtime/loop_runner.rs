@@ -32,7 +32,7 @@ enum RunStat {
 }
 use crate::agent::runtime::component_set::{ComponentHandle, ComponentSet, load};
 use crate::agent::runtime::{
-    AssembleRequest, ContextHandle, ContextProjector, ProviderInput,
+    AssembleRequest, CompactMode, ContextHandle, ContextProjector, ProviderInput,
     effective_context_budget_tokens,
 };
 
@@ -256,14 +256,14 @@ impl AgentLoop {
         message: AgentMessage,
     ) -> Result<(), AgentError> {
         components.recorder.notice(message.clone()).await?;
-        self.context_manager.append_message(message).await;
+        self.context_manager.append(vec![message]).await;
         Ok(())
     }
 
     /// 业务交回的消息组逐条进上下文（事实已持久，这里只管窗口）
     async fn append_all(&self, messages: Vec<AgentMessage>) {
         for message in messages {
-            self.context_manager.append_message(message).await;
+            self.context_manager.append(vec![message]).await;
         }
     }
 
@@ -324,7 +324,7 @@ impl AgentLoop {
                 .collect(),
         };
         let message = components.recorder.model_output(&fact).await?;
-        self.context_manager.append_message(message).await;
+        self.context_manager.append(vec![message]).await;
         Ok(())
     }
     /// 这就是子 agent 的「等待」状态：允许它结束本轮、回 Idle，
@@ -627,10 +627,6 @@ impl AgentLoop {
     async fn prepare_step(&self, turn: &Turn) -> Result<StepInput, AgentError> {
         let model = turn.model.model.clone();
         let api = turn.model.api.clone();
-        // 预算按当前 Turn 重设：Turn 换了模型，预算跟着换
-        self.context_manager
-            .set_context_budget_tokens(turn.model.context_budget_tokens)
-            .await;
 
         let request = {
             let rt = self.runtime.lock().await;
@@ -646,7 +642,12 @@ impl AgentLoop {
                 // 主 agent 没有 id（只是关联键）：空串就是「主」
                 agent_id: rt.agent_id.clone().unwrap_or_default(),
                 system_prompt_override: rt.system_prompt_override.clone(),
-                context_policy: rt.context_policy.clone(),
+                // 这个 agent 的四样输入每步随请求交给管理器：策略、额度（Turn 换了
+                // 模型就跟着换）、用户上下文、名册
+                context_policy: rt.effective_context_policy(),
+                context_budget_tokens: turn.model.context_budget_tokens,
+                user_context: rt.user_context.clone(),
+                roster_summary: rt.roster_summary.clone(),
                 tools: turn.components.tools.clone(),
                 tool_names,
                 api: api.clone(),
@@ -668,7 +669,7 @@ impl AgentLoop {
                 .await;
         }
         // assemble 出口估算也触发一次：冷启动首步没有真实 usage，这是兜底信号
-        self.context_manager.schedule_compaction(&api).await;
+        self.trigger_background_compaction(api.as_ref()).await;
 
         Ok(StepInput {
             model,
@@ -695,7 +696,11 @@ impl AgentLoop {
                 tracing::warn!(%message, "上下文超长：填账 + 就地压缩后重发一次");
                 // 没有可用的 api 就压不成：按普通失败路径上抛
                 let recovered = match input.api.as_ref() {
-                    Some(api) => self.context_manager.recover_overflow(api.as_ref()).await,
+                    Some(api) => self
+                        .context_manager
+                        .compact(CompactMode::Recover, api.clone())
+                        .await
+                        .unwrap_or(false),
                     None => false,
                 };
                 if !recovered {
@@ -858,7 +863,7 @@ impl AgentLoop {
             .recorder
             .interrupted_output(text, thinking)
             .await?;
-        self.context_manager.append_message(message).await;
+        self.context_manager.append(vec![message]).await;
         Ok(())
     }
 
@@ -883,7 +888,7 @@ impl AgentLoop {
         // 正文已经是本会话落盘产物的结果不能再落盘（判据在 ToolResult 的
         // from_artifact 字段）；其余结果加起来超出预算时落盘
         let spillable: Vec<bool> = results.iter().map(|o| !o.result.from_artifact).collect();
-        let context_budget_tokens = self.context_manager.context_budget_tokens().await;
+        let context_budget_tokens = turn.model.context_budget_tokens;
         let names = call_names(&results, &output.tool_calls);
         let results = enforce_batch_budget(
             results,
@@ -930,7 +935,7 @@ impl AgentLoop {
             })
             .collect();
         let message = components.recorder.tool_results(&facts).await?;
-        self.context_manager.append_message(message).await;
+        self.context_manager.append(vec![message]).await;
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
         // result_summary 是截断的内容（见 tool_call_end_summary）。事实已
         // 落盘、事件后发：补发时从消息记录重建这一条，取到的就是这次的结果
@@ -970,7 +975,7 @@ impl AgentLoop {
             })
             .collect();
         let message = components.recorder.tool_results(&facts).await?;
-        self.context_manager.append_message(message).await;
+        self.context_manager.append(vec![message]).await;
         Ok(())
     }
 
@@ -1215,7 +1220,7 @@ impl AgentLoop {
         // 空 usage 对象（兼容代理会回）不算回报：当成真的 0 会把本地估算冲掉
         let reported = output.usage.as_ref().copied().filter(has_any);
         if let Some(usage) = reported {
-            self.context_manager.calibrate(usage).await;
+            self.context_manager.record_usage(usage).await;
             components
                 .stats
                 .record_tokens(usage.input_tokens as u64, usage.output_tokens as u64);
@@ -1248,8 +1253,23 @@ impl AgentLoop {
         self.broadcast_usage(components, input, reported, output.endpoint.clone())
             .await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
-        self.context_manager.schedule_compaction(&input.api).await;
+        self.trigger_background_compaction(input.api.as_ref()).await;
         Ok(())
+    }
+
+    /// 触发点的后台压缩：模型未注册就不触发；实现承诺这一档不报错，报了就是
+    /// 实现的 bug，留痕不中断
+    async fn trigger_background_compaction(&self, api: Option<&Arc<dyn crate::model::ModelApi>>) {
+        let Some(api) = api else {
+            return;
+        };
+        if let Err(reason) = self
+            .context_manager
+            .compact(CompactMode::Background, api.clone())
+            .await
+        {
+            tracing::warn!(%reason, "后台压缩触发失败（实现承诺这一档不报错）");
+        }
     }
 
     /// 广播上下文占用（估算 + 校准后的唯一真数，口径只有一处）。两个调用点：
@@ -1262,7 +1282,7 @@ impl AgentLoop {
         reported: Option<Usage>,
         endpoint: Option<String>,
     ) {
-        let snap = self.context_manager.snapshot().await;
+        let snap = self.context_manager.usage().await;
         components
             .sink
             .emit(AgentUpdate::Usage {

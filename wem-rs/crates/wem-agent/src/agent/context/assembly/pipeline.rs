@@ -145,12 +145,15 @@ pub(crate) async fn preview(
         working_dir,
         agent_id,
         system_prompt_override,
+        context_policy,
         tools,
         tool_names,
         context_budget_tokens,
+        user_context,
+        roster_summary,
     } = req;
-    // 用户上下文是管理器的状态：预览读它，不随请求带
-    let user_context = cm.user_context().clone();
+    // 预览不改管理器的输入缓存：名册只是环境段要显示的一行，直接用请求里的
+    let _ = roster_summary;
 
     // 预览与组装共用同一首段；预览不提交环境基线、不冻结指南（只读）
     let head = build_head(
@@ -166,7 +169,6 @@ pub(crate) async fn preview(
         HeadMode::Preview,
     )
     .await;
-    let policy = cm.policy();
     let mut candidate_messages = cm.messages().to_vec();
     candidate_messages.extend(head.inject);
     let context = composer::compose(
@@ -183,7 +185,7 @@ pub(crate) async fn preview(
     let usage = cm.preview_usage(
         &context,
         context_budget_tokens,
-        policy.tool_schema_budget_tokens,
+        context_policy.tool_schema_budget_tokens,
     );
     Ok(ContextPreview { context, usage })
 }
@@ -198,14 +200,19 @@ pub(crate) async fn assemble(
         agent_id,
         system_prompt_override,
         context_policy,
+        context_budget_tokens,
+        user_context,
+        roster_summary,
         tools,
         tool_names,
         api,
     } = req;
 
+    // 四样输入每步随请求进来：记下本步的，组装链路与压缩判据从这里读
+    cm.observe_step_inputs(context_budget_tokens, &user_context, &roster_summary);
     // 模型或策略切换后，旧摘要基于的是另一套运行配置，不能进入本 Step。
     // 必须在消费 pending 之前比较，否则刚切换后的第一个 Step 会误应用旧结果。
-    cm.observe_run_identity(&model, context_policy.as_ref());
+    cm.observe_run_identity(&model, &context_policy);
 
     // ── ⓪ step 边界应用：后台压缩的就绪结果 ──────────────────────
     // 摘要完成于任意时刻，但落 boundary + 折叠必须等配对完整的安全边界
@@ -217,7 +224,7 @@ pub(crate) async fn assemble(
     }
 
     // ── ①② 环境层 + 注入区 + system：与预览同一条首段 ───────────
-    let user_context = cm.user_context().clone();
+
     let head = build_head(
         cm,
         &tools,
@@ -545,16 +552,17 @@ mod tests {
 
     /// 出生输入直接落成状态（测试不走 Arc：没有并发，也没人写回后台结果）
     fn state_with_deps(policy: ContextPolicy, deps: ContextManagerDeps) -> ContextState {
-        ContextState::new(
+        let mut cm = ContextState::new(
             ContextManagerInit {
-                policy,
-                context_budget_tokens: BUDGET,
-                user_context: UserContext::default(),
                 initial_context: Vec::new(),
                 scope_cancel: tokio_util::sync::CancellationToken::new(),
             },
             deps,
-        )
+        );
+        // 测试不走组装请求种输入：直接记本步的输入（与生产路径的 observe 一致）
+        cm.observe_step_inputs(BUDGET, &UserContext::default(), "");
+        cm.observe_run_identity("model-a", &policy);
+        cm
     }
 
     /// 组装一个 Step，返回是否留下了后台摘要请求——循环把剩下的余量交给
@@ -573,9 +581,12 @@ mod tests {
                     model: String::new(),
                     agent_id: String::new(),
                     system_prompt_override: None,
-                    context_policy: None,
+                    context_policy: cm.policy().clone(),
+                    context_budget_tokens: cm.context_budget_tokens(),
                     tools: Arc::new(ToolRegistry::new()),
                     tool_names: Vec::new(),
+                    user_context: UserContext::default(),
+                    roster_summary: String::new(),
                     api,
                 },
             ),
@@ -931,6 +942,8 @@ mod tests {
         let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
         let tools = Arc::new(crate::tests::probe_registry());
         let tool_names = tools.all_names();
+        let policy = cm.policy().clone();
+        let context_budget_tokens = cm.context_budget_tokens();
 
         let preview = preview(
             &mut cm,
@@ -938,9 +951,12 @@ mod tests {
                 working_dir: working_dir.path().to_path_buf(),
                 agent_id: String::new(),
                 system_prompt_override: None,
+                context_policy: policy.clone(),
                 tools: tools.clone(),
                 tool_names: tool_names.clone(),
-                context_budget_tokens: BUDGET,
+                context_budget_tokens,
+                user_context: UserContext::default(),
+                roster_summary: String::new(),
             },
         )
         .await
@@ -952,9 +968,12 @@ mod tests {
                 model: String::new(),
                 agent_id: String::new(),
                 system_prompt_override: None,
-                context_policy: None,
+                context_policy: policy,
+                context_budget_tokens,
                 tools,
                 tool_names,
+                user_context: UserContext::default(),
+                roster_summary: String::new(),
                 api: None,
             },
         )

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::agent::runtime::context_entry::ContextEntry;
-use crate::agent::runtime::context_policy::ContextPolicy;
+use crate::agent::runtime::context_policy::{ContextPolicy, UserContext};
 use crate::agent::runtime::context_usage::UsageSamples;
 use crate::agent::tools::{AgentToolSet, ToolRegistry};
 use crate::model::ModelApi;
@@ -25,8 +25,9 @@ pub struct ModelContext {
 }
 
 /// 组装请求：一个 Step 所需的全部输入（调用方 = AgentLoop）。
-/// 逐 agent 的长生命周期输入（文案、探针、persist、压缩策略）由实现自己持有，
-/// 不随请求走
+/// 这个 agent 的四样输入（生效策略、额度、用户上下文、名册）每步随请求进来，
+/// 管理器不保管它们；逐 agent 的长生命周期依赖（文案、探针、记录器、压缩策略）
+/// 由实现自己持有，不随请求走
 pub struct AssembleRequest {
     /// 工作目录（文件夹事实、AGENTS.md 查找、权限引擎的工作根）
     pub working_dir: std::path::PathBuf,
@@ -36,8 +37,14 @@ pub struct AssembleRequest {
     pub agent_id: String,
     /// 角色定义的客户端覆盖（None = 用默认身份段）
     pub system_prompt_override: Option<String>,
-    /// 会话级上下文策略覆盖（None = 用实现持有的全局默认）
-    pub context_policy: Option<ContextPolicy>,
+    /// 本步生效的上下文策略（会话覆盖或全局默认，调用方已算好）
+    pub context_policy: ContextPolicy,
+    /// 本步的上下文额度（模型窗口与角色额度已由调用方取最小值）
+    pub context_budget_tokens: u32,
+    /// 用户上下文（打开的文档 / IDE 集成；环境层的来源）
+    pub user_context: UserContext,
+    /// 子 agent 占用摘要（空串 = 不显示）
+    pub roster_summary: String,
     /// 进程级工具箱，本 Step 从这里解析出 AgentToolSet
     pub tools: Arc<ToolRegistry>,
     /// 本 Step 的工具名单（业务装配的产物，见 ToolSurface）
@@ -53,9 +60,12 @@ pub struct PreviewRequest {
     pub working_dir: std::path::PathBuf,
     pub agent_id: String,
     pub system_prompt_override: Option<String>,
+    pub context_policy: ContextPolicy,
     pub tools: Arc<ToolRegistry>,
     pub tool_names: Vec<String>,
     pub context_budget_tokens: u32,
+    pub user_context: UserContext,
+    pub roster_summary: String,
 }
 
 /// 一次预览的产物：下一步要发的上下文与它的占用读数。

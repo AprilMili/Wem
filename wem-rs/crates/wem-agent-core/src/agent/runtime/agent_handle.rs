@@ -153,9 +153,10 @@ impl Agent {
         .await
     }
 
-    /// 换上下文管理器：有效消息、生效策略、用户上下文与额度带到新管理器，再换句柄。
-    /// 只能在空闲时做——上下文管理器整轮持有。换过之后组件集里的出生工厂一并换成
-    /// 这一个：组件集始终等于这个 agent 当前的选择
+    /// 换上下文管理器：有效消息带到新管理器，再换句柄。策略、额度、用户上下文
+    /// 不用带——它们每步随组装请求进来，归运行时。只能在空闲时做：上下文管理器
+    /// 整轮持有。换过之后组件集里的出生工厂一并换成这一个：组件集始终等于这个
+    /// agent 当前的选择
     pub async fn replace_context(
         &self,
         factory: Arc<dyn ContextManagerFactory>,
@@ -171,11 +172,15 @@ impl Agent {
                 rt.scope_cancel.clone(),
             )
         };
+        // 旧管理器是在工具执行中被换掉时，账里可能有没拿到结果的 tool_use：
+        // 转交前修复配对
+        let mut messages = old.messages().await;
+        let prompt = self.components().prompt.clone();
+        crate::agent::tools::sanitize_transferred_messages(&mut messages, &|_| {
+            prompt.cancelled_tool_result()
+        });
         let manager = factory.create(ContextManagerInit {
-            policy: old.policy().await,
-            context_budget_tokens: old.context_budget_tokens().await,
-            user_context: old.user_context().await,
-            initial_context: old.transferable_messages().await,
+            initial_context: messages,
             scope_cancel,
         });
         {
@@ -265,7 +270,7 @@ mod tests {
                 working_dir: std::env::temp_dir(),
                 budget_tokens: None,
                 context_max_tokens: None,
-                window: None,
+
                 allowed_tools: Vec::new(),
                 system_prompt_override: None,
                 context_policy: None,
@@ -396,7 +401,7 @@ mod tests {
         ];
         context_handle(&agent)
             .await
-            .set_messages(carried.to_vec())
+            .replace_all(carried.to_vec())
             .await;
 
         agent

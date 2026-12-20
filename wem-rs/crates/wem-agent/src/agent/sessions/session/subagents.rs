@@ -392,10 +392,6 @@ impl Session {
                 context_max_tokens: settings
                     .context_limits
                     .max_tokens_for(crate::agent::AgentKind::Sub),
-                window: crate::agent::catalog::snapshot::load(&self.deps.catalog)
-                    .catalog
-                    .resolve_window(&config.model)
-                    .1,
                 global_policy: settings.context_policy.clone(),
             },
             components,
@@ -461,11 +457,17 @@ impl Session {
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
     ) -> wem_agent_core::agent::runtime::Agent {
         let (context, policy, user_context) = {
-            let handle = main_runtime.lock().await.context_handle();
+            let rt = main_runtime.lock().await;
+            // fork 发生在工具执行中时，父的账里可能有没拿到结果的 tool_use：
+            // 转交前修复配对
+            let mut messages = rt.context_handle().messages().await;
+            wem_agent_core::agent::tools::sanitize_transferred_messages(&mut messages, &|id| {
+                self.deps.prompt.lost_result_placeholder(id)
+            });
             (
-                handle.transferable_messages().await,
-                handle.policy().await,
-                handle.user_context().await,
+                messages,
+                rt.effective_context_policy(),
+                rt.user_context.clone(),
             )
         };
         let mut initial_context = context;
@@ -483,10 +485,6 @@ impl Session {
                 context_max_tokens: settings
                     .context_limits
                     .max_tokens_for(crate::agent::AgentKind::Sub),
-                window: crate::agent::catalog::snapshot::load(&self.deps.catalog)
-                    .catalog
-                    .resolve_window(&config.model)
-                    .1,
                 // 生效策略从主 agent 带来，盖过快照里的全局默认
                 global_policy: policy,
             },

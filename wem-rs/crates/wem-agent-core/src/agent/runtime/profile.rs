@@ -26,9 +26,6 @@ pub struct AgentProfile {
     /// 上下文窗口上限：装配方按自己的配置选好档算出的那一个数。
     /// None = 跟随模型声明的窗口。内核不认识「档」，只在上限内取小
     pub context_max_tokens: Option<u32>,
-    /// 出生时这个 agent 选的模型声明的窗口（装配方查目录得来）：只是出生额度的输入，
-    /// 每个 Turn 开始按解析出的模型重设
-    pub window: Option<u32>,
     /// 工具白名单（派发方给的收窄名单，运行期配置）
     pub allowed_tools: Vec<String>,
     /// 角色定义的客户端覆盖（None = 用默认身份段）

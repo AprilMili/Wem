@@ -41,7 +41,7 @@ impl ToolGate {
         clearance: Clearance,
         tool_set: &AgentToolSet,
     ) -> ToolContext {
-        let snap = self.context_manager.snapshot().await;
+        let snap = self.context_manager.usage().await;
         let (scope_cancel, agent_id) = {
             let rt = self.runtime.lock().await;
             (rt.scope_cancel.clone(), rt.agent_name())

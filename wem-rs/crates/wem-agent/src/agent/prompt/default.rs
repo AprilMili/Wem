@@ -446,12 +446,6 @@ mod tests {
             compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
         };
         let cm = deps.born(ContextManagerInit {
-            policy: ContextPolicy {
-                include_environment: false,
-                ..Default::default()
-            },
-            context_budget_tokens: 1_000_000,
-            user_context: Default::default(),
             initial_context: Vec::new(),
             scope_cancel: tokio_util::sync::CancellationToken::new(),
         });
@@ -463,9 +457,15 @@ mod tests {
                 working_dir: std::path::PathBuf::from("/tmp/wem-test"),
                 agent_id: String::new(),
                 system_prompt_override: None,
+                context_policy: ContextPolicy {
+                    include_environment: false,
+                    ..Default::default()
+                },
                 tools: Arc::clone(registry),
                 tool_names: registry.all_names(),
                 context_budget_tokens: 1_000_000,
+                user_context: Default::default(),
+                roster_summary: String::new(),
             }))
             .expect("preview assembles");
         ContextProjector.project(&preview.context).system

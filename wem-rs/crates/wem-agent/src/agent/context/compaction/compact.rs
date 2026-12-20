@@ -203,9 +203,6 @@ mod tests {
         let api = Capturing(std::sync::Mutex::new(Vec::new()));
         let mut cm = crate::agent::context::manager::ContextState::new(
             crate::agent::runtime::ContextManagerInit {
-                policy: crate::agent::runtime::ContextPolicy::default(),
-                context_budget_tokens: 1_000_000,
-                user_context: Default::default(),
                 initial_context: Vec::new(),
                 scope_cancel: tokio_util::sync::CancellationToken::new(),
             },

@@ -34,8 +34,6 @@ pub struct AgentIdentity {
     pub scope_cancel: CancellationToken,
     /// 按角色选好档的上下文额度上限
     pub context_max_tokens: Option<u32>,
-    /// 按配置里的模型名从目录查出的窗口：出生额度的输入，每个 Turn 开始按解析出的模型重设
-    pub window: Option<u32>,
     /// 上下文策略的全局默认（AgentConfig.context_policy 为空时用它）；fork 带父的生效策略
     pub global_policy: ContextPolicy,
 }
@@ -56,7 +54,6 @@ pub fn create_agent(
             working_dir: config.working_dir.clone(),
             budget_tokens: config.budget_tokens,
             context_max_tokens: identity.context_max_tokens,
-            window: identity.window,
             allowed_tools: config.allowed_tools.clone(),
             system_prompt_override: config.system_prompt_override.clone(),
             context_policy: config.context_policy.clone(),

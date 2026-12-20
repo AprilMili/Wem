@@ -173,12 +173,9 @@ impl Session {
         // 锁纪律（同 agent_snapshot / clear_conversation）：rt 锁内只取快照，
         // cm 锁单独拿——压缩在 cm 锁内跨网络 await（最长 120s），嵌套持 rt 锁
         // 等 cm 会把 deliver / abort / 通知注入一起拖住
-        let (old_config, context_manager) = {
-            let rt = runtime.lock().await;
-            (
-                self.config_of(agent_id).unwrap_or_default(),
-                rt.context_manager.clone(),
-            )
+        let old_config = {
+            let _rt = runtime.lock().await;
+            self.config_of(agent_id).unwrap_or_default()
         };
         let mut new_config = old_config.clone();
         new_config
@@ -187,16 +184,19 @@ impl Session {
         if enabled {
             new_config.enabled_sources.push(source_id.to_string());
         }
-        // 两份 schema 预算先后取齐：policy_for 只读配置，这里不假设
-        // enabled_sources 与预算无关，新旧各算一次
-        let old_budget = context_manager
-            .policy_for(old_config.context_policy.as_ref())
-            .await
-            .tool_schema_budget_tokens;
-        let new_budget = context_manager
-            .policy_for(new_config.context_policy.as_ref())
-            .await
-            .tool_schema_budget_tokens;
+        // 两份 schema 预算先后取齐：生效策略 = 会话覆盖，没有就用全局默认。
+        // 这里不假设 enabled_sources 与预算无关，新旧各算一次
+        let global_policy = crate::agent::sessions::settings::load(&self.deps.settings)
+            .context_policy
+            .clone();
+        let budget_of = |policy: &Option<wem_agent_core::agent::runtime::ContextPolicy>| {
+            policy
+                .clone()
+                .unwrap_or_else(|| global_policy.clone())
+                .tool_schema_budget_tokens
+        };
+        let old_budget = budget_of(&old_config.context_policy);
+        let new_budget = budget_of(&new_config.context_policy);
 
         // surface 解析与校验都在锁外
         // 新旧各用一个临时工具面（来源开关就是它读的那份名单）

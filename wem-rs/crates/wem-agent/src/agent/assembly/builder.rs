@@ -112,10 +112,8 @@ impl AgentBuilder {
                 initial_context: Vec::new(),
                 user_context: Default::default(),
                 scope_cancel: CancellationToken::new(),
-                // 独立使用不查目录拿出生窗口：第一步组装前循环按解析出的模型重设额度，
-                // 出生值用不上；额度不限、策略默认
+                // 额度按每步解析出的模型窗口算，这里不限；策略默认
                 context_max_tokens: None,
-                window: None,
                 global_policy: ContextPolicy::default(),
             },
             components,

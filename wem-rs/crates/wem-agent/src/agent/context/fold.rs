@@ -54,10 +54,6 @@ impl MessageView {
         &self.messages
     }
 
-    pub(crate) fn to_vec(&self) -> Vec<AgentMessage> {
-        self.messages.clone()
-    }
-
     pub(crate) fn append(&mut self, message: AgentMessage) {
         self.messages.push(message);
     }

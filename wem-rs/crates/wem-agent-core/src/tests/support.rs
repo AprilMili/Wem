@@ -31,7 +31,6 @@ pub(crate) fn test_runtime(
             working_dir: working_dir.to_path_buf(),
             budget_tokens: None,
             context_max_tokens: None,
-            window: None,
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             context_policy: None,
@@ -332,121 +331,59 @@ fn quiet_stream() -> GenerationEventStream {
 // 组装回一份空 system 的上下文，压缩触发点照叫、什么都不做
 
 pub(crate) struct TestContextManager {
-    state: std::sync::Mutex<TestContextState>,
-}
-
-struct TestContextState {
-    messages: Vec<crate::agent::message::AgentMessage>,
-    policy: crate::agent::runtime::ContextPolicy,
-    context_budget_tokens: u32,
-    user_context: crate::agent::runtime::UserContext,
+    messages: std::sync::Mutex<Vec<crate::agent::message::AgentMessage>>,
+    /// 最近一次组装请求里的额度：usage 的 max 从它来
+    last_budget_tokens: std::sync::atomic::AtomicU32,
 }
 
 #[async_trait::async_trait]
 impl ContextManager for TestContextManager {
-    async fn append_message(&self, message: crate::agent::message::AgentMessage) {
-        self.state
+    async fn append(&self, messages: Vec<crate::agent::message::AgentMessage>) {
+        self.messages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .messages
-            .push(message);
+            .extend(messages);
     }
 
-    async fn set_messages(&self, messages: Vec<crate::agent::message::AgentMessage>) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .messages = messages;
+    async fn replace_all(&self, messages: Vec<crate::agent::message::AgentMessage>) {
+        *self.messages.lock().unwrap_or_else(|e| e.into_inner()) = messages;
     }
 
     async fn messages(&self) -> Vec<crate::agent::message::AgentMessage> {
-        self.state
+        self.messages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .messages
             .clone()
     }
 
-    async fn transferable_messages(&self) -> Vec<crate::agent::message::AgentMessage> {
-        self.messages().await
-    }
-
-    async fn clear_conversation(&self) {
-        self.state
+    async fn clear(&self) {
+        self.messages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .messages
             .clear();
-    }
-
-    async fn user_context(&self) -> crate::agent::runtime::UserContext {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .user_context
-            .clone()
-    }
-
-    async fn set_user_context(&self, ctx: crate::agent::runtime::UserContext) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .user_context = ctx;
-    }
-
-    async fn set_agent_roster(&self, _: String) {}
-
-    async fn policy(&self) -> crate::agent::runtime::ContextPolicy {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .policy
-            .clone()
-    }
-
-    async fn policy_for(
-        &self,
-        override_policy: Option<&crate::agent::runtime::ContextPolicy>,
-    ) -> crate::agent::runtime::ContextPolicy {
-        override_policy.cloned().unwrap_or_else(|| {
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .policy
-                .clone()
-        })
-    }
-
-    async fn context_budget_tokens(&self) -> u32 {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .context_budget_tokens
-    }
-
-    async fn set_context_budget_tokens(&self, next: u32) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .context_budget_tokens = next;
     }
 
     async fn assemble(
         &self,
         req: crate::agent::runtime::AssembleRequest,
     ) -> Result<crate::agent::runtime::ModelContext, String> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.last_budget_tokens.store(
+            req.context_budget_tokens,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &req.tools,
             &req.tool_names,
             &req.agent_id,
-            state.policy.tool_schema_budget_tokens,
+            req.context_policy.tool_schema_budget_tokens,
         );
         Ok(crate::agent::runtime::ModelContext {
             system: String::new(),
             tool_set,
-            entries: state
+            entries: self
                 .messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .cloned()
                 .map(crate::agent::runtime::ContextEntry::Message)
@@ -458,19 +395,20 @@ impl ContextManager for TestContextManager {
         &self,
         req: crate::agent::runtime::PreviewRequest,
     ) -> Result<crate::agent::runtime::ContextPreview, String> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &req.tools,
             &req.tool_names,
             &req.agent_id,
-            state.policy.tool_schema_budget_tokens,
+            req.context_policy.tool_schema_budget_tokens,
         );
         Ok(crate::agent::runtime::ContextPreview {
             context: crate::agent::runtime::ModelContext {
                 system: String::new(),
                 tool_set,
-                entries: state
+                entries: self
                     .messages
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
                     .iter()
                     .cloned()
                     .map(crate::agent::runtime::ContextEntry::Message)
@@ -480,27 +418,31 @@ impl ContextManager for TestContextManager {
         })
     }
 
-    async fn calibrate(&self, _: crate::model::vocabulary::Usage) {}
-
-    async fn snapshot(&self) -> crate::agent::runtime::UsageSamples {
-        crate::agent::runtime::UsageSamples {
-            max: self.context_budget_tokens().await,
-            ..Default::default()
+    async fn compact(
+        &self,
+        mode: crate::agent::runtime::CompactMode,
+        _: Arc<dyn crate::model::ModelApi>,
+    ) -> Result<bool, String> {
+        match mode {
+            crate::agent::runtime::CompactMode::Immediate => Err("测试替身不产出摘要".into()),
+            crate::agent::runtime::CompactMode::Background
+            | crate::agent::runtime::CompactMode::Recover => Ok(false),
         }
     }
-
-    async fn compact(&self, _: &dyn crate::model::ModelApi) -> Result<(), String> {
-        Err("测试替身不产出摘要".into())
-    }
-
-    async fn schedule_compaction(&self, _: &Option<Arc<dyn crate::model::ModelApi>>) {}
 
     async fn take_stalled_notice(&self) -> Option<String> {
         None
     }
 
-    async fn recover_overflow(&self, _: &dyn crate::model::ModelApi) -> bool {
-        false
+    async fn record_usage(&self, _: crate::model::vocabulary::Usage) {}
+
+    async fn usage(&self) -> crate::agent::runtime::UsageSamples {
+        crate::agent::runtime::UsageSamples {
+            max: self
+                .last_budget_tokens
+                .load(std::sync::atomic::Ordering::Relaxed),
+            ..Default::default()
+        }
     }
 }
 
@@ -513,12 +455,8 @@ impl crate::agent::runtime::ContextManagerFactory for TestContextFactory {
         init: crate::agent::runtime::ContextManagerInit,
     ) -> crate::agent::runtime::ContextHandle {
         Arc::new(TestContextManager {
-            state: std::sync::Mutex::new(TestContextState {
-                messages: init.initial_context,
-                policy: init.policy,
-                context_budget_tokens: init.context_budget_tokens,
-                user_context: init.user_context,
-            }),
+            messages: std::sync::Mutex::new(init.initial_context),
+            last_budget_tokens: std::sync::atomic::AtomicU32::new(0),
         })
     }
 }
