@@ -4,7 +4,7 @@
 //! 边界靠目录守：想让 agent 的东西进来，就得先做到这一层来改 `use`。
 //!
 //! 四条线各归一处：加一种内容块只动 `vocabulary`；加一家报文 只加 `api/`
-//! 一个文件；改端点声明与选择只动业务（wem-agent 的 `agent/endpoints`）；
+//! 一个文件；改端点声明与选择只动业务（wem-agent 的 `agent/catalog`）；
 //! 改契约只动 `api.rs`。
 
 pub mod api;

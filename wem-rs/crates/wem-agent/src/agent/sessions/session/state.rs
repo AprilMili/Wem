@@ -20,9 +20,9 @@ use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, ExecutionResources, RunHandle, WorkLease};
-use crate::agent::sessions::agent_message_log::AgentMessageLog;
 use crate::agent::sessions::channels::SessionChannels;
 use crate::agent::sessions::session_deps::SessionDeps;
+use crate::agent::storage::AgentMessageLog;
 
 /// 成员登记表的一行。子 agent 池语义：持久执行体，待机 / 运行 / 休眠三态。
 /// 真休眠 = runtime 对象销毁（None），状态留在 agents 与消息历史；
@@ -77,9 +77,9 @@ pub struct Session {
     pub(crate) inbox: Arc<crate::agent::sessions::notice_bus::NoticeBus>,
     pub(crate) background: Arc<crate::agent::process::ProcessExecutor>,
     /// 两个存储出口的实现（工具产物、编辑快照）：会话数据目录按本会话 id 派生，
-    /// 主/子 agent 的 RuntimeDeps 都拿这一份
-    pub(crate) artifacts: Arc<crate::agent::sessions::artifact_store::SessionArtifactStore>,
-    pub(crate) snapshots: Arc<crate::agent::sessions::SnapshotStore>,
+    /// 主/子 agent 的组件集都拿这一份
+    pub(crate) artifacts: Arc<crate::agent::storage::FileArtifactStore>,
+    pub(crate) snapshots: Arc<crate::agent::storage::SnapshotStore>,
     /// 停止本 Session 的任务通知消费循环；卸载或销毁时触发
     pub(super) task_notifications_cancel: tokio_util::sync::CancellationToken,
     /// 主 agent 恒在
@@ -94,14 +94,14 @@ pub struct Session {
     pub(crate) deps: SessionDeps,
     /// 逐 agent 的活配置表（与 ConfigSelector 同一份 Arc）：创建/派发写入，
     /// `/model`、`/thinking` 与配置更新改写，roster 投影从这里读
-    pub(crate) configs: crate::agent::endpoints::AgentConfigTable,
+    pub(crate) configs: crate::agent::sessions::model_selector::AgentConfigTable,
     /// 已启用的可选来源 id：与 SessionToolSurface 共享同一份（来源开关写它）
     pub(crate) enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
 }
 
 pub(crate) struct SessionInit {
     pub id: String,
-    pub configs: crate::agent::endpoints::AgentConfigTable,
+    pub configs: crate::agent::sessions::model_selector::AgentConfigTable,
     pub enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
     pub folder: Option<String>,
     pub session_cancel: tokio_util::sync::CancellationToken,
@@ -112,8 +112,8 @@ pub(crate) struct SessionInit {
     pub tasks: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
     pub inbox: Arc<crate::agent::sessions::notice_bus::NoticeBus>,
     pub background: Arc<crate::agent::process::ProcessExecutor>,
-    pub artifacts: Arc<crate::agent::sessions::artifact_store::SessionArtifactStore>,
-    pub snapshots: Arc<crate::agent::sessions::SnapshotStore>,
+    pub artifacts: Arc<crate::agent::storage::FileArtifactStore>,
+    pub snapshots: Arc<crate::agent::storage::SnapshotStore>,
     pub deps: SessionDeps,
 }
 
@@ -215,7 +215,7 @@ impl Session {
             self.id.clone(),
             agent_id,
             self.deps.agent_message_log(agent_id).tool_call_ledger(),
-            crate::agent::sessions::args_normalizer(self.deps.tools.clone()),
+            crate::agent::tools::args_normalizer(self.deps.tools.clone()),
         )
     }
 
@@ -421,12 +421,10 @@ impl Drop for Session {
 mod tests {
     use crate::agent::config::AgentConfig;
 
-    use crate::agent::sessions::registry::SessionRegistry;
-
     /// 房间模型不变量：会话建好即含主 agent；销毁后表移除
     #[tokio::test]
     async fn room_always_contains_main() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");

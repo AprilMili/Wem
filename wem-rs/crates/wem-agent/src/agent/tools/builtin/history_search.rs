@@ -7,9 +7,8 @@ use serde::Deserialize;
 use crate::agent::message::AgentMessage;
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-use super::history_query_source::{
-    HistoryQuery, HistoryQuerySource, HistoryRecord, HistorySearchHit,
-};
+use super::history_query_source::{HistoryQuery, HistoryQuerySource};
+use crate::agent::storage::{MessageRecord, MessageSearchHit};
 use wem_agent_core::model::vocabulary::ContentBlock;
 
 const DEFAULT_LIMIT: usize = 10;
@@ -124,7 +123,7 @@ impl Tool for HistorySearch {
     }
 }
 
-fn render_hit(hit: HistorySearchHit, query: &str) -> String {
+fn render_hit(hit: MessageSearchHit, query: &str) -> String {
     let mut output = String::new();
     output.push_str(&format!("## Hit seq {}\n", hit.hit.seq));
     for (offset, record) in hit.before.iter().rev().enumerate() {
@@ -138,7 +137,7 @@ fn render_hit(hit: HistorySearchHit, query: &str) -> String {
     output
 }
 
-fn push_record(output: &mut String, label: &str, offset: i64, record: &HistoryRecord, query: &str) {
+fn push_record(output: &mut String, label: &str, offset: i64, record: &MessageRecord, query: &str) {
     let message = &record.message;
     output.push_str(&format!(
         "[{label} {offset:+}] seq={} time={} sender={} kind={}\n",
@@ -254,23 +253,23 @@ mod tests {
     }
 
     impl HistoryQuerySource for FixedHistory {
-        fn search(&self, query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
+        fn search(&self, query: HistoryQuery) -> Result<Vec<MessageSearchHit>, String> {
             assert_eq!(query.agent_id, "main");
             assert_eq!(query.scope_id, self.scope_id);
             assert_eq!(query.query, "decision");
             assert_eq!(query.context, 1);
-            Ok(vec![HistorySearchHit {
-                hit: HistoryRecord {
+            Ok(vec![MessageSearchHit {
+                hit: MessageRecord {
                     seq: 7,
                     created_at_ms: 1_700_000_000_000,
                     message: AgentMessage::user("old decision"),
                 },
-                before: vec![HistoryRecord {
+                before: vec![MessageRecord {
                     seq: 6,
                     created_at_ms: 1_699_999_999_000,
                     message: AgentMessage::user("earlier"),
                 }],
-                after: vec![HistoryRecord {
+                after: vec![MessageRecord {
                     seq: 8,
                     created_at_ms: 1_700_000_001_000,
                     message: AgentMessage::user("later"),
@@ -281,7 +280,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_search_returns_sequence_and_context() {
-        let (_work_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let (_work_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
         let scope_id = ctx.ident.scope_id.clone();
         let tool = HistorySearch {
             history: Arc::new(FixedHistory { scope_id }),
@@ -300,7 +299,7 @@ mod tests {
     #[test]
     fn model_cannot_choose_the_agent_scope() {
         let schema = HistorySearch {
-            history: std::sync::Arc::new(crate::tests::EmptyHistory),
+            history: std::sync::Arc::new(crate::agent::tools::NoHistory),
         }
         .input_schema();
         let properties = schema["properties"].as_object().unwrap();

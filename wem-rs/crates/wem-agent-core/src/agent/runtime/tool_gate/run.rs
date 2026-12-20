@@ -208,7 +208,7 @@ impl ToolGate {
             // 阈值随窗口走：同一个固定值在小窗口上吃掉半壁、在大窗口上又太松
             let limit = spill_limit_chars(ctx.env.context_max);
             if result.content.chars().count() > limit {
-                result.spill(self.deps.artifact_store.as_ref()).await;
+                result.spill(self.components.artifacts.as_ref()).await;
             }
         }
         result

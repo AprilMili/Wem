@@ -4,7 +4,7 @@
 
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::message::AgentMessage;
-use wem_agent::agent::sessions::message_label;
+use wem_agent::agent::message_label;
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
@@ -1243,7 +1243,7 @@ mod tests {
             (
                 AgentMessage::custom(
                     MessageSender::agent("sub-1"),
-                    wem_agent::agent::sessions::message_label::SUB_AGENT_REPORT,
+                    wem_agent::agent::message_label::SUB_AGENT_REPORT,
                     "干完了",
                 ),
                 json!({

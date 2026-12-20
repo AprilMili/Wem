@@ -1,8 +1,11 @@
-//! 集成测试共用的设施：数据根隔离与按脚本吐事件的 mock 模型。
+//! 集成测试共用的设施：按脚本吐事件的 mock 模型。
 //!
 //! 集成测试拿不到 lib 的 #[cfg(test)] 模块，所以各测试文件共用这一份。
 //! 目录形式（support/mod.rs）而不是 support.rs：顶层的 tests/*.rs 每个都会
 //! 被当成一个独立测试 crate 编译，这个文件没有用例，不该单独成 crate
+//!
+//! 要落盘的用例各自建 TempDir 当数据根传给被测入口：没有进程级的数据根，
+//! 也不改环境变量
 //!
 //! 各测试 crate 只用到这里的一部分（assembly 不需要工具调用与闸门），
 //! 未用到的变体在每个 crate 里都会报 dead_code：共用模块按 crate 各取所需，
@@ -16,40 +19,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
-use wem_agent::agent::endpoints::Catalog;
+use wem_agent::agent::catalog::Catalog;
 use wem_agent_core::model::vocabulary::Usage;
 use wem_agent_core::model::{
     EndpointConfig, GenerationEvent, GenerationEventStream, GenerationStream, ModelApi,
     ModelApiError,
 };
-
-// ─── 数据根隔离 ─────────────────────────────────────────────────
-
-/// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
-/// 这些用例真的会跑工具、存快照，产物不该落进开发者那份真实数据根（仓库旁的
-/// .wem_develop）。家目录必须一起搬：WEM_DATA_ROOT 管不到它，全局助手的工作区
-/// （~/.wem/workspace）直接读家目录。
-///
-/// 环境变量是进程级的，必须在建第一个会话之前设置。目录不删：静态量在进程
-/// 退出时不跑析构，能覆盖整个测试进程生命周期的只有不删——名字带前缀，垃圾
-/// 一眼认得出。
-pub fn isolate_data_root() {
-    static DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DATA_ROOT.get_or_init(|| {
-        let dir = tempfile::Builder::new()
-            .prefix("wem-test-")
-            .tempdir()
-            .expect("系统临时目录不可用，测试无法隔离数据根");
-        // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
-        unsafe {
-            std::env::set_var("WEM_DATA_ROOT", dir.path());
-            // ~ 只认这两个变量（Windows 优先 USERPROFILE），家目录跟着搬
-            std::env::set_var("USERPROFILE", dir.path());
-            std::env::set_var("HOME", dir.path());
-        }
-        dir
-    });
-}
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
@@ -205,10 +180,10 @@ impl ModelApi for MockProtocol {
 /// 测试用的模型登记表：models[0] 是默认模型（ctx = 每个模型声明的窗口），
 /// 所有模型都由同一个 mock 提供服务
 pub fn mock_catalog(provider: Arc<MockProtocol>, models: &[&str], ctx: Option<u32>) -> Catalog {
-    let mut info = wem_agent::agent::endpoints::EndpointInfo::blank("mock");
+    let mut info = wem_agent::agent::catalog::EndpointInfo::blank("mock");
     info.models = models
         .iter()
-        .map(|id| wem_agent::agent::endpoints::ModelInfo {
+        .map(|id| wem_agent::agent::catalog::ModelInfo {
             id: (*id).to_string(),
             capabilities: Some(wem_agent_core::model::ModelCapabilities {
                 context_window: ctx.unwrap_or(200_000),

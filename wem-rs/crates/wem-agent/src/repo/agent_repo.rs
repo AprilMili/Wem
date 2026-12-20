@@ -285,12 +285,9 @@ mod tests {
             "10:00:00",
         );
 
-        crate::agent::sessions::agent_message_log::AgentMessageLog::new(
-            "a1".into(),
-            Some(db.clone()),
-        )
-        .append(&crate::agent::message::AgentMessage::user("调查过程"))
-        .unwrap();
+        crate::agent::storage::AgentMessageLog::new("a1".into(), Some(db.clone()))
+            .append(&crate::agent::message::AgentMessage::user("调查过程"))
+            .unwrap();
 
         release_agent(&db, "a1", "调查完成").unwrap();
 

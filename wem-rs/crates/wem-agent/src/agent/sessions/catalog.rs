@@ -9,35 +9,35 @@ use dashmap::DashMap;
 use super::session::Session;
 
 #[derive(Clone, Default)]
-pub struct SessionCatalog {
+pub(crate) struct SessionCatalog {
     sessions: Arc<DashMap<String, Arc<Session>>>,
 }
 
 impl SessionCatalog {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub fn shared_map(&self) -> Arc<DashMap<String, Arc<Session>>> {
+    pub(crate) fn shared_map(&self) -> Arc<DashMap<String, Arc<Session>>> {
         self.sessions.clone()
     }
 
-    pub fn insert(&self, id: String, session: Arc<Session>) {
+    pub(crate) fn insert(&self, id: String, session: Arc<Session>) {
         self.sessions.insert(id, session);
     }
 
-    pub fn get(&self, id: &str) -> Option<Arc<Session>> {
+    pub(crate) fn get(&self, id: &str) -> Option<Arc<Session>> {
         self.sessions.get(id).map(|entry| entry.value().clone())
     }
 
-    pub fn remove_if<F>(&self, id: &str, predicate: F) -> Option<(String, Arc<Session>)>
+    pub(crate) fn remove_if<F>(&self, id: &str, predicate: F) -> Option<(String, Arc<Session>)>
     where
         F: FnOnce(&String, &Arc<Session>) -> bool,
     {
         self.sessions.remove_if(id, predicate)
     }
 
-    pub fn list(&self) -> Vec<Arc<Session>> {
+    pub(crate) fn list(&self) -> Vec<Arc<Session>> {
         self.sessions
             .iter()
             .map(|entry| entry.value().clone())

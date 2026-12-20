@@ -9,9 +9,7 @@ mod executor;
 mod output_store;
 pub(crate) mod terminal;
 
-pub use commands::{
-    ShellBackend, build_shell_command, current, current_prompt, set_shell_override,
-};
+pub use commands::ShellBackend;
 pub use executor::{ProcessExecutor, ProcessPayload, ProcessTask, output_path_for};
 pub use output_store::FileOutputStore;
 pub use terminal::TerminalCleaner;

@@ -4,7 +4,7 @@
 //! operation 只读注册表派生出的 SourceView，不改变授权，也不等同于本次
 //! 模型请求已经声明了列出的工具。
 
-use crate::agent::tools::ToolContext;
+use crate::agent::tools::{ToolContext, ToolContextCapabilities};
 
 /// 来源相对当前工具集的披露状态。
 ///
@@ -63,7 +63,7 @@ pub(crate) fn disclosure_status(ctx: &ToolContext, source_id: &str) -> Disclosur
     }
 }
 
-pub(crate) fn runtime_detail(source_id: &str) -> Option<String> {
-    (source_id == "builtin:shell")
-        .then(|| crate::agent::process::commands::current().runtime_detail())
+/// shell 来源的运行时细节（当前解释器）：从本次调用的执行器取，不是进程级的
+pub(crate) fn runtime_detail(ctx: &ToolContext, source_id: &str) -> Option<String> {
+    (source_id == "builtin:shell").then(|| ctx.background().shell().runtime_detail())
 }

@@ -11,7 +11,7 @@
 //! `enqueued` 是同步 fn、其余是 async fn，不是漏写：入队账必须在幂等锁内
 //! 落盘（判定与落账原子），锁里不能 await；其余事实都在锁外交出。
 //!
-//! 记录侧的折叠词汇（HistoryAction）在业务的 agent::history，跟这件事是一家。
+//! 记录侧的折叠词汇（HistoryAction）在业务的 agent::storage::history，跟这件事是一家。
 
 use std::sync::Mutex;
 

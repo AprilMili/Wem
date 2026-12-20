@@ -1,0 +1,139 @@
+//! ComponentSet — 一个 agent 的组件集：每个字段是一个协议的实现。
+//!
+//! 装配的方法由 core 提供（只有它认识自己的骨架与协议），组件由应用层按协议写出来
+//!（wem-agent 的 catalog / context / prompt / storage / tools 与产品的 sessions）。
+//! 三样必给——模型路由、上下文管理器工厂、文案——是内核按边界给不了默认值的；
+//! 其余字段先填内核的空实现，装配方按需换。空实现只有一个用途：让骨架自己能
+//! 实例化、能测，它们不是产品实现。
+//!
+//! 组件集不是数据：里面是活对象（记录器、事件流、协议实现），存不下来也不该存。
+//! 能存的是配置，重启与休眠唤醒都是「从配置重建组件集，再装」。
+
+use std::sync::{Arc, RwLock};
+
+use tokio::sync::Mutex;
+
+use crate::agent::events::event_stream::AgentEventStream;
+use crate::agent::hook::{HookEngine, SharedHooks};
+use crate::agent::permission::{PermissionEngine, RuleSet};
+use crate::agent::prompt_text::PromptText;
+use crate::agent::tools::{
+    AllTools, ArtifactStore, MemoryArtifactStore, ToolRegistry, ToolSurface,
+};
+
+use super::context_manager::ContextManagerFactory;
+use super::model_selector::ModelSelector;
+use super::recorder::{InMemoryRecorder, RunRecorder};
+use super::resources::ExecutionResources;
+use super::stats_sink::{MemoryStats, StatsSink};
+
+/// 一个 agent 的组件集：十二个字段，每个是骨架回头问外面的一个协议的实现。
+/// 字段全部公开：装配方按协议造好组件填进来，运行中经 Agent::replace_components_with 整套换
+#[derive(Clone)]
+pub struct ComponentSet {
+    /// 模型路由：每个 Turn 开头问一次「这一轮用哪个模型」
+    pub model: Arc<dyn ModelSelector>,
+    /// 上下文管理器的出生工厂：出生与 replace_context 都经它造新的，内核不认识实现类型
+    pub context: Arc<dyn ContextManagerFactory>,
+    /// 模型可见文案的出口——内核里唯一的家：换文案只改这一处，一个 agent 只有一套文案。
+    /// 作业域的 BackgroundRegistry 拿这一份 Arc 的克隆，不另找来源
+    pub prompt: Arc<dyn PromptText>,
+    /// 记录出口：循环只交事实（模型输出 / 工具结果 / 取走的排队输入 / 终态 / 通知），
+    /// 业务落记录并交回要进上下文的消息
+    pub recorder: Arc<dyn RunRecorder>,
+    /// 运行统计的记账口
+    pub stats: Arc<dyn StatsSink>,
+    /// 工具箱：进程级、内部可变（MCP 连上、来源启停不需要换组件集）
+    pub tools: Arc<ToolRegistry>,
+    /// 每步的工具名单（哪些工具给哪个 agent 由实现决定）
+    pub surface: Arc<dyn ToolSurface>,
+    /// 工具产物的存储出口（落盘不在内核：存哪、存不存由业务实现决定）
+    pub artifacts: Arc<dyn ArtifactStore>,
+    /// 钩子集合（Stop / PostToolUse 这些闸门）的共享句柄：用时读当前那一份，
+    /// 业务热重载时换内容——改 /hooks 不必重开会话
+    pub hooks: SharedHooks,
+    /// 权限引擎：会话内主 agent 与子 agent 共享同一份，审批沉淀落在同一处
+    pub permission: Arc<Mutex<PermissionEngine>>,
+    /// 执行资源：后台作业登记与产品能力包
+    pub execution: Arc<ExecutionResources>,
+    /// 事件出口：这个 agent 的事件流（主 agent 用会话的，子 agent 用自己新建的）。
+    /// 它自己实现 EventSink；工具执行上下文拿的是它的 trait 视图
+    pub sink: Arc<AgentEventStream>,
+}
+
+impl ComponentSet {
+    /// 三样必给，其余字段填内核的空实现；调用方按需改字段
+    pub fn new(
+        model: Arc<dyn ModelSelector>,
+        context: Arc<dyn ContextManagerFactory>,
+        prompt: Arc<dyn PromptText>,
+    ) -> Self {
+        Self {
+            model,
+            context,
+            prompt,
+            recorder: Arc::new(InMemoryRecorder::default()),
+            stats: Arc::new(MemoryStats::default()),
+            tools: Arc::new(ToolRegistry::new()),
+            surface: Arc::new(AllTools),
+            artifacts: Arc::new(MemoryArtifactStore::default()),
+            hooks: SharedHooks::new(Arc::new(HookEngine::new(Vec::new()))),
+            // 空规则集：没有 deny / ask，一切按默认放行
+            permission: Arc::new(Mutex::new(PermissionEngine::from_parts(
+                RuleSet::default(),
+                std::path::Path::new("."),
+                Vec::new(),
+                false,
+            ))),
+            execution: Arc::new(ExecutionResources::without_capabilities()),
+            // 身份占位：产品按 scope / agent 换成会话的事件流
+            sink: Arc::new(AgentEventStream::new("standalone", "main")),
+        }
+    }
+}
+
+// ─── 共享句柄 ──────────────────────────────────────────────────────────
+
+/// 组件集的持有方式：读锁只护「当前是哪一份」，读到的内容永不原地改。
+/// 每个 Turn 开始时 load 一张快照，Turn 内稳定；replace 之后下一个 Turn 才生效
+pub type ComponentHandle = Arc<RwLock<Arc<ComponentSet>>>;
+
+pub fn handle(components: ComponentSet) -> ComponentHandle {
+    Arc::new(RwLock::new(Arc::new(components)))
+}
+
+/// 取当前那一份（克隆 Arc，锁只在这一瞬间；克隆出来的 Arc 可以跨 await，守卫不能）
+pub fn load(handle: &ComponentHandle) -> Arc<ComponentSet> {
+    handle
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// 整份换掉：已取走旧快照的那一轮照旧用完，下一个 Turn 读到的是这一份
+pub fn replace(handle: &ComponentHandle, components: Arc<ComponentSet>) {
+    *handle.write().unwrap_or_else(|error| error.into_inner()) = components;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 换过之后 load 交回新的一份；换之前取走的那份不受影响（Turn 内用的就是那份）
+    #[test]
+    fn replace_swaps_what_load_returns_without_mutating_earlier_reads() {
+        let empty = || {
+            ComponentSet::new(
+                Arc::new(crate::tests::TestSelector::empty()),
+                Arc::new(crate::tests::TestContextFactory),
+                Arc::new(crate::tests::TestPrompt::default()),
+            )
+        };
+        let handle = handle(empty());
+        let before = load(&handle);
+        assert!(Arc::ptr_eq(&before, &load(&handle)), "没换过就是同一个 Arc");
+
+        replace(&handle, Arc::new(empty()));
+        assert!(!Arc::ptr_eq(&before, &load(&handle)), "换过就是新的一份");
+    }
+}

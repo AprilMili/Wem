@@ -267,8 +267,8 @@ impl DaemonApi for MemoryDaemon {
         let path = std::path::PathBuf::from(dir);
         let (name, (git_branch, git_dirty_files)) = tokio::task::spawn_blocking(move || {
             (
-                wem_agent::folder::folder_name(&path),
-                wem_agent::folder::git_status(&path),
+                wem_agent::agent::context::probe::folder_name(&path),
+                wem_agent::agent::context::probe::git_status(&path),
             )
         })
         .await

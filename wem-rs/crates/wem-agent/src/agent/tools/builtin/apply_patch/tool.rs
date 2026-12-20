@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
+use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::storage::edit_snapshot::EditSnapshotStore;
 use crate::agent::tools::shared::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
@@ -16,8 +17,10 @@ use super::exec::execute_patch;
 use super::patch::{FileOp, parse_patch};
 
 pub(crate) struct ApplyPatch {
-    file_tracker: crate::agent::tools::shared::file_tracker::ReadTrackerHandle,
+    file_tracker: crate::agent::storage::file_tracker::ReadTrackerHandle,
     edit_snapshots: Arc<dyn EditSnapshotStore>,
+    /// 编辑守卫的拒绝措辞从这里取：注册时注入，工具不认识具体文案
+    prompt: Arc<dyn AssemblyPrompt>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -93,6 +96,7 @@ impl Tool for ApplyPatch {
             &ops,
             self.file_tracker.as_ref(),
             self.edit_snapshots.as_ref(),
+            self.prompt.as_ref(),
             ctx,
         )
         .await;
@@ -161,20 +165,21 @@ impl FsTool for ApplyPatch {
 
 pub(crate) fn register(
     reg: &crate::agent::tools::registry::ToolRegistry,
-    file_tracker: crate::agent::tools::shared::file_tracker::ReadTrackerHandle,
+    file_tracker: crate::agent::storage::file_tracker::ReadTrackerHandle,
     edit_snapshots: Arc<dyn EditSnapshotStore>,
+    prompt: Arc<dyn AssemblyPrompt>,
 ) {
     reg.register_fs(ApplyPatch {
         file_tracker,
         edit_snapshots,
+        prompt,
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    // 文案从 PromptText 取：断言要比对它的输出，方法在 trait 上
-    use crate::agent::sessions::prompt_text::AssemblyPrompt as _;
+    use crate::agent::prompt::DefaultPrompt;
 
     /// 读后被外部改过（fmt 重写 / 别的 agent 动过）不再一律拒绝：补丁按
     /// 当前内容做上下文匹配，匹配得上就应用，并在结果里提示一句。
@@ -182,17 +187,15 @@ mod tests {
     #[tokio::test]
     async fn patch_after_external_modification_applies() {
         let tool = ApplyPatch {
-            file_tracker: std::sync::Arc::new(
-                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
-            ),
-            edit_snapshots: std::sync::Arc::new(
-                crate::agent::sessions::edit_snapshot::SharedSnapshots::default(),
-            ),
+            file_tracker: std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            edit_snapshots: std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            prompt: std::sync::Arc::new(DefaultPrompt),
         };
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let target = dir.path().join("a.txt");
         std::fs::write(&target, "alpha\nbeta\n").unwrap();
-        let ctx = crate::tests::test_ctx(dir.path());
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = crate::tests::test_ctx(dir.path(), sessions_root.path());
 
         // 模拟 read_file 记过指纹
         let bytes = std::fs::read(&target).unwrap();
@@ -201,7 +204,7 @@ mod tests {
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            crate::agent::tools::shared::file_tracker::content_hash(&bytes),
+            crate::agent::storage::file_tracker::content_hash(&bytes),
         );
 
         // 外部重写（格式化工具的典型效果：文件变了、要改的那几行还在）
@@ -230,7 +233,7 @@ mod tests {
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(r.is_error(), "未读过仍应拒绝");
-        let expected = crate::agent::sessions::prompt_text::DefaultPrompt.file_not_read();
+        let expected = DefaultPrompt.file_not_read();
         assert!(r.content.contains(&expected), "{}", r.content);
     }
 
@@ -239,17 +242,15 @@ mod tests {
     #[tokio::test]
     async fn delete_requires_read_and_clears_tracker() {
         let tool = ApplyPatch {
-            file_tracker: std::sync::Arc::new(
-                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
-            ),
-            edit_snapshots: std::sync::Arc::new(
-                crate::agent::sessions::edit_snapshot::SharedSnapshots::default(),
-            ),
+            file_tracker: std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            edit_snapshots: std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            prompt: std::sync::Arc::new(DefaultPrompt),
         };
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let target = dir.path().join("old.txt");
         std::fs::write(&target, "bye\n").unwrap();
-        let ctx = crate::tests::test_ctx(dir.path());
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = crate::tests::test_ctx(dir.path(), sessions_root.path());
         let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch";
 
         // 未读过：拒绝删除，文件原样保留
@@ -257,7 +258,7 @@ mod tests {
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(r.is_error(), "未读过应拒绝删除");
-        let expected = crate::agent::sessions::prompt_text::DefaultPrompt.file_not_read();
+        let expected = DefaultPrompt.file_not_read();
         assert!(r.content.contains(&expected), "{}", r.content);
         assert!(target.exists(), "被拒的删除不得动文件");
 
@@ -268,7 +269,7 @@ mod tests {
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            crate::agent::tools::shared::file_tracker::content_hash(&bytes),
+            crate::agent::storage::file_tracker::content_hash(&bytes),
         );
         let r = tool
             .execute(serde_json::json!({ "patch": patch }), &ctx)

@@ -16,9 +16,9 @@ use wem_db::{HistoryActionRow, MessageRow, RepoError, SessionStore};
 
 use wem_agent_core::model::vocabulary::ContentBlock;
 
-use crate::agent::history::HistoryAction;
 use crate::agent::message::{AgentMessage, MessageKind};
 use crate::agent::runtime::RunEnded;
+use crate::agent::storage::history::HistoryAction;
 
 /// 一条从日志里读出来的消息及其存储位置。
 #[derive(Clone)]
@@ -760,8 +760,8 @@ mod tests {
     // 既是模块名又是函数名，从父模块导入会在两个命名空间里撞车
     use super::super::append::{append, write_history};
     use super::*;
-    use crate::agent::history::HistoryWrite;
     use crate::agent::message::MessageSender;
+    use crate::agent::storage::history::HistoryWrite;
     use wem_db::Db;
 
     /// 回退动作写下的装饰行：正文为空，不参与「视图里还剩哪些对话」的断言

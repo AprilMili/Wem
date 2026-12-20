@@ -228,7 +228,8 @@ mod tests {
             }
         }
 
-        let mut ctx = tests::test_ctx(std::path::Path::new("."));
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let mut ctx = tests::test_ctx(std::path::Path::new("."), sessions_root.path());
 
         // 选项数不足
         let bad = AskUser

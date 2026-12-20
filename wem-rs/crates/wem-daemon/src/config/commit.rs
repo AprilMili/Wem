@@ -10,8 +10,8 @@ use wem_protocol::settings::{Config, McpServerConfig};
 use super::file::{build_config, commit_config, load, read_config_value, write_config_value};
 use crate::DaemonState;
 
-/// 两阶段提交的落定阶段：reload_config 先构建（构建全成才换运行时），成功后才
-/// 换进程内配置快照。
+/// 两阶段提交的落定阶段：reload 先构建（构建全成才换运行时），成功后才
+/// 换进程内的快照句柄。
 ///
 /// MCP 对齐不在这条链上：它要把连接与发现的账付完（挂死的端点各占一个上界，
 /// 见 wem-agent 的 mcp），所以只把新的 server 列表投给后台循环就返回。结果的
@@ -20,14 +20,15 @@ pub(crate) fn apply(
     state: &DaemonState,
     cfg: Arc<Config>,
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
-    let settings = super::translate::agent_settings(&cfg.agent);
+    let model = super::translate::model_settings(&cfg.agent);
+    let settings = super::translate::session_settings(&cfg.agent);
     // harness 配置的合法性在换运行时之前判：越界/未知名不让它进任何新会话
     //（写盘路径与热重载共用这里，一次校验两条入口都覆盖）
     super::validate::validate_harness_configs(
         &cfg.agent.harness,
         &state.session_manager.tool_registry(),
     )?;
-    let summary = state.session_manager.reload_config(&settings)?;
+    let summary = state.session_manager.reload(&model, &settings)?;
     state
         .mcp_align
         .request(&super::translate::mcp_servers(&cfg.agent.mcp_servers));

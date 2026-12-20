@@ -70,7 +70,7 @@ impl Tool for SourceList {
             if let Some(detail) = source.detail {
                 out.push_str(&format!("  {detail}\n"));
             }
-            if let Some(detail) = runtime_detail(source.id.as_str()) {
+            if let Some(detail) = runtime_detail(ctx, source.id.as_str()) {
                 out.push_str(&format!("  {detail}\n"));
             }
         }
@@ -95,12 +95,16 @@ mod tests {
         let sources = std::sync::Arc::new(crate::agent::tools::ToolRegistry::new());
         crate::agent::tools::builtin::register(
             &sources,
-            std::sync::Arc::new(crate::tests::EmptyHistory),
-            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new()),
-            std::sync::Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+            std::sync::Arc::new(crate::agent::tools::NoHistory),
+            std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
+            /* shell */ None,
         );
         crate::tests::install_optional_source(&sources, "demo", "mcp__demo__probe");
-        let ctx = crate::tests::test_ctx_with(std::path::Path::new("."), sources);
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx =
+            crate::tests::test_ctx_with(std::path::Path::new("."), sources, sessions_root.path());
         let list = SourceList.execute(serde_json::json!({}), &ctx).await;
         assert!(!list.is_error(), "{}", list.content);
         assert!(

@@ -8,7 +8,8 @@ wem-agent-core = { path = "../wem-agent-core" }
 # 内核不认识接口层（wem-protocol）：两端共用的形状各留一份，由 daemon 投影。
 # 依赖清单里出现 wem-protocol，说明接口对象住进了内核（tests/dependencies.rs 钉着）
 
-# 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层
+# 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层。
+# 这里只用它的纯函数 contained_path（词法越界判定）；路径一律由调用方传进来，不自己找
 wem-layout = { path = "../wem-layout" }
 
 # 数据库连接、PRAGMA 与建库错误

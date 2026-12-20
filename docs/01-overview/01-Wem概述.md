@@ -205,11 +205,11 @@ wem-rs/crates/wem-layout/src/
 └── bin/gen-layout-ts.rs  把端口那两个数落成前端常量的程序（这一层自己出，不上拽到协议层）
 ```
 
-跑 git、向上找仓库根这类采集动作不在这里，在业务侧的环境探针（`wem-agent` 的 `agent/folder.rs`，实现 core 的 `EnvironmentProbe`）；core 只拿探针采回来的事实，自己不跑 git。两端传的形状（`FolderInfo`、`FolderSummary`）在接口层里。
+跑 git、向上找仓库根这类采集动作不在这里，在业务侧的环境探针（`wem-agent` 的 `agent/context/probe/`：`GitProbe` 实现 `EnvironmentProbe` 端口）；core 只拿探针采回来的事实，自己不跑 git。两端传的形状（`FolderInfo`、`FolderSummary`）在接口层里。
 
 #### 模型接入：core 的 `model/`，端点与选择在业务
 
-core 只留协议适配这一层：把三家的报文收成同一套内部形状。谁来决定用哪家、用哪个模型，那是业务的事，住在 `wem-agent/src/agent/endpoints/`。
+core 只留协议适配这一层：把三家的报文收成同一套内部形状。谁来决定用哪家、用哪个模型，那是业务的事，住在 `wem-agent/src/agent/catalog/`。
 
 模型接入整块在 `wem-agent-core/src/model/`，它不依赖 `agent/` 下的任何东西，别的地方也能直接拿它用。
 
@@ -258,7 +258,7 @@ wem-rs/crates/wem-agent-core/src/
 │   ├── tools/        工具平台：Tool trait、参数、调用环境、结果、登记表、规格、
 │   │                 可见性、编辑守卫、编辑快照、产物存储、结果配对
 │   ├── hook/         框架钩子：event、hook（机制形状）、decision、runner（配置形状在业务）
-│   ├── prompt_text.rs  文案接口（实现在业务侧）
+│   ├── prompt_text.rs  循环那几句的文案接口（实现在业务侧 prompt/）
 │   ├── background/   后台作业：登记、落定、输出、通知、交接（执行器在业务侧）
 │   └── …             事件流、来源标识、问询、收件箱、工具统计各一个文件
 └── …                 文件夹采集走注入的探针，不在这里
@@ -273,19 +273,20 @@ wem-rs/crates/wem-agent/src/
 ├── agent/
 │   ├── context/      每一步发给模型什么。assembly 是组装（pipeline、composer、environment、
 │   │                 folder_doc、repeat_results、system），manager 管状态，compaction 是压缩
-│   │                 （decide 判据、masking 折叠、compact 摘要、unit 单元），metering 是计量，
-│   │                 fold 是消息折叠，view 是预览读模型
+│   │                 （decide 判据、masking 折叠、compact 摘要、unit 单元、registry 策略名），
+│   │                 metering 是计量，fold 是消息折叠，view 是预览读模型，probe 是环境探针
+│   │                 （仓库根、目录名、git 状态）
 │   ├── sessions/     应用层。session/ 是一个会话自己的事；registry 管会话集合与生命周期；
 │   │                 commands 是会话级命令的落点；catalog 是活跃会话的内存目录；
-│   │                 history 是不属于消息的消息记录记录（清空/压缩/回退/收尾）；
-│   │                 prompt_text 是文案实现，artifact_store 与 edit_snapshot 是存储实现
+│   │                 harness 是具名的装配预设；tool_surface 是主/子 agent 的工具面规则
 │   ├── tools/        具体工具：builtin 一个工具一个文件，shared 是共用的概念，
 │   │                 mcp 是外部来源的客户端
 │   ├── process/      起进程的手艺：选解释器、处理 && 语法、伪终端、洗输出
 │   ├── hook/         钩子配置：HookConfig 形状与 matcher 的 glob 语义，翻译成内核的机制形状
-│   ├── folder.rs     环境探针：仓库根、目录名、git 状态
-│   ├── shell/        （已并入 process/，若仍在则同义）
-│   ├── endpoints/    端点与选择：声明、模型表、选择串、自动路由、装配、拉模型列表
+│   ├── prompt/       文案：AssemblyPrompt 端口（装配上下文用的 22 句）与 DefaultPrompt
+│   ├── catalog/      模型目录：声明、模型表、选择串、自动路由、装配、拉模型列表
+│   ├── storage/      记录与文件状态：消息日志、记录器、编辑快照、读追踪、产物与指纹存储
+│   ├── assembly/     装配：create_agent、独立使用的默认组件集 standalone 与 AgentBuilder
 │   └── …             消息索引、后台执行器各一个文件
 ├── repo/             会话库的表和读写
 ├── audio/            语音输入

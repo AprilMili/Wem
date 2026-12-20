@@ -14,6 +14,7 @@ use crate::agent::message::AgentMessage;
 use crate::agent::runtime::{
     AssembleRequest, ContextPreview, ModelContext, PreviewRequest, UserContext,
 };
+use wem_agent_core::agent::tools::{AgentToolSet, ToolRegistry};
 
 use super::super::compaction::compact::SummaryRequest;
 use super::super::compaction::decide::{self, CompactStep, SummaryMode};
@@ -44,13 +45,13 @@ enum HeadMode {
 struct Head {
     environment_section: String,
     inject: Vec<AgentMessage>,
-    latest_tools: crate::agent::tools::AgentToolSet,
+    latest_tools: AgentToolSet,
     system: String,
 }
 
 async fn build_head(
     cm: &mut ContextState,
-    tools: &std::sync::Arc<crate::agent::tools::ToolRegistry>,
+    tools: &std::sync::Arc<ToolRegistry>,
     input: HeadInput<'_>,
     mode: HeadMode,
 ) -> Head {
@@ -86,7 +87,7 @@ async fn build_head(
     }
 
     // system：静态模板（override 或默认结构）+ 文件夹说明书 + 初始环境段
-    let latest_tools = crate::agent::tools::AgentToolSet::resolve(
+    let latest_tools = AgentToolSet::resolve(
         tools,
         input.tool_names,
         input.agent_id,
@@ -120,7 +121,7 @@ async fn build_head(
 /// system 只在这里组装：首段与「压缩后刷新」共用同一条路
 async fn assemble_system(
     cm: &mut ContextState,
-    guide_tools: &crate::agent::tools::AgentToolSet,
+    guide_tools: &AgentToolSet,
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
 ) -> String {
@@ -343,7 +344,7 @@ fn compose_current(
     inject: &[AgentMessage],
     system: &str,
     runtime: &str,
-    tool_set: &crate::agent::tools::AgentToolSet,
+    tool_set: &AgentToolSet,
 ) -> ModelContext {
     let mut messages = cm.messages().to_vec();
     messages.extend(inject.iter().cloned());
@@ -376,7 +377,6 @@ mod tests {
 
     use super::*;
     use crate::agent::message::MessageKind;
-    use crate::agent::tools::ToolRegistry;
     use wem_agent_core::agent::runtime::RecorderBoundary;
     use wem_agent_core::agent::runtime::recorder::InMemoryRecorder;
     use wem_agent_core::model::{GenerationStream, ModelApi, ModelApiError, ToolDef};
@@ -511,10 +511,10 @@ mod tests {
     /// 测试依赖：文案 / 探针 / 内存记录器 / 默认配置快照 / 策略（默认阈值策略）
     fn test_deps() -> ContextManagerDeps {
         ContextManagerDeps {
-            prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+            prompt: Arc::new(crate::agent::prompt::DefaultPrompt),
             probe: Arc::new(crate::tests::TestProbe),
             recorder: Arc::new(InMemoryRecorder::default()),
-            snapshot: crate::agent::sessions::runtime_config::snapshot(Default::default()),
+            catalog: crate::agent::catalog::snapshot::handle(Default::default()),
             compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
         }
     }
@@ -776,7 +776,7 @@ mod tests {
         use crate::agent::context::compaction::decide::{
             self, CompactStep, Progress, SummaryGate, View,
         };
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
+        let prompt = crate::agent::prompt::DefaultPrompt;
         let messages = vec![
             AgentMessage::user(cjk(60_000)),
             AgentMessage::user(cjk(13_000)),

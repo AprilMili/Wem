@@ -14,11 +14,11 @@ use crate::agent::message::MessageSender;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
-use crate::agent::history::InputCommand;
-use crate::agent::history::InputPersistFn;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
 use crate::agent::sessions::notice_bus::Notice;
 use crate::agent::sessions::types::StartChatError;
+use crate::agent::storage::InputCommand;
+use crate::agent::storage::InputPersistFn;
 
 use super::state::Session;
 
@@ -151,7 +151,7 @@ impl Session {
     /// 附件物化：复制进会话数据目录（原路径可能被移动/删除，历史里的图要
     /// 长期可引用）。仅接受图片扩展名；失败的跳过
     async fn materialize_uploads(&self, attachments: &[String]) -> Vec<String> {
-        let dir = wem_layout::session_dir(&self.id).join("uploads");
+        let dir = self.deps.sessions_root.join(&self.id).join("uploads");
         if let Err(error) = tokio::fs::create_dir_all(&dir).await {
             // 静默返回空列表会让模型只看到文字、用户以为图已发出——留痕
             tracing::warn!(session = %self.id, %error, path = %dir.display(), "附件目录创建失败，图片附件被丢弃");
@@ -274,15 +274,13 @@ mod tests {
     use crate::agent::config::AgentConfig;
     use crate::agent::inbox::DeliveryTiming;
 
-    use crate::agent::sessions::registry::SessionRegistry;
-
     /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 一条都不清（打断
     /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
     #[tokio::test]
     async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
         use crate::agent::runtime::AgentRunState;
 
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");

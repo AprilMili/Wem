@@ -252,8 +252,8 @@ mod tests {
         AgentMessage, CompactStatus, ContextEntry, ContextUsage, ModelContext,
         RECENT_USAGE_SAMPLE_LIMIT,
     };
-    use crate::agent::tools::{AgentToolSet, ToolRegistry};
     use wem_agent_core::agent::estimate::estimate_tools;
+    use wem_agent_core::agent::tools::{AgentToolSet, ToolRegistry};
     use wem_agent_core::model::ToolDef;
 
     /// 只关心条目的测试上下文：空 system、空工具面（两项估算都为 0）

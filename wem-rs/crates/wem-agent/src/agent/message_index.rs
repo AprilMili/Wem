@@ -35,7 +35,7 @@ mod tests {
     use super::MessageIndex;
     use crate::agent::message::MessageKind;
     use crate::agent::message::MessageSender;
-    use crate::agent::sessions::message_label;
+    use crate::agent::message_label;
 
     use crate::agent::message::AgentMessage;
 

@@ -9,9 +9,6 @@ pub(super) mod composer;
 pub(super) mod environment;
 pub(super) mod folder_doc;
 pub(super) mod pipeline;
-pub(super) mod probe;
 
 mod repeat_results;
 mod system;
-
-pub use probe::EnvironmentProbe;

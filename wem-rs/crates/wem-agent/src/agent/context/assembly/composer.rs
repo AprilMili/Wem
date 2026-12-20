@@ -9,8 +9,7 @@ use crate::agent::message::MessageKind;
 use crate::agent::message::AgentMessage;
 
 use crate::agent::runtime::{ContextEntry, ModelContext};
-use crate::agent::tools::AgentToolSet;
-use crate::agent::tools::sanitize_model_messages;
+use wem_agent_core::agent::tools::{AgentToolSet, sanitize_model_messages};
 
 pub(crate) struct CompositionInput {
     pub(crate) messages: Vec<AgentMessage>,
@@ -24,7 +23,7 @@ pub(crate) struct CompositionInput {
 /// 产物不携带第二个数字
 pub(crate) fn compose(
     input: CompositionInput,
-    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> ModelContext {
     let mut messages = input.messages;
     // 重复只读结果的折叠先于截断：比对的是两份结果的完整内容（截断后的前缀
@@ -61,15 +60,14 @@ pub(crate) fn compose(
 mod tests {
     use super::*;
     use crate::agent::runtime::ContextProjector;
+    use wem_agent_core::agent::tools::ToolRegistry;
     use wem_agent_core::model::vocabulary::Role;
 
     /// 带一个可选来源（mcp:demo）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现
-    fn tool_set_with_optional_source(
-        registry: &crate::agent::tools::ToolRegistry,
-    ) -> crate::agent::tools::AgentToolSet {
+    fn tool_set_with_optional_source(registry: &ToolRegistry) -> AgentToolSet {
         crate::tests::install_optional_source(registry, "demo", "mcp__demo__probe");
-        crate::agent::tools::AgentToolSet::resolve(registry, &registry.all_names(), "", 0)
+        AgentToolSet::resolve(registry, &registry.all_names(), "", 0)
     }
 
     // ─── 前缀缓存的三条不变量 ─────────────────────────────────────
@@ -83,7 +81,7 @@ mod tests {
     /// 废掉自己的尾巴），历史按顺序追加，动态更新只在最末
     #[test]
     fn static_headers_come_first_and_dynamic_updates_stay_in_the_tail() {
-        let registry = crate::agent::tools::ToolRegistry::new();
+        let registry = ToolRegistry::new();
         let update = AgentMessage::environment("<environment-update>drift</environment-update>");
         let context = compose(
             CompositionInput {
@@ -97,7 +95,7 @@ mod tests {
                 tool_set: tool_set_with_optional_source(&registry),
                 context_budget_tokens: 100_000,
             },
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
+            &crate::agent::prompt::DefaultPrompt,
         );
 
         let order: Vec<&str> = context
@@ -146,11 +144,10 @@ mod tests {
     /// 一旦不稳，每次请求的前缀都不同，缓存永远命不中
     #[test]
     fn tool_declarations_are_byte_stable_across_resolves() {
-        let encode = |set: &crate::agent::tools::AgentToolSet| {
-            serde_json::to_string(set.defs()).expect("工具声明必须可序列化")
-        };
-        let first_registry = crate::agent::tools::ToolRegistry::new();
-        let second_registry = crate::agent::tools::ToolRegistry::new();
+        let encode =
+            |set: &AgentToolSet| serde_json::to_string(set.defs()).expect("工具声明必须可序列化");
+        let first_registry = ToolRegistry::new();
+        let second_registry = ToolRegistry::new();
         let first = tool_set_with_optional_source(&first_registry);
         let again = tool_set_with_optional_source(&first_registry);
         let other = tool_set_with_optional_source(&second_registry);
@@ -182,7 +179,7 @@ mod tests {
     /// 否则缓存断在中间，断点之后全部重算
     #[test]
     fn history_is_append_only_so_the_prefix_never_moves() {
-        let registry = crate::agent::tools::ToolRegistry::new();
+        let registry = ToolRegistry::new();
         let set = tool_set_with_optional_source(&registry);
         let turn = |messages: Vec<AgentMessage>| {
             compose(
@@ -193,7 +190,7 @@ mod tests {
                     tool_set: set.clone(),
                     context_budget_tokens: 100_000,
                 },
-                &crate::agent::sessions::prompt_text::DefaultPrompt,
+                &crate::agent::prompt::DefaultPrompt,
             )
         };
 
@@ -236,9 +233,8 @@ mod tests {
 
     #[test]
     fn compose_folders_sources_into_one_context() {
-        let registry = crate::agent::tools::ToolRegistry::new();
-        let tool_set =
-            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
+        let registry = ToolRegistry::new();
+        let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let text = "1234567890".to_string();
         let assistant = AgentMessage::assistant(text.clone());
         let context = compose(
@@ -249,7 +245,7 @@ mod tests {
                 tool_set,
                 context_budget_tokens: 100_000,
             },
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
+            &crate::agent::prompt::DefaultPrompt,
         );
 
         let messages = ContextProjector.project(&context).messages;
@@ -259,9 +255,8 @@ mod tests {
 
     #[test]
     fn artifact_reference_survives_context_constraint() {
-        let registry = crate::agent::tools::ToolRegistry::new();
-        let tool_set =
-            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
+        let registry = ToolRegistry::new();
+        let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let call = AgentMessage::assistant_blocks(
             crate::agent::message::MessageSender::new(
                 crate::agent::message::MessageSender::ASSISTANT,
@@ -298,7 +293,7 @@ mod tests {
                 tool_set,
                 context_budget_tokens: 100_000,
             },
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
+            &crate::agent::prompt::DefaultPrompt,
         );
 
         let projected = ContextProjector.project(&context).messages;

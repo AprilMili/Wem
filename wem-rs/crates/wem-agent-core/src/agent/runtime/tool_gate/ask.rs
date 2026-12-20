@@ -57,7 +57,7 @@ impl ToolGate {
         // 挂起、等、超时/取消兜底、清槽全在 suspend 里；审批的兜底语义是拒绝
         let Some(approval) = suspend(
             &self.runtime,
-            self.deps.sink.as_ref(),
+            self.components.sink.as_ref(),
             &self.cancel,
             APPROVAL_WINDOW,
             PendingInteraction::Approval {
@@ -95,7 +95,12 @@ impl ToolGate {
 
         // 落规则并取凭据：AllowAlways 与 DenyAlways 生效，AllowOnce 与 Deny 没有
         // 规则副作用；只有允许的两档拿到凭据
-        let clearance = self.permission.lock().await.apply_approval(&approval);
+        let clearance = self
+            .components
+            .permission
+            .lock()
+            .await
+            .apply_approval(&approval);
         let Some(clearance) = clearance else {
             return ToolCallOutcome::refused(
                 call.call.id.clone(),
@@ -219,29 +224,20 @@ impl crate::agent::tools::AskSink for LoopAskSink {
 mod tests {
     use super::*;
     use crate::agent::events::event_stream::AgentEventStream;
-    use crate::agent::runtime::ContextPolicy;
-    use crate::agent::runtime::{AgentRuntime, RuntimeDeps};
+    use crate::agent::runtime::AgentRuntime;
+    use crate::agent::runtime::component_set::ComponentSet;
 
     async fn runtime() -> Arc<Mutex<AgentRuntime>> {
-        let mut deps = RuntimeDeps::new(
+        let mut components = ComponentSet::new(
             Arc::new(crate::tests::TestSelector::empty()),
             Arc::new(crate::tests::TestContextFactory),
             Arc::new(crate::tests::TestPrompt::default()),
         );
-        deps.working_dir = std::env::temp_dir();
-        deps.sink = Arc::new(AgentEventStream::new("test-session", "main"));
-        deps.recorder = Arc::new(crate::tests::NoopRecorder);
-        Arc::new(Mutex::new(AgentRuntime::new(
-            crate::agent::runtime::AgentRuntimeInit {
-                id: "main".to_string(),
-                context_policy: None,
-                window: None,
-                global_policy: ContextPolicy::default(),
-                user_context: crate::agent::runtime::UserContext::default(),
-                initial_context: Vec::new(),
-                scope_cancel: tokio_util::sync::CancellationToken::new(),
-                deps,
-            },
+        components.sink = Arc::new(AgentEventStream::new("test-session", "main"));
+        components.recorder = Arc::new(crate::tests::NoopRecorder);
+        Arc::new(Mutex::new(crate::tests::test_runtime(
+            components,
+            &std::env::temp_dir(),
         )))
     }
 

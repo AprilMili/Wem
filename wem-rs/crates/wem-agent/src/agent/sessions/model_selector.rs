@@ -1,0 +1,154 @@
+//! 产品的模型路由：拿模型目录快照加会话配置表回答「这一轮用哪个模型」。
+//!
+//! 目录热重载是整份快照换掉，这里持句柄就够：热重载后下一次问就是新表。
+
+use std::collections::HashMap;
+use std::sync::{Arc, LockResult, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use crate::agent::catalog::build::resolve_configured;
+use crate::agent::catalog::snapshot::{CatalogHandle, load};
+use crate::agent::config::AgentConfig;
+use wem_agent_core::agent::runtime::{ModelSelector, ResolveFailure};
+use wem_agent_core::model::Model;
+
+/// 内核的问路口：拿目录快照回答「这一轮用哪个模型」
+pub struct ConfigSelector {
+    /// 目录快照句柄：模型路由表随整份目录一起换，不另持一份可独立更新的副本
+    catalog: CatalogHandle,
+    /// 逐 agent 的活配置（主 agent 的键是 main_agent_key(会话 id)）。路由按身份回答
+    /// 「这一轮用哪个模型」时读它；会话侧与这张表是同一份 Arc
+    configs: AgentConfigTable,
+    /// 主 agent 在表里的键（业务约定：main_agent_key(会话 id)）。内核传空串
+    /// 表示「主 agent」，这里换成表里的键
+    main_key: String,
+}
+
+/// 逐 agent 的活配置表：会话创建/派发时写入，`/model`、`/thinking` 与配置
+/// 更新处改写；路由与界面投影都读它。会话与路由器共享同一份
+#[derive(Clone, Default)]
+pub struct AgentConfigTable(Arc<RwLock<HashMap<String, AgentConfig>>>);
+
+impl AgentConfigTable {
+    /// 空表（装配点建会话时调用一次，之后与 Session 共享同一份）
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn read(&self) -> LockResult<RwLockReadGuard<'_, HashMap<String, AgentConfig>>> {
+        self.0.read()
+    }
+
+    pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, HashMap<String, AgentConfig>>> {
+        self.0.write()
+    }
+}
+
+impl ConfigSelector {
+    pub fn new(catalog: CatalogHandle, configs: AgentConfigTable, main_key: String) -> Self {
+        Self {
+            catalog,
+            configs,
+            main_key,
+        }
+    }
+
+    /// 某个 agent 的当前配置（None = 表里没有：调用方按「空配置」处理）
+    pub fn config_of(&self, agent_id: &str) -> Option<AgentConfig> {
+        self.configs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(agent_id)
+            .cloned()
+    }
+}
+
+impl ModelSelector for ConfigSelector {
+    fn resolve(&self, agent_id: &str) -> Result<Model, ResolveFailure> {
+        let key = if agent_id.is_empty() {
+            self.main_key.as_str()
+        } else {
+            agent_id
+        };
+        let config = self.config_of(key).unwrap_or_default();
+        resolve_configured(&config, &load(&self.catalog).catalog, &key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::catalog::build_catalog;
+    use crate::agent::catalog::declaration::{EndpointInfo, test_model};
+    use crate::agent::catalog::model_settings::{ModelSettings, RouteConfig};
+    use crate::agent::catalog::snapshot::{CatalogSnapshot, handle, replace};
+    use wem_agent_core::model::ModelApiKind;
+
+    /// 换「走哪家供应商」只换下一轮交回的那个对象：目录（热重载整份快照换掉）
+    /// 改完，同一个 agent 的下一轮 resolve 拿到的是另一个模型——内核一行不动
+    #[test]
+    fn switching_the_catalog_hands_the_next_turn_another_model() {
+        let endpoint = |id: &str, base_url: &str, model: &str| EndpointInfo {
+            id: id.into(),
+            name: id.into(),
+            base_url: base_url.into(),
+            protocol: ModelApiKind::Chat,
+            models: vec![test_model(model, None)],
+            ..EndpointInfo::blank(id)
+        };
+        let catalog = |provider: Option<&str>| {
+            let mut settings = ModelSettings::default();
+            settings.model = provider.map(str::to_string).unwrap_or_default();
+            // 具名路由 auto：包住这两家（顺序 = 试的顺序）
+            settings.routes.insert(
+                "auto".to_string(),
+                RouteConfig {
+                    endpoints: vec!["openai".to_string(), "gateway".to_string()],
+                },
+            );
+            settings.endpoints = vec![
+                endpoint("openai", "https://api.openai.com", "gpt-x"),
+                endpoint("gateway", "https://gateway.invalid", "gw-model"),
+            ];
+            CatalogSnapshot {
+                catalog: build_catalog(&settings).expect("装配测试用的模型目录"),
+                ..CatalogSnapshot::default()
+            }
+        };
+        let configs = AgentConfigTable::empty();
+        configs.write().unwrap_or_else(|e| e.into_inner()).insert(
+            "main-s1".to_string(),
+            AgentConfig {
+                // 空模型 = 用这一版的默认选择（热重载换的正是它）；点名了模型才会盖过它
+                model: String::new(),
+                ..Default::default()
+            },
+        );
+        let catalog_handle = handle(catalog(Some("auto/gpt-x")));
+        let selector = ConfigSelector::new(catalog_handle.clone(), configs, "main-s1".to_string());
+        let name_of = |selector: &ConfigSelector| {
+            selector
+                .resolve("")
+                .unwrap_or_else(|failure| panic!("路由应成功：{}", failure.message))
+                .name
+        };
+
+        assert_eq!(name_of(&selector), "gpt-x", "认路由名，交回这一轮的模型");
+        // 热重载 = 整份快照换掉：下一轮换成指定的那一家
+        replace(&catalog_handle, catalog(Some("openai/gpt-x")));
+        assert_eq!(name_of(&selector), "gpt-x");
+        // 点名端点 + 它声明的模型：固定那一家
+        replace(&catalog_handle, catalog(Some("gateway/gw-model")));
+        assert_eq!(name_of(&selector), "gw-model", "热重载后换的是另一个模型");
+        // 点名的端点没声明选中的模型：当场点名，不静默换别家
+        replace(&catalog_handle, catalog(Some("gateway/gpt-x")));
+        let failure = selector
+            .resolve("")
+            .err()
+            .expect("点名的端点没声明选中的模型应报错");
+        assert!(failure.message.contains("gateway"), "{}", failure.message);
+        assert!(failure.message.contains("gpt-x"), "{}", failure.message);
+        // 不点名端点时由模型名找到声明它的端点
+        replace(&catalog_handle, catalog(None));
+        assert_eq!(name_of(&selector), "gpt-x");
+    }
+}

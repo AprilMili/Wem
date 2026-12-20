@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use wem_agent::agent::endpoints::{Catalog, EndpointInfo, ModelInfo};
-use wem_agent::agent::hook::HookEngine;
+use wem_agent::agent::catalog::snapshot::CatalogSnapshot;
+use wem_agent::agent::catalog::{Catalog, EndpointInfo, ModelInfo};
 use wem_agent::agent::sessions::SessionRegistry;
-use wem_agent::agent::sessions::runtime_config::RuntimeConfig;
+use wem_agent::agent::sessions::settings::SessionSettings;
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
 use wem_agent_core::model::ModelApiKind;
@@ -146,15 +146,20 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         allow_empty_signature: false,
     };
     let registry = Catalog::from_endpoints(vec![(provider, info)]).expect("test registry");
+    // 数据根与全局助手工作区按本机布局取：init_test_data_root 已把它们指到临时目录
     let runtime = Arc::new(SessionRegistry::with_db(
         db,
-        RuntimeConfig {
+        CatalogSnapshot {
             catalog: registry,
-            hooks: HookEngine::new(vec![]),
+            ..Default::default()
+        },
+        SessionSettings {
             max_sub_agents: 4,
             ..Default::default()
         },
         ToolRegistry::new(),
+        &wem_layout::data_root(),
+        &wem_layout::assistant_working_dir(),
     ));
     let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));
     let client = daemon.clone();

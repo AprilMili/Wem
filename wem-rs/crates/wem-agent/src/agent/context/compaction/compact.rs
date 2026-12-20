@@ -43,7 +43,7 @@ pub(crate) async fn summarize(
     prefix: Option<&SummaryRequest>,
     api: &dyn ModelApi,
     keep_tail_messages: usize,
-    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> Result<MessageFold, String> {
     let (system, tools) = match prefix {
         Some(prefix) => (prefix.system.as_str(), prefix.tools.as_slice()),
@@ -210,12 +210,12 @@ mod tests {
                 scope_cancel: tokio_util::sync::CancellationToken::new(),
             },
             crate::agent::context::manager::ContextManagerDeps {
-                prompt: std::sync::Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+                prompt: std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
                 probe: std::sync::Arc::new(crate::tests::TestProbe),
                 recorder: std::sync::Arc::new(
                     wem_agent_core::agent::runtime::InMemoryRecorder::default(),
                 ),
-                snapshot: crate::agent::sessions::runtime_config::snapshot(Default::default()),
+                catalog: crate::agent::catalog::snapshot::handle(Default::default()),
                 compaction: std::sync::Arc::new(super::super::ThresholdStrategy),
             },
         );

@@ -33,8 +33,8 @@ pub(crate) async fn folder_info(params: &Value) -> Result<Value, AppError> {
     // git 是子进程调用：挪到阻塞线程，不占 runtime
     let (name, (branch, dirty)) = tokio::task::spawn_blocking(move || {
         (
-            wem_agent::folder::folder_name(&path),
-            wem_agent::folder::git_status(&path),
+            wem_agent::agent::context::probe::folder_name(&path),
+            wem_agent::agent::context::probe::git_status(&path),
         )
     })
     .await

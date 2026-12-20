@@ -8,19 +8,22 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::storage::edit_snapshot::EditSnapshotStore;
+use crate::agent::storage::file_tracker::ReadTrackerHandle;
 use crate::agent::tools::paths::{extract_path, resolve_path};
-use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
-use crate::agent::tools::shared::file_tracker::ReadTrackerHandle;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 pub(crate) fn register(
     reg: &crate::agent::tools::registry::ToolRegistry,
     file_tracker: ReadTrackerHandle,
     edit_snapshots: Arc<dyn EditSnapshotStore>,
+    prompt: Arc<dyn AssemblyPrompt>,
 ) {
     reg.register_fs(FileWrite {
         file_tracker,
         edit_snapshots,
+        prompt,
     });
 }
 
@@ -29,6 +32,8 @@ pub(crate) fn register(
 pub(crate) struct FileWrite {
     file_tracker: ReadTrackerHandle,
     edit_snapshots: Arc<dyn EditSnapshotStore>,
+    /// 编辑守卫的拒绝措辞从这里取：注册时注入，工具不认识具体文案
+    prompt: Arc<dyn AssemblyPrompt>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -85,6 +90,7 @@ impl Tool for FileWrite {
             self.file_tracker.as_ref(),
             ctx,
             &path,
+            self.prompt.as_ref(),
         )
         .await
         {
@@ -104,7 +110,7 @@ impl Tool for FileWrite {
             return ToolResult::soft_error(format!("Failed to create dirs: {}", e));
         }
         // 与 fs.write 共用同一个原子写：临时文件 + rename，落盘不会出现半截文件
-        match crate::agent::sessions::session::files::atomic_write(&path, args.content.as_bytes()) {
+        match crate::agent::tools::shared::atomic_write(&path, args.content.as_bytes()) {
             Ok(()) => {
                 crate::agent::tools::shared::edit_guard::touch_after_edit(
                     self.file_tracker.as_ref(),
@@ -149,8 +155,7 @@ impl FsTool for FileWrite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // 文案从 PromptText 取：断言要比对它的输出，方法在 trait 上
-    use crate::agent::sessions::prompt_text::AssemblyPrompt as _;
+    use crate::agent::prompt::DefaultPrompt;
 
     /// write_file 守卫：未读过的既有文件被拒；读过（touch）后放行且回带 diff；
     /// 新建文件直接放行
@@ -160,16 +165,14 @@ mod tests {
         let target = dir.path().join("a.txt");
         std::fs::write(&target, "old\n").unwrap();
 
-        let ctx = crate::tests::test_ctx(dir.path());
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = crate::tests::test_ctx(dir.path(), sessions_root.path());
 
         // 未读过：拒绝，提示先读
         let tool = FileWrite {
-            file_tracker: std::sync::Arc::new(
-                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
-            ),
-            edit_snapshots: std::sync::Arc::new(
-                crate::agent::sessions::edit_snapshot::SharedSnapshots::default(),
-            ),
+            file_tracker: std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            edit_snapshots: std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            prompt: std::sync::Arc::new(DefaultPrompt),
         };
         let r = tool
             .execute(
@@ -178,15 +181,14 @@ mod tests {
             )
             .await;
         assert!(r.is_error(), "未读过应拒绝");
-        // 文案归产品（PromptText）：断言比对上下文里那份 prompt 的输出，不钉英文字面量
-        let expected = crate::agent::sessions::prompt_text::DefaultPrompt.file_not_read();
+        // 文案归产品（AssemblyPrompt）：断言比对上下文里那份 prompt 的输出，不钉英文字面量
+        let expected = DefaultPrompt.file_not_read();
         assert!(r.content.contains(&expected), "{}", r.content);
 
         // 标记读过 → 覆盖成功且回带 diff
         let meta = std::fs::metadata(&target).unwrap();
-        let hash = crate::agent::tools::shared::file_tracker::content_hash(
-            &std::fs::read(&target).unwrap(),
-        );
+        let hash =
+            crate::agent::storage::file_tracker::content_hash(&std::fs::read(&target).unwrap());
         tool.file_tracker
             .touch("main", &target, &ctx.env.working_dir, meta.len(), hash);
         let r = tool

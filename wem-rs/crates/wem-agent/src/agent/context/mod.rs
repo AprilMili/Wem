@@ -12,8 +12,9 @@ pub mod compaction;
 mod fold;
 mod manager;
 mod metering;
+pub mod probe;
 mod view;
 
-pub use assembly::EnvironmentProbe;
 pub(crate) use manager::ContextManagerDeps;
+pub use probe::{EnvironmentProbe, FixedProbe, GitProbe};
 pub use view::{ContextStats, ContextView};

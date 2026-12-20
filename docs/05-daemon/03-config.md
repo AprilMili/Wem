@@ -175,7 +175,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 
 生效的机制是两阶段提交：
 
-1. **构建**：重读文件、解析、套环境变量覆盖，然后把 `endpoints` 合流成新的模型表（`wem-agent` 的 `agent::endpoints::build_catalog`），重建 hooks；
+1. **构建**：重读文件、解析、套环境变量覆盖，然后把 `endpoints` 合流成新的模型表（`wem-agent` 的 `agent::catalog::build_catalog`），重建 hooks；
 2. **提交**：全部构建成功，才把注册表、hooks、子 agent 池参数替换进运行时共享句柄，并更新进程内的配置快照和 audio 段。
 
 任何一步失败都保留旧态，避免出现「配置文件是新的、运行时是旧的」这种分裂。
@@ -200,7 +200,7 @@ flowchart TB
     share["放进运行时共享句柄"]
     use["每一步组装上下文前解析选择（模型名 → 端点）"]
     f -- "daemon：查找、解析、环境变量覆盖（config/file）" --> cfg
-    cfg -- "wem-agent 的 endpoints：合流 + 构造（build_catalog）<br/>每个端点的局域字段覆盖 agent 段全局值" --> reg
+    cfg -- "wem-agent 的 catalog：合流 + 构造（build_catalog）<br/>每个端点的局域字段覆盖 agent 段全局值" --> reg
     reg --> share --> use
 ```
 

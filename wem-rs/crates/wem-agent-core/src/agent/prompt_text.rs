@@ -4,7 +4,7 @@
 //!（wem-agent 的 DefaultPrompt），内核只管在正确的时机调正确的方法。
 //! 不给默认实现：一给默认值，那段文案就变成事实上的产品文案，又漏回内核。
 //! 装配上下文时说的话（身份段、规则、环境块、摘要）在业务的
-//! AssemblyPrompt，与这里的 8 句分属两侧。
+//! AssemblyPrompt，与这里的 9 句分属两侧。
 
 pub trait PromptText: Send + Sync {
     /// 子 agent 想结束但没交报告时的催促
@@ -24,4 +24,7 @@ pub trait PromptText: Send + Sync {
     fn background_silent(&self, elapsed: &str, tail: &str) -> String;
     /// 作业超过时限被框架停下时的完成通知（带任务摘要）
     fn background_timed_out(&self, summary: &str) -> String;
+    /// 本轮可用工具有增减时给模型的通知（added / removed = 新增与移除的工具名）：
+    /// 模型不会凭记忆去调已经没了的工具
+    fn tools_changed(&self, added: &[String], removed: &[String]) -> String;
 }

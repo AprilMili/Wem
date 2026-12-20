@@ -1,27 +1,26 @@
-//! 装配层：把一份 agent 配置装成一个能跑的 AgentRuntime，带默认值。
+//! 装配层：把一份 agent 配置装成一个能跑的 Agent，带默认值。
 //!
-//! core 只认 RuntimeDeps，不认识配置与产品；这一层站在两者之间，做三件事：
-//! - 文档叠加在调用方：harness 预设叠到主 agent 的配置上（harness::apply_to），
+//! 内核的 Agent::assemble 是唯一的装配方法（只认组件集与出生档案）；这一层站在配置
+//! 与内核之间，做三件事：
+//! - 配置叠加在调用方：harness 预设叠到主 agent 的配置上（sessions::harness::apply_to），
 //!   定稿的 AgentConfig 才交进来；
 //! - 校验也在调用方、在 create_agent 之前（模型注册没有、工具是不是子集、预算有没有超）；
-//! - 实现在这里按名字取：压缩策略按配置里的名字取实现，取不到退回默认并留痕；
-//!   压缩模型接口不在这里定格——快照里造好，上下文管理器每次触发时读。
+//! - 产品的配方在这里：create_agent 把配置与出生事实翻成出生档案，压缩策略按名字取实现；
+//!   独立使用的默认组件集在 standalone（自己控制每一步），常见几项的链式写法在 AgentBuilder。
 //!
-//! 两类调用方走同一个入口：产品的 SessionRegistry 给它数据库记录器与自己的事件流；
-//! 没有产品的调用方用 AssemblyEnv::standalone 配齐默认值。独立使用的最短样子（示意）：
+//! 两类调用方：产品的 SessionRegistry 与子 agent 池造齐组件集后调 create_agent；没有产品
+//! 的调用方用 AgentBuilder 或 standalone。独立使用的最短样子（可运行的在 examples/hello.rs）：
 //!
 //! ```ignore
-//! let settings = RuntimeConfig::from_settings(&agent_settings, &DefaultPrompt)?;
-//! let mut env = AssemblyEnv::standalone(settings, Arc::new(ToolRegistry::new()));
-//! let runtime = create_agent(&config, AgentIdentity { id: "main".into(), .. }, &env);
-//! AgentRuntime::deliver(&runtime, "scope", Delivery { input, wake: true, .. }).await?;
+//! let data_root = std::env::current_dir()?;
+//! let agent = AgentBuilder::new("glm-4.6").endpoint(endpoint).tools(["read_file"]).build(&data_root)?;
+//! let reply = agent.prompt("用一句话介绍你自己").await?;
 //! ```
 
+pub mod builder;
 pub mod create_agent;
-pub mod defaults;
-pub mod env;
-pub mod recorders;
+pub mod standalone;
 
+pub use builder::AgentBuilder;
 pub use create_agent::{AgentIdentity, create_agent};
-pub use env::AssemblyEnv;
-pub use recorders::{HistoryLine, JsonlRecorder, load_initial_context};
+pub use standalone::standalone;

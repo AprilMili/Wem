@@ -42,15 +42,18 @@ impl ToolGate {
         tool_set: &AgentToolSet,
     ) -> ToolContext {
         let snap = self.context_manager.snapshot().await;
-        let scope_cancel = self.runtime.lock().await.scope_cancel.clone();
+        let (scope_cancel, agent_id) = {
+            let rt = self.runtime.lock().await;
+            (rt.scope_cancel.clone(), rt.agent_name())
+        };
         // 事件流以 trait 视图交给工具：工具只认「能发进度」这个口，不认识流本体
-        let sink: std::sync::Arc<dyn EventSink> = self.deps.sink.clone();
+        let sink: std::sync::Arc<dyn EventSink> = self.components.sink.clone();
         ToolContext {
-            prompt: self.deps.prompt.clone(),
+            prompt: self.components.prompt.clone(),
             ident: ToolIdent {
                 call_id,
                 scope_id: scope_id.to_string(),
-                agent_id: self.agent_name(),
+                agent_id,
             },
             env: ToolEnv {
                 working_dir: working_dir.to_path_buf(),
@@ -60,7 +63,7 @@ impl ToolGate {
                 context_max: snap.max,
             },
             resources: ToolResources {
-                sources: self.deps.tools.clone(),
+                sources: self.components.tools.clone(),
                 visible_sources: std::sync::Arc::new(tool_set.discoverable_source_ids()),
                 active_sources: std::sync::Arc::new(tool_set.source_ids()),
                 deferred_sources: std::sync::Arc::new(
@@ -72,8 +75,8 @@ impl ToolGate {
                     cancel: self.cancel.clone(),
                 }),
             },
-            capabilities: self.deps.execution.capabilities.clone(),
-            artifacts: self.deps.artifact_store.clone(),
+            capabilities: self.components.execution.capabilities.clone(),
+            artifacts: self.components.artifacts.clone(),
             progress: sink,
             clearance,
         }

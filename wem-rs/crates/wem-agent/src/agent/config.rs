@@ -68,3 +68,43 @@ impl Default for AgentConfig {
         }
     }
 }
+
+// ─── 上下文额度 ───────────────────────────────────────────────
+
+/// [agent] 段的两档上下文额度：主 agent 与子 agent 各一份。
+///
+/// None 或 0 表示采用当前模型声明的上下文窗口；配置值大于模型窗口时，
+/// 实际仍按模型窗口执行。两类 Agent 分别计算自己的有效额度。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextLimits {
+    pub main_max_tokens: Option<u32>,
+    pub sub_agent_max_tokens: Option<u32>,
+}
+
+impl ContextLimits {
+    /// 某个角色的额度上限：角色是装配方自己的事实（它知道在配谁），
+    /// 选好档之后内核只收这一个数
+    pub fn max_tokens_for(&self, kind: super::AgentKind) -> Option<u32> {
+        match kind {
+            super::AgentKind::Main => self.main_max_tokens,
+            super::AgentKind::Sub => self.sub_agent_max_tokens,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContextLimits;
+    use crate::agent::AgentKind;
+
+    /// 两档各管各的：按角色取，不看另一档
+    #[test]
+    fn each_role_takes_its_own_tier() {
+        let limits = ContextLimits {
+            main_max_tokens: Some(120_000),
+            sub_agent_max_tokens: Some(60_000),
+        };
+        assert_eq!(limits.max_tokens_for(AgentKind::Main), Some(120_000));
+        assert_eq!(limits.max_tokens_for(AgentKind::Sub), Some(60_000));
+    }
+}

@@ -34,7 +34,7 @@ pub struct BackgroundRegistry {
     /// 客户端——执行单元条的数据源。只管「集合与状态变了」，不携带内容
     on_change: Arc<dyn Fn() + Send + Sync>,
     notify: Arc<dyn BackgroundNotify>,
-    /// 模型可见文案的出口：与 RuntimeDeps.prompt 同一份 Arc；时限到点的
+    /// 模型可见文案的出口：与组件集的 prompt 同一份 Arc；时限到点的
     /// 通知从这里取措辞——不另找来源
     prompt: Arc<dyn PromptText>,
 }

@@ -23,8 +23,9 @@ use crate::agent::tools::ToolRegistry;
 use std::sync::Arc;
 
 use super::builtin::history_query_source::HistoryQuerySource;
-use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
-use crate::agent::tools::shared::file_tracker::ReadTracker;
+use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::storage::edit_snapshot::EditSnapshotStore;
+use crate::agent::storage::file_tracker::ReadTracker;
 
 /// 装配期调一次
 pub(crate) fn register(
@@ -32,15 +33,28 @@ pub(crate) fn register(
     history: Arc<dyn HistoryQuerySource>,
     file_tracker: Arc<dyn ReadTracker>,
     edit_snapshots: Arc<dyn EditSnapshotStore>,
+    prompt: Arc<dyn AssemblyPrompt>,
+    // shell：shell_exec 起命令用的解释器（[agent].shell 原值）；None = 平台默认
+    shell: Option<&str>,
 ) {
     read_file::register(registry, file_tracker.clone());
-    write_file::register(registry, file_tracker.clone(), edit_snapshots.clone());
-    apply_patch::register(registry, file_tracker.clone(), edit_snapshots.clone());
+    write_file::register(
+        registry,
+        file_tracker.clone(),
+        edit_snapshots.clone(),
+        prompt.clone(),
+    );
+    apply_patch::register(
+        registry,
+        file_tracker.clone(),
+        edit_snapshots.clone(),
+        prompt,
+    );
     // glob/grep 不走 register_fs：搜索根目录不是「要碰的目标文件」，
     // 路径规则管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
     glob::register(registry);
     grep::register(registry);
-    shell_exec::register(registry);
+    shell_exec::register(registry, shell);
     current_time::register(registry);
     // timer：agent 自设的定时唤醒——替代「反复读 task_output」的轮询
     timer::register(registry);
@@ -60,7 +74,9 @@ mod tests {
 
     #[test]
     fn handler_shape_follows_registration_entry() {
-        let registry = crate::agent::tools::builtin_registry();
+        let registry = crate::agent::tools::builtin_registry(std::sync::Arc::new(
+            crate::agent::prompt::DefaultPrompt,
+        ));
 
         let plain = registry.get("current_time").unwrap();
         assert!(matches!(plain.handler, ToolHandler::Plain(_)));
@@ -88,7 +104,9 @@ mod tests {
     /// 内置工具按来源分组（source_list 靠它回答「有哪些能力」）
     #[test]
     fn builtin_operations_are_grouped_by_source() {
-        let registry = crate::agent::tools::builtin_registry();
+        let registry = crate::agent::tools::builtin_registry(std::sync::Arc::new(
+            crate::agent::prompt::DefaultPrompt,
+        ));
         assert_eq!(
             registry.source_operations(&ToolSource::builtin("filesystem")),
             vec!["apply_patch", "read_file", "write_file"]
@@ -114,7 +132,9 @@ mod tests {
     /// 每个操作一份完整规格（目录、披露、执行声明共用）
     #[test]
     fn every_operation_has_a_complete_spec() {
-        let registry = crate::agent::tools::builtin_registry();
+        let registry = crate::agent::tools::builtin_registry(std::sync::Arc::new(
+            crate::agent::prompt::DefaultPrompt,
+        ));
         for name in registry.all_names() {
             let entry = registry.get(&name).expect("名称必须能取回条目");
             assert_eq!(entry.spec.name, name);

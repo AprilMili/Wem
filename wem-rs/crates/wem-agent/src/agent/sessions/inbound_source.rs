@@ -9,7 +9,7 @@ use wem_agent_core::agent::message::{AgentMessage, MessageSender};
 use wem_agent_core::model::vocabulary::ContentBlock;
 
 use super::MAIN_AGENT_ID;
-use super::message_label;
+use crate::agent::message_label;
 
 /// 入站消息的来源
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +142,7 @@ mod tests {
     use super::InboundSource;
     use wem_agent_core::agent::message::MessageKind;
 
-    use super::super::message_label;
+    use crate::agent::message_label;
 
     /// 种类名就是出线查表的键（daemon 的投影按它认）；改词会静默落进兜底档
     #[test]

@@ -84,26 +84,19 @@ mod tests {
 
     use crate::agent::inbox::{DeliveryTiming, InputOrigin};
     use crate::agent::message::AgentMessage;
-    use crate::agent::runtime::{AgentRuntimeInit, ContextPolicy, RuntimeDeps, UserContext};
+    use crate::agent::runtime::component_set::ComponentSet;
 
     use super::*;
 
     async fn runtime() -> Arc<Mutex<AgentRuntime>> {
-        let deps = RuntimeDeps::new(
-            Arc::new(crate::tests::TestSelector::empty()),
-            Arc::new(crate::tests::TestContextFactory),
-            Arc::new(crate::tests::TestPrompt::default()),
-        );
-        Arc::new(Mutex::new(AgentRuntime::new(AgentRuntimeInit {
-            id: "main".to_string(),
-            context_policy: None,
-            window: None,
-            global_policy: ContextPolicy::default(),
-            user_context: UserContext::default(),
-            initial_context: Vec::new(),
-            scope_cancel: tokio_util::sync::CancellationToken::new(),
-            deps,
-        })))
+        Arc::new(Mutex::new(crate::tests::test_runtime(
+            ComponentSet::new(
+                Arc::new(crate::tests::TestSelector::empty()),
+                Arc::new(crate::tests::TestContextFactory),
+                Arc::new(crate::tests::TestPrompt::default()),
+            ),
+            &std::env::temp_dir(),
+        )))
     }
 
     /// 等到运行位空出来（兜底复位在后台任务里，等它落地；上限到了就按失败报）

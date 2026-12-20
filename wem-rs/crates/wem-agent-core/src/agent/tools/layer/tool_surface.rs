@@ -19,7 +19,7 @@ use super::registry::{ToolEntry, ToolRegistry};
 /// （MCP 来源在线安装/卸载、来源启用开关，都只在下一次 resolve 生效——见
 /// next_resolution_sees_runtime_tool_changes）。允许名单（会话配置 / 派发方
 /// 的 tools 参数）由实现决定怎么用：可以忽略，也可以在清单内再收窄。哪些工具
-/// 给哪个 agent 是装配方的事实——它在 RuntimeDeps.surface 里交出这一份名单，
+/// 给哪个 agent 是装配方的事实——它在组件集的 surface 里交出这一份名单，
 /// 内核不按角色猜
 pub trait ToolSurface: Send + Sync {
     fn names(&self, allowed: &[String], registry: &ToolRegistry) -> Vec<String>;

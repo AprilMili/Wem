@@ -173,11 +173,12 @@ pub(crate) fn validate_harness_configs(
             ));
         }
         if let Some(strategy) = &config.compaction_strategy
-            && !wem_agent::agent::harness::COMPACTION_STRATEGIES.contains(&strategy.as_str())
+            && !wem_agent::agent::context::compaction::COMPACTION_STRATEGIES
+                .contains(&strategy.as_str())
         {
             return Err(format!(
                 "harness 配置「{name}」的压缩策略「{strategy}」不认识：允许 {}",
-                wem_agent::agent::harness::COMPACTION_STRATEGIES.join("、")
+                wem_agent::agent::context::compaction::COMPACTION_STRATEGIES.join("、")
             ));
         }
     }
@@ -190,9 +191,12 @@ mod tests {
     use wem_agent::agent::tools::ToolRegistry;
     use wem_protocol::settings::HarnessConfigTable;
 
-    /// 装配后的注册表：内置工具按会话装配的方式注册进来
+    /// 内置工具的注册表，按占位实现装配（历史查询为空、追踪与快照在内存）：
+    /// 校验只看名字与规格，不执行工具
     fn tool_registry() -> ToolRegistry {
-        wem_agent::agent::tools::builtin_registry()
+        wem_agent::agent::tools::builtin_registry(std::sync::Arc::new(
+            wem_agent::agent::prompt::DefaultPrompt,
+        ))
     }
 
     fn server(json: serde_json::Value) -> McpServerConfig {
@@ -366,7 +370,7 @@ mod tests {
         assert!(error.contains("cheap"), "{error}");
         assert!(error.contains("magic"), "{error}");
         assert!(
-            error.contains(wem_agent::agent::harness::THRESHOLD_STRATEGY),
+            error.contains(wem_agent::agent::context::compaction::THRESHOLD_STRATEGY),
             "要点名允许的策略：{error}"
         );
     }

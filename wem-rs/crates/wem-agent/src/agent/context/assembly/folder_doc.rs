@@ -8,16 +8,18 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::context::probe::EnvironmentProbe;
+
 /// 说明书总量上限（字节；超出截断）
 const MAX_TOTAL_BYTES: usize = 32 * 1024;
 
 /// 加载并合并文件夹说明书。无任何文件时返回空串
 /// （调用方通常在会话首个 step 加载一次并缓存——说明书在会话期视作稳定）
-/// 收集与总量上限在这里，措辞经 PromptText
+/// 收集与总量上限在这里，措辞经 AssemblyPrompt
 pub(crate) async fn load(
     working_dir: &Path,
-    probe: &std::sync::Arc<dyn super::probe::EnvironmentProbe>,
-    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+    probe: &std::sync::Arc<dyn EnvironmentProbe>,
+    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> String {
     let parts = collect(working_dir, probe.as_ref()).await;
     if parts.is_empty() {
@@ -51,10 +53,7 @@ pub(crate) async fn load(
 }
 
 /// 逐级收集：用户级（数据根）→ 仓库根 → … → 工作目录
-async fn collect(
-    working_dir: &Path,
-    probe: &dyn super::probe::EnvironmentProbe,
-) -> Vec<(PathBuf, String)> {
+async fn collect(working_dir: &Path, probe: &dyn EnvironmentProbe) -> Vec<(PathBuf, String)> {
     let mut parts: Vec<(PathBuf, String)> = Vec::new();
 
     // 用户级（位置由探针给）——跨文件夹的用户偏好（「回答用中文」这类）
@@ -78,7 +77,7 @@ async fn collect(
 /// 说明书覆盖的目录链：仓库根 → … → 工作目录；
 /// 仓库根由探针回答；非 git 目录（根即工作目录）只取工作目录自身
 ///（不向上越界扫无关目录）
-fn chain_dirs(working_dir: &Path, probe: &dyn super::probe::EnvironmentProbe) -> Vec<PathBuf> {
+fn chain_dirs(working_dir: &Path, probe: &dyn EnvironmentProbe) -> Vec<PathBuf> {
     let root = probe.repo_root(working_dir);
     if root == working_dir {
         return vec![working_dir.to_path_buf()];
@@ -115,7 +114,7 @@ mod tests {
     /// 用户级说明书的位置由用例给（None = 没有）
     struct DotGitProbe(Option<PathBuf>);
 
-    impl super::super::probe::EnvironmentProbe for DotGitProbe {
+    impl EnvironmentProbe for DotGitProbe {
         fn repo_root(&self, dir: &Path) -> PathBuf {
             for ancestor in dir.ancestors() {
                 if ancestor.join(".git").exists() {
@@ -177,9 +176,8 @@ mod tests {
         std::fs::write(root.join("AGENTS.md"), "root rules").unwrap();
         std::fs::write(sub.join("AGENTS.md"), "sub rules").unwrap();
 
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
-        let probe: std::sync::Arc<dyn super::super::probe::EnvironmentProbe> =
-            std::sync::Arc::new(DotGitProbe(None));
+        let prompt = crate::agent::prompt::DefaultPrompt;
+        let probe: std::sync::Arc<dyn EnvironmentProbe> = std::sync::Arc::new(DotGitProbe(None));
         let out = load(&sub, &probe, &prompt).await;
         assert!(!out.contains("truncated"), "未超限不标注截断");
         let root_at = out.find("root rules").expect("仓库根的说明书要进正文");
@@ -209,8 +207,8 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(root.join("AGENTS.md"), "root rules").unwrap();
 
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
-        let probe: std::sync::Arc<dyn super::super::probe::EnvironmentProbe> =
+        let prompt = crate::agent::prompt::DefaultPrompt;
+        let probe: std::sync::Arc<dyn EnvironmentProbe> =
             std::sync::Arc::new(DotGitProbe(Some(user_doc.clone())));
         let out = load(&sub, &probe, &prompt).await;
         let user_at = out.find("answer in chinese").expect("用户级说明书要进正文");

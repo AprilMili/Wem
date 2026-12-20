@@ -468,8 +468,9 @@ mod tests {
         }
     }
 
-    fn ctx() -> ToolContext {
-        crate::tests::test_ctx(std::path::Path::new("."))
+    /// 落盘进调用方给的会话目录（独占的临时目录，必须活到用例结尾）
+    fn ctx(sessions_root: &std::path::Path) -> ToolContext {
+        crate::tests::test_ctx(std::path::Path::new("."), sessions_root)
     }
 
     /// 接受连接却不应答的 server：对齐在界内返回，它进失败表，其余 server 照常
@@ -534,9 +535,13 @@ mod tests {
             .expect("工具应装进注册表");
 
         let started = std::time::Instant::now();
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let result = entry
             .tool()
-            .execute(serde_json::json!({ "text": "hi" }), &ctx())
+            .execute(
+                serde_json::json!({ "text": "hi" }),
+                &ctx(sessions_root.path()),
+            )
             .await;
 
         assert!(
@@ -665,11 +670,15 @@ mod tests {
             .await;
         assert!(failures.is_empty(), "{failures:?}");
 
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let echo = registry
             .get("mcp__npm-style__echo")
             .expect("工具应装进注册表")
             .tool()
-            .execute(serde_json::json!({ "text": "还是好的" }), &ctx())
+            .execute(
+                serde_json::json!({ "text": "还是好的" }),
+                &ctx(sessions_root.path()),
+            )
             .await;
         assert_eq!(echo.content, "还是好的");
         assert!(!echo.is_error(), "{echo:?}");
@@ -768,11 +777,12 @@ mod tests {
             )
             .await;
 
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let result = registry
             .get("mcp__pages__list_resources")
             .expect("声明了 resources 就该有这个工具")
             .tool()
-            .execute(serde_json::json!({}), &ctx())
+            .execute(serde_json::json!({}), &ctx(sessions_root.path()))
             .await;
 
         assert!(!result.is_error(), "{result:?}");
@@ -802,10 +812,12 @@ mod tests {
             .get("mcp__res__read_resource")
             .expect("声明了 resources 就该有这个工具");
         // 落盘进这个会话自己的目录，用例之间不打架
-        let mut ctx = ctx();
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let mut ctx = ctx(sessions_root.path());
         crate::tests::rebind_scope(
             &mut ctx,
             format!("mcp-read-test-{}", uuid::Uuid::new_v4().simple()),
+            sessions_root.path(),
         );
 
         let text = tool
@@ -824,21 +836,22 @@ mod tests {
             blob.content,
             format!(
                 "(binary content saved to {} — 15 bytes, application/octet-stream, uri: wem://blob)",
-                blob_path(&ctx).display()
+                blob_path(&ctx, sessions_root.path()).display()
             )
         );
         assert_eq!(
-            tokio::fs::read(blob_path(&ctx)).await.unwrap(),
+            tokio::fs::read(blob_path(&ctx, sessions_root.path()))
+                .await
+                .unwrap(),
             "二进制载荷".as_bytes()
         );
 
-        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.scope_id)).await;
         manager.sync(&[], &registry).await;
     }
 
     /// 会话工具目录里唯一的落盘文件（用例把它当「这次 blob 落在哪」）
-    fn blob_path(ctx: &ToolContext) -> std::path::PathBuf {
-        let dir = wem_layout::session_dir(&ctx.ident.scope_id).join("tools");
+    fn blob_path(ctx: &ToolContext, sessions_root: &std::path::Path) -> std::path::PathBuf {
+        let dir = sessions_root.join(&ctx.ident.scope_id).join("tools");
         let mut entries = std::fs::read_dir(&dir)
             .unwrap_or_else(|error| panic!("落盘目录 {} 读不到: {error}", dir.display()));
         let path = entries
@@ -862,11 +875,12 @@ mod tests {
             .sync(&[echo_server("pr", &["--resources"])], &registry)
             .await;
 
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let listed = registry
             .get("mcp__pr__list_prompts")
             .expect("声明了 prompts 就该有这个工具")
             .tool()
-            .execute(serde_json::json!({}), &ctx())
+            .execute(serde_json::json!({}), &ctx(sessions_root.path()))
             .await;
         assert_eq!(
             listed.content,
@@ -881,7 +895,7 @@ mod tests {
             .tool()
             .execute(
                 serde_json::json!({ "name": "review", "arguments": { "code": "fn main() {}" } }),
-                &ctx(),
+                &ctx(sessions_root.path()),
             )
             .await;
         assert_eq!(
@@ -909,11 +923,12 @@ mod tests {
             .await;
         assert!(failures.is_empty(), "{failures:?}");
 
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let result = registry
             .get("mcp__endless__list_resources")
             .unwrap()
             .tool()
-            .execute(serde_json::json!({}), &ctx())
+            .execute(serde_json::json!({}), &ctx(sessions_root.path()))
             .await;
         assert_eq!(
             result.content,
@@ -925,7 +940,10 @@ mod tests {
             .get("mcp__endless__echo")
             .unwrap()
             .tool()
-            .execute(serde_json::json!({ "text": "还是好的" }), &ctx())
+            .execute(
+                serde_json::json!({ "text": "还是好的" }),
+                &ctx(sessions_root.path()),
+            )
             .await;
         assert_eq!(echo.content, "还是好的");
         manager.sync(&[], &registry).await;
@@ -955,11 +973,15 @@ mod tests {
             let mut changes = registry.subscribe_changes();
             let before = registry.generation();
             let echo = format!("mcp__{server}__echo");
+            let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
             let call = registry
                 .get(&echo)
                 .expect("远端工具应装进注册表")
                 .tool()
-                .execute(serde_json::json!({ "text": "go" }), &ctx())
+                .execute(
+                    serde_json::json!({ "text": "go" }),
+                    &ctx(sessions_root.path()),
+                )
                 .await;
             assert_eq!(call.content, "go");
 

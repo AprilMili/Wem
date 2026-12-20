@@ -3,6 +3,7 @@
 //! 内核只产出「出生 / 落定 / 淘汰」三件事实（BackgroundLedger）；存哪、存不存
 //! 在这里：表是会话库的，输出文件的布局是会话数据目录的——两样都是业务的
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use wem_agent_core::agent::background::{
@@ -14,13 +15,13 @@ use crate::repo::background_repo::BackgroundTaskRow;
 
 pub struct TaskLedger {
     db: Db,
-    /// 作业所属作用域的关联键：输出文件按它派生目录
-    scope_id: String,
+    /// 作业输出文件的所在（会话数据目录）：淘汰时按它删文件
+    session_dir: PathBuf,
 }
 
 impl TaskLedger {
-    pub fn new(db: Db, scope_id: String) -> Self {
-        Self { db, scope_id }
+    pub fn new(db: Db, session_dir: PathBuf) -> Self {
+        Self { db, session_dir }
     }
 
     /// 冷装载恢复：持久行 → 内存终态（读写同一张表，见 PersistedOutcome）
@@ -65,7 +66,7 @@ impl BackgroundLedger for TaskLedger {
                 continue;
             }
             let path = crate::agent::process::output_path_for(
-                &self.scope_id,
+                &self.session_dir,
                 &record.agent_id,
                 &record.id,
             );
@@ -87,19 +88,22 @@ mod tests {
     /// 淘汰三处一起：内存登记表、库行、输出文件
     #[tokio::test]
     async fn pruning_removes_memory_db_and_output_together() {
-        // 输出文件落在数据根的会话目录下：先指到临时目录，会话 id 本用例独一份
-        crate::tests::init_test_data_root();
+        // 输出文件落在会话数据目录下：独占的临时目录，随用例删除
+        let session_dir = tempfile::tempdir().unwrap();
         let session = crate::tests::unique_session_id("prune");
         let registry = Arc::new(BackgroundRegistry::new(
             Arc::new(|| {}),
             Arc::new(NoticeBus::new(session.clone())),
-            Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+            Arc::new(crate::agent::prompt::DefaultPrompt),
         ));
         let db = wem_db::init_memory_db();
-        let ledger = Arc::new(TaskLedger::new(db.clone(), session.clone()));
+        let ledger = Arc::new(TaskLedger::new(
+            db.clone(),
+            session_dir.path().to_path_buf(),
+        ));
         for i in 0..22 {
             let id = format!("t{i:02}");
-            let path = crate::agent::process::output_path_for(&session, "main", &id);
+            let path = crate::agent::process::output_path_for(session_dir.path(), "main", &id);
             std::fs::create_dir_all(path.parent().expect("输出路径有父目录")).unwrap();
             std::fs::write(&path, "ok\n").unwrap();
             registry.register(BackgroundTask {
@@ -131,13 +135,18 @@ mod tests {
             20
         );
         for i in 0..2 {
-            let path =
-                crate::agent::process::output_path_for(&session, "main", &format!("t{i:02}"));
+            let path = crate::agent::process::output_path_for(
+                session_dir.path(),
+                "main",
+                &format!("t{i:02}"),
+            );
             assert!(!tokio::fs::try_exists(path).await.unwrap());
         }
         assert!(
             tokio::fs::try_exists(crate::agent::process::output_path_for(
-                &session, "main", "t21"
+                session_dir.path(),
+                "main",
+                "t21"
             ))
             .await
             .unwrap()

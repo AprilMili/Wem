@@ -48,7 +48,7 @@ impl Session {
     /// 模型名的唯一入口校验：空串落全局默认，未注册当场拒绝（配置里留一个
     /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）
     fn registered_model(&self, model: String) -> Result<String, String> {
-        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         let registry = &current.catalog;
         let model = registry.resolve_window(&model).0.to_string();
         if registry.resolve(&model).is_none() {
@@ -201,11 +201,11 @@ impl Session {
         // surface 解析与校验都在锁外
         // 新旧各用一个临时工具面（来源开关就是它读的那份名单）
         let kind = crate::agent::sessions::role_of(agent_id);
-        let surface_old = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+        let surface_old = crate::agent::sessions::tool_surface::SessionToolSurface::new(
             Arc::new(std::sync::RwLock::new(old_config.enabled_sources.clone())),
             kind,
         );
-        let surface_new = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+        let surface_new = crate::agent::sessions::tool_surface::SessionToolSurface::new(
             Arc::new(std::sync::RwLock::new(new_config.enabled_sources.clone())),
             kind,
         );
@@ -319,12 +319,13 @@ mod tests {
     use crate::agent::config::AgentConfig;
     use crate::repo::agent_repo::main_agent_key;
 
+    use crate::agent::catalog::snapshot::CatalogSnapshot;
     use crate::agent::sessions::registry::SessionRegistry;
-    use crate::agent::sessions::runtime_config::RuntimeConfig;
+    use crate::agent::sessions::settings::SessionSettings;
 
     #[tokio::test]
     async fn source_set_enabled_updates_the_next_tool_surface() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
         let id = mgr.create_session(AgentConfig::default()).unwrap();
         let session = mgr.get_session(&id).unwrap();
@@ -359,7 +360,7 @@ mod tests {
 
     #[tokio::test]
     async fn source_set_enabled_rejects_core_and_schema_overflow() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
         let policy = crate::agent::runtime::ContextPolicy {
             tool_schema_budget_tokens: 1,
@@ -389,10 +390,14 @@ mod tests {
     #[tokio::test]
     async fn config_update_changes_agent_state_without_writing_dialogue_log() {
         let db = crate::repo::init_memory_db();
+        let data_root = tempfile::tempdir().unwrap();
         let mgr = SessionRegistry::with_db(
             db.clone(),
-            RuntimeConfig::default(),
+            CatalogSnapshot::default(),
+            SessionSettings::default(),
             crate::agent::tools::ToolRegistry::new(),
+            data_root.path(),
+            &data_root.path().join("assistant"),
         );
         let id = mgr
             .create_session(AgentConfig::default())

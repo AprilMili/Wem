@@ -69,7 +69,7 @@ impl ToolGate {
     ) -> (Vec<Scheduled<'a>>, Vec<(CandidateCall<'a>, Decision)>) {
         let mut scheduled = Vec::with_capacity(tool_calls.len());
         let mut candidates = Vec::with_capacity(tool_calls.len());
-        let mut gate = self.permission.lock().await;
+        let mut gate = self.components.permission.lock().await;
         for call in tool_calls {
             // 先救能救的（双编码、尾巴脏、空参）。救不回来的是半截 JSON，输出被截断，
             // 结果不可预期，判错回传让模型重发。此判定只此一处，上游不再预过滤
@@ -91,7 +91,7 @@ impl ToolGate {
                         %error,
                         "工具参数解析失败"
                     );
-                    self.deps
+                    self.components
                         .sink
                         .emit(AgentUpdate::ToolCallBegin {
                             id: call.id.clone(),
@@ -121,7 +121,7 @@ impl ToolGate {
                 note = merge_notes(note, Some(shape));
             }
 
-            self.deps
+            self.components
                 .sink
                 .emit(AgentUpdate::ToolCallBegin {
                     id: call.id.clone(),
@@ -133,7 +133,10 @@ impl ToolGate {
             let Some(entry) = known else {
                 let available: Vec<String> =
                     tool_set.defs().iter().map(|def| def.name.clone()).collect();
-                let hint = self.deps.surface.explain_unknown(&call.name, &available);
+                let hint = self
+                    .components
+                    .surface
+                    .explain_unknown(&call.name, &available);
                 scheduled.push(Scheduled::Refused {
                     call,
                     refusal: Refusal::Unknown(hint),

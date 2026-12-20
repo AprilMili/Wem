@@ -20,7 +20,7 @@ const DEFAULT_ARTIFACT_CHARS: usize = SPILL_PREVIEW_CHARS;
 /// limit 是本次最多读多少字符（缺省 DEFAULT_ARTIFACT_CHARS）。返回值末尾写明
 /// 读了哪一段、共多少字符、接着读传什么 offset。
 pub(super) async fn read_artifact(
-    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    tracker: &dyn crate::agent::storage::file_tracker::ReadTracker,
     ctx: &ToolContext,
     path: &Path,
     offset: Option<usize>,
@@ -85,21 +85,24 @@ mod tests {
     use super::*;
     use crate::tests;
 
-    /// 在会话落盘目录里造一份 artifact，返回（工作目录，上下文，路径）。
-    /// 工作目录由调用方绑到变量上活到用例结尾
-    fn artifact_file(body: &str) -> (tempfile::TempDir, ToolContext, std::path::PathBuf) {
+    /// 在会话落盘目录里造一份 artifact，返回（工作目录，数据根，上下文，路径）。
+    /// 两个目录由调用方绑到变量上活到用例结尾
+    fn artifact_file(
+        body: &str,
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        ToolContext,
+        std::path::PathBuf,
+    ) {
         let work_dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let mut ctx = tests::test_ctx(work_dir.path());
-        // 独占一个会话号：同一进程里别的用例也用 test_ctx（它们会清理自己的会话目录）
-        crate::tests::rebind_scope(
-            &mut ctx,
-            format!("artifact-range-{}", uuid::Uuid::new_v4().simple()),
-        );
-        let tools_dir = wem_layout::session_dir(&ctx.ident.scope_id).join("tools");
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = tests::test_ctx(work_dir.path(), sessions_root.path());
+        let tools_dir = sessions_root.path().join(&ctx.ident.scope_id).join("tools");
         std::fs::create_dir_all(&tools_dir).unwrap();
         let path = tools_dir.join("spilled.txt");
         std::fs::write(&path, body).unwrap();
-        (work_dir, ctx, path)
+        (work_dir, sessions_root, ctx, path)
     }
 
     /// 按字符范围续读：读回的就是那一段，尾注给出总长与下一次的 offset，
@@ -108,9 +111,8 @@ mod tests {
     async fn ranged_read_returns_the_slice_and_the_next_offset() {
         // 前 5 个字符单字节、后 5 个字符三字节：字节范围与字符范围在边界上必然不同
         let body = format!("{}{}", "a".repeat(5), "中".repeat(5));
-        let (_work_dir, ctx, path) = artifact_file(&body);
-        let tracker =
-            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new());
+        let (_work_dir, _sessions_root, ctx, path) = artifact_file(&body);
+        let tracker = std::sync::Arc::new(crate::agent::storage::FileReadTracker::new());
 
         let section = read_artifact(tracker.as_ref(), &ctx, &path, Some(4), Some(3))
             .await
@@ -127,16 +129,14 @@ mod tests {
             tail.text,
             "中中\n(read chars 9-10 of 10; end of artifact)\n"
         );
-        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.scope_id));
     }
 
     /// 边界：offset 越过末尾报空范围（并给出实际长度）、limit=0 至少读一个字符，
     /// 免得续读建议原地打转
     #[tokio::test]
     async fn out_of_range_offset_and_zero_limit_still_guide_the_model() {
-        let (_work_dir, ctx, path) = artifact_file("0123456789");
-        let tracker =
-            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new());
+        let (_work_dir, _sessions_root, ctx, path) = artifact_file("0123456789");
+        let tracker = std::sync::Arc::new(crate::agent::storage::FileReadTracker::new());
 
         let past_end = read_artifact(tracker.as_ref(), &ctx, &path, Some(11), None)
             .await
@@ -149,6 +149,5 @@ mod tests {
             zero_limit.text,
             "0\n(read chars 1-1 of 10; use offset=2 to continue)\n"
         );
-        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.scope_id));
     }
 }

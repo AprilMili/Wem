@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use wem_agent::agent::SessionRegistry;
-use wem_agent::agent::sessions::runtime_config::RuntimeConfig;
+use wem_agent::agent::catalog::snapshot::CatalogSnapshot;
 use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 use wem_agent::repo::Db;
 use wem_protocol::settings::Config;
@@ -34,7 +34,7 @@ pub(crate) async fn init() -> DaemonContext {
         std::process::exit(1);
     });
 
-    let tools = build_tools(&cfg);
+    let tools = ToolRegistry::new();
     // 启动即校验 harness 配置：坏配置不允许带着跑起来（写盘与热重载走 commit::apply 的同一份校验）
     if let Err(error) =
         crate::config::validate::validate_harness_configs(&cfg.agent.harness, &tools)
@@ -75,12 +75,6 @@ fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
     Knowledge::load(&registry)
 }
 
-fn build_tools(cfg: &Config) -> ToolRegistry {
-    // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
-    wem_agent::agent::process::set_shell_override(cfg.agent.shell.clone());
-    ToolRegistry::new()
-}
-
 fn recover_interrupted_tasks(db: &wem_agent::repo::Db) {
     // daemon 重启后，旧进程已经不存在，遗留 running 行统一标成 interrupted。
     let recovered = wem_agent::repo::background_repo::recover_interrupted(db)
@@ -91,19 +85,25 @@ fn recover_interrupted_tasks(db: &wem_agent::repo::Db) {
 }
 
 fn build_runtime(cfg: &Config, db: Db, tools: ToolRegistry) -> Arc<SessionRegistry> {
-    let settings = crate::config::translate::agent_settings(&cfg.agent);
-    // 与热重载同一条路：目录、钩子、压缩选择、策略默认在 from_settings 里一次解析
-    let runtime = RuntimeConfig::from_settings(
-        &settings,
-        &wem_agent::agent::sessions::prompt_text::DefaultPrompt,
-    )
-    .unwrap_or_else(|error| {
+    let model = crate::config::translate::model_settings(&cfg.agent);
+    let settings = crate::config::translate::session_settings(&cfg.agent);
+    // 与热重载同一条路：目录、压缩选择在 build 里一次解析
+    let catalog = CatalogSnapshot::build(&model).unwrap_or_else(|error| {
         // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
         // 用户是在界面里配供应商的；真用模型时再给「未配置供应商」的明确错误
         tracing::warn!("{error}；以内核空注册表启动，配置供应商后自动生效");
-        RuntimeConfig::from_settings_with_empty_catalog(&settings)
+        CatalogSnapshot::with_empty_catalog(&model)
     });
-    Arc::new(SessionRegistry::with_db(db, runtime, tools))
+    // 数据根与全局助手工作区是本机的布局：daemon 是唯一认识 wem_layout 的地方，
+    // 算好路径交给会话表
+    Arc::new(SessionRegistry::with_db(
+        db,
+        catalog,
+        settings,
+        tools,
+        &wem_layout::data_root(),
+        &wem_layout::assistant_working_dir(),
+    ))
 }
 
 fn build_daemon_state(

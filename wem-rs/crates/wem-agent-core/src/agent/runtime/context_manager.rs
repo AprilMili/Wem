@@ -5,7 +5,7 @@
 //! 消息怎么进有效视图（append / set / messages / checkpoint）、占了多少
 //!（snapshot / calibrate）、超窗怎么恢复、后台压缩在哪些固定点触发。
 //!
-//! 实现由装配方经 RuntimeDeps 的出生工厂（ContextManagerFactory）交进来，
+//! 实现由装配方经组件集 ComponentSet 的出生工厂（ContextManagerFactory）交进来，
 //! 内核不认识具体类型。锁在实现内部：方法都是 &self，调用方只拿共享句柄。
 
 use std::sync::Arc;
@@ -113,7 +113,7 @@ pub struct ContextManagerInit {
     pub scope_cancel: CancellationToken,
 }
 
-/// 上下文管理器的出生工厂：装配方把自己的实现交进来（RuntimeDeps.context_factory）。
+/// 上下文管理器的出生工厂：装配方把自己的实现交进来（ComponentSet.context）。
 /// 每个 agent 出生都经它造一个新的（fork 也是一次出生）——状态各自独立，不共享
 pub trait ContextManagerFactory: Send + Sync {
     fn create(&self, init: ContextManagerInit) -> ContextHandle;

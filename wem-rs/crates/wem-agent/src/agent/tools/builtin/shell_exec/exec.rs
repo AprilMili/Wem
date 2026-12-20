@@ -1,6 +1,5 @@
 //! Shell executor — 前台与后台命令的执行编排。
 
-use crate::agent::process::commands::current;
 use crate::agent::tools::{ToolContext, ToolContextCapabilities, ToolResult};
 use wem_agent_core::agent::background::{BackgroundCompletion, BackgroundStatus};
 
@@ -21,7 +20,7 @@ pub(crate) async fn execute_invocation(
     // 组装时可能改写命令（PS5 的 && → ;）：说明随结果一起回灌，
     // 否则模型以为短路语义还在。两条执行路径用同一份说明
     let ShellInvocation::Start { command, .. } = &invocation;
-    let note = current().prepare(command).note;
+    let note = ctx.background().shell().prepare(command).note;
     if let ShellInvocation::Start { pty: true, .. } = &invocation {
         let request = pty_request(&invocation, ctx);
         let wait = request.wait;
@@ -298,8 +297,8 @@ mod tests {
     #[tokio::test]
     async fn non_zero_exit_keeps_both_streams_and_appends_the_code() {
         // 目录要活到用例结尾：工具按 ctx 的工作目录解析相对路径
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
+        let (_dir, _sessions_root, ctx, inbox) = crate::tests::test_ctx_in_temp_dir_with_inbox();
+        let mut notices = inbox.take_receiver().await.expect("通道未被取走");
         let invocation = super::super::args::parse_invocation(serde_json::json!({
             "command": "Write-Output out-line; [Console]::Error.WriteLine('err-line'); exit 3",
             "description": "exit 3 with stdout and stderr",
@@ -397,7 +396,7 @@ mod tests {
     /// 跑一条命令（可指定 PTY 与预设应答），返回工具结果。
     /// 工作目录是独占临时目录，随函数返回删除——命令已经跑完，结果不受影响
     async fn run_shell(args: serde_json::Value) -> ToolResult {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
         let invocation =
             super::super::args::parse_invocation(args).expect("用例给的参数必须能解析");
         execute_invocation(invocation, &ctx).await
@@ -442,8 +441,9 @@ mod tests {
         let command = "$e = [char]27; Write-Output \"$e[31mred$e[0m plain\"";
 
         for pty in [true, false] {
-            let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-            let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
+            let (_dir, _sessions_root, ctx, inbox) =
+                crate::tests::test_ctx_in_temp_dir_with_inbox();
+            let mut notices = inbox.take_receiver().await.expect("通道未被取走");
             let invocation = super::super::args::parse_invocation(serde_json::json!({
                 "command": command,
                 "description": "颜色探针",
@@ -485,9 +485,8 @@ mod tests {
     /// 窗口只有 2 秒，满载时会丢尾巴
     #[tokio::test]
     async fn background_output_is_cleaned_for_the_model_and_kept_raw_on_disk() {
-        crate::tests::init_test_data_root();
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
+        let (_dir, _sessions_root, ctx, inbox) = crate::tests::test_ctx_in_temp_dir_with_inbox();
+        let mut notices = inbox.take_receiver().await.expect("通道未被取走");
         let command = if cfg!(target_os = "windows") {
             "$e = [char]27; Write-Output \"$($e)[31mred$($e)[0m\"; \
              Write-Output \"$($e)]0;title$([char]7)\"; Write-Output done; \
@@ -514,10 +513,7 @@ mod tests {
         let progress = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 let notice = notices.recv().await.expect("通道应保持打开");
-                let is_terminal = matches!(
-                    notice.source,
-                    crate::agent::sessions::InboundSource::Task { .. }
-                );
+                let is_terminal = notice.source.kind() == "task";
                 seen_notices.push(notice.text.clone());
                 assert!(
                     !is_terminal,
@@ -525,11 +521,7 @@ mod tests {
                     ctx.tasks().find(&task.id).map(|task| task.status.clone()),
                     seen_notices
                 );
-                if matches!(
-                    notice.source,
-                    crate::agent::sessions::InboundSource::TaskProgress { .. }
-                ) && notice.text.contains("done")
-                {
+                if notice.source.kind() == "task_progress" && notice.text.contains("done") {
                     return notice;
                 }
             }
@@ -588,8 +580,8 @@ mod tests {
     #[tokio::test]
     async fn backgrounded_pty_settles_when_process_exits() {
         let _serial = pty_serial().await;
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let out = ShellExec
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let out = ShellExec::new(crate::agent::process::ShellBackend::new(None))
             .execute(
                 serde_json::json!({
                     "command": "Write-Output done",

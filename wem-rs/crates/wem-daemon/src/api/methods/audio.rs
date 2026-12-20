@@ -18,7 +18,11 @@ use crate::api::wire::reply::{decode, to_value};
 pub(crate) fn status() -> Result<Value, AppError> {
     let cfg = crate::config::file::load();
     let audio = crate::config::translate::audio_config(&cfg.audio);
-    to_value(audio_status_view(&wem_agent::audio::status(&audio)))
+    // 本地模型的查找根是本机的布局，daemon 算好交给它
+    to_value(audio_status_view(&wem_agent::audio::status(
+        &audio,
+        &wem_layout::data_root(),
+    )))
 }
 
 /// audio.config.read：语音配置表单数据源（api_key 打码成 ***尾4，原文不外泄）

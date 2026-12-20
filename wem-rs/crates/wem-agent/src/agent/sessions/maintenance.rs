@@ -60,21 +60,30 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::agent::catalog::snapshot::CatalogSnapshot;
     use crate::agent::config::AgentConfig;
     use crate::agent::runtime::AgentRunState;
     use crate::agent::sessions::registry::SessionRegistry;
-    use crate::agent::sessions::runtime_config::RuntimeConfig;
+    use crate::agent::sessions::settings::SessionSettings;
     use crate::agent::tools::ToolRegistry;
 
-    fn hub(idle_timeout_secs: u64) -> Arc<SessionRegistry> {
-        Arc::new(SessionRegistry::with_db(
-            crate::repo::init_memory_db(),
-            RuntimeConfig {
-                idle_timeout_secs,
-                ..Default::default()
-            },
-            ToolRegistry::new(),
-        ))
+    /// 目录本体随返回值交回：必须绑到变量上活到用例结尾（会话往数据根落盘）
+    fn hub(idle_timeout_secs: u64) -> (Arc<SessionRegistry>, tempfile::TempDir) {
+        let data_root = tempfile::tempdir().unwrap();
+        (
+            Arc::new(SessionRegistry::with_db(
+                crate::repo::init_memory_db(),
+                CatalogSnapshot::default(),
+                SessionSettings {
+                    idle_timeout_secs,
+                    ..Default::default()
+                },
+                ToolRegistry::new(),
+                data_root.path(),
+                &data_root.path().join("assistant"),
+            )),
+            data_root,
+        )
     }
 
     fn new_session(hub: &SessionRegistry) -> String {
@@ -97,7 +106,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_round_unloads_only_the_sessions_that_are_idle_and_free() {
-        let hub = hub(0);
+        let (hub, _data_root) = hub(0);
         let idle = new_session(&hub);
         let busy = new_session(&hub);
         hub.get_session(&busy)

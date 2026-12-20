@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 
 use crate::agent::message::AgentMessage;
+use wem_agent_core::agent::tools::AgentToolSet;
 use wem_agent_core::model::vocabulary::ContentBlock;
 
 /// 折叠窗口内完全重复的只读工具结果。
@@ -31,8 +32,8 @@ use wem_agent_core::model::vocabulary::ContentBlock;
 /// 判定归工具，机制归组装
 pub(crate) fn collapse_repeat_results(
     messages: &mut [AgentMessage],
-    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
-    tool_set: &crate::agent::tools::AgentToolSet,
+    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
+    tool_set: &AgentToolSet,
 ) {
     // ① 调用账：tool_use_id → (工具名, 规范参数键)。
     //    结果块本身不带工具名与参数，它们在紧邻上文的 ToolUse 块里。
@@ -143,11 +144,10 @@ mod tests {
     /// 其余默认不折），调用点保持两参数
     fn collapse_repeat_results(
         messages: &mut [AgentMessage],
-        prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+        prompt: &dyn crate::agent::prompt::AssemblyPrompt,
     ) {
         let registry = crate::tests::probe_registry();
-        let tool_set =
-            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
+        let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         super::collapse_repeat_results(messages, prompt, &tool_set);
     }
 
@@ -222,10 +222,7 @@ mod tests {
         let mut messages = read_round("t1", serde_json::json!({"path": "a.rs"}), body);
         messages.extend(read_round("t2", serde_json::json!({"path": "a.rs"}), body));
 
-        collapse_repeat_results(
-            &mut messages,
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
-        );
+        collapse_repeat_results(&mut messages, &crate::agent::prompt::DefaultPrompt);
         let texts = result_texts(&messages);
         assert_eq!(texts[0], body, "第一条必须全文保留");
         assert!(
@@ -248,10 +245,7 @@ mod tests {
             "v2\n",
         ));
 
-        collapse_repeat_results(
-            &mut messages,
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
-        );
+        collapse_repeat_results(&mut messages, &crate::agent::prompt::DefaultPrompt);
         assert_eq!(
             result_texts(&messages),
             vec!["v1\n".to_string(), "v2\n".to_string()]
@@ -268,10 +262,7 @@ mod tests {
             "same\n",
         ));
 
-        collapse_repeat_results(
-            &mut messages,
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
-        );
+        collapse_repeat_results(&mut messages, &crate::agent::prompt::DefaultPrompt);
         assert_eq!(
             result_texts(&messages),
             vec!["same\n".to_string(), "same\n".to_string()]
@@ -289,10 +280,7 @@ mod tests {
             result_message(&[("t2", "clean\n")]),
         ];
 
-        collapse_repeat_results(
-            &mut messages,
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
-        );
+        collapse_repeat_results(&mut messages, &crate::agent::prompt::DefaultPrompt);
         assert_eq!(
             result_texts(&messages),
             vec!["clean\n".to_string(), "clean\n".to_string()]
@@ -313,8 +301,7 @@ mod tests {
         // 判据在工具面上：用探针注册表（read_file 探针声明可折），空注册表里
         // 没有工具声明，折叠根本不会发生
         let registry = crate::tests::probe_registry();
-        let tool_set =
-            crate::agent::tools::AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
+        let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         let context = compose(
             CompositionInput {
                 messages,
@@ -323,7 +310,7 @@ mod tests {
                 tool_set,
                 context_budget_tokens: 100_000,
             },
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
+            &crate::agent::prompt::DefaultPrompt,
         );
 
         let projected = ContextProjector.project(&context).messages;
@@ -377,10 +364,7 @@ mod tests {
 
         let before = crate::agent::context::metering::usage::estimate_tokens(&messages);
         let mut folded = messages.clone();
-        collapse_repeat_results(
-            &mut folded,
-            &crate::agent::sessions::prompt_text::DefaultPrompt,
-        );
+        collapse_repeat_results(&mut folded, &crate::agent::prompt::DefaultPrompt);
         let after = crate::agent::context::metering::usage::estimate_tokens(&folded);
 
         // 三份相同正文折掉两份，剩下的一份正文 + 两条 stub：省下的必须远超

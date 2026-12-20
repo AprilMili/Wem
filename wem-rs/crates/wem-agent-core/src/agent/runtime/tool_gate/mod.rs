@@ -42,9 +42,8 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use super::agent::RuntimeDeps;
+use super::component_set::ComponentSet;
 use super::tool_batch::PendingToolCall;
-use crate::agent::permission::PermissionEngine;
 use crate::agent::tools::{AgentToolSet, ToolResult};
 
 // ─── 产出与审计 ────────────────────────────────────────────────
@@ -199,14 +198,13 @@ pub(crate) trait ToolRunner: Send + Sync {
 }
 
 /// 执行门：一批调用的唯一入口。轮级对象——取消令牌与编辑快照点一轮一份，
-/// 起循环的地方按轮构造
+/// 起循环的地方按 Turn 构造
 pub(crate) struct ToolGate {
-    /// 与循环同源的共享依赖（工具箱 / 历史 / 执行服务 / hooks / 事件出口）
-    deps: RuntimeDeps,
+    /// 本 Turn 的组件集快照：工具箱 / 权限引擎 / hooks / 事件出口 / 产物存储都从这里取，
+    /// 与循环同一份
+    components: Arc<ComponentSet>,
     /// 运行时状态（工作目录、会话令牌、审批挂起槽）
     runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    /// 权限引擎（deny/ask 规则表；放行时签发 Clearance）
-    permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器：执行上下文里的窗口占用从它的快照取
     context_manager: crate::agent::runtime::ContextHandle,
     /// 本轮的取消令牌：并行池与审批等待据此收尾
@@ -215,16 +213,14 @@ pub(crate) struct ToolGate {
 
 impl ToolGate {
     pub(crate) fn new(
-        deps: RuntimeDeps,
+        components: Arc<ComponentSet>,
         runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-        permission: Arc<Mutex<PermissionEngine>>,
         context_manager: crate::agent::runtime::ContextHandle,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Self {
         Self {
-            deps,
+            components,
             runtime,
-            permission,
             context_manager,
             cancel,
         }
@@ -241,12 +237,15 @@ impl ToolRunner for ToolGate {
         scope_id: &str,
         tool_set: &AgentToolSet,
     ) -> Vec<ToolCallOutcome> {
-        let working_dir = self.deps.working_dir.clone();
+        let (working_dir, agent) = {
+            let rt = self.runtime.lock().await;
+            (rt.working_dir.clone(), rt.agent_name())
+        };
         let working_dir = working_dir.as_path();
         let scheduled = self
             .schedule_calls(calls, scope_id, tool_set, working_dir)
             .await;
-        self.run_scheduled(&scheduled, calls, tool_set, working_dir, scope_id)
+        self.run_scheduled(&scheduled, calls, tool_set, working_dir, scope_id, &agent)
             .await
     }
 }
@@ -259,6 +258,7 @@ impl ToolGate {
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
+        agent: &str,
     ) -> Vec<ToolCallOutcome> {
         let mut results = self
             .run_parallel(scheduled, tool_set, working_dir, scope_id)
@@ -267,14 +267,13 @@ impl ToolGate {
         self.run_asking(scheduled, tool_set, working_dir, scope_id, &mut results)
             .await;
         fill_cancelled(tool_calls, &mut results);
-        self.record_audits(&results);
+        self.record_audits(&results, agent);
         results
     }
 
     /// 第四步：每个调用一条结构化记录。进日志不进事件流——审计是运维与复盘
     /// 用的，客户端界面不需要它，线上形状也就不动
-    fn record_audits(&self, results: &[ToolCallOutcome]) {
-        let agent = self.agent_name();
+    fn record_audits(&self, results: &[ToolCallOutcome], agent: &str) {
         for outcome in results {
             let audit = &outcome.audit;
             tracing::info!(
@@ -292,15 +291,7 @@ impl ToolGate {
     /// 调用前取当前那一份引擎。clone-on-read 是有意设计——收尾的 Post 判定
     /// 用同一份 hook 集合（中途换内容不影响进行中的工具），且读锁守卫不能跨 await
     fn hooks_snapshot(&self) -> Arc<crate::agent::hook::HookEngine> {
-        self.deps.hooks.get()
-    }
-
-    /// 这次执行属于哪个 agent（关联键为空的恒是会话主 agent）
-    fn agent_name(&self) -> String {
-        self.deps
-            .agent_id
-            .clone()
-            .unwrap_or_else(|| "main".to_string())
+        self.components.hooks.get()
     }
 }
 
@@ -316,8 +307,7 @@ mod tests {
     use crate::agent::events::event_stream::AgentEventStream;
     use crate::agent::permission::engine::RuleSet;
     use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
-    use crate::agent::runtime::ContextPolicy;
-    use crate::agent::runtime::{AgentRuntime, RuntimeDeps};
+    use crate::agent::runtime::component_set::load;
     use crate::agent::tools::registry::ToolHandler;
 
     use crate::agent::tools::{FsTool, Outcome, ShellTool, Tool, ToolRegistry};
@@ -406,7 +396,7 @@ mod tests {
         }
     }
 
-    /// 最小执行门夹具：deps 全用空实现，只有工具箱与权限引擎由用例给。
+    /// 最小执行门夹具：组件集全用空实现，只有工具箱与权限引擎由用例给。
     /// 不真起 provider / 执行服务——run 用不到它们。交回的会话 id 本用例独一份：
     /// 工具产物落在它的会话目录下，用例拿它喂 run
     async fn gate_fixture(
@@ -416,36 +406,28 @@ mod tests {
     ) -> (ToolGate, AgentToolSet, String) {
         crate::tests::init_test_data_root();
         let session = crate::tests::unique_scope_id("gate");
-        let mut deps = RuntimeDeps::new(
+        let mut components = ComponentSet::new(
             Arc::new(crate::tests::TestSelector::empty()),
             Arc::new(crate::tests::TestContextFactory),
             Arc::new(crate::tests::TestPrompt::default()),
         );
-        deps.working_dir = working_dir.to_path_buf();
-        deps.permission = Arc::new(Mutex::new(engine));
-        deps.tools = registry.clone();
-        deps.sink = Arc::new(AgentEventStream::new(session.clone(), "main"));
-        deps.recorder = Arc::new(crate::tests::NoopRecorder);
-        let runtime = AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
-            id: "main".to_string(),
-            context_policy: None,
-            window: None,
-            global_policy: ContextPolicy::default(),
-            user_context: crate::agent::runtime::UserContext::default(),
-            initial_context: Vec::new(),
-            scope_cancel: tokio_util::sync::CancellationToken::new(),
-            deps: deps.clone(),
-        });
-        let runtime = Arc::new(Mutex::new(runtime));
-        let (cancel, context_manager, permission) = {
+        components.permission = Arc::new(Mutex::new(engine));
+        components.tools = registry.clone();
+        components.sink = Arc::new(AgentEventStream::new(session.clone(), "main"));
+        components.recorder = Arc::new(crate::tests::NoopRecorder);
+        let runtime = Arc::new(Mutex::new(crate::tests::test_runtime(
+            components,
+            working_dir,
+        )));
+        let (cancel, context_manager, components) = {
             let rt = runtime.lock().await;
             (
                 rt.cancel.clone(),
                 rt.context_manager.clone(),
-                rt.permission(),
+                load(&rt.components),
             )
         };
-        let gate = ToolGate::new(deps, runtime, permission, context_manager, cancel);
+        let gate = ToolGate::new(components, runtime, context_manager, cancel);
         let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
         (gate, tool_set, session)
     }

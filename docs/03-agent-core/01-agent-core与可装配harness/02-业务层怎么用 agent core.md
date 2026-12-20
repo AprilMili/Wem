@@ -4,153 +4,137 @@
 
 agent 本身在 `wem-agent-core` 里。它不认识会话、数据库和配置文件，只认识业务交给它的东西。所以业务用 core 就三件事：起 agent 的时候把它要的东西交齐；来一句话的时候交给它；它跑起来以后读它的事件流、替它落库。下面沿着这句话的路径走一遍，每一步都给出仓库里的代码。
 
-先把三步的骨架放在这里，示意用，字段省略了：
+下面是一个完整能跑的程序，三步，没有占位字段。它在仓库里是 `wem-rs/crates/wem-agent/examples/hello.rs`，设好环境变量 `WEM_EXAMPLE_API_KEY` 就能 `cargo run -p wem-agent --example hello` 看它回答。这里省略的只有导入：
 
 ```rust
-// 1. 起 agent：交齐东西，拿到一个 runtime
-let runtime = Arc::new(Mutex::new(AgentRuntime::new(AgentRuntimeInit { deps, /* … */ })));
-// 2. 来了一句话：交给它
-AgentRuntime::deliver(&runtime, &session_id, Delivery { input, /* … */ }).await?;
-// 3. 它跑起来后：读事件流
-let mut events = stream.subscribe();
-while let Ok(update) = events.recv().await { /* 把 update 翻译给界面 */ }
+// 1. 模型从哪来：一个端点、一个模型。窗口与输出上限必给——预算按它们算，不许默认成某一档
+let endpoint = EndpointInfo::new("zhipu", "https://open.bigmodel.cn/api/anthropic", ModelApiKind::AnthropicMessages)
+    .key(api_key)
+    .model("glm-4.6", 200_000, 16_384);
+
+// 2. 装：模型名必给，端点、工具、系统提示、预算按需。内部填一份 ComponentSet 调 Agent::assemble
+// 数据根 = 产物（工具超大输出的落盘文件）的落点，由调用方给
+let data_root = std::env::current_dir()?;
+let agent = AgentBuilder::new("glm-4.6").endpoint(endpoint).build(&data_root)?;
+
+// 3. 问一句、答一句：句柄内部订阅事件流、投递、拼文字、等这一轮收尾
+let reply = agent.prompt("用一句话介绍你自己").await?;
+println!("{}", reply.text);
 ```
 
-代码都从仓库原样摘，省略的地方用 `// …` 标出。Run 指一次完整的干活：从一句话进来，到 agent 停手。
+后面的章节按这条路展开：第 2 步藏在 `AgentBuilder` 里的东西——组件集与出生档案怎么填；来一句话时 `deliver` 做了什么；它跑起来以后怎么读事件流、替它落库。代码都从仓库原样摘，省略的地方用 `/* … */` 标出。Run 指一次完整的干活：从一句话进来，到 agent 停手。
 
-## 起 agent：三样必给，其余默认
+## 起 agent：组件集 + 出生档案，交给 Agent::assemble
 
-core 跑一轮要做的事不少：调模型、执行工具、拼上下文、报事件。每一样它都只会调接口，接口背后是谁它不知道。所以起 agent 之前，业务要先定下这些接口是谁。这些依赖装在 `RuntimeDeps` 里（`wem-agent-core/src/agent/runtime/agent.rs`），构造只收三样：
+core 跑一轮要做的事不少：调模型、执行工具、拼上下文、报事件。每一样它都只会调接口，接口背后是谁它不知道。所以起 agent 之前，业务要先定下这些接口是谁。这些接口的实现装在 `ComponentSet` 里（`wem-agent-core/src/agent/runtime/component_set.rs`），构造只收三样：
 
 ```rust
 pub fn new(
-    selector: Arc<dyn ModelSelector>,                 // 这一轮用哪个模型
-    context_factory: Arc<dyn ContextManagerFactory>,  // 上下文管理器怎么造
-    prompt: Arc<dyn PromptText>,                      // 循环自己说的话
+    model: Arc<dyn ModelSelector>,                 // 这一轮用哪个模型
+    context: Arc<dyn ContextManagerFactory>,      // 上下文管理器怎么造
+    prompt: Arc<dyn PromptText>,                   // 循环自己说的话
 ) -> Self
 ```
 
-只收这三样，是因为内核按自己的边界给不了它们的默认值。用哪个模型是产品的配置，内核不读配置文件。上下文怎么拼装、怎么压缩、怎么计量是产品的实现：环境块写什么、说明书从哪来、压缩策略选哪种，内核只知道在固定的点要问哪几类问题。循环自己说的那 8 句话（催报告、坏调用说明、取消占位这些）是产品文案，内核不带字符串。
+只收这三样，是因为内核按自己的边界给不了它们的默认值。用哪个模型是产品的配置，内核不读配置文件。上下文怎么拼装、怎么压缩、怎么计量是产品的实现：环境块写什么、说明书从哪来、压缩策略选哪种，内核只知道在固定的点要问哪几类问题。循环自己说的那 9 句话（催报告、坏调用说明、取消占位、工具面变化这些）是产品文案，内核不带字符串。
 
-其余字段全由内核自己的默认实现填。下面是 `new` 的函数体，每一行就是一个默认值（`wem-agent-core/src/agent/runtime/agent.rs`）：
+其余字段全由内核自己的空实现填。下面是 `new` 的函数体，每一行就是一个默认值（`wem-agent-core/src/agent/runtime/component_set.rs`）：
 
 ```rust
 Self {
-    agent_id: None,
-    selector,
-    working_dir: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
-    budget_tokens: None,
-    context_max_tokens: None,
-    allowed_tools: Vec::new(),
-    system_prompt_override: None,
-    // 空规则集：没有 deny / ask，一切按默认放行
-    permission: Arc::new(Mutex::new(PermissionEngine::from_parts(
-        RuleSet::default(),
-        std::path::Path::new("."),
-        Vec::new(),
-        false,
-    ))),
-    tools: Arc::new(ToolRegistry::new()),
-    execution: Arc::new(ExecutionResources::without_capabilities()),
-    hooks: SharedHooks::new(Arc::new(HookEngine::new(Vec::new()))),
-    artifact_store: Arc::new(MemoryArtifactStore::default()),
-    stats: Arc::new(MemoryStats::default()),
-    // 身份占位：产品按 scope / agent 换成会话的事件流
-    sink: Arc::new(AgentEventStream::new("standalone", "main")),
-    projector: ContextProjector,
-    context_factory,
-    surface: Arc::new(AllTools),
+    model,
+    context,
     prompt,
     recorder: Arc::new(InMemoryRecorder::default()),
+    stats: Arc::new(MemoryStats::default()),
+    tools: Arc::new(ToolRegistry::new()),
+    surface: Arc::new(AllTools),
+    artifacts: Arc::new(MemoryArtifactStore::default()),
+    hooks: SharedHooks::new(Arc::new(HookEngine::new(Vec::new()))),
+    // 空规则集：没有 deny / ask，一切按默认放行
+    permission: Arc::new(Mutex::new(PermissionEngine::from_parts(/* … */))),
+    execution: Arc::new(ExecutionResources::without_capabilities()),
+    // 身份占位：产品按 scope / agent 换成会话的事件流
+    sink: Arc::new(AgentEventStream::new("standalone", "main")),
 }
 ```
 
 字段本身长这样（注释略，类型就是业务要交的东西）：
 
 ```rust
-pub struct RuntimeDeps {
-    pub agent_id: Option<String>,
-    pub selector: Arc<dyn ModelSelector>,
-    pub working_dir: std::path::PathBuf,
-    pub budget_tokens: Option<u64>,
-    pub context_max_tokens: Option<u32>,
-    pub allowed_tools: Vec<String>,
-    pub system_prompt_override: Option<String>,
-    pub permission: Arc<Mutex<PermissionEngine>>,
-    pub tools: Arc<ToolRegistry>,
-    pub execution: Arc<ExecutionResources>,
-    pub hooks: SharedHooks,
-    pub artifact_store: Arc<dyn crate::agent::tools::ArtifactStore>,
-    pub stats: Arc<dyn StatsSink>,
-    pub sink: Arc<AgentEventStream>,
-    pub projector: ContextProjector,
-    pub context_factory: Arc<dyn ContextManagerFactory>,
-    pub surface: Arc<dyn crate::agent::tools::ToolSurface>,
-    pub prompt: Arc<dyn crate::agent::prompt_text::PromptText>,
+pub struct ComponentSet {
+    pub model: Arc<dyn ModelSelector>,
+    pub context: Arc<dyn ContextManagerFactory>,
+    pub prompt: Arc<dyn PromptText>,
     pub recorder: Arc<dyn RunRecorder>,
+    pub stats: Arc<dyn StatsSink>,
+    pub tools: Arc<ToolRegistry>,
+    pub surface: Arc<dyn ToolSurface>,
+    pub artifacts: Arc<dyn ArtifactStore>,
+    pub hooks: SharedHooks,
+    pub permission: Arc<Mutex<PermissionEngine>>,
+    pub execution: Arc<ExecutionResources>,
+    pub sink: Arc<AgentEventStream>,
 }
 ```
 
-业务的 `create_agent`（`wem-agent/src/agent/assembly/create_agent.rs`）先解析三样必给的，再用 `new` 打底，把产品交齐的字段盖上去。三样里，模型路由优先用产品给的 `ConfigSelector`（它读会话配置表）；没给就按配置里的模型名在目录里解析。上下文管理器工厂是产品的 `ContextManagerDeps`：文案、环境探针、记录出口、配置快照、压缩策略都在它手里。文案就是装配环境里的那一份：
+不算组件的数另装一份 `AgentProfile`（`wem-agent-core/src/agent/runtime/profile.rs`）：身份（id、会话里的关联键、工作目录）、单轮预算、窗口上限、工具名单、身份段覆盖、上下文策略的出生值、初始消息、用户上下文、作用域取消令牌。`Agent::assemble(components, profile)` 出生一个 agent，交回 `Agent` 句柄；`AgentRuntime::new` 是内核内部的，外面不直接构造。
+
+产品的 `create_agent`（`wem-agent/src/agent/assembly/create_agent.rs`）只做翻译：配置与出生事实翻成 `AgentProfile`，组件集原样交进去。组件集由调用方造齐——`SessionRegistry` 为主 agent 填（`agent/sessions/registry.rs`）。三样里，模型路由用产品的 `ConfigSelector`（它读会话配置表）；上下文管理器工厂是产品的 `ContextManagerDeps`（`SessionDeps::context_factory`，`agent/sessions/session_deps.rs`；压缩策略按名字在 create_agent.rs 取）：文案、环境探针、记录出口、配置快照、压缩策略都在它手里。文案就是会话依赖里的那一份：
 
 ```rust
-let settings = runtime_config::load(&env.settings);
-// 两档额度在这里定档：内核只收算好的一个数
-let context_max_tokens = settings.context_limits.max_tokens_for(identity.kind);
-let window = settings.catalog.resolve_window(&config.model).1;
-let selector = env
-    .selector
-    .clone()
-    .unwrap_or_else(|| Arc::new(ByNameSelector::new(config.clone(), settings.clone())));
-let context_factory = Arc::new(ContextManagerDeps {
-    prompt: env.prompt.clone(),
-    probe: env.probe.clone(),
-    // 与 RuntimeDeps.recorder 是同一个实例：消息记录只有这一条写路径
-    recorder: env.recorder.clone(),
-    snapshot: env.settings.clone(),
+Arc::new(ContextManagerDeps {
+    prompt: deps.prompt.clone(),
+    probe: deps.probe.clone(),
+    // 与组件集的 recorder 是同一个实例：消息记录只有这一条写路径
+    recorder,
+    catalog: deps.catalog.clone(),
     compaction: compaction_strategy_of(config),
-});
-let mut deps = RuntimeDeps::new(selector, context_factory, env.prompt.clone());
-deps.agent_id = identity.agent_key.clone();
-deps.working_dir = config.working_dir.clone();
-// …budget_tokens、context_max_tokens、allowed_tools、system_prompt_override
-deps.permission = env.permission.clone();
-deps.tools = env.tools.clone();
-deps.execution = env.execution.clone();
-deps.artifact_store = env.artifacts.clone();
-deps.hooks = env.hooks.clone();
-deps.stats = env.stats.clone();
-deps.sink = env.sink.clone();
-deps.surface = Arc::new(SessionToolSurface::new(
-    env.enabled_sources.clone(),
-    identity.kind,
-));
-deps.recorder = env.recorder.clone();
-```
-
-盖上去的值来自 `AssemblyEnv`（`wem-agent/src/agent/assembly/env.rs`）。产品在 `SessionRegistry` 里按会话填它（`agent/sessions/registry.rs`）：数据库记录器、会话的事件流、读盘装好的权限引擎、`ConfigSelector`、钩子的共享句柄。没有产品的调用方用 `AssemblyEnv::standalone` 配默认值。
-
-清单之外，出生还要几样事实（`AgentRuntimeInit`）：这个 agent 的 id、从消息记录重放出来的初始消息、会话级的取消令牌，以及策略与窗口的出生值。主 agent 的出生（`agent/sessions/registry.rs`，经 `create_agent`）：
-
-```rust
-AgentRuntime::new(AgentRuntimeInit {
-    id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
-    // …context_policy、window、global_policy、user_context：策略与窗口的出生值
-    initial_context: viewed,
-    scope_cancel: session_cancel.clone(),
-    deps,
 })
 ```
 
-权限引擎在 `RuntimeDeps.permission` 而不在出生事实里：它是会话里的主 agent 和子 agent 共享的同一份，用户批过的规则落在同一处，活得和 runtime 一样久。
+组件集的其余字段，产品按会话填：数据库记录器、会话的事件流、读盘装好的权限引擎、产品的工具面、会话依赖里的工具箱 / 执行资源 / 统计 / 钩子 / 产物存储。主 agent 的出生（`agent/sessions/registry.rs`）：
 
-`AgentRuntime::new` 拿到这些东西后只做两件事：调 `context_factory.create` 造出上下文管理器，从 `scope_cancel` 派一个子令牌给这一轮用。新 runtime 的状态是 `Idle`，队列为空。业务把它放进自己的 `Session`；`Session` 是业务类型，core 里没有它。
+```rust
+let mut components = ComponentSet::new(
+    Arc::new(ConfigSelector::new(/* 目录快照、会话配置表、主 agent 键 */)),
+    self.deps.context_factory(recorder.clone(), &config),
+    self.deps.prompt.clone(),
+);
+components.tools = self.deps.tools.clone();
+components.execution = services.resources.clone();
+// 主 agent 出生：权限引擎由业务装配（全局 + 文件夹配置在这里加载）
+components.permission = Arc::new(Mutex::new(crate::agent::permission::engine_for(
+    &config.working_dir,
+)));
+components.recorder = recorder;
+components.sink = Arc::new(event_tx.clone());
+// …stats、hooks、artifacts、surface 同理
+let main_agent = crate::agent::assembly::create_agent(
+    &config,
+    crate::agent::assembly::AgentIdentity {
+        id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
+        agent_key: None,
+        initial_context: viewed,
+        // …user_context、scope_cancel、context_max_tokens、window、global_policy：
+        // 两个额度相关的数由产品按角色与目录算好（内核只收算好的数）
+    },
+    components,
+);
+let main_runtime = main_agent.runtime().clone();
+```
 
-子 agent 走同一条路，代码在 `agent/sessions/session/subagents.rs`。同样经 `create_agent`，差别只在 `AssemblyEnv` 与配置的值：`agent_id` 是子 agent 自己的 id，记录器按 agent_id 各一份，权限引擎沿用主 agent 那份，工具名单和窗口上限按子 agent 的配置算。
+权限引擎在 `ComponentSet.permission` 而不在出生档案里：它是会话里的主 agent 和子 agent 共享的同一份，用户批过的规则落在同一处，活得和 runtime 一样久。
+
+`Agent::assemble` 拿到这些东西后只做两件事：调 `context.create` 造出上下文管理器，从 `scope_cancel` 派一个子令牌给这一轮用。新 runtime 的状态是 `Idle`，队列为空。业务把运行时放进自己的 `Session`；`Session` 是业务类型，core 里没有它。
+
+子 agent 走同一条路，代码在 `agent/sessions/session/subagents.rs`。组件集由 `sub_components` 填：与主 agent 共享工具箱、执行资源、统计、文案、钩子、产物存储与权限引擎，只换记录器、事件流、工具面与模型路由；额度按子 agent 的档算。复制出来的子 agent（fork）把父 agent 此刻的 `transferable_messages()`、生效策略与用户上下文放进出生档案，一次出生就带上全部上下文。
+
+装好的 agent 在运行中可以换组件（`Agent::replace_components_with`、`set_model`、`replace_context`）：每个 Turn 开始拍一张组件集快照，模型、工具箱、工具面、文案、钩子在下一个 Turn 生效；记录器、事件流、统计绑定 agent 的身份与账本，只能在空闲时换；上下文管理器整轮持有，`replace_context` 只在空闲时做。没有产品的调用方用 `standalone(模型名, 端点)` 取一份默认组件集，改字段后再 `create_agent`（见 `wem-agent/src/agent/assembly/standalone.rs`）。
 
 ## core 回头问业务的几件事
 
-`RuntimeDeps` 里写成 `Arc<dyn …>` 的字段，是业务实现的接口。core 跑到相应的地方就回头问一次。每个接口看两段代码：core 定的 trait，业务的实现。
+`ComponentSet` 里写成 `Arc<dyn …>` 的字段，是业务实现的接口。core 跑到相应的地方就回头问一次。每个接口看两段代码：core 定的 trait，业务的实现。
 
 **这一轮用哪个模型。** core 每个 Turn 开头问一次（`wem-agent-core/src/agent/runtime/model_selector.rs`）。Turn 是 Run 里的一段任务，一段做完后队列里还有话就接着开下一段。
 
@@ -161,14 +145,14 @@ pub trait ModelSelector: Send + Sync {
 }
 ```
 
-业务的 `ConfigSelector` 读配置来回答（`wem-agent/src/agent/endpoints/selector.rs`）：
+业务的 `ConfigSelector` 读配置来回答（`wem-agent/src/agent/sessions/model_selector.rs`）：
 
 ```rust
 impl ModelSelector for ConfigSelector {
     fn resolve(&self, agent_id: &str) -> Result<Model, ResolveFailure> {
         let key = if agent_id.is_empty() { self.main_key.as_str() } else { agent_id };
         let config = self.config_of(key).unwrap_or_default();
-        let current = crate::agent::sessions::runtime_config::load(&self.config);
+        let current = crate::agent::catalog::snapshot::load(&self.catalog);
         // …按 agent 点名的模型或默认选择查路由，组装出 Model
     }
 }
@@ -213,7 +197,7 @@ impl ContextManagerFactory for ContextManagerDeps {
 
 `ContextManager` 本身有二十来个方法，全在业务的 `DefaultContextManager` 上实现；core 只在固定的点调它们。
 
-**循环自己说的话。** 催报告、坏调用说明、取消占位这类话，core 只定什么时候说，措辞全在业务（`wem-agent-core/src/agent/prompt_text.rs`，八个方法）。比如子 agent 想结束却没交报告时，core 调 `nudge_stalled`，业务给的话是（`wem-agent/src/agent/sessions/prompt_text.rs`）：
+**循环自己说的话。** 催报告、坏调用说明、取消占位、工具面变化这类话，core 只定什么时候说，措辞全在业务（`wem-agent-core/src/agent/prompt_text.rs`，九个方法）。比如子 agent 想结束却没交报告时，core 调 `nudge_stalled`，业务给的话是（`wem-agent/src/agent/prompt/default.rs`）：
 
 ```rust
 fn nudge_stalled(&self) -> String {
@@ -232,7 +216,7 @@ impl StatsSink for AgentStats {
 }
 ```
 
-**core 自带的默认值。** 上面 `new` 里填的那几个都是 core 自己的类型，业务不必实现：`MemoryStats` 是内存里的原子计数器（`runtime/stats_sink.rs`）；`MemoryArtifactStore` 把产物留在内存，引用里的 path 是取回的键（`tools/layer/artifact.rs`）；`AllTools` 的工具名单等于注册表全量（`tools/layer/tool_surface.rs`）；`InMemoryRecorder` 把消息、终态与边界留在进程里（`runtime/recorder.rs`）；`ContextProjector` 是内部视图到模型输入的投影（`runtime/provider_input.rs`）；`AgentEventStream` 是事件流（`events/event_stream.rs`），`RuntimeDeps.sink` 就是它，业务只创建它并订阅。`EventSink` 这个 trait 只剩工具执行上下文在用：工具回报进度时调它的 `emit`，构造上下文时 core 把事件流协变成这个 trait 视图交进去。
+**core 自带的默认值。** `ComponentSet::new` 填的几个都是 core 自己的空实现，业务不必实现：`InMemoryRecorder` 把消息、终态与边界留在进程里（`runtime/recorder.rs`）；`MemoryStats` 是内存里的原子计数器（`runtime/stats_sink.rs`）；空的 `ToolRegistry`（一个工具都没注册，`tools/layer/registry.rs`）；`AllTools` 的工具名单等于注册表全量（`tools/layer/tool_surface.rs`）；`MemoryArtifactStore` 把产物留在内存，引用里的 path 是取回的键（`tools/layer/artifact.rs`）；空的 `SharedHooks`（没有钩子，`hook/shared.rs`）；空规则集的 `PermissionEngine`（没有 deny / ask，一切按默认放行，`permission/engine.rs`）；`ExecutionResources::without_capabilities`（没有后台作业、没有产品能力包，`runtime/resources.rs`）；`AgentEventStream::new("standalone", "main")`（事件流，`events/event_stream.rs`），业务只创建自己的那一份并订阅。空实现只有一个用途：让骨架自己能实例化、能测，产品按需换掉。`EventSink` 这个 trait 只剩工具执行上下文在用：工具回报进度时调它的 `emit`，构造上下文时 core 把事件流协变成这个 trait 视图交进去。
 
 ## 来了一句话：交给 `AgentRuntime::deliver`
 
@@ -331,7 +315,7 @@ pub enum AgentUpdate {
 
 ## 对话怎么落库：实现 `RunRecorder`
 
-core 只知道「发生了一个事实」：模型输出了一段话、一批工具有了结果、几条排队输入被取走了、上下文被压缩或清空或回退了。写到哪、写成什么形状它不知道，所以在固定的点把事实交给 recorder，业务的实现写库，再返回一条要进上下文的消息。循环的事实与上下文管理器的边界走同一个 recorder：`ContextManagerDeps.recorder` 与 `RuntimeDeps.recorder` 是同一个实例，消息记录只有这一条写路径。trait 在 `wem-agent-core/src/agent/runtime/recorder.rs`：
+core 只知道「发生了一个事实」：模型输出了一段话、一批工具有了结果、几条排队输入被取走了、上下文被压缩或清空或回退了。写到哪、写成什么形状它不知道，所以在固定的点把事实交给 recorder，业务的实现写库，再返回一条要进上下文的消息。循环的事实与上下文管理器的边界走同一个 recorder：`ContextManagerDeps.recorder` 与 `ComponentSet.recorder` 是同一个实例，消息记录只有这一条写路径。trait 在 `wem-agent-core/src/agent/runtime/recorder.rs`：
 
 ```rust
 #[async_trait::async_trait]
@@ -359,7 +343,7 @@ pub enum RecorderBoundary {
 }
 ```
 
-业务的 `SessionRecorder` 把事实写成 `AgentMessage` 落库，再把同一条消息交回去；边界翻成数据库写命令 `HistoryWrite` 落库（`wem-agent/src/agent/sessions/recorder.rs`）：
+业务的 `SessionRecorder` 把事实写成 `AgentMessage` 落库，再把同一条消息交回去；边界翻成数据库写命令 `HistoryWrite` 落库（`wem-agent/src/agent/storage/recorder.rs`）：
 
 ```rust
 impl RunRecorder for SessionRecorder {
@@ -420,7 +404,7 @@ return reply.send(decision).map_err(|_| ResolvePermissionError::ApprovalChannelC
 // 拒绝性的检查都放在占运行位之前：被拒绝的请求不碰运行态。
 // 压缩模型配了就用快照里造好的接口（与后台压缩同一路由），没配沿用
 // 会话当前模型
-let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
 let provider = match current.compaction_api.clone() {
     Some(api) => api,
     None => { /* …按会话当前模型查路由 */ }
@@ -454,4 +438,4 @@ prepared_run.commit(|run| {
 
 顺序固定在 `commit` 里：置 `Running` 在登记成员之前，关掉「成员表已见、run 未起」的派发窗口；登记失败时成员表与运行位都不会留下「有成员没任务」的一半。
 
-回到开头那句话：起 agent 时 `RuntimeDeps::new` 打底、盖上产品的字段，调 `AgentRuntime::new`；来一句话时调 `deliver`；它跑起来后订阅 `AgentEventStream`、实现 `RunRecorder`；取消、审批、压缩这些直接拿 runtime 调。core 的代码里没有 `Session`、没有数据库、没有配置文件。
+回到开头那句话：起 agent 时 `ComponentSet::new` 打底、盖上产品的字段，连同出生档案调 `Agent::assemble`；来一句话时调 `deliver`；它跑起来后订阅 `AgentEventStream`、实现 `RunRecorder`；取消、审批、压缩这些直接拿 runtime 调。core 的代码里没有 `Session`、没有数据库、没有配置文件。

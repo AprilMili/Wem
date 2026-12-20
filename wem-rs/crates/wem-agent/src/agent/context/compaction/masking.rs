@@ -55,7 +55,7 @@ impl FoldPlan {
 pub(crate) fn plan(
     messages: &[AgentMessage],
     cutoff: usize,
-    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> Option<FoldPlan> {
     if cutoff == 0 || cutoff >= messages.len() {
         return None;
@@ -101,8 +101,8 @@ pub(crate) fn plan(
         };
         kept.push((message.kind().clone(), text.trim().to_string()));
     }
-    // 尾部交代丢了什么、留了什么——措辞归 PromptText，这里只给数
-    let digest = prompt.fold_digest(&crate::agent::sessions::prompt_text::FoldDigest {
+    // 尾部交代丢了什么、留了什么——措辞归 AssemblyPrompt，这里只给数
+    let digest = prompt.fold_digest(&crate::agent::prompt::FoldDigest {
         dropped_results,
         dropped_bytes,
         dropped_errors,
@@ -182,7 +182,7 @@ mod tests {
             AgentMessage::user("继续"),
         ];
         // 热区只留最后一条 → 前面四条进入压缩
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
+        let prompt = crate::agent::prompt::DefaultPrompt;
         let plan = plan(&messages, 4, &prompt).expect("应产出摘要");
 
         assert_eq!(plan.replaced, 4);
@@ -208,7 +208,7 @@ mod tests {
             tool_result("t1", &"x".repeat(3_000), false),
             AgentMessage::user("继续"),
         ];
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
+        let prompt = crate::agent::prompt::DefaultPrompt;
         let plan = plan(&messages, 2, &prompt).expect("应产出摘要");
         assert!(
             plan.digest.contains("已移除 1 条工具输出（3000 字节）"),
@@ -229,7 +229,7 @@ mod tests {
             tool_result("t1", "error: boom", true),
             AgentMessage::user("继续"),
         ];
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
+        let prompt = crate::agent::prompt::DefaultPrompt;
         let plan = plan(&messages, 2, &prompt).expect("应产出摘要");
         assert!(
             plan.digest.contains("其中 1 条是错误输出"),
@@ -249,7 +249,7 @@ mod tests {
             }],
         );
         let messages = vec![thinking, AgentMessage::user("继续")];
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
+        let prompt = crate::agent::prompt::DefaultPrompt;
         let plan = plan(&messages, 1, &prompt).expect("应产出摘要");
         assert!(
             plan.digest.contains("1 段推理草稿"),
@@ -271,12 +271,7 @@ mod tests {
         let messages = vec![digest, AgentMessage::user("字".repeat(10_000))];
 
         assert!(
-            plan(
-                &messages,
-                1,
-                &crate::agent::sessions::prompt_text::DefaultPrompt
-            )
-            .is_none(),
+            plan(&messages, 1, &crate::agent::prompt::DefaultPrompt).is_none(),
             "只有正文：机械压缩无从下手，交给摘要"
         );
     }

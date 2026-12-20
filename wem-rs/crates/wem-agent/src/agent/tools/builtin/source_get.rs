@@ -88,7 +88,7 @@ impl Tool for SourceGet {
         if let Some(detail) = &source.detail {
             out.push_str(&format!("Detail: {detail}\n"));
         }
-        if let Some(detail) = runtime_detail(source.id.as_str()) {
+        if let Some(detail) = runtime_detail(ctx, source.id.as_str()) {
             out.push_str(&format!("Detail: {detail}\n"));
         }
         out.push_str("Operations:\n");
@@ -112,7 +112,8 @@ mod tests {
 
     #[tokio::test]
     async fn gets_a_source_with_its_operations() {
-        let ctx = crate::tests::test_ctx(std::path::Path::new("."));
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = crate::tests::test_ctx(std::path::Path::new("."), sessions_root.path());
         let get = SourceGet
             .execute(serde_json::json!({"source_id": "builtin:filesystem"}), &ctx)
             .await;
@@ -139,7 +140,8 @@ mod tests {
 
     #[tokio::test]
     async fn source_get_rejects_unknown_source() {
-        let ctx = crate::tests::test_ctx(std::path::Path::new("."));
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = crate::tests::test_ctx(std::path::Path::new("."), sessions_root.path());
         let got = SourceGet
             .execute(serde_json::json!({"source_id": "builtin:nope"}), &ctx)
             .await;

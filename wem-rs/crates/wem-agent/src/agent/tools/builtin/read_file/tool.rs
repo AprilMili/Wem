@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::agent::storage::file_tracker::ReadTrackerHandle;
 use crate::agent::tools::paths::resolve_path;
-use crate::agent::tools::shared::file_tracker::ReadTrackerHandle;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// read_file 缺省分页上限（不显式传 limit 时的最大行数）。4000 行让常见源文件
@@ -232,9 +232,7 @@ mod tests {
 
     fn tool() -> FileRead {
         FileRead {
-            file_tracker: std::sync::Arc::new(
-                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
-            ),
+            file_tracker: std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
         }
     }
 
@@ -259,7 +257,8 @@ mod tests {
     async fn reading_a_session_artifact_is_marked_and_a_plain_file_is_not() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         std::fs::write(dir.path().join("plain.txt"), "hello\n").unwrap();
-        let ctx = tests::test_ctx(dir.path());
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = tests::test_ctx(dir.path(), sessions_root.path());
         // 与生产同一条路落一份 artifact：路径落在本会话的 session_dir/tools 下
         let mut spilled = ToolResult::ok("x".repeat(100));
         spilled.spill(ctx.artifacts.as_ref()).await;
@@ -292,8 +291,6 @@ mod tests {
             !mixed.from_artifact,
             "混着普通文件时，这段正文不是某份落盘内容的副本"
         );
-
-        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.scope_id)).await;
     }
 
     /// 缺省分页：一趟读满 DEFAULT_MAX_LINES 行，并写明续读方式（超限不静默截断）
@@ -304,7 +301,8 @@ mod tests {
         let body: String = (1..=total).map(|line| format!("line {line}\n")).collect();
         std::fs::write(dir.path().join("big.txt"), body).unwrap();
 
-        let ctx = tests::test_ctx(dir.path());
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = tests::test_ctx(dir.path(), sessions_root.path());
         let result = tool()
             .execute(serde_json::json!({"files": [{"path": "big.txt"}]}), &ctx)
             .await;
@@ -329,12 +327,8 @@ mod tests {
     /// 通道，不能被按字符范围当正文读成一坨乱码
     #[tokio::test]
     async fn binary_artifact_still_goes_through_the_image_channel() {
-        let (_work_dir, mut ctx) = tests::test_ctx_in_temp_dir();
-        tests::rebind_scope(
-            &mut ctx,
-            format!("artifact-image-{}", uuid::Uuid::new_v4().simple()),
-        );
-        let tools_dir = wem_layout::session_dir(&ctx.ident.scope_id).join("tools");
+        let (_work_dir, sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        let tools_dir = sessions_root.path().join(&ctx.ident.scope_id).join("tools");
         std::fs::create_dir_all(&tools_dir).unwrap();
         let path = tools_dir.join("shot.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
@@ -352,6 +346,5 @@ mod tests {
             "{}",
             result.content
         );
-        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.scope_id));
     }
 }

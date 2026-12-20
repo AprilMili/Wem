@@ -15,15 +15,24 @@
 //!   通道停泊在这里、订阅不断，下次有人来按需重建并认领
 //! - 崩溃中断：轮次边界不写日志，按消息序列尾部推断
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use dashmap::DashMap;
 use tokio::sync::Mutex;
 
+use crate::agent::catalog::ModelSettings;
+use crate::agent::catalog::snapshot::{
+    CatalogSnapshot, load as load_catalog, replace as replace_catalog,
+};
 use crate::agent::config::AgentConfig;
 use crate::agent::events::event_stream::AgentEventStream;
-use crate::agent::settings::AgentSettings;
+use crate::agent::prompt::DefaultPrompt;
+use crate::agent::sessions::model_selector::AgentConfigTable;
+use crate::agent::sessions::settings::{
+    SessionSettings, load as load_settings, replace as replace_settings,
+};
 use crate::repo::agent_repo::main_agent_key;
 
 use super::catalog::SessionCatalog;
@@ -61,6 +70,9 @@ pub struct SessionRegistry {
     parked: DashMap<String, SessionChannels>,
     /// 执行上下文：装配源（create/load 注入 Session）+ 全局操作的数据面
     deps: SessionDeps,
+    /// 全局助手会话的工作区锚点（产品的 ~/.wem/workspace）：由装配方从布局里取。
+    /// 全局助手没有文件夹，相对路径的草稿落在这里；请求方给的 working_dir 对它无意义
+    assistant_working_dir: PathBuf,
 }
 
 /// 会话生命周期互斥门（load / unload / destroy 共用）。
@@ -114,56 +126,83 @@ impl SessionRegistry {
         super::commands::SessionCommandService::new(self)
     }
 
-    /// 无 DB 构造（测试/内存）：默认配置
-    pub fn new() -> Self {
+    /// 无 DB 构造（测试/内存）：默认目录与设置。data_root 是指纹文件与会话数据的
+    /// 落点，assistant_working_dir 是全局助手的工作区——两处都由调用方给，
+    /// 这里不认识机器布局
+    pub fn new(data_root: &Path, assistant_working_dir: &Path) -> Self {
         Self::assemble(
             None,
-            crate::agent::sessions::runtime_config::RuntimeConfig::default(),
+            CatalogSnapshot::default(),
+            SessionSettings::default(),
             crate::agent::tools::ToolRegistry::new(),
+            data_root,
+            assistant_working_dir,
         )
     }
 
     /// 带 DB 构造（daemon）：启动时修复未闭合 loop，不做预装载（冷启动）。
-    /// 全局配置由调用方经 RuntimeConfig::from_settings 造好——与热重载同一条路，
-    /// 启动与重载读到的才是同一版目录、钩子、压缩选择与策略默认
+    /// 目录快照由调用方经 CatalogSnapshot::build 造好——与热重载同一条路，
+    /// 启动与重载读到的才是同一版目录、压缩选择与策略默认。
+    /// data_root 与 assistant_working_dir 的约定同 new
     pub fn with_db(
         db: crate::repo::Db,
-        settings: crate::agent::sessions::runtime_config::RuntimeConfig,
+        catalog: CatalogSnapshot,
+        settings: SessionSettings,
         tools: crate::agent::tools::ToolRegistry,
+        data_root: &Path,
+        assistant_working_dir: &Path,
     ) -> Self {
-        Self::assemble(Some(db), settings, tools)
+        Self::assemble(
+            Some(db),
+            catalog,
+            settings,
+            tools,
+            data_root,
+            assistant_working_dir,
+        )
     }
 
     fn assemble(
         db: Option<crate::repo::Db>,
-        settings: crate::agent::sessions::runtime_config::RuntimeConfig,
+        catalog: CatalogSnapshot,
+        settings: SessionSettings,
         tools: crate::agent::tools::ToolRegistry,
+        data_root: &Path,
+        assistant_working_dir: &Path,
     ) -> Self {
-        let catalog = SessionCatalog::new();
+        // 与 daemon 启动时建的目录骨架（ensure_layout）同一布局：会话数据都在数据根的 sessions/ 下
+        let sessions_root = data_root.join("sessions");
+        let session_catalog = SessionCatalog::new();
         // 会话域的 agent 工具在装配期注册：构造时捕获控制回调，
         // 不经 ToolContext——工具系统对子 agent 的知识为零。
         // 注册必须发生在 registry 被 Arc 共享之前
         let control: Arc<dyn super::agent_tools::AgentControl> =
-            Arc::new(SessionControl(catalog.shared_map()));
+            Arc::new(SessionControl(session_catalog.shared_map()));
         // 指纹追踪的持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对
         // 「读过/写过哪些文件」的记忆不清零——接着打补丁不需要从头重读每个文件
-        let file_tracker: Arc<dyn crate::agent::tools::shared::file_tracker::ReadTracker> =
-            Arc::new(
-                crate::agent::tools::shared::file_tracker::FileReadTracker::persistent(Arc::new(
-                    crate::agent::sessions::fingerprint_store::FileFingerprintStore::at_data_root(),
-                )),
-            );
-        let snapshots = Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default());
-        let hooks = wem_agent_core::agent::hook::SharedHooks::new(Arc::new(settings.hooks.clone()));
+        let file_tracker: Arc<dyn crate::agent::storage::ReadTracker> =
+            Arc::new(crate::agent::storage::FileReadTracker::persistent(
+                Arc::new(crate::agent::storage::FileFingerprintStore::at(data_root)),
+            ));
+        let snapshots = Arc::new(crate::agent::storage::SharedSnapshots::new(&sessions_root));
+        let hooks = wem_agent_core::agent::hook::SharedHooks::new(Arc::new(
+            wem_agent_core::agent::hook::HookEngine::new(
+                settings.hooks.clone().into_iter().map(Into::into).collect(),
+            ),
+        ));
+        // 工具说明按启动时这一份 shell 写；执行器在每个会话装配时按当时的设置解析
+        let shell = settings.shell.clone();
         let deps = SessionDeps {
             db,
-            config: crate::agent::sessions::runtime_config::snapshot(settings),
+            catalog: crate::agent::catalog::snapshot::handle(catalog),
+            settings: crate::agent::sessions::settings::handle(settings),
             hooks,
             tools: Arc::new(tools),
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
             snapshots,
-            prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
-            probe: Arc::new(crate::agent::folder::GitProbe),
+            prompt: Arc::new(DefaultPrompt),
+            probe: Arc::new(crate::agent::context::probe::GitProbe::new(data_root)),
+            sessions_root,
         };
         // 具体工具由业务装配：平台不注册任何工具，这里把内置工具一次补齐。
         // 注册必须发生在 registry 被 Arc 共享之前；编辑工具持有的追踪器与
@@ -173,14 +212,17 @@ impl SessionRegistry {
             deps.history_query_source(),
             file_tracker,
             deps.snapshots.clone(),
+            deps.prompt.clone(),
+            shell.as_deref(),
         );
         super::agent_tools::register_agent_tools(&deps.tools, control);
         Self {
-            catalog,
+            catalog: session_catalog,
             session_gates: Arc::new(DashMap::new()),
             gates_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             parked: DashMap::new(),
             deps,
+            assistant_working_dir: assistant_working_dir.to_path_buf(),
         }
     }
 
@@ -193,9 +235,7 @@ impl SessionRegistry {
     /// 空闲多久自动释放内存（热重载共享）：子 Agent 休眠与会话闲置卸载共用
     /// 这一个数——两件事说的是同一句话「闲着就别占内存」
     pub fn idle_timeout(&self) -> Duration {
-        Duration::from_secs(
-            crate::agent::sessions::runtime_config::load(&self.deps.config).idle_timeout_secs,
-        )
+        Duration::from_secs(load_settings(&self.deps.settings).idle_timeout_secs)
     }
 
     /// 全局工具池。MCP 等外部来源运行期刷新时复用同一个句柄。
@@ -215,7 +255,7 @@ impl SessionRegistry {
         let mut config = config;
         // allowed_tools 保留为筛选策略；每个 Step 再与工具箱解析成 AgentToolSet。
         if config.is_global {
-            let ws = wem_layout::assistant_working_dir();
+            let ws = self.assistant_working_dir.clone();
             std::fs::create_dir_all(&ws).map_err(|e| format!("创建全局助手工作目录失败：{e}"))?;
             config.working_dir = ws;
         }
@@ -243,7 +283,7 @@ impl SessionRegistry {
             self.deps
                 .main_agent_message_log(&main_agent_key(session_id), session_id)
                 .tool_call_ledger(),
-            crate::agent::sessions::args_normalizer(self.deps.tools.clone()),
+            crate::agent::tools::args_normalizer(self.deps.tools.clone()),
         )
     }
 
@@ -264,12 +304,17 @@ impl SessionRegistry {
         let event_tx = channels.main();
         let metadata_tx = channels.metadata();
         let services = self.deps.session_execution(id.clone(), metadata_tx.clone());
-        let artifacts =
-            Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&id));
+        let artifacts = Arc::new(crate::agent::storage::FileArtifactStore::new(
+            &self.deps.sessions_root,
+            &id,
+        ));
         // 会话绑定实例：RPC 侧的列表 / 恢复用它（工具侧的注册表实例在 assemble）
-        let snapshots = Arc::new(crate::agent::sessions::SnapshotStore::new(&id));
+        let snapshots = Arc::new(crate::agent::storage::SnapshotStore::new(
+            &self.deps.sessions_root,
+            &id,
+        ));
         // 逐 agent 的活配置表：本轮先写入主 agent 的配置，路由器与会话共享同一份
-        let configs = crate::agent::endpoints::AgentConfigTable::empty();
+        let configs = AgentConfigTable::empty();
         configs
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -277,50 +322,64 @@ impl SessionRegistry {
         // 已启用的可选来源：会话级、与工具面共享同一份
         let enabled_sources = Arc::new(RwLock::new(config.enabled_sources.clone()));
         let persist_fn = self.deps.main_persist_fn(main_agent_id.clone(), id.clone());
-        let env = crate::agent::assembly::AssemblyEnv {
-            tools: self.deps.tools.clone(),
-            execution: services.resources.clone(),
-            // 主 agent 出生：权限引擎由业务装配（全局 + 文件夹配置在这里加载）
-            permission: Arc::new(Mutex::new(crate::agent::permission::engine_for(
-                &config.working_dir,
-            ))),
-            recorder: Arc::new(crate::agent::sessions::SessionRecorder::new(
-                persist_fn.clone(),
-                self.deps
-                    .main_input_persist_fn(main_agent_id.clone(), id.clone()),
-                self.deps.snapshots.clone(),
-                id.clone(),
-                crate::agent::sessions::MAIN_AGENT_ID.to_string(),
-            )),
-            sink: Arc::new(event_tx.clone()),
-            stats: self.deps.stats.clone(),
-            prompt: self.deps.prompt.clone(),
-            probe: self.deps.probe.clone(),
-            settings: self.deps.config.clone(),
-            hooks: self.deps.hooks.clone(),
-            artifacts: artifacts.clone(),
-            selector: Some(Arc::new(crate::agent::endpoints::ConfigSelector::new(
-                self.deps.config.clone(),
+        let settings = load_settings(&self.deps.settings);
+        let recorder = Arc::new(crate::agent::storage::SessionRecorder::new(
+            persist_fn.clone(),
+            self.deps
+                .main_input_persist_fn(main_agent_id.clone(), id.clone()),
+            self.deps.snapshots.clone(),
+            id.clone(),
+            crate::agent::sessions::MAIN_AGENT_ID.to_string(),
+        ));
+        // 主 agent 的组件：会话级共享的几样（工具箱、执行资源、统计、文案、钩子、产物存储）
+        // 与本 agent 自己的几样（记录器、事件流、工具面、模型路由、权限引擎）
+        let mut components = wem_agent_core::agent::runtime::ComponentSet::new(
+            Arc::new(crate::agent::sessions::model_selector::ConfigSelector::new(
+                self.deps.catalog.clone(),
                 configs.clone(),
                 main_agent_id.clone(),
-            ))),
-            global_policy: crate::agent::sessions::runtime_config::load(&self.deps.config)
-                .global_policy
-                .clone(),
-            enabled_sources: enabled_sources.clone(),
-        };
-        let main_runtime = Arc::new(Mutex::new(crate::agent::assembly::create_agent(
+            )),
+            self.deps.context_factory(recorder.clone(), &config),
+            self.deps.prompt.clone(),
+        );
+        components.tools = self.deps.tools.clone();
+        components.execution = services.resources.clone();
+        // 主 agent 出生：权限引擎由业务装配（全局 + 文件夹配置在这里加载）
+        components.permission = Arc::new(Mutex::new(crate::agent::permission::engine_for(
+            &config.working_dir,
+        )));
+        components.recorder = recorder;
+        components.sink = Arc::new(event_tx.clone());
+        components.stats = self.deps.stats.clone();
+        components.hooks = self.deps.hooks.clone();
+        components.artifacts = artifacts.clone();
+        components.surface = Arc::new(
+            crate::agent::sessions::tool_surface::SessionToolSurface::new(
+                enabled_sources.clone(),
+                crate::agent::AgentKind::Main,
+            ),
+        );
+        let main_agent = crate::agent::assembly::create_agent(
             &config,
             crate::agent::assembly::AgentIdentity {
                 id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
                 agent_key: None,
-                kind: crate::agent::AgentKind::Main,
                 initial_context: viewed,
                 user_context: wem_agent_core::agent::runtime::UserContext::default(),
                 scope_cancel: session_cancel.clone(),
+                context_max_tokens: settings
+                    .context_limits
+                    .max_tokens_for(crate::agent::AgentKind::Main),
+                window: load_catalog(&self.deps.catalog)
+                    .catalog
+                    .resolve_window(&config.model)
+                    .1,
+                global_policy: settings.context_policy.clone(),
             },
-            &env,
-        )));
+            components,
+        );
+        // 会话存的是运行时（审批、投递、休眠都经它）；句柄上其余动作用不着
+        let main_runtime = main_agent.runtime().clone();
         let session = Arc::new(Session::new(super::session::SessionInit {
             id: id.clone(),
             configs,
@@ -413,7 +472,8 @@ impl SessionRegistry {
         // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
         // 不把坏流伪装成空会话
         let history = self.deps.main_agent_message_log(&main_agent_id, id);
-        let snapshot_store = crate::agent::sessions::SnapshotStore::new(id);
+        let snapshot_store =
+            crate::agent::storage::SnapshotStore::new(&self.deps.sessions_root, id);
         let pending_restore = match snapshot_store.pending_restore() {
             Ok(intent) => intent,
             Err(error) => {
@@ -687,7 +747,7 @@ impl SessionRegistry {
         self.parked.remove(&id);
         // 事实没删干净时保留数据目录：消息与工具产物还在引用它
         if removed && facts_deleted {
-            remove_session_data_dir(&id);
+            remove_session_data_dir(&self.deps.sessions_root, &id);
         }
         removed && facts_deleted
     }
@@ -742,7 +802,7 @@ impl SessionRegistry {
         }
         // 会话从此不存在：停泊的通道一并撤掉，订阅者收到通道关闭
         self.parked.remove(id);
-        remove_session_data_dir(id);
+        remove_session_data_dir(&self.deps.sessions_root, id);
         true
     }
 
@@ -812,50 +872,50 @@ impl SessionRegistry {
 
     // ─── 全局操作 ────────────────────────────────────────────
 
-    /// 热重载 agent 配置：读配置 → 重建 providers/registry/hooks → 全部成功才提交。
-    /// 两阶段提交：全局配置快照与 registry/hooks 同批替换——任一步失败全部保留旧态
-    ///（避免「全局新配置 + 运行时旧状态」的分裂）。生效语义：下一轮执行
-    ///（正在跑的不中断）。配置文件的读取是 daemon 的职责，core 不自己读。
-    /// 经 SessionDeps 的共享句柄替换——全部 Session 立即可见
-    pub fn reload_config(&self, cfg: &AgentSettings) -> Result<ReloadSummary, String> {
-        let fresh = crate::agent::sessions::runtime_config::RuntimeConfig::from_settings(
-            cfg,
-            self.deps.prompt.as_ref(),
-        )?;
+    /// 热重载：目录与钩子先全部重建，任一步失败全部保留旧态；全成才换句柄——
+    /// 目录快照、产品设置、钩子三份一起换，读的一方不会拿到「新目录配旧钩子」
+    /// 的组合超过一拍。生效语义：下一轮执行（正在跑的不中断）。配置文件的
+    /// 读取是 daemon 的职责。经 SessionDeps 的共享句柄替换——全部 Session 立即可见
+    pub fn reload(
+        &self,
+        model: &ModelSettings,
+        settings: &SessionSettings,
+    ) -> Result<ReloadSummary, String> {
+        let fresh = CatalogSnapshot::build(model)?;
         let summary = ReloadSummary {
-            model: cfg.model.clone(),
+            model: model.model.clone(),
             default_provider: fresh
                 .catalog
                 .default_entry()
                 .map(|e| e.info.id.clone())
                 .unwrap_or_default(),
             provider_count: fresh.catalog.provider_count(),
-            max_tokens: cfg.max_tokens,
+            max_tokens: model.max_tokens,
         };
-        let hooks = Arc::new(fresh.hooks.clone());
-        // 提交阶段：构建全成之后一次换掉整份快照——读的一方要么全旧、要么全新
-        *self.deps.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);
-        // 钩子与快照是两个句柄，换的先后无法原子：先换快照再换钩子，中间读到的
-        // 是新快照配旧钩子——钩子只会晚一拍生效，不会拿着新钩子配旧模型
+        let hooks = Arc::new(wem_agent_core::agent::hook::HookEngine::new(
+            settings.hooks.clone().into_iter().map(Into::into).collect(),
+        ));
+        // 提交阶段：构建全成之后才换句柄。目录与设置各自整份原子；钩子句柄最后换：
+        // 中间读到的最多是「新目录配旧钩子」，钩子只会晚一拍生效，不会拿着新钩子配旧模型
+        replace_catalog(&self.deps.catalog, fresh);
+        replace_settings(&self.deps.settings, settings.clone());
         self.deps.hooks.replace(hooks);
         Ok(summary)
     }
 
     pub fn list_models(&self) -> Vec<String> {
-        crate::agent::sessions::runtime_config::load(&self.deps.config)
-            .catalog
-            .list_models()
+        load_catalog(&self.deps.catalog).catalog.list_models()
     }
 
     /// 当前这一版的选择串（`[agent].model` 的形状：`<端点或路由>/<模型>`）；
     /// 没配选择就回第一条已注册模型的名字
     pub fn model_selection(&self) -> String {
-        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        let current = load_catalog(&self.deps.catalog);
         match current.catalog.default_selection() {
             Some(selection) => {
                 let head = match &selection.path {
-                    crate::agent::endpoints::ModelSelectionPath::Route(name) => name,
-                    crate::agent::endpoints::ModelSelectionPath::Endpoint(id) => id,
+                    crate::agent::catalog::ModelSelectionPath::Route(name) => name,
+                    crate::agent::catalog::ModelSelectionPath::Endpoint(id) => id,
                 };
                 format!("{head}/{}", selection.model)
             }
@@ -874,15 +934,14 @@ impl SessionRegistry {
 
 /// 删除会话的数据目录（快照、上传、工具大结果都在这里）。
 /// id 只允许是单一路径分量，根目录本身永不删除。
-fn remove_session_data_dir(id: &str) {
-    let sessions_root = wem_layout::sessions_root();
+fn remove_session_data_dir(sessions_root: &Path, id: &str) {
     let name = std::path::Path::new(id);
     if id == "." || id == ".." || name.components().count() != 1 {
         tracing::warn!("拒绝删除非法会话数据目录: {id}");
         return;
     }
-    let dir = wem_layout::session_dir(id);
-    if dir == sessions_root || !dir.starts_with(&sessions_root) {
+    let dir = sessions_root.join(id);
+    if dir == sessions_root || !dir.starts_with(sessions_root) {
         tracing::warn!("拒绝删除越界会话数据目录: {}", dir.display());
         return;
     }
@@ -890,12 +949,6 @@ fn remove_session_data_dir(id: &str) {
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!("删除会话数据目录失败（{}）: {e}", dir.display());
-    }
-}
-
-impl Default for SessionRegistry {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -909,9 +962,9 @@ mod tests {
     /// 文件夹会话维持 folder 派生不变
     #[tokio::test]
     async fn global_session_branches_folder_and_anchor() {
-        // 这个用例会建 ~/.wem/workspace，先把家目录与数据根指到临时目录
-        crate::tests::init_test_data_root();
-        let mgr = SessionRegistry::new();
+        let data_root = tempfile::tempdir().unwrap();
+        let assistant_dir = data_root.path().join("assistant");
+        let mgr = SessionRegistry::new(data_root.path(), &assistant_dir);
 
         // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
         let id = mgr
@@ -928,9 +981,9 @@ mod tests {
             .config_of(&crate::repo::agent_repo::main_agent_key(&id))
             .expect("主 agent 配置在表里");
         assert!(config.is_global);
-        assert_eq!(config.working_dir, wem_layout::assistant_working_dir());
+        assert_eq!(config.working_dir, assistant_dir);
         // 锚点目录确实落盘
-        assert!(wem_layout::assistant_working_dir().is_dir());
+        assert!(assistant_dir.is_dir());
 
         // 对照：文件夹会话 working_dir 正常保留
         let proj = mgr
@@ -949,7 +1002,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_keeps_tool_policy_without_materializing_the_registry() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let expected = vec!["read_file".to_string(), "not_installed_yet".to_string()];
         let id = mgr
             .create_session(AgentConfig {
@@ -969,8 +1022,8 @@ mod tests {
     #[test]
     fn agent_communication_tools_are_role_directional() {
         use crate::agent::tools::ToolSurface;
-        let mgr = SessionRegistry::new();
-        let main_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+        let main_names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
             Default::default(),
             crate::agent::AgentKind::Main,
         )
@@ -1005,7 +1058,7 @@ mod tests {
                 .any(|source_id| source_id.as_str().starts_with("runtime:"))
         );
 
-        let sub_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+        let sub_names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
             Default::default(),
             crate::agent::AgentKind::Sub,
         )
@@ -1030,9 +1083,9 @@ mod tests {
     #[test]
     fn sub_agent_with_stale_allowlist_keeps_core_tools() {
         use crate::agent::tools::ToolSurface;
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let stale = vec!["file_read".to_string(), "file_write".to_string()];
-        let names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+        let names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
             Default::default(),
             crate::agent::AgentKind::Sub,
         )
@@ -1051,7 +1104,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_events_are_isolated_by_explicit_subscription() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let a = mgr
             .create_session(AgentConfig::default())
             .expect("create session a");
@@ -1083,7 +1136,7 @@ mod tests {
     /// 否则下一轮模型只看到 interrupted 状态位，不知道任务为什么没有结果
     #[tokio::test]
     async fn retirement_notes_interrupted_tasks() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -1110,26 +1163,23 @@ mod tests {
 
     #[tokio::test]
     async fn destroy_removes_session_data_dir() {
-        // 这个用例真的往数据根里建目录，先把它指到临时目录
-        crate::tests::init_test_data_root();
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        let dir = wem_layout::session_dir(&id);
+        let dir = mgr.deps.sessions_root.join(&id);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("probe"), b"x").unwrap();
 
         assert!(mgr.destroy_session(&id).await);
         assert!(!dir.exists(), "会话销毁后数据目录应被删除");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn unload_session_requires_idle() {
         use crate::agent::runtime::AgentRunState;
 
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -1144,7 +1194,7 @@ mod tests {
 
     #[tokio::test]
     async fn unload_then_load_restores_persisted_session() {
-        let mgr = registry_with_db();
+        let (mgr, _data_root) = registry_with_db();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -1154,19 +1204,15 @@ mod tests {
         assert!(mgr.session_snapshot(&id).await.is_ok());
     }
 
-    fn registry_with_db() -> SessionRegistry {
-        SessionRegistry::with_db(
-            crate::repo::init_memory_db(),
-            crate::agent::sessions::runtime_config::RuntimeConfig::default(),
-            crate::agent::tools::ToolRegistry::new(),
-        )
+    fn registry_with_db() -> (SessionRegistry, tempfile::TempDir) {
+        crate::tests::registry_with_db(SessionSettings::default())
     }
 
     /// 卸载不断订阅：卸载前挂上的接收端，在会话换出内存、再从库重建之后照常
     /// 收事件——同一个纪元、序号接着走，断线补发还补得到卸载前的那一条
     #[tokio::test]
     async fn unloading_parks_the_channels_and_a_reload_continues_the_same_stream() {
-        let mgr = registry_with_db();
+        let (mgr, _data_root) = registry_with_db();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -1218,7 +1264,7 @@ mod tests {
         use crate::agent::sessions::notice_bus::Notice;
         use std::time::Duration;
 
-        let mgr = registry_with_db();
+        let (mgr, _data_root) = registry_with_db();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -1266,7 +1312,7 @@ mod tests {
     async fn a_full_parking_table_stops_unloading_instead_of_evicting_subscribers() {
         use std::time::Duration;
 
-        let mgr = registry_with_db();
+        let (mgr, _data_root) = registry_with_db();
         let mut watchers = Vec::new();
         let mut ids = Vec::new();
         for _ in 0..=PARKED_CHANNELS_LIMIT {
@@ -1296,7 +1342,7 @@ mod tests {
     /// 销毁一个已卸载的会话：停泊的通道一并撤掉，订阅者收到的是通道关闭
     #[tokio::test]
     async fn destroying_an_unloaded_session_closes_its_parked_channels() {
-        let mgr = registry_with_db();
+        let (mgr, _data_root) = registry_with_db();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -1321,7 +1367,7 @@ mod tests {
     async fn parked_channels_are_reclaimed_once_nobody_is_watching() {
         use std::time::Duration;
 
-        let mgr = registry_with_db();
+        let (mgr, _data_root) = registry_with_db();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -1352,7 +1398,6 @@ mod tests {
     #[tokio::test]
     async fn loading_refuses_when_agent_config_is_broken_or_missing()
     -> Result<(), Box<dyn std::error::Error>> {
-        crate::tests::init_test_data_root();
         let dir = tempfile::Builder::new()
             .prefix("wem-config-broken-")
             .tempdir()
@@ -1361,8 +1406,11 @@ mod tests {
         let db = crate::repo::init_db(&path.to_string_lossy())?;
         let mgr = SessionRegistry::with_db(
             db,
-            crate::agent::sessions::runtime_config::RuntimeConfig::default(),
+            CatalogSnapshot::default(),
+            SessionSettings::default(),
             crate::agent::tools::ToolRegistry::new(),
+            dir.path(),
+            &dir.path().join("assistant"),
         );
         let id = mgr
             .create_session(AgentConfig::default())
@@ -1400,17 +1448,15 @@ mod tests {
     // ─── 文件系统只读视图（fs.list / fs.read）───────────────────
 
     /// 一个工作目录在临时目录里的会话
-    fn session_in(dir: &std::path::Path) -> (SessionRegistry, String) {
-        // 家目录与数据根搬到临时目录：权限引擎读的是那里的全局规则
-        crate::tests::init_test_data_root();
-        let mgr = registry_with_db();
+    fn session_in(dir: &std::path::Path) -> (SessionRegistry, String, tempfile::TempDir) {
+        let (mgr, data_root) = registry_with_db();
         let id = mgr
             .create_session(AgentConfig {
                 working_dir: dir.to_path_buf(),
                 ..Default::default()
             })
             .expect("create session");
-        (mgr, id)
+        (mgr, id, data_root)
     }
 
     /// 越界一律拒：`..` 与工作目录之外的绝对路径都进不去（与 read_file 同一条边界）
@@ -1419,7 +1465,7 @@ mod tests {
         use crate::agent::sessions::FileReadError;
 
         let dir = tempfile::tempdir().unwrap();
-        let (mgr, id) = session_in(dir.path());
+        let (mgr, id, _data_root) = session_in(dir.path());
         std::fs::write(dir.path().join("inside.txt"), "hi").unwrap();
         let outside = dir.path().parent().unwrap().join("wem-fs-outside.txt");
         std::fs::write(&outside, "nope").unwrap();
@@ -1440,7 +1486,7 @@ mod tests {
     #[tokio::test]
     async fn fs_list_pages_a_large_directory_without_gaps_or_repeats() {
         let dir = tempfile::tempdir().unwrap();
-        let (mgr, id) = session_in(dir.path());
+        let (mgr, id, _data_root) = session_in(dir.path());
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join(".hidden"), "x").unwrap();
         for index in 0..120 {
@@ -1485,7 +1531,7 @@ mod tests {
     #[tokio::test]
     async fn fs_list_caps_a_page_at_the_limit() {
         let dir = tempfile::tempdir().unwrap();
-        let (mgr, id) = session_in(dir.path());
+        let (mgr, id, _data_root) = session_in(dir.path());
         for index in 0..520 {
             std::fs::write(dir.path().join(format!("f{index:04}.txt")), "x").unwrap();
         }
@@ -1499,7 +1545,7 @@ mod tests {
     #[tokio::test]
     async fn fs_read_marks_truncation_and_reports_the_real_size() {
         let dir = tempfile::tempdir().unwrap();
-        let (mgr, id) = session_in(dir.path());
+        let (mgr, id, _data_root) = session_in(dir.path());
 
         // 行数超上限
         let body: String = (0..6000).map(|line| format!("line {line}\n")).collect();
@@ -1531,7 +1577,7 @@ mod tests {
     #[tokio::test]
     async fn fs_read_returns_a_marker_for_binary_files() {
         let dir = tempfile::tempdir().unwrap();
-        let (mgr, id) = session_in(dir.path());
+        let (mgr, id, _data_root) = session_in(dir.path());
         std::fs::write(dir.path().join("blob.bin"), [0u8, 159, 146, 150, 0, 1, 2]).unwrap();
 
         let file = mgr.fs_read(&id, "blob.bin").await.expect("读二进制");
@@ -1546,7 +1592,7 @@ mod tests {
         use wem_agent_core::agent::background::{BackgroundKind, BackgroundStatus, BackgroundTask};
 
         let dir = tempfile::tempdir().unwrap();
-        let (mgr, id) = session_in(dir.path());
+        let (mgr, id, _data_root) = session_in(dir.path());
         assert_eq!((mgr.running_sessions(), mgr.running_tasks()), (0, 0));
 
         let session = mgr.get_session(&id).expect("会话在内存里");

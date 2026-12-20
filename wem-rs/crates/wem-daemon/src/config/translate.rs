@@ -1,19 +1,24 @@
-//! 配置文件的形状 → 内核要的配置。
+//! 配置文件的形状 → 应用层要的配置。
 //!
 //! 文件的形状（[agent] 段、audio 段、providers 与 mcp_servers 条目）是前端表单与
-//! daemon 之间的约定，住在 wem-protocol 的 settings；内核只认自己那一套词
-//!（wem-agent 的 AgentSettings / AudioConfig / McpServerConfig、endpoint 的
-//! EndpointInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个内核
+//! daemon 之间的约定，住在 wem-protocol 的 settings；应用层只认自己那一套词
+//!（wem-agent 的 ModelSettings / SessionSettings / AudioConfig / McpServerConfig、
+//! catalog 的 EndpointInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个
+//! 应用层
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
 //!
 //! 为什么住在 daemon 而不是 wem-agent：内核不依赖接口层（wem-agent 的
 //! tests/dependencies.rs 钉着），读文件、翻译文件形状是应用层的事。翻译出的
-//! AgentSettings 交给 wem-agent 的 RuntimeConfig::from_settings 造成快照
+//! ModelSettings 交给 wem-agent 的 CatalogSnapshot::build 造成目录快照，
+//! SessionSettings 整份换进句柄
 
-use wem_agent::agent::endpoints::{EndpointInfo, ModelInfo};
-use wem_agent::agent::harness::{HarnessConfig, HarnessConfigTable};
+use wem_agent::agent::catalog::model_settings::{CompactionConfig, RouteConfig};
+use wem_agent::agent::catalog::{EndpointInfo, ModelInfo, ModelSettings};
+use wem_agent::agent::config::ContextLimits;
 use wem_agent::agent::hook::{HookConfig, HookEvent};
-use wem_agent::agent::settings::{AgentSettings, ContextLimits};
+use wem_agent::agent::prompt::{AssemblyPrompt, DefaultPrompt};
+use wem_agent::agent::sessions::harness::{HarnessConfig, HarnessConfigTable};
+use wem_agent::agent::sessions::settings::SessionSettings;
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
 use wem_agent_core::agent::runtime::ContextPolicy;
@@ -23,63 +28,88 @@ use wem_protocol::settings;
 
 // ─── agent 段 ─────────────────────────────────────────────────
 
-/// [agent] 段 → 内核的全局配置。只搬内核要用的那部分：shell、
-/// budget_tokens、mcp_servers、temperature 由 daemon 自己消费（会话默认值、
-/// MCP 对齐、探测），内核看不到它们
-pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
+/// [agent] 段 → 模型目录的设置。只搬目录要用的那部分：端点、路由、压缩模型、
+/// 生成参数的全局默认
+pub(crate) fn model_settings(s: &settings::AgentSettings) -> ModelSettings {
     let settings::AgentSettings {
         model,
         routes,
         compaction,
-
         max_tokens,
-        max_sub_agents,
-        idle_timeout_secs,
         reasoning_effort,
         thinking_enabled,
         thinking_budget,
         custom_headers,
-        hooks,
         endpoints,
-
-        context_limits,
-        context_policy,
         temperature: _,
         shell: _,
         budget_tokens: _,
         mcp_servers: _,
-        harness,
+        hooks: _,
+        max_sub_agents: _,
+        idle_timeout_secs: _,
+        context_limits: _,
+        context_policy: _,
+        harness: _,
     } = s;
-    AgentSettings {
+    ModelSettings {
         model: model.clone(),
         routes: routes
             .iter()
             .map(|(name, route)| {
                 (
                     name.clone(),
-                    wem_agent::agent::settings::RouteConfig {
+                    RouteConfig {
                         endpoints: route.endpoints.clone(),
                     },
                 )
             })
             .collect(),
-        compaction: wem_agent::agent::settings::CompactionConfig {
+        compaction: CompactionConfig {
             model: compaction.model.clone(),
         },
-
         max_tokens: *max_tokens,
-        max_sub_agents: *max_sub_agents,
-        idle_timeout_secs: *idle_timeout_secs,
         reasoning_effort: reasoning_effort.clone(),
         thinking_enabled: *thinking_enabled,
         thinking_budget: *thinking_budget,
         custom_headers: custom_headers.clone(),
-        hooks: hooks.iter().map(hook).collect(),
         endpoints: endpoints.iter().map(endpoint).collect(),
+        // 图片降级文案是模型可见的话：产品只有默认文案这一套，从它取
+        no_vision_text: Some(DefaultPrompt.no_vision_support()),
+    }
+}
 
+/// [agent] 段 → 产品的会话设置：钩子、池上限、空闲超时、额度、全局策略、harness 表、shell
+pub(crate) fn session_settings(s: &settings::AgentSettings) -> SessionSettings {
+    let settings::AgentSettings {
+        model: _,
+        routes: _,
+        compaction: _,
+        max_tokens: _,
+        max_sub_agents,
+        idle_timeout_secs,
+        reasoning_effort: _,
+        thinking_enabled: _,
+        thinking_budget: _,
+        custom_headers: _,
+        hooks,
+        endpoints: _,
+        context_limits,
+        context_policy,
+        temperature: _,
+        shell,
+        budget_tokens: _,
+        mcp_servers: _,
+        harness,
+    } = s;
+    SessionSettings {
+        hooks: hooks.iter().map(hook).collect(),
+        max_sub_agents: *max_sub_agents,
+        idle_timeout_secs: *idle_timeout_secs,
         context_limits: context_limits_view(context_limits),
         context_policy: context_policy_view(context_policy),
         harness: harness_configs(harness),
+        shell: shell.clone(),
     }
 }
 

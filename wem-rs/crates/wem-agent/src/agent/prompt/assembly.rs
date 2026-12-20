@@ -1,0 +1,91 @@
+//! 装配上下文时业务说的话：身份段、规则、环境块、摘要包装、编辑守卫措辞。
+//!
+//! 这些不是循环私话（循环的那几句在内核 PromptText）——它们随上下文装配走。
+//! AssemblyPrompt 以 PromptText 为超 trait：一个实现同时提供两种视图，
+//! `Arc<dyn AssemblyPrompt>` 可以直接当成 `Arc<dyn PromptText>` 交给内核
+
+use std::path::Path;
+
+use wem_agent_core::agent::message::MessageKind;
+use wem_agent_core::agent::prompt_text::PromptText;
+
+pub trait AssemblyPrompt: PromptText {
+    /// 主 agent 身份段（角色定义 + 工作目录）
+    fn main_identity(&self, working_dir: &Path) -> String;
+    /// 复制子 agent 的身份段
+    fn copy_identity(&self, origin: &str, task_summary: &str) -> String;
+    fn assistant_identity(&self, working_dir: &Path) -> String;
+    fn assistant_rules(&self) -> String;
+    fn rules(&self) -> String;
+    /// 身份被覆写时仍追加的行为底线：override 换的是角色，底线不随角色走
+    fn override_rules(&self) -> String;
+    /// 安全段（与角色定义分离：override 也不该失去安全底线）
+    fn safety(&self) -> String;
+    /// 工具指南段：本 Step 可用工具的使用说明（guides = 工具名 + 用法）
+    fn tools_section(&self, guides: &[(&str, &str)]) -> String;
+    /// 文件夹说明书整段（AGENTS.md 系列；truncated = 总量超限被截断）
+    fn folder_doc(&self, entries: &[(&Path, &str)], truncated: bool) -> String;
+    /// 环境块的初始段（首次组装进 system 静态尾部）
+    fn environment_block(&self, snapshot: &EnvironmentSnapshot) -> String;
+    /// 环境变化的注入段（进消息流）
+    fn environment_update(&self, snapshot: &EnvironmentSnapshot) -> String;
+    /// 压缩多次仍接近窗口上限的警告
+    fn compact_stalled(&self) -> String;
+    /// 编辑类工具的前置拒绝：这个文件本 agent 还没读过
+    fn file_not_read(&self) -> String;
+    /// 编辑类工具的前置拒绝：读之后文件变了（大小与上次记录不同）
+    fn file_modified_since_read(&self, recorded: u64, current: u64) -> String;
+    /// 机械折叠的摘要：丢了什么、留了什么（正文按来源标注）
+    fn fold_digest(&self, digest: &FoldDigest) -> String;
+    /// 重复工具结果的占位（指向上文那条原文）
+    fn repeat_result_stub(&self) -> String;
+    /// daemon 退休时对在跑任务的交代（None = 没有在跑的任务）
+    fn task_interruption(&self, running: &[TaskLine<'_>]) -> Option<String>;
+    /// 非 vision 模型的图片降级文案：模型收到的文字占位
+    fn no_vision_support(&self) -> String;
+    /// 子 agent 把结果交回主 agent 的通道名（工具名，也是提醒里点名的那个词）
+    fn report_channel_name(&self) -> &str;
+    /// 摘要指令（接在真实请求前缀后面的唯一新输入）
+    fn summary_request(&self) -> String;
+    /// 摘要产物写回历史时的包装
+    fn earlier_summary(&self, summary: &str) -> String;
+    /// 找不到对应调用的工具结果的占位
+    fn lost_result_placeholder(&self, tool_use_id: &str) -> String;
+}
+
+/// 环境快照（一次组装时刻的环境状态；变化检测的对比单元）。
+/// 采集动作（找仓库根、跑 git、IDE 上下文从哪来）是实现的事，这里只有
+/// 文案要渲染的事实
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnvironmentSnapshot {
+    pub working_dir: String,
+    /// git 分支（None = 非 git 目录）
+    pub git_branch: Option<String>,
+    /// git 未提交变更数
+    pub git_dirty_files: u32,
+    /// 权限模式（恒 bypass；高敏项——变化必须即时注入）
+    pub permission_mode: &'static str,
+    /// IDE 集成上下文（客户端经 update_context 传入）
+    pub ide_context: Option<String>,
+    /// 子 agent 占用摘要（如 3/10（2 hibernated、1 idle 12m））
+    pub agents: String,
+    /// 全局助手会话（桌面端 ✦ 入口）：界面概念，业务翻译成一条环境事实传进来
+    pub is_global_assistant: bool,
+}
+
+/// 机械折叠的数据面：丢了什么、留了哪些正文（业务算数，措辞归实现）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoldDigest {
+    pub dropped_results: usize,
+    pub dropped_bytes: usize,
+    pub dropped_errors: usize,
+    pub dropped_reasoning: usize,
+    /// 保留下来的对话正文：(来源种类, 正文)
+    pub kept: Vec<(MessageKind, String)>,
+}
+
+/// 退休交代里的一条在跑任务
+pub struct TaskLine<'a> {
+    pub summary: &'a str,
+    pub id: &'a str,
+}

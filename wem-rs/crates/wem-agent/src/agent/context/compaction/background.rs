@@ -40,7 +40,7 @@ pub(crate) async fn run(
 ) {
     let (messages, prompt): (
         Vec<AgentMessage>,
-        Arc<dyn crate::agent::sessions::prompt_text::AssemblyPrompt>,
+        Arc<dyn crate::agent::prompt::AssemblyPrompt>,
     ) = cm.summary_snapshot().await;
     let result = tokio::select! {
         _ = job.cancel.cancelled() => None,

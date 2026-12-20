@@ -5,9 +5,9 @@
 //! - 变化时：<environment-update> 消息注入会话流（actor=system，受控追加）
 //! - 时间：不注入（current_time 工具自查）
 
-use super::probe::EnvironmentProbe;
+use crate::agent::context::probe::EnvironmentProbe;
+use crate::agent::prompt::EnvironmentSnapshot;
 use crate::agent::runtime::UserContext;
-use crate::agent::sessions::prompt_text::EnvironmentSnapshot;
 
 /// 采集环境快照（git 状态 + 工作目录；IDE 部分由调用方从 UserContext 填充）
 pub(crate) async fn collect_environment(
@@ -36,7 +36,7 @@ pub(crate) async fn collect_environment(
     }
 }
 
-// 环境块的措辞（初始段 / 变化段）在 PromptText 实现：快照只有事实，渲染归文案
+// 环境块的措辞（初始段 / 变化段）在 AssemblyPrompt 实现：快照只有事实，渲染归文案
 
 #[cfg(test)]
 mod tests {

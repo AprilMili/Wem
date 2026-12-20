@@ -35,7 +35,7 @@ fn default_idle_timeout_secs() -> u64 {
 }
 
 /// 一套 harness 配置：这次装配要什么样的 agent。字段全可缺省，缺省 = 代码里的常量——
-/// 不写 harness 段就是今天的行为。它是 RuntimeDeps 的具名预设：装配时被翻成
+/// 不写 harness 段就是今天的行为。它是组件集的具名预设：装配时被翻成
 /// 那几个逐 agent 参数，只在会话开始时生效，中途不换（前缀缓存）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct HarnessConfig {
@@ -128,7 +128,7 @@ pub struct CompactionConfig {
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
 /// 两级配置模型：全局（本 struct，wem.json 的 agent 段）给默认值，
 /// 局域（providers[] 的 EndpointInfo）同名字段优先覆盖，
-/// 合并点在 wem-agent 的 agent/endpoints（build_catalog）
+/// 合并点在 wem-agent 的 agent/catalog（build_catalog）
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {

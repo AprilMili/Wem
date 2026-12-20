@@ -1,7 +1,7 @@
 //! System 组装 — system prompt 的编排归上下文管理域
 //!
 //! 「静态基底 + 工具指南 + override」的拼装规则只写在这里。运行时环境
-//! 作为独立 ContextEntry 保存。文案来自 PromptText（模板与编排分离：措辞
+//! 作为独立 ContextEntry 保存。文案来自 AssemblyPrompt（模板与编排分离：措辞
 //! 归业务侧，组合归上下文）。
 
 /// - override 非空：override 顶掉身份段与规则段（用户接管角色定义），
@@ -9,13 +9,15 @@
 /// - 默认结构：identity → tools → rules → safety → folder_doc
 ///
 /// folder_doc 是文件夹事实、会话期稳定，放静态区尾部不破坏前缀缓存。
+use wem_agent_core::agent::tools::AgentToolSet;
+
 pub(crate) fn assemble(
-    tools: &crate::agent::tools::AgentToolSet,
+    tools: &AgentToolSet,
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
     folder_doc: &str,
     is_global_assistant: bool,
-    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> String {
     let tool_guides = tools.prompts();
 
@@ -47,10 +49,11 @@ pub(crate) fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wem_agent_core::agent::tools::ToolRegistry;
 
-    fn empty_tool_set() -> crate::agent::tools::AgentToolSet {
-        let tools = crate::agent::tools::ToolRegistry::new();
-        crate::agent::tools::AgentToolSet::resolve(
+    fn empty_tool_set() -> AgentToolSet {
+        let tools = ToolRegistry::new();
+        AgentToolSet::resolve(
             &tools,
             &tools.all_names(),
             "",
@@ -64,7 +67,7 @@ mod tests {
     fn override_keeps_the_safety_section() {
         let tool_set = empty_tool_set();
         let wd = std::path::Path::new("/tmp/wem-test");
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
+        let prompt = crate::agent::prompt::DefaultPrompt;
         let out = assemble(
             &tool_set,
             wd,

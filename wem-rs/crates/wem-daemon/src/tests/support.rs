@@ -6,7 +6,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use wem_agent::agent::SessionRegistry;
-
+use wem_agent::agent::catalog::CatalogSnapshot;
+use wem_agent::agent::sessions::SessionSettings;
 use wem_agent::agent::tools::ToolRegistry;
 
 use crate::api::methods::{blocks, documents};
@@ -38,12 +39,16 @@ pub(crate) fn init_test_data_root() {
     });
 }
 
-/// 一个带库的会话表：卸载之后要能从库重建，才谈得上订阅跨卸载
-pub(crate) fn hub_with_db() -> Arc<SessionRegistry> {
+/// 一个带库的会话表：卸载之后要能从库重建，才谈得上订阅跨卸载。
+/// 数据根由用例给（独占的 TempDir，绑到变量上活到用例结尾）
+pub(crate) fn hub_with_db(data_root: &std::path::Path) -> Arc<SessionRegistry> {
     Arc::new(SessionRegistry::with_db(
         wem_agent::repo::init_memory_db(),
-        Default::default(),
+        CatalogSnapshot::default(),
+        SessionSettings::default(),
         ToolRegistry::new(),
+        data_root,
+        &data_root.join("assistant"),
     ))
 }
 

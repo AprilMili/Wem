@@ -9,6 +9,7 @@ use crate::model::capabilities::ModelCapabilities;
 ///
 /// 一个 Turn 内所有 Step 共用这一个对象；外部改模型只影响下一个 Turn。
 /// 它不问这个模型由哪家提供、走哪个端点——那是业务的账。
+#[derive(Clone)]
 pub struct Model {
     pub name: String,
     /// 怎么跟它说话（三家报文实现之一）

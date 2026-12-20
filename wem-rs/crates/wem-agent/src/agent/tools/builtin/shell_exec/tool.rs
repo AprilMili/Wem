@@ -2,12 +2,22 @@
 
 use async_trait::async_trait;
 
-use crate::agent::process::commands::current_prompt;
+use crate::agent::process::ShellBackend;
 use crate::agent::tools::{ShellTool, Tool, ToolContext, ToolResult, schema_for};
 
 use super::args::{ShellExecArgs, parse_invocation};
 
-pub(crate) struct ShellExec;
+/// 工具本体。说明文字按装配时选定的解释器生成：Tool::prompt 没有上下文可问，
+/// 解释器随注册交进来，与执行器用的是同一份配置
+pub(crate) struct ShellExec {
+    shell: ShellBackend,
+}
+
+impl ShellExec {
+    pub(super) fn new(shell: ShellBackend) -> Self {
+        Self { shell }
+    }
+}
 
 /// 纯等待到这个秒数就拒绝：拿 shell 当定时器用是反面用法（脚本内部的
 /// 短等待如 sleep 0.4 属正常技巧，放行）
@@ -57,7 +67,7 @@ impl Tool for ShellExec {
     }
 
     fn prompt(&self) -> &str {
-        current_prompt()
+        self.shell.prompt()
     }
 
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
@@ -328,8 +338,9 @@ fn parse_seconds(text: &str) -> Option<f64> {
         .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
-    reg.register_shell(ShellExec);
+/// shell 是 [agent].shell 的原值：None 或空串 = 平台默认
+pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry, shell: Option<&str>) {
+    reg.register_shell(ShellExec::new(ShellBackend::new(shell)));
 }
 
 #[cfg(test)]
@@ -338,6 +349,11 @@ mod tests {
     use crate::agent::tools::Tool;
     use crate::agent::tools::ToolContextCapabilities;
 
+    /// 用例里的 shell_exec：平台默认解释器（注册时的构造同一条路）
+    fn tool() -> ShellExec {
+        ShellExec::new(ShellBackend::new(None))
+    }
+
     /// 命令只有一条工具：前缀与后台都在 shell_exec 上。工具名越少，
     /// 模型选择越少、请求前缀越稳。
     #[test]
@@ -345,9 +361,11 @@ mod tests {
         let registry = crate::agent::tools::ToolRegistry::new();
         crate::agent::tools::builtin::register(
             &registry,
-            std::sync::Arc::new(crate::tests::EmptyHistory),
-            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new()),
-            std::sync::Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+            std::sync::Arc::new(crate::agent::tools::NoHistory),
+            std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
+            /* shell */ None,
         );
         let names = registry.all_names();
         assert!(names.iter().any(|name| name == "shell_exec"));
@@ -379,7 +397,7 @@ mod tests {
     /// 工具面的参数表：跑一条命令所需的一切
     #[test]
     fn schema_covers_the_run_arguments_only() {
-        let schema = ShellExec.input_schema();
+        let schema = tool().input_schema();
         let properties = schema.get("properties").expect("有 properties");
         for key in [
             "command",
@@ -406,16 +424,16 @@ mod tests {
     /// 没给 command：说清楚该怎么调，不要静默。
     #[tokio::test]
     async fn call_without_command_is_explained() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let out = ShellExec.execute(serde_json::json!({}), &ctx).await;
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let out = tool().execute(serde_json::json!({}), &ctx).await;
         let text = format!("{out:?}");
         assert!(text.contains("command"), "错误要指明缺的参数: {text}");
     }
 
     #[tokio::test]
     async fn new_command_requires_description() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let out = ShellExec
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let out = tool()
             .execute(serde_json::json!({"command": "echo ok"}), &ctx)
             .await;
 
@@ -434,15 +452,15 @@ mod tests {
     /// 完成通知，也不留下长任务登记行。
     #[tokio::test]
     async fn quick_foreground_command_returns_without_duplicate_notice() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx.inbox().take_receiver().await.unwrap();
+        let (_dir, _sessions_root, ctx, inbox) = crate::tests::test_ctx_in_temp_dir_with_inbox();
+        let mut notices = inbox.take_receiver().await.unwrap();
         let command = if cfg!(target_os = "windows") {
             "Write-Output ok"
         } else {
             "echo ok"
         };
 
-        let out = ShellExec
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": command,
@@ -463,15 +481,15 @@ mod tests {
     /// 复现用户实拍：后台任务结束了，模型却一直没收到通知（只能靠轮询）
     #[tokio::test]
     async fn backgrounded_command_notifies_after_waiter_gave_up() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
+        let (_dir, _sessions_root, ctx, inbox) = crate::tests::test_ctx_in_temp_dir_with_inbox();
+        let mut notices = inbox.take_receiver().await.expect("通道未被取走");
         let command = if cfg!(target_os = "windows") {
             "Start-Sleep -Milliseconds 400; Write-Output done"
         } else {
             "sleep 0.4; echo done"
         };
 
-        let out = ShellExec
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": command,
@@ -501,7 +519,7 @@ mod tests {
     /// 超过前台等待期时不杀命令、不重启命令，而是把同一任务转成后台句柄。
     #[tokio::test]
     async fn slow_foreground_command_moves_to_background() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
         // 纯 Start-Sleep 会被「纯等待检查」拒掉（那是反面用法），
         // 这里用循环表达「真在跑的长命令」
         let command = if cfg!(target_os = "windows") {
@@ -510,7 +528,7 @@ mod tests {
             "for i in $(seq 1 15); do sleep 1; done"
         };
 
-        let out = ShellExec
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": command,
@@ -541,8 +559,8 @@ mod tests {
     /// 「已运行时长 + 输出尾部」送回，模型不必轮询 task_output、也不必设 timer
     #[tokio::test]
     async fn background_task_reports_progress_on_its_own() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
+        let (_dir, _sessions_root, ctx, inbox) = crate::tests::test_ctx_in_temp_dir_with_inbox();
+        let mut notices = inbox.take_receiver().await.expect("通道未被取走");
         // 一条真跑三秒的命令（纯 Start-Sleep 现在会被拒）：每拍吐一行，
         // 进度才有新增输出可报
         let command = if cfg!(target_os = "windows") {
@@ -551,7 +569,7 @@ mod tests {
             "for i in 1 2 3; do echo tick $i; sleep 1; done"
         };
 
-        let out = ShellExec
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": command,
@@ -569,10 +587,7 @@ mod tests {
         let progress = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
                 let notice = notices.recv().await.expect("通知通道应保持打开");
-                if matches!(
-                    notice.source,
-                    crate::agent::sessions::InboundSource::TaskProgress { .. }
-                ) {
+                if notice.source.kind() == "task_progress" {
                     return notice;
                 }
             }
@@ -609,8 +624,8 @@ mod tests {
     /// 纯等待命令直接拒绝，并说清正确做法：等任务靠完成通知，定时靠 timer
     #[tokio::test]
     async fn pure_sleep_command_is_rejected() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let out = ShellExec
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": "Start-Sleep -Seconds 130; Write-Output waited",
@@ -633,8 +648,8 @@ mod tests {
     /// 超时断言不看命令成败，只看没有被当成纯等待拒掉
     #[tokio::test]
     async fn sleep_with_real_work_is_allowed() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let out = ShellExec
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": "Start-Sleep -Seconds 2; curl http://localhost:1",
@@ -664,9 +679,9 @@ mod tests {
     /// 不受前台窗口与解释器启动耗时影响
     #[tokio::test]
     async fn ordinary_command_still_runs() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
-        let out = ShellExec
+        let (_dir, _sessions_root, ctx, inbox) = crate::tests::test_ctx_in_temp_dir_with_inbox();
+        let mut notices = inbox.take_receiver().await.expect("通道未被取走");
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": "echo hi",
@@ -714,8 +729,8 @@ mod tests {
 
     #[tokio::test]
     async fn broad_wem_shutdown_never_launches_a_task() {
-        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let out = ShellExec
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let out = tool()
             .execute(
                 serde_json::json!({
                     "command": "Get-Process -Name wem,Wem | Stop-Process -Force",

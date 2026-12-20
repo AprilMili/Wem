@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::agent::process::{commands as shell, terminal::TerminalCleaner};
+use crate::agent::process::terminal::TerminalCleaner;
 use crate::agent::tools::{ToolContext, ToolContextCapabilities};
 use wem_agent_core::agent::background::{
     BackgroundFailureReason, BackgroundKind, BackgroundOutputSource, BackgroundSpawn,
@@ -129,7 +129,10 @@ async fn start(request: &PtyRequest, ctx: &ToolContext) -> Result<Session, PtyUn
     if FORCE_UNAVAILABLE.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(PtyUnavailable("测试强制降级".to_string()));
     }
-    let (program, args) = shell::current().program_and_args_for_pty(&request.command);
+    let (program, args) = ctx
+        .background()
+        .shell()
+        .program_and_args_for_pty(&request.command);
     let workdir = request.workdir.clone();
     // 开 pty + 起进程是阻塞调用：放线程池，别占 tokio worker
     let opened = tokio::task::spawn_blocking(move || open(program, args, workdir))

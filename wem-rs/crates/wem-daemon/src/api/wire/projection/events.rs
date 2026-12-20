@@ -367,7 +367,8 @@ mod tests {
     /// 名册落后时的补偿是「重推全量」：客户端收到的是完整投影，不是增量
     #[tokio::test]
     async fn metadata_push_is_full_projection() {
-        let sessions = SessionRegistry::new();
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let sessions = SessionRegistry::new(data_root.path(), data_root.path());
         let session_id = sessions
             .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");

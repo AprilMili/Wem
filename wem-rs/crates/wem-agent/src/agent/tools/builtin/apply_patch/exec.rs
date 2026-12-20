@@ -1,10 +1,11 @@
 //! 落盘执行与定位：编辑守卫 → 快照 → 逐 hunk 匹配 → 写盘，逐文件原子。
 
+use crate::agent::prompt::AssemblyPrompt;
 use crate::agent::tools::shared::paths::resolve_path;
 use crate::agent::tools::{ToolContext, shared::edit_guard};
 
 use super::patch::{FileOp, Hunk};
-use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
+use crate::agent::storage::edit_snapshot::EditSnapshotStore;
 
 // ─── 执行器（逐文件原子）──────────────────────────────────────
 
@@ -17,8 +18,9 @@ pub(super) struct FileResult {
 /// 执行所有文件操作，逐文件原子提交。
 pub(super) async fn execute_patch(
     ops: &[FileOp],
-    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    tracker: &dyn crate::agent::storage::file_tracker::ReadTracker,
     snapshots: &dyn EditSnapshotStore,
+    prompt: &dyn AssemblyPrompt,
     ctx: &ToolContext,
 ) -> Vec<FileResult> {
     let mut results = Vec::new();
@@ -26,12 +28,12 @@ pub(super) async fn execute_patch(
     for op in ops {
         let result = match op {
             FileOp::Update { path, hunks } => {
-                execute_update(path, hunks, tracker, snapshots, ctx).await
+                execute_update(path, hunks, tracker, snapshots, prompt, ctx).await
             }
             FileOp::Add { path, content } => {
                 execute_add(path, content, tracker, snapshots, ctx).await
             }
-            FileOp::Delete { path } => execute_delete(path, tracker, snapshots, ctx).await,
+            FileOp::Delete { path } => execute_delete(path, tracker, snapshots, prompt, ctx).await,
         };
         results.push(result);
     }
@@ -43,15 +45,16 @@ pub(super) async fn execute_patch(
 async fn execute_update(
     path: &str,
     hunks: &[Hunk],
-    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    tracker: &dyn crate::agent::storage::file_tracker::ReadTracker,
     snapshots: &dyn EditSnapshotStore,
+    prompt: &dyn AssemblyPrompt,
     ctx: &ToolContext,
 ) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
 
     // 「先读后写」：从未读过 → 拒绝；读过但内容变了（fmt 重写 / 别的 agent
     // 动过）→ 刷新指纹继续，由下面的逐 hunk 上下文匹配决定成败
-    let refreshed = match edit_guard::refresh_for_patch(tracker, ctx, &full_path).await {
+    let refreshed = match edit_guard::refresh_for_patch(tracker, ctx, &full_path, prompt).await {
         Ok(refreshed) => refreshed,
         Err(msg) => {
             return FileResult {
@@ -260,7 +263,7 @@ fn closest_hint(content: &str, old: &str) -> String {
 async fn execute_add(
     path: &str,
     content: &str,
-    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    tracker: &dyn crate::agent::storage::file_tracker::ReadTracker,
     snapshots: &dyn EditSnapshotStore,
     ctx: &ToolContext,
 ) -> FileResult {
@@ -304,14 +307,15 @@ async fn execute_add(
 
 async fn execute_delete(
     path: &str,
-    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    tracker: &dyn crate::agent::storage::file_tracker::ReadTracker,
     snapshots: &dyn EditSnapshotStore,
+    prompt: &dyn AssemblyPrompt,
     ctx: &ToolContext,
 ) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
     // 删除与编辑同一纪律：未读过或被外部改过的文件不能盲删——
     // 守卫保证删的是 agent 看过的那份状态（快照只是撤销兜底）
-    if let Err(msg) = edit_guard::verify_before_edit(tracker, ctx, &full_path).await {
+    if let Err(msg) = edit_guard::verify_before_edit(tracker, ctx, &full_path, prompt).await {
         return FileResult {
             path: path.to_string(),
             success: false,

@@ -1,81 +1,99 @@
-//! 独立装配的场景测试：没有会话、没有数据库，create_agent 起一个 agent，
-//! 投递一句话、跑完一轮，从内存记录器读回消息；JsonlRecorder 写后读回与写入一致。
+//! 独立装配的场景测试：没有会话、没有数据库，standalone 配齐组件集、create_agent
+//! 起一个 agent，投递一句话、跑完一轮，从内存记录器读回消息；JsonlRecorder 写后读回
+//! 与写入一致。
 //! 这条路横跨 assembly / runtime / context / model 四域，单测无覆盖。
 
 mod support;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use support::{MockProtocol, Step, isolate_data_root, mock_catalog};
-use wem_agent::agent::AgentKind;
-use wem_agent::agent::assembly::{
-    AgentIdentity, AssemblyEnv, JsonlRecorder, create_agent, load_initial_context,
-};
+use support::{MockProtocol, Step, mock_catalog};
+use wem_agent::agent::assembly::{AgentBuilder, AgentIdentity, create_agent, standalone};
+use wem_agent::agent::catalog::snapshot::{self, CatalogSnapshot};
+use wem_agent::agent::catalog::{ByNameSelector, EndpointInfo};
 use wem_agent::agent::config::AgentConfig;
-use wem_agent::agent::harness::HarnessConfigTable;
-use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::inbox::{DeliveryTiming, InputOrigin, QueuedInput};
 use wem_agent::agent::message::{AgentMessage, MessageKind, MessageSender};
 use wem_agent::agent::runtime::{
-    AgentRuntime, Delivered, Delivery, InMemoryRecorder, ModelOutputFact, RecorderBoundary,
-    RunRecorder,
+    Agent, ContextPolicy, Delivered, Delivery, InMemoryRecorder, ModelOutputFact, RecorderBoundary,
+    RunOutcome, RunRecorder,
 };
-use wem_agent::agent::sessions::runtime_config::RuntimeConfig;
-use wem_agent::agent::tools::ToolRegistry;
+use wem_agent::agent::storage::{JsonlRecorder, load_initial_context};
 
-fn settings(catalog: wem_agent::agent::endpoints::Catalog) -> RuntimeConfig {
-    RuntimeConfig {
+fn settings(catalog: wem_agent::agent::catalog::Catalog) -> CatalogSnapshot {
+    CatalogSnapshot {
         catalog,
-        hooks: HookEngine::new(vec![]),
-        max_sub_agents: 1,
-        idle_timeout_secs: 300,
-        context_limits: Default::default(),
-        global_policy: Default::default(),
-        harness: HarnessConfigTable::default(),
         compaction_selection: None,
         compaction_api: None,
     }
 }
 
-/// 没有会话、没有数据库：standalone 配齐环境，create_agent 起一个 agent，
-/// 投递一句话跑完一轮，内存记录器按写入顺序读回用户输入与助手回复
-#[tokio::test]
-async fn a_standalone_agent_runs_a_turn_and_the_in_memory_recorder_reads_it_back() {
-    isolate_data_root();
-    // 目录本体绑到变量上活到用例结尾：working_dir 在它被删之前必须存在
-    let dir = tempfile::tempdir().expect("系统临时目录不可用");
-    let provider = Arc::new(MockProtocol::new(vec![Step::Text("修好了".into())]));
-    let catalog = mock_catalog(provider, &["mock-1"], None);
-    let mut env = AssemblyEnv::standalone(settings(catalog), Arc::new(ToolRegistry::new()));
-    let recorder = Arc::new(InMemoryRecorder::default());
-    env.recorder = recorder.clone();
+/// 独立默认组件集里的端点：只给目录一个可解析的声明，模型随后换成假路由，不碰网络
+fn mock_endpoint() -> EndpointInfo {
+    EndpointInfo::new(
+        "mock",
+        "http://localhost",
+        wem_agent_core::model::ModelApiKind::Chat,
+    )
+    .key("k".into())
+    .model("mock-1", 200_000, 8_192)
+}
 
-    let config = AgentConfig {
-        model: "mock-1".to_string(),
-        working_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let runtime = Arc::new(Mutex::new(create_agent(
-        &config,
+/// 独立使用的 agent：默认组件集打底，模型换成按名字查假目录的路由，记录器换成内存的
+fn standalone_agent(
+    provider: Arc<MockProtocol>,
+    working_dir: &std::path::Path,
+    recorder: Arc<InMemoryRecorder>,
+    data_root: &Path,
+) -> Agent {
+    let mut components =
+        standalone("mock-1", vec![mock_endpoint()], data_root).expect("独立默认组件集");
+    components.model = Arc::new(ByNameSelector::new(
+        AgentConfig {
+            model: "mock-1".to_string(),
+            ..AgentConfig::default()
+        },
+        snapshot::handle(settings(mock_catalog(provider, &["mock-1"], None))),
+    ));
+    components.recorder = recorder;
+    create_agent(
+        &AgentConfig {
+            model: "mock-1".to_string(),
+            working_dir: working_dir.to_path_buf(),
+            ..Default::default()
+        },
         AgentIdentity {
             id: "main".to_string(),
             agent_key: None,
-            kind: AgentKind::Main,
             initial_context: Vec::new(),
             user_context: Default::default(),
             scope_cancel: CancellationToken::new(),
+            context_max_tokens: None,
+            window: None,
+            global_policy: ContextPolicy::default(),
         },
-        &env,
-    )));
+        components,
+    )
+}
 
-    let delivered = AgentRuntime::deliver(
-        &runtime,
-        "standalone",
-        Delivery {
+/// 没有会话、没有数据库：standalone 配齐组件集，create_agent 起一个 agent，
+/// 投递一句话跑完一轮，内存记录器按写入顺序读回用户输入与助手回复
+#[tokio::test]
+async fn a_standalone_agent_runs_a_turn_and_the_in_memory_recorder_reads_it_back() {
+    // 目录本体绑到变量上活到用例结尾：working_dir 在它被删之前必须存在
+    let dir = tempfile::tempdir().expect("系统临时目录不可用");
+    // 产物（工具超大输出的落盘文件）落在数据根下：独占的临时目录
+    let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+    let provider = Arc::new(MockProtocol::new(vec![Step::Text("修好了".into())]));
+    let recorder = Arc::new(InMemoryRecorder::default());
+    let agent = standalone_agent(provider, dir.path(), recorder.clone(), data_root.path());
+
+    let delivered = agent
+        .deliver(Delivery {
             input: QueuedInput {
                 message: AgentMessage::user("修好失败的测试"),
                 priority: 1,
@@ -90,10 +108,9 @@ async fn a_standalone_agent_runs_a_turn_and_the_in_memory_recorder_reads_it_back
             on_done: None,
             run_lease: None,
             wake: true,
-        },
-    )
-    .await
-    .expect("投递");
+        })
+        .await
+        .expect("投递");
     match delivered {
         Delivered::Started(run) => tokio::time::timeout(Duration::from_secs(15), run.wait())
             .await
@@ -155,4 +172,47 @@ async fn jsonl_recorder_reads_back_what_was_written_including_compaction_boundar
     assert_eq!(loaded.len(), 2, "摘要 + 压缩后的一条");
     assert_eq!(loaded[0].kind(), &MessageKind::Compact);
     assert_eq!(loaded[1].text_content(), Some("压缩后的问题"));
+}
+
+/// 工具名不认识时 build 当场拒、点名可用的：不静默少一个工具
+#[test]
+fn builder_refuses_unknown_tool_names_and_lists_the_available_ones() {
+    let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+    let error = AgentBuilder::new("mock-1")
+        .endpoint(
+            EndpointInfo::new(
+                "mock",
+                "http://localhost",
+                wem_agent_core::model::ModelApiKind::Chat,
+            )
+            .key("k".into())
+            .model("mock-1", 200_000, 8_192),
+        )
+        .tools(&["nope"])
+        .build(data_root.path())
+        .err()
+        .expect("不认识的工具名必须拒");
+    assert!(error.contains("nope"), "{error}");
+    assert!(error.contains("read_file"), "要点名可用的：{error}");
+}
+
+/// agent.prompt 一行问答：拼好文字、带回终态
+#[tokio::test]
+async fn prompt_asks_and_answers_in_one_call() {
+    let dir = tempfile::tempdir().expect("系统临时目录不可用");
+    let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+    let provider = Arc::new(MockProtocol::new(vec![Step::Text("修好了".into())]));
+    let agent = standalone_agent(
+        provider,
+        dir.path(),
+        Arc::new(InMemoryRecorder::default()),
+        data_root.path(),
+    );
+    let reply = agent.prompt("修好失败的测试").await.expect("问答");
+    assert_eq!(reply.text, "修好了");
+    assert!(
+        matches!(reply.outcome, RunOutcome::Completed),
+        "{:?}",
+        reply.outcome
+    );
 }

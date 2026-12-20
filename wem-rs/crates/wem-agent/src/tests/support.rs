@@ -2,7 +2,9 @@
 //!
 //! 工具夹具（最小 ToolContext、假 MCP 来源）随具体工具一起来到会话层；
 //! 内核的测试替身（ScriptedProvider、NoCompaction）留在 wem-agent-core。
+//! 要落盘的用例各建自己的 TempDir 当数据根：没有进程级的数据根，也不改环境变量
 
+use std::path::Path;
 use std::sync::Arc;
 
 use wem_agent_core::agent::tools::question::{Question, QuestionReply, QuestionResolution};
@@ -11,42 +13,38 @@ use wem_agent_core::agent::tools::{
     ToolResult,
 };
 
+use crate::agent::catalog::snapshot::CatalogSnapshot;
 use crate::agent::context::EnvironmentProbe;
-use crate::agent::process::ProcessExecutor;
+use crate::agent::process::{ProcessExecutor, ShellBackend};
+use crate::agent::sessions::SessionRegistry;
 use crate::agent::sessions::notice_bus::NoticeBus;
+use crate::agent::sessions::settings::SessionSettings;
 use crate::agent::tools::ToolCapabilities;
-use crate::agent::tools::{HistoryQuery, HistoryQuerySource, HistorySearchHit};
 use wem_agent_core::agent::background::BackgroundRegistry;
 
-// ─── 数据根隔离 ──────────────────────────────────────────────
+// ─── 会话表 ──────────────────────────────────────────────────
 
-/// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
-/// 测试不再读写真实的开发数据根（exe 往上找 .git 得到的那份 .wem_develop——
-/// 开发者的会话、tui-state.json 都在里面），也不在真实家目录里建 ~/.wem。
-///
-/// 家目录必须一起搬：WEM_DATA_ROOT 管不到它，assistant_working_dir()（全局助手的
-/// 工作区）与全局权限配置直接读家目录，漏一个就写进用户家里。
-///
-/// 触碰数据根之前必须调用：环境变量是进程级的，晚一步就已经写进去了，而
-/// 已经建好的目录没法事后收回。目录刻意留到进程退出后不删——Rust 的静态量
-/// 在进程退出时不跑析构，能覆盖「整个测试进程生命周期」的只有不删。
-pub(crate) fn init_test_data_root() {
-    static DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DATA_ROOT.get_or_init(|| {
-        // 名字带 wem-test- 前缀：跑完留在系统临时目录里的垃圾一眼能认出来源
-        let dir = tempfile::Builder::new()
-            .prefix("wem-test-")
-            .tempdir()
-            .expect("系统临时目录不可用，测试无法隔离数据根");
-        // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
-        unsafe {
-            std::env::set_var("WEM_DATA_ROOT", dir.path());
-            // ~ 只认这两个变量（Windows 优先 USERPROFILE），家目录跟着搬
-            std::env::set_var("USERPROFILE", dir.path());
-            std::env::set_var("HOME", dir.path());
-        }
-        dir
-    });
+/// 无库的会话表，数据根与全局助手工作区落在独占的临时目录里。
+/// 目录本体随返回值交回：必须绑到变量上活到用例结尾——会话还在往里落盘时
+/// 目录没了，写进去的东西就没人收
+pub(crate) fn registry_in_temp_dir() -> (SessionRegistry, tempfile::TempDir) {
+    let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+    let registry = SessionRegistry::new(data_root.path(), &data_root.path().join("assistant"));
+    (registry, data_root)
+}
+
+/// 带内存库的会话表：卸载之后要能从库重建的用例用它。目录本体的约定同上
+pub(crate) fn registry_with_db(settings: SessionSettings) -> (SessionRegistry, tempfile::TempDir) {
+    let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+    let registry = SessionRegistry::with_db(
+        crate::repo::init_memory_db(),
+        CatalogSnapshot::default(),
+        settings,
+        crate::agent::tools::ToolRegistry::new(),
+        data_root.path(),
+        &data_root.path().join("assistant"),
+    );
+    (registry, data_root)
 }
 
 /// 每份测试现场独一份的会话 id。后台输出、工具产物、文件追踪都落在 sessions/<id>/
@@ -89,42 +87,78 @@ impl EnvironmentProbe for TestProbe {
 /// 装配后的内置注册表：重复结果折叠与预览的用例用真实 read_file
 ///（声明 repeat_safe，折叠的判据跟着生产的声明走）
 pub(crate) fn probe_registry() -> ToolRegistry {
-    crate::agent::tools::builtin_registry()
+    crate::agent::tools::builtin_registry(Arc::new(crate::agent::prompt::DefaultPrompt))
 }
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 出口指向无人订阅的事件流（工具回报进度是安全空操作）。
 /// 注册表按装配的样子补齐内置工具——内省工具（source_list / source_get）
 /// 靠它看到来源
-pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
-    let sources = Arc::new(crate::agent::tools::builtin_registry());
-    test_ctx_with(working_dir, sources)
+pub(crate) fn test_ctx(working_dir: &Path, sessions_root: &Path) -> ToolContext {
+    let sources = Arc::new(crate::agent::tools::builtin_registry(Arc::new(
+        crate::agent::prompt::DefaultPrompt,
+    )));
+    test_ctx_with(working_dir, sources, sessions_root)
 }
 
 /// 把一份现成的上下文改绑到另一个会话 id：ident 与产物存储一起换，
 /// 等价于「用新 id 构造」。只改 ident 不改存储，落盘会进原会话的目录
-pub(crate) fn rebind_scope(ctx: &mut ToolContext, session_id: impl Into<String>) {
+pub(crate) fn rebind_scope(
+    ctx: &mut ToolContext,
+    session_id: impl Into<String>,
+    sessions_root: &Path,
+) {
     let session_id = session_id.into();
-    ctx.artifacts =
-        Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session_id));
+    ctx.artifacts = Arc::new(crate::agent::storage::FileArtifactStore::new(
+        sessions_root,
+        &session_id,
+    ));
     ctx.ident.scope_id = session_id;
 }
 
-/// 独占工作目录里的上下文：目录随返回值交给调用方，必须绑到变量上活到用例
-/// 结尾——工具按它解析相对路径，目录没了断言就落空
-pub(crate) fn test_ctx_in_temp_dir() -> (tempfile::TempDir, ToolContext) {
-    let dir = tempfile::tempdir().expect("系统临时目录不可用");
-    let ctx = test_ctx(dir.path());
-    (dir, ctx)
+/// 独占工作目录里的上下文，数据根（产物、后台输出的落点）另给一份独占目录。
+/// 两个目录随返回值交给调用方，必须绑到变量上活到用例结尾——工具按工作目录
+/// 解析相对路径、后台输出往数据根写，目录没了断言就落空
+pub(crate) fn test_ctx_in_temp_dir() -> (tempfile::TempDir, tempfile::TempDir, ToolContext) {
+    let work_dir = tempfile::tempdir().expect("系统临时目录不可用");
+    let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+    let ctx = test_ctx(work_dir.path(), sessions_root.path());
+    (work_dir, sessions_root, ctx)
+}
+
+/// 带收件箱的独占目录上下文：要断言通知的用例从 bus 取接收端（能力包里只露
+/// 唤醒的口，取接收端是会话那一侧的事）。目录本体的约定同上
+pub(crate) fn test_ctx_in_temp_dir_with_inbox() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    ToolContext,
+    Arc<NoticeBus>,
+) {
+    let work_dir = tempfile::tempdir().expect("系统临时目录不可用");
+    let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+    let sources = Arc::new(crate::agent::tools::builtin_registry(Arc::new(
+        crate::agent::prompt::DefaultPrompt,
+    )));
+    let (ctx, inbox) = test_ctx_with_inbox(work_dir.path(), sources, sessions_root.path());
+    (work_dir, sessions_root, ctx, inbox)
 }
 
 /// 指定工具箱的上下文：要断言目录里出现某个来源（今天可选来源只剩 MCP）时用
 pub(crate) fn test_ctx_with(
-    working_dir: &std::path::Path,
+    working_dir: &Path,
     sources: Arc<ToolRegistry>,
+    sessions_root: &Path,
 ) -> ToolContext {
-    // 上下文里挂着落盘的工具产物与会写穿的文件追踪器，两个都落在数据根下
-    init_test_data_root();
+    let (ctx, _) = test_ctx_with_inbox(working_dir, sources, sessions_root);
+    ctx
+}
+
+/// 指定工具箱的上下文，连同它的收件箱：收件箱是实现唤醒出口的那个对象
+pub(crate) fn test_ctx_with_inbox(
+    working_dir: &Path,
+    sources: Arc<ToolRegistry>,
+    sessions_root: &Path,
+) -> (ToolContext, Arc<NoticeBus>) {
     let session_id = unique_session_id("test");
     let progress: Arc<dyn EventSink> = Arc::new(
         crate::agent::events::event_stream::AgentEventStream::new(session_id.clone(), "main"),
@@ -134,7 +168,7 @@ pub(crate) fn test_ctx_with(
     let tasks = Arc::new(BackgroundRegistry::new(
         Arc::new(|| {}),
         inbox.clone(),
-        Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+        Arc::new(crate::agent::prompt::DefaultPrompt),
     ));
     let capabilities = Arc::new(ToolCapabilities {
         background: Arc::new(ProcessExecutor::new(
@@ -142,9 +176,11 @@ pub(crate) fn test_ctx_with(
             tasks.clone(),
             None,
             std::time::Duration::from_secs(60),
+            sessions_root.join(&session_id),
+            ShellBackend::new(None),
         )),
         tasks: tasks.clone(),
-        inbox,
+        inbox: inbox.clone(),
     }) as Arc<dyn std::any::Any + Send + Sync>;
     let visible_sources: std::collections::HashSet<String> = sources
         .source_ids()
@@ -156,10 +192,12 @@ pub(crate) fn test_ctx_with(
         .filter(|source| crate::agent::tools::is_core_source(source))
         .cloned()
         .collect();
-    let artifacts =
-        Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session_id));
-    ToolContext {
-        prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+    let artifacts = Arc::new(crate::agent::storage::FileArtifactStore::new(
+        sessions_root,
+        &session_id,
+    ));
+    let tool_context = ToolContext {
+        prompt: Arc::new(crate::agent::prompt::DefaultPrompt),
         ident: ToolIdent {
             call_id: "test-call".to_string(),
             scope_id: session_id,
@@ -185,7 +223,8 @@ pub(crate) fn test_ctx_with(
         progress,
         // 单元测试直接驱动工具本体（不经执行门），凭据走过测试专用通道
         clearance: wem_agent_core::agent::permission::Clearance::for_test(),
-    }
+    };
+    (tool_context, inbox)
 }
 
 /// 装一个假的 MCP 来源（一个 operation）。可选来源的用例靠它：内核自带的
@@ -219,16 +258,6 @@ pub(crate) fn install_optional_source(reg: &ToolRegistry, server: &str, operatio
     )
     // 名字由调用方给、注册表里不会撞上别的来源的名字，注册不会失败
     .expect("fake MCP source registers");
-}
-
-// ─── 空替身 ──────────────────────────────────────────────────
-
-pub(crate) struct EmptyHistory;
-
-impl HistoryQuerySource for EmptyHistory {
-    fn search(&self, _query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
-        Ok(Vec::new())
-    }
 }
 
 /// 测试用 AskSink：恒返回「放弃」回执

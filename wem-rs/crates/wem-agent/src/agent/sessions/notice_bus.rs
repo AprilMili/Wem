@@ -17,6 +17,8 @@ use wem_agent_core::agent::background::{
 };
 use wem_agent_core::agent::message::AgentMessage;
 
+use crate::agent::tools::capabilities::WakeupSink;
+
 use super::MAIN_AGENT_ID;
 use super::inbound_source::InboundSource;
 
@@ -230,6 +232,21 @@ impl BackgroundNotify for NoticeBus {
     }
 }
 
+/// 工具只报调用方是谁：主 agent 用 None（通知循环按 MAIN_AGENT_ID 路由），
+/// 子 agent 投给自己
+impl WakeupSink for NoticeBus {
+    fn wakeup_after(
+        &self,
+        agent_id: &str,
+        after: Duration,
+        text: String,
+        cancel: CancellationToken,
+    ) {
+        let target = (agent_id != MAIN_AGENT_ID).then(|| agent_id.to_string());
+        self.notify_after(after, Notice::timer(target, text), cancel);
+    }
+}
+
 /// 通知总线的接收端（所属 Session 的通知循环拿着它）。取走一条就销一笔「未送达」
 /// 的账——卸载门检据此知道完成通知已经有人接手
 pub struct NoticeReceiver {
@@ -291,12 +308,12 @@ fn dispatch(
 /// 列举与消息形态在这里；返回 None = 没有在跑的作业，不需要交代。
 pub fn interruption_notice(
     running: &[Arc<BackgroundTask>],
-    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> Option<AgentMessage> {
-    let lines: Vec<crate::agent::sessions::prompt_text::TaskLine<'_>> = running
+    let lines: Vec<crate::agent::prompt::TaskLine<'_>> = running
         .iter()
         // 每条都带 id：重跑与 task_output 靠它认任务，光有摘要认不出来
-        .map(|task| crate::agent::sessions::prompt_text::TaskLine {
+        .map(|task| crate::agent::prompt::TaskLine {
             summary: &task.summary,
             id: &task.id,
         })
@@ -321,7 +338,7 @@ mod tests {
         let registry = Arc::new(BackgroundRegistry::new(
             Arc::new(|| {}),
             bus.clone(),
-            Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+            Arc::new(crate::agent::prompt::DefaultPrompt),
         ));
         (registry, bus)
     }
@@ -402,7 +419,7 @@ mod tests {
         let (registry, _bus) = test_bus();
         let _guard = registry.clone().spawn(spawn_spec("main", "cargo test"));
         let running = registry.running();
-        let prompt = crate::agent::sessions::prompt_text::DefaultPrompt;
+        let prompt = crate::agent::prompt::DefaultPrompt;
         let message = interruption_notice(&running, &prompt).expect("有任务就该有说明");
         let text = message.text_content().unwrap_or_default();
         assert_eq!(

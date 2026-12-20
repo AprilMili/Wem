@@ -1,25 +1,21 @@
-//! 会话层与应用层（内核在 wem-agent-core）。
-//!
-//! 本层只放会话编排与产品化：Session（自足的会话对象：编排/池/审批）、
-//! SessionRegistry（集合 + 装配 + 全局资源）、SessionDeps（注入 Session 的
-//! 共享依赖）、端点装配（产品配置合流成 Catalog）、消息分类索引。
+//! 应用层（内核在 wem-agent-core）：组件按能力分模块（catalog、prompt、context、
+//! storage、tools），装配在 assembly，产品在 sessions。
 
 pub mod assembly;
+pub mod catalog;
 pub mod config;
 pub mod context;
-pub mod endpoints;
-pub mod folder;
-pub mod harness;
-pub mod history;
 pub mod hook;
 pub mod kind;
 pub mod message;
 pub mod message_index;
+pub mod message_label;
 pub mod permission;
 pub mod process;
+pub mod prompt;
 pub mod sessions;
-pub mod settings;
 pub mod stats;
+pub mod storage;
 
 pub mod tasks;
 pub mod tools;
@@ -31,7 +27,7 @@ pub mod tools;
 pub use kind::AgentKind;
 // daemon / TUI 从这里拿的入口（其余类型的正确入口：crate 内走 sessions:: 全路径，
 // 客户端走 wem-protocol）
-pub use sessions::{RuntimeConfig, SessionRegistry};
+pub use sessions::SessionRegistry;
 pub use wem_agent_core::agent::{
     AgentRuntime, PendingInteraction, background, events, inbox, prompt_text, runtime,
 };

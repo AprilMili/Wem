@@ -8,7 +8,7 @@ use crate::agent::message::AgentMessage;
 use crate::agent::message::MessageSender;
 use crate::repo::session_repo::{RewindPoint, RewindPointKind};
 
-use crate::agent::history::HistoryWrite;
+use crate::agent::storage::HistoryWrite;
 
 use crate::agent::runtime::AgentRuntime;
 
@@ -26,7 +26,7 @@ impl Session {
     }
 
     /// 列出本会话的编辑快照点（/rewind 的列表数据源；按时间倒序）
-    pub fn list_snapshots(&self) -> Vec<(String, crate::agent::sessions::SnapshotManifest)> {
+    pub fn list_snapshots(&self) -> Vec<(String, crate::agent::storage::SnapshotManifest)> {
         self.snapshots.list_points()
     }
 
@@ -219,7 +219,7 @@ impl Session {
         let agent_config = self
             .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
             .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
-        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         let provider = match current.compaction_api.clone() {
             Some(api) => api,
             None => {
@@ -291,18 +291,22 @@ impl Session {
 mod tests {
     use crate::agent::config::AgentConfig;
 
+    use crate::agent::catalog::snapshot::CatalogSnapshot;
     use crate::agent::sessions::registry::SessionRegistry;
-    use crate::agent::sessions::runtime_config::RuntimeConfig;
+    use crate::agent::sessions::settings::SessionSettings;
 
     #[tokio::test]
     async fn rewind_point_binds_snapshot_and_restores_conversation()
     -> Result<(), Box<dyn std::error::Error>> {
-        // 回退点存成快照，落在数据根下（session_dir），先把它指到临时目录
-        crate::tests::init_test_data_root();
+        // 回退点存成快照，落在数据根下：数据根给一份独占的临时目录
+        let data_root = tempfile::tempdir().unwrap();
         let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            RuntimeConfig::default(),
+            CatalogSnapshot::default(),
+            SessionSettings::default(),
             crate::agent::tools::ToolRegistry::new(),
+            data_root.path(),
+            &data_root.path().join("assistant"),
         );
         let id = mgr
             .create_session(AgentConfig::default())
@@ -317,7 +321,7 @@ mod tests {
         let file = dir.path().join("a.txt");
         std::fs::write(&file, "original").unwrap();
 
-        let store = crate::agent::sessions::SnapshotStore::new(&id);
+        let store = session.snapshots.clone();
         let point = store.open_point().unwrap();
         store.save_file(&point, &file);
         std::fs::write(&file, "changed").unwrap();
@@ -354,13 +358,12 @@ mod tests {
             .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed");
 
-        std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
         Ok(())
     }
 
     #[tokio::test]
     async fn rewind_rejects_running_conversation() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");

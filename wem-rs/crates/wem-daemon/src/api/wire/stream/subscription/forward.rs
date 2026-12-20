@@ -259,7 +259,8 @@ mod tests {
     /// 那条通道没断过——重建之后的事件接着送到客户端，纪元与序号都接得上
     #[tokio::test]
     async fn forward_keeps_delivering_across_session_unload_and_reload() {
-        let sessions = hub_with_db();
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let sessions = hub_with_db(data_root.path());
         let id = sessions
             .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");
@@ -307,7 +308,8 @@ mod tests {
     ///（卸载期间子 Agent 以休眠态恢复，状态与卸载前不同）
     #[tokio::test]
     async fn metadata_forward_pushes_the_fresh_roster_after_a_reload() {
-        let sessions = hub_with_db();
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let sessions = hub_with_db(data_root.path());
         let id = sessions
             .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");

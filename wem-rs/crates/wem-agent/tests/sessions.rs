@@ -5,36 +5,56 @@
 //! 观察全链路：工具调用执行 → 结果回灌 → 收尾；超窗压缩重发；断流保全。
 //! 这些路径横跨 loop / executor / context / provider 四域，单测无覆盖。
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use wem_agent::agent::endpoints::Catalog;
+use wem_agent::agent::catalog::Catalog;
+use wem_agent::agent::catalog::snapshot::CatalogSnapshot;
 
 use wem_agent::agent::sessions::SessionRegistry;
-use wem_agent::agent::sessions::runtime_config::RuntimeConfig;
 use wem_agent::agent::sessions::session::RosterStatus;
+use wem_agent::agent::sessions::settings::SessionSettings;
 use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiError};
 
 mod support;
 
-use support::{MockProtocol, Step, isolate_data_root, mock_catalog};
+use support::{MockProtocol, Step, mock_catalog};
 
 // ─── 装配 ─────────────────────────────────────────────────────
 
-fn build_hub(provider: Arc<MockProtocol>) -> Arc<SessionRegistry> {
-    build_hub_with_ctx(provider, None)
+/// 每份用例的会话表都落在自己的数据根里：建 hub 之前建一个 TempDir，绑到变量上
+/// 活到用例结尾（会话还在落盘时目录没了，写进去的东西就没人收）
+fn data_root() -> tempfile::TempDir {
+    tempfile::tempdir().expect("系统临时目录不可用")
 }
 
-fn build_hub_with_ctx(provider: Arc<MockProtocol>, ctx: Option<u32>) -> Arc<SessionRegistry> {
-    build_hub_with_limits(provider, ctx, Default::default())
+fn build_hub(provider: Arc<MockProtocol>, data_root: &Path) -> Arc<SessionRegistry> {
+    build_hub_with_ctx(provider, None, data_root)
+}
+
+fn build_hub_with_ctx(
+    provider: Arc<MockProtocol>,
+    ctx: Option<u32>,
+    data_root: &Path,
+) -> Arc<SessionRegistry> {
+    build_hub_with_limits(provider, ctx, Default::default(), data_root)
 }
 
 fn build_hub_with_limits(
     provider: Arc<MockProtocol>,
     ctx: Option<u32>,
-    limits: wem_agent::agent::settings::ContextLimits,
+    limits: wem_agent::agent::config::ContextLimits,
+    data_root: &Path,
 ) -> Arc<SessionRegistry> {
-    build_hub_with_models(provider, &["mock-1"], ctx, limits, Default::default())
+    build_hub_with_models(
+        provider,
+        &["mock-1"],
+        ctx,
+        limits,
+        Default::default(),
+        data_root,
+    )
 }
 
 /// 自定义模型清单的装配：models[0] 是默认模型（ctx = 每个模型声明的窗口）
@@ -42,31 +62,35 @@ fn build_hub_with_models(
     provider: Arc<MockProtocol>,
     models: &[&str],
     ctx: Option<u32>,
-    limits: wem_agent::agent::settings::ContextLimits,
-    harness: wem_agent::agent::harness::HarnessConfigTable,
+    limits: wem_agent::agent::config::ContextLimits,
+    harness: wem_agent::agent::sessions::harness::HarnessConfigTable,
+    data_root: &Path,
 ) -> Arc<SessionRegistry> {
-    isolate_data_root();
     let registry = mock_catalog(provider, models, ctx);
     let db = wem_agent::repo::init_memory_db();
     let tools = wem_agent::agent::tools::ToolRegistry::new();
-    let hooks = wem_agent::agent::hook::HookEngine::new(vec![]);
     Arc::new(SessionRegistry::with_db(
         db,
-        RuntimeConfig {
+        CatalogSnapshot {
             catalog: registry,
-            hooks,
+            ..Default::default()
+        },
+        SessionSettings {
             context_limits: limits,
             harness,
             ..Default::default()
         },
         tools,
+        data_root,
+        &data_root.join("assistant"),
     ))
 }
 
 /// 带 harness 配置的装配：默认模型清单 mock-1 / mock-2
 fn build_hub_with_harness(
     provider: Arc<MockProtocol>,
-    harness: wem_agent::agent::harness::HarnessConfigTable,
+    harness: wem_agent::agent::sessions::harness::HarnessConfigTable,
+    data_root: &Path,
 ) -> Arc<SessionRegistry> {
     build_hub_with_models(
         provider,
@@ -74,6 +98,7 @@ fn build_hub_with_harness(
         None,
         Default::default(),
         harness,
+        data_root,
     )
 }
 
@@ -83,11 +108,11 @@ fn build_hub_with_harness(
 fn build_hub_with_two_providers(
     main_provider: Arc<MockProtocol>,
     sub_provider: Arc<MockProtocol>,
-    harness: wem_agent::agent::harness::HarnessConfigTable,
+    harness: wem_agent::agent::sessions::harness::HarnessConfigTable,
+    data_root: &Path,
 ) -> Arc<SessionRegistry> {
-    isolate_data_root();
     let models = |id: &str| {
-        vec![wem_agent::agent::endpoints::ModelInfo {
+        vec![wem_agent::agent::catalog::ModelInfo {
             id: id.to_string(),
             capabilities: Some(wem_agent_core::model::ModelCapabilities {
                 context_window: 200_000,
@@ -102,13 +127,13 @@ fn build_hub_with_two_providers(
             }),
         }]
     };
-    let main_info = wem_agent::agent::endpoints::EndpointInfo {
+    let main_info = wem_agent::agent::catalog::EndpointInfo {
         models: models("mock-main"),
-        ..wem_agent::agent::endpoints::EndpointInfo::blank("main")
+        ..wem_agent::agent::catalog::EndpointInfo::blank("main")
     };
-    let sub_info = wem_agent::agent::endpoints::EndpointInfo {
+    let sub_info = wem_agent::agent::catalog::EndpointInfo {
         models: models("mock-sub"),
-        ..wem_agent::agent::endpoints::EndpointInfo::blank("sub")
+        ..wem_agent::agent::catalog::EndpointInfo::blank("sub")
     };
     // 两个端点各自一份配置：工厂按它分辨该交回哪个假模型
     let sub_config = EndpointConfig {
@@ -131,24 +156,27 @@ fn build_hub_with_two_providers(
     .expect("装配测试用的模型登记表");
     let db = wem_agent::repo::init_memory_db();
     let tools = wem_agent::agent::tools::ToolRegistry::new();
-    let hooks = wem_agent::agent::hook::HookEngine::new(vec![]);
     Arc::new(SessionRegistry::with_db(
         db,
-        RuntimeConfig {
+        CatalogSnapshot {
             catalog: registry,
-            hooks,
+            ..Default::default()
+        },
+        SessionSettings {
             harness,
             ..Default::default()
         },
         tools,
+        data_root,
+        &data_root.join("assistant"),
     ))
 }
 
 /// 一套测试用的 harness 配置：换模型、只读两个工具、加一句角色说明
-fn reviewer_harness() -> wem_agent::agent::harness::HarnessConfigTable {
+fn reviewer_harness() -> wem_agent::agent::sessions::harness::HarnessConfigTable {
     harness_table(
         "reviewer",
-        wem_agent::agent::harness::HarnessConfig {
+        wem_agent::agent::sessions::harness::HarnessConfig {
             model: Some("mock-2".to_string()),
             tools: Some(vec!["read_file".to_string(), "grep".to_string()]),
             prompt: Some("只读评审：只看，不改。".to_string()),
@@ -161,24 +189,25 @@ fn reviewer_harness() -> wem_agent::agent::harness::HarnessConfigTable {
 
 fn harness_table(
     name: &str,
-    config: wem_agent::agent::harness::HarnessConfig,
-) -> wem_agent::agent::harness::HarnessConfigTable {
-    wem_agent::agent::harness::HarnessConfigTable::new(std::collections::BTreeMap::from([(
-        name.to_string(),
-        config,
-    )]))
+    config: wem_agent::agent::sessions::harness::HarnessConfig,
+) -> wem_agent::agent::sessions::harness::HarnessConfigTable {
+    wem_agent::agent::sessions::harness::HarnessConfigTable::new(std::collections::BTreeMap::from(
+        [(name.to_string(), config)],
+    ))
 }
 
 #[tokio::test]
 async fn context_snapshots_use_main_and_sub_agent_limits() {
     let provider = Arc::new(MockProtocol::new(Vec::new()));
+    let data_root = data_root();
     let hub = build_hub_with_limits(
         provider,
         Some(200_000),
-        wem_agent::agent::settings::ContextLimits {
+        wem_agent::agent::config::ContextLimits {
             main_max_tokens: Some(120_000),
             sub_agent_max_tokens: Some(60_000),
         },
+        data_root.path(),
     );
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
@@ -205,7 +234,8 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
 #[tokio::test]
 async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
     let provider = Arc::new(MockProtocol::new(Vec::new()));
-    let hub = build_hub_with_harness(provider, reviewer_harness());
+    let data_root = data_root();
+    let hub = build_hub_with_harness(provider, reviewer_harness(), data_root.path());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
@@ -260,7 +290,8 @@ async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
 #[tokio::test]
 async fn spawn_with_an_unknown_harness_name_lists_the_available_ones() {
     let provider = Arc::new(MockProtocol::new(Vec::new()));
-    let hub = build_hub_with_harness(provider, reviewer_harness());
+    let data_root = data_root();
+    let hub = build_hub_with_harness(provider, reviewer_harness(), data_root.path());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
@@ -283,7 +314,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
     let narrow = |tools: Vec<&str>, budget_tokens: Option<u64>| {
         harness_table(
             "wide",
-            wem_agent::agent::harness::HarnessConfig {
+            wem_agent::agent::sessions::harness::HarnessConfig {
                 model: None,
                 tools: Some(tools.into_iter().map(str::to_string).collect()),
                 prompt: None,
@@ -294,10 +325,15 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
         )
     };
     let (_dir, dir) = work_dir();
+    let data_root = data_root();
 
     // 回传通道只给子 agent（主 agent 的可用范围里没有它）
     let provider = Arc::new(MockProtocol::new(Vec::new()));
-    let hub = build_hub_with_harness(provider, narrow(vec!["send_to_main"], None));
+    let hub = build_hub_with_harness(
+        provider,
+        narrow(vec!["send_to_main"], None),
+        data_root.path(),
+    );
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     let error = session
@@ -309,7 +345,11 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
 
     // 派发与管理只属于主 agent：主能用，子拿不到——写进配置也不会生效，直接拒
     let provider = Arc::new(MockProtocol::new(Vec::new()));
-    let hub = build_hub_with_harness(provider, narrow(vec!["spawn_agent"], None));
+    let hub = build_hub_with_harness(
+        provider,
+        narrow(vec!["spawn_agent"], None),
+        data_root.path(),
+    );
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     let error = session
@@ -321,7 +361,11 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
 
     // 预算：主 agent 一万，配置写四万——只能更紧，不能更宽
     let provider = Arc::new(MockProtocol::new(Vec::new()));
-    let hub = build_hub_with_harness(provider, narrow(vec!["read_file"], Some(40_000)));
+    let hub = build_hub_with_harness(
+        provider,
+        narrow(vec!["read_file"], Some(40_000)),
+        data_root.path(),
+    );
     let id = hub
         .create_session(wem_agent::agent::config::AgentConfig {
             model: "mock-1".to_string(),
@@ -349,12 +393,14 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
 #[tokio::test]
 async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
     let provider = Arc::new(MockProtocol::new(Vec::new()));
+    let data_root = data_root();
     let hub = build_hub_with_models(
         provider,
         &["mock-1", "mock-2"],
         None,
         Default::default(),
         Default::default(),
+        data_root.path(),
     );
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
@@ -415,7 +461,8 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
         },
         Step::Text("done".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
@@ -499,7 +546,8 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
             args: serde_json::json!({"message": "read ok"}),
         },
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     // 老会话的白名单：改名前的写法
     let id = hub
         .create_session(wem_agent::agent::config::AgentConfig {
@@ -553,7 +601,8 @@ async fn failed_sub_agent_notifies_main() {
             retry_after_ms: None,
         }),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
@@ -622,7 +671,7 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
     ]));
     let harness = harness_table(
         "slow-worker",
-        wem_agent::agent::harness::HarnessConfig {
+        wem_agent::agent::sessions::harness::HarnessConfig {
             model: Some("mock-sub".to_string()),
             tools: None,
             prompt: None,
@@ -631,7 +680,13 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
             compaction_strategy: None,
         },
     );
-    let hub = build_hub_with_two_providers(main_provider.clone(), sub_provider.clone(), harness);
+    let data_root = data_root();
+    let hub = build_hub_with_two_providers(
+        main_provider.clone(),
+        sub_provider.clone(),
+        harness,
+        data_root.path(),
+    );
     let (_dir, dir) = work_dir();
     // 主 agent 自己的模型也要落在这张登记表里（两个端点各一个模型）
     let id = hub
@@ -762,7 +817,8 @@ async fn stopping_an_idle_sub_agent_reports_that_it_is_not_running() {
         },
         Step::Text("收工".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
@@ -901,7 +957,8 @@ async fn await_compaction_result(
 async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));
-    let hub = build_hub_with_ctx(provider, Some(123_456));
+    let data_root = data_root();
+    let hub = build_hub_with_ctx(provider, Some(123_456), data_root.path());
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).unwrap();
 
@@ -937,7 +994,6 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     assert!(restored.usage.messages_tokens > 0);
 
     std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
 }
 
 /// 闲置卸载之后接着聊：会话换出内存，下一条消息把它从库重建。订阅者不断、
@@ -952,7 +1008,8 @@ async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
         Step::Text("第一轮答复".into()),
         Step::Text("第二轮答复".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     let epoch = hub.get_event_sender(&id).unwrap().epoch().to_string();
@@ -1006,7 +1063,6 @@ async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
     }
 
     std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
 }
 
 /// 压缩过的会话闲置卸载再重建：模型视图从折叠下界装载，与卸载前内存里的那份
@@ -1025,7 +1081,8 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
         Step::Text("第二轮答复".into()),
         Step::Text("第三轮答复".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     for i in 0..3 {
@@ -1096,7 +1153,6 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
     );
 
     std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
 }
 
 /// 手动压缩的答复只表示接受：摘要还卡在模型那边时 force_compact 已经返回，
@@ -1116,7 +1172,8 @@ async fn force_compact_returns_before_the_summary_completes() {
         ])
         .holding_compact(),
     );
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     for i in 0..3 {
@@ -1159,7 +1216,6 @@ async fn force_compact_returns_before_the_summary_completes() {
     );
 
     std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
 }
 
 /// 摘要失败：Error 事件带原因到达，运行位已复位、上下文原样，之后照常起新一轮
@@ -1175,7 +1231,8 @@ async fn a_failed_summary_reports_an_error_and_releases_the_run_slot() {
         ])
         .failing_compact("连接被重置"),
     );
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     for i in 0..3 {
@@ -1228,7 +1285,6 @@ async fn a_failed_summary_reports_an_error_and_releases_the_run_slot() {
     assert!(text.contains("第四轮答复"), "新一轮照常答复: {text:?}");
 
     std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
 }
 
 /// 工具调用全链路：模型吐 read_file 调用 → 真实执行 → 结果回灌 → 模型收尾
@@ -1244,7 +1300,8 @@ async fn tool_call_roundtrip_end_to_end() {
         },
         Step::Text("我已经读完了".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
@@ -1273,7 +1330,8 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
         },
         Step::Text("读完了".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
@@ -1322,7 +1380,8 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
         },
         Step::Text("读完了".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
@@ -1368,7 +1427,8 @@ async fn queued_next_turn_input_is_delivered_after_abort() {
         Step::Sleep(Duration::from_millis(400), "第一轮".into()),
         Step::Text("第二轮".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
 
@@ -1422,7 +1482,8 @@ async fn context_overflow_recovers_via_compaction() {
         }),
         Step::Text("恢复后的答复".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     for i in 0..3 {
@@ -1456,7 +1517,8 @@ async fn broken_stream_preserves_partial_output() {
     let provider = Arc::new(MockProtocol::new(vec![Step::BrokenStream(
         "部分内容".into(),
     )]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
@@ -1488,7 +1550,8 @@ async fn budget_nudges_the_model_to_wrap_up_instead_of_killing_the_run() {
         Step::Text("第一段".into()),
         Step::Text("第二段".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = hub
         .create_session(wem_agent::agent::config::AgentConfig {
             model: "mock-1".to_string(),
@@ -1532,7 +1595,8 @@ async fn budget_nudges_the_model_to_wrap_up_instead_of_killing_the_run() {
 async fn snapshot_carries_context_usage() {
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
@@ -1564,7 +1628,8 @@ async fn duplicate_request_id_is_delivered_once() {
 
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
 
@@ -1660,7 +1725,8 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
         },
         Step::Text("后台任务已启动，等它跑完".into()),
     ]));
-    let hub = build_hub(provider.clone());
+    let data_root = data_root();
+    let hub = build_hub(provider.clone(), data_root.path());
     let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");

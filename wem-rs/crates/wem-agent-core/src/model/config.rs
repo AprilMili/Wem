@@ -91,7 +91,7 @@ impl EndpointConfig {
         self
     }
 
-    /// 图片降级文案。expect 的理由：真正会投影图片的装配（agent::endpoints）
+    /// 图片降级文案。expect 的理由：真正会投影图片的装配（agent::catalog）
     /// 必填这一段；缺了就是装配漏了业务文案，宁可当场失败也不发一句空话给模型
     pub(crate) fn no_vision(&self) -> &str {
         self.no_vision_text

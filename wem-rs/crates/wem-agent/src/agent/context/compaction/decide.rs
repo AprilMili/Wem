@@ -41,7 +41,7 @@ pub(crate) struct View<'a> {
     pub(crate) summary_gate: SummaryGate,
     /// 有没有模型接口：没有就只能挂后台，不能同步等
     pub(crate) has_api: bool,
-    pub(crate) prompt: &'a dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+    pub(crate) prompt: &'a dyn crate::agent::prompt::AssemblyPrompt,
     /// 可拔插的压缩策略：要不要压、压哪一段由它说，机制（够不够小、闸门、provider）留在这里
     pub(crate) strategy: &'a dyn CompactionStrategy,
 }

@@ -4,7 +4,6 @@
 //! 解析、权限事实与执行编排在 tools/shell_exec；后台任务起进程也用这里。
 
 use std::path::Path;
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellBackendKind {
@@ -13,15 +12,16 @@ pub(crate) enum ShellBackendKind {
     Posix,
 }
 
+/// 解释器与它决定的语法族。按配置解析一次（new），之后住在执行器与 shell 工具里：
+/// 用哪个 shell 是装配时的事实，不是进程级的
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellBackend {
     exe: String,
     kind: ShellBackendKind,
     label: String,
+    /// 给模型的工具说明：构造时按后端生成一次，工具声明直接引用
+    prompt: String,
 }
-
-static SHELL_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
-static SHELL_PROMPT: OnceLock<String> = OnceLock::new();
 
 /// 交给解释器的脚本 + 给模型的改写说明（纯函数产物，便于单测）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,46 +33,13 @@ pub struct ScriptPlan {
     pub note: Option<String>,
 }
 
-pub fn set_shell_override(shell: Option<String>) {
-    let backend = backend_for(shell.as_deref(), cfg!(target_os = "windows"));
-    let _ = SHELL_OVERRIDE.set(shell);
-    let _ = SHELL_PROMPT.set(backend.prompt());
-}
-
-pub fn current() -> ShellBackend {
-    backend_for(
-        SHELL_OVERRIDE.get().and_then(|value| value.as_deref()),
-        cfg!(target_os = "windows"),
-    )
-}
-
-pub fn current_prompt() -> &'static str {
-    SHELL_PROMPT.get_or_init(|| current().prompt()).as_str()
-}
-
-fn backend_for(shell: Option<&str>, windows: bool) -> ShellBackend {
-    let Some(exe) = shell.map(str::trim).filter(|exe| !exe.is_empty()) else {
-        return if windows {
-            ShellBackend::new("powershell", ShellBackendKind::PowerShell)
-        } else {
-            ShellBackend::new("sh", ShellBackendKind::Posix)
-        };
-    };
-
-    let name = Path::new(exe)
-        .file_stem()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_else(|| exe.to_ascii_lowercase());
-    let kind = match name.as_str() {
-        "cmd" => ShellBackendKind::Cmd,
-        "powershell" | "pwsh" => ShellBackendKind::PowerShell,
-        _ => ShellBackendKind::Posix,
-    };
-    ShellBackend::new(exe, kind)
-}
-
 impl ShellBackend {
-    fn new(exe: &str, kind: ShellBackendKind) -> Self {
+    /// 按配置解析本平台的解释器：None 或空串 = 平台默认（Windows 是 powershell，其余是 sh）
+    pub fn new(shell: Option<&str>) -> Self {
+        for_platform(shell, cfg!(target_os = "windows"))
+    }
+
+    fn with_kind(exe: &str, kind: ShellBackendKind) -> Self {
         let label = match kind {
             ShellBackendKind::PowerShell => "PowerShell".to_string(),
             ShellBackendKind::Cmd => "cmd".to_string(),
@@ -83,6 +50,7 @@ impl ShellBackend {
                 .unwrap_or_else(|| "sh".to_string()),
         };
         Self {
+            prompt: tool_prompt(&label, syntax_hint(kind)),
             exe: exe.to_string(),
             kind,
             label,
@@ -137,63 +105,13 @@ impl ShellBackend {
         }
     }
 
-    fn syntax_hint(&self) -> &'static str {
-        match self.kind {
-            ShellBackendKind::PowerShell => "Use PowerShell syntax.",
-            ShellBackendKind::Cmd => "Use Windows cmd syntax.",
-            ShellBackendKind::Posix => "Use POSIX shell syntax.",
-        }
-    }
-
     pub fn runtime_detail(&self) -> String {
-        format!("Backend: {} · {}", self.label(), self.syntax_hint())
+        format!("Backend: {} · {}", self.label(), syntax_hint(self.kind))
     }
 
-    fn prompt(&self) -> String {
-        format!(
-            "Run a shell command.\n\
-             **Two ways to run it** (both through this one tool):\n\
-             - One-shot — wait up to `timeout_secs` (default 5s, **capped at 10s**——\n\
-               the loop is blocked while waiting); still running after that → moves to the\n\
-               background and returns a task id.\n\
-             - `command` + `run_in_background: true` — start it and return a handle\n\
-               immediately; stop it with `task_terminate`.\n\
-             **After starting a background command, end your turn and wait for its\n\
-             completion notice** (exit status + output tail): the notice wakes you by\n\
-             itself, so do not call `task_output` to find out whether it finished.\n\
-             Reading its output while it still runs is for a concrete need — it looks hung,\n\
-             or you must inspect mid-flight output to decide the next step. For progress set\n\
-             `report_every_secs` (1..=3600, background only): it queues elapsed time + output\n\
-             tail for your next step. Every background command additionally has a\n\
-             fallback reminder — if 30 minutes pass with no notice delivered, you are woken\n\
-             once to decide whether to stop it; the reminder never kills the task, and any\n\
-             delivered notice resets its clock.\n\
-             **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
-             **Tips**:\n\
-             - Always fill `description`: one short line in the user's language saying what the\n\
-               command does and why (it is what the user reads in the UI, instead of raw shell).\n\
-             - Working directory is the session's working dir.\n\
-             - Current shell backend: `{label}`. {syntax_hint}\n\
-             - The default foreground wait is 5s; longer commands automatically become background tasks.\n\
-             - Use `run_in_background: true` when you know a command is long and can start\n\
-               other work immediately.\n\
-             - Never start a background command whose only purpose is waiting or pacing\n\
-               yourself (sleep loops are rejected). Time-based reminders belong to the\n\
-               `timer` tool.\n\
-             - Dangerous commands trigger a confirmation prompt before running — describe the\n\
-               consequences when proposing one.\n\
-             - Never terminate processes by the image name `wem` / `wem.exe`: the Wem daemon\n\
-               hosts this shell and the current session. To restart it, close and reopen the\n\
-               client, or terminate one exact PID after proving that it owns the target port.\n\
-             - `pty: true` runs the command attached to a terminal (ConPTY / native pty): use it\n\
-               only when the command needs one (ssh first connect, `gh auth login`). Feed one-off\n\
-               answers with `pty_inputs` (a list of lines, each sent with Enter) — there is no live\n\
-               interaction. Without a terminal many tools refuse, and with one their output carries\n\
-               terminal colour codes; the result is cleaned of escape sequences either way.\n\
-             - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out.",
-            label = self.label(),
-            syntax_hint = self.syntax_hint(),
-        )
+    /// 工具声明里的说明（Tool::prompt 交回的是 &str，所以构造时生成一次存着）
+    pub fn prompt(&self) -> &str {
+        &self.prompt
     }
 
     pub(crate) fn build_command(
@@ -222,11 +140,79 @@ impl ShellBackend {
     }
 }
 
-pub fn build_shell_command(
-    command: &str,
-    working_dir: &std::path::Path,
-) -> tokio::process::Command {
-    current().build_command(command, working_dir)
+/// 按配置选解释器。windows 由调用方给：单测要能在本机验两个平台的默认值
+fn for_platform(shell: Option<&str>, windows: bool) -> ShellBackend {
+    let Some(exe) = shell.map(str::trim).filter(|exe| !exe.is_empty()) else {
+        return if windows {
+            ShellBackend::with_kind("powershell", ShellBackendKind::PowerShell)
+        } else {
+            ShellBackend::with_kind("sh", ShellBackendKind::Posix)
+        };
+    };
+
+    let name = Path::new(exe)
+        .file_stem()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| exe.to_ascii_lowercase());
+    let kind = match name.as_str() {
+        "cmd" => ShellBackendKind::Cmd,
+        "powershell" | "pwsh" => ShellBackendKind::PowerShell,
+        _ => ShellBackendKind::Posix,
+    };
+    ShellBackend::with_kind(exe, kind)
+}
+
+fn syntax_hint(kind: ShellBackendKind) -> &'static str {
+    match kind {
+        ShellBackendKind::PowerShell => "Use PowerShell syntax.",
+        ShellBackendKind::Cmd => "Use Windows cmd syntax.",
+        ShellBackendKind::Posix => "Use POSIX shell syntax.",
+    }
+}
+
+fn tool_prompt(label: &str, syntax_hint: &str) -> String {
+    format!(
+        "Run a shell command.\n\
+         **Two ways to run it** (both through this one tool):\n\
+         - One-shot — wait up to `timeout_secs` (default 5s, **capped at 10s**——\
+           the loop is blocked while waiting); still running after that → moves to the\n\
+           background and returns a task id.\n\
+         - `command` + `run_in_background: true` — start it and return a handle\n\
+           immediately; stop it with `task_terminate`.\n\
+         **After starting a background command, end your turn and wait for its\n\
+         completion notice** (exit status + output tail): the notice wakes you by\n\
+         itself, so do not call `task_output` to find out whether it finished.\n\
+         Reading its output while it still runs is for a concrete need — it looks hung,\n\
+         or you must inspect mid-flight output to decide the next step. For progress set\n\
+         `report_every_secs` (1..=3600, background only): it queues elapsed time + output\n\
+         tail for your next step. Every background command additionally carries a\n\
+         fallback reminder — if 30 minutes pass with no notice delivered, you are woken\n\
+         once to decide whether to stop it; the reminder never kills the task, and any\n\
+         delivered notice resets its clock.\n\
+         **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
+         **Tips**:\n\
+         - Always fill `description`: one short line in the user's language saying what the\n\
+           command does and why (it is what the user reads in the UI, instead of raw shell).\n\
+         - Working directory is the session's working dir.\n\
+         - Current shell backend: `{label}`. {syntax_hint}\n\
+         - The default foreground wait is 5s; longer commands automatically become background tasks.\n\
+         - Use `run_in_background: true` when you know a command is long and can start\n\
+           other work immediately.\n\
+         - Never start a background command whose only purpose is waiting or pacing\n\
+           yourself (sleep loops are rejected). Time-based reminders belong to the\n\
+           `timer` tool.\n\
+         - Dangerous commands trigger a confirmation prompt before running — describe the\n\
+           consequences when proposing one.\n\
+         - Never terminate processes by the image name `wem` / `wem.exe`: the Wem daemon\n\
+           hosts this shell and the current session. To restart it, close and reopen the\n\
+           client, or terminate one exact PID after proving that it owns the target port.\n\
+         - `pty: true` runs the command attached to a terminal (ConPTY / native pty): use it\n\
+           only when the command needs one (ssh first connect, `gh auth login`). Feed one-off\n\
+           answers with `pty_inputs` (a list of lines, each sent with Enter) — there is no live\n\
+           interaction. Without a terminal many tools refuse, and with one their output carries\n\
+           terminal colour codes; the result is cleaned of escape sequences either way.\n\
+         - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out.",
+    )
 }
 
 /// 把用户命令包成一段 PowerShell 脚本：强制 UTF-8 输出；5.x 再前置错误偏好
@@ -356,22 +342,31 @@ mod tests {
 
     #[test]
     fn windows_default_is_powershell_and_unix_default_is_sh() {
-        let windows = backend_for(None, true);
+        let windows = for_platform(None, true);
         assert_eq!(windows.label(), "PowerShell");
-        let unix = backend_for(None, false);
+        let unix = for_platform(None, false);
         assert_eq!(unix.label(), "sh");
     }
 
     #[test]
     fn configured_executable_selects_syntax_family() {
-        assert_eq!(backend_for(Some("C:/Tools/bash.exe"), true).label(), "bash");
-        assert_eq!(backend_for(Some("pwsh.exe"), false).label(), "PowerShell");
-        assert_eq!(backend_for(Some("cmd.exe"), false).label(), "cmd");
+        assert_eq!(
+            for_platform(Some("C:/Tools/bash.exe"), true).label(),
+            "bash"
+        );
+        assert_eq!(for_platform(Some("pwsh.exe"), false).label(), "PowerShell");
+        assert_eq!(for_platform(Some("cmd.exe"), false).label(), "cmd");
+    }
+
+    /// 配置里的空串等于没配：按平台默认走
+    #[test]
+    fn blank_shell_falls_back_to_the_platform_default() {
+        assert_eq!(ShellBackend::new(Some("  ")), ShellBackend::new(None));
     }
 
     #[test]
     fn pty_powershell_keeps_interactive_prompts_available() {
-        let backend = backend_for(Some("powershell"), true);
+        let backend = for_platform(Some("powershell"), true);
         let (_, normal) = backend.program_and_args("Read-Host answer");
         let (_, pty) = backend.program_and_args_for_pty("Read-Host answer");
         assert!(normal.iter().any(|arg| arg == "-NonInteractive"));
@@ -380,14 +375,15 @@ mod tests {
 
     #[test]
     fn prompt_names_the_actual_backend() {
-        let prompt = backend_for(Some("bash"), true).prompt();
+        let bash = for_platform(Some("bash"), true);
+        let prompt = bash.prompt();
         assert!(prompt.contains("Current shell backend: `bash`"), "{prompt}");
     }
 
     #[cfg(target_os = "windows")]
     #[test]
     fn powershell_backend_normalizes_exit_code() {
-        let backend = backend_for(Some("powershell"), true);
+        let backend = for_platform(Some("powershell"), true);
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let cmd = backend.build_command("echo hi", dir.path());
         let args: Vec<String> = cmd
@@ -403,14 +399,14 @@ mod tests {
     /// NativeCommandError（输出是对的，却被判成失败）；pwsh 7 不需要
     #[test]
     fn legacy_powershell_continues_on_stderr_output() {
-        let legacy = backend_for(Some("powershell"), true).prepare("git status");
+        let legacy = for_platform(Some("powershell"), true).prepare("git status");
         assert!(
             legacy.script.contains("$ErrorActionPreference='Continue'"),
             "{}",
             legacy.script
         );
 
-        let modern = backend_for(Some("pwsh"), true).prepare("git status");
+        let modern = for_platform(Some("pwsh"), true).prepare("git status");
         assert!(
             !modern.script.contains("$ErrorActionPreference"),
             "{}",
@@ -423,7 +419,7 @@ mod tests {
     /// 并且把「改写过了、短路语义没了」回灌给模型 + 留在命令原文里
     #[test]
     fn legacy_powershell_rewrites_logical_operators_and_reports_it() {
-        let plan = backend_for(Some("powershell"), true).prepare("cargo build && cargo test");
+        let plan = for_platform(Some("powershell"), true).prepare("cargo build && cargo test");
         assert!(
             plan.script.contains("cargo build ; cargo test"),
             "{}",
@@ -441,7 +437,7 @@ mod tests {
     /// 引号里的 && 是文本：git commit -m "fix && polish" 必须原样保留
     #[test]
     fn quoted_operators_are_left_alone() {
-        let plan = backend_for(Some("powershell"), true)
+        let plan = for_platform(Some("powershell"), true)
             .prepare("git commit -m \"fix && polish\" && git push");
         assert!(plan.script.contains("\"fix && polish\""), "{}", plan.script);
         assert!(plan.script.contains("; git push"), "{}", plan.script);
@@ -451,7 +447,7 @@ mod tests {
     #[test]
     fn here_string_disables_the_rewrite() {
         let command = "@'\na && b\n'@ | Write-Output";
-        let plan = backend_for(Some("powershell"), true).prepare(command);
+        let plan = for_platform(Some("powershell"), true).prepare(command);
         assert!(plan.script.contains("a && b"), "{}", plan.script);
         assert_eq!(plan.note, None);
     }
@@ -459,11 +455,11 @@ mod tests {
     /// pwsh 7 与 posix 后端原样透传：没有 Windows 5.x 专属的改写
     #[test]
     fn other_backends_pass_the_command_through() {
-        let posix = backend_for(Some("bash"), true).prepare("a && b");
+        let posix = for_platform(Some("bash"), true).prepare("a && b");
         assert_eq!(posix.script, "a && b");
         assert_eq!(posix.note, None);
 
-        let modern = backend_for(Some("pwsh"), true).prepare("a && b || c");
+        let modern = for_platform(Some("pwsh"), true).prepare("a && b || c");
         assert!(modern.script.contains("a && b || c"), "{}", modern.script);
         assert_eq!(modern.note, None);
     }

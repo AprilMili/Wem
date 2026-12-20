@@ -5,8 +5,8 @@ use std::path::Path;
 
 use wem_agent_core::model::vocabulary::ContentBlock;
 
+use crate::agent::storage::file_tracker::ReadTracker;
 use crate::agent::tools::ToolContext;
-use crate::agent::tools::shared::file_tracker::ReadTracker;
 
 use super::artifact::read_artifact;
 use super::image::read_image;
@@ -115,6 +115,6 @@ pub(super) fn record_read(
         path,
         &ctx.env.working_dir,
         len,
-        crate::agent::tools::shared::file_tracker::content_hash(content.as_bytes()),
+        crate::agent::storage::file_tracker::content_hash(content.as_bytes()),
     );
 }

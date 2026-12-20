@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use crate::agent::history::HistoryWrite;
 use crate::agent::sessions::notice_bus::Notice;
+use crate::agent::storage::HistoryWrite;
 
 use super::state::Session;
 
@@ -169,11 +169,9 @@ impl Session {
 mod tests {
     use crate::agent::config::AgentConfig;
 
-    use crate::agent::sessions::registry::SessionRegistry;
-
     #[tokio::test]
     async fn task_notice_is_consumed_only_by_owning_session() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let first = mgr
             .create_session(AgentConfig::default())
             .expect("create first session");
@@ -226,7 +224,7 @@ mod tests {
     /// 不广播 SystemNotice，人类不想在对话里读到这类噪音
     #[tokio::test]
     async fn machine_notices_stay_out_of_chat_events() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");

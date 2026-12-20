@@ -2,6 +2,8 @@
 //!
 //! 选型在 transcriber_choice.rs，本地模型的就绪查询在 local.rs。
 
+use std::path::Path;
+
 use super::config::{AudioBackend, AudioConfig};
 
 use super::local;
@@ -27,13 +29,14 @@ pub struct ActiveBackend {
 }
 
 /// 能力状态（设置界面展示）：当前生效后端 + 本地模型就绪
-pub fn status(cfg: &AudioConfig) -> AudioStatus {
+/// data_root 是本地模型的查找根（models/asr 在它下面），由调用方传
+pub fn status(cfg: &AudioConfig, data_root: &Path) -> AudioStatus {
     AudioStatus {
-        active: transcriber_choice::choose_transcriber(cfg).map(|p| ActiveBackend {
+        active: transcriber_choice::choose_transcriber(cfg, data_root).map(|p| ActiveBackend {
             id: p.id,
             wire: p.wire,
         }),
-        is_local_ready: local::is_model_ready(cfg.local_model_name()),
+        is_local_ready: local::is_model_ready(data_root, cfg.local_model_name()),
         local_model: cfg.local_model_name().to_string(),
     }
 }

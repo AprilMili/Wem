@@ -311,7 +311,8 @@ mod tests {
     /// 再来也不投递——订阅归连接、不随视图释放，客户端退订就得真的停
     #[tokio::test]
     async fn unsubscribed_forward_stops_delivering() {
-        let sessions = hub_with_db();
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let sessions = hub_with_db(data_root.path());
         let id = sessions
             .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");

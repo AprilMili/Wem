@@ -147,7 +147,7 @@ mod tests {
     fn ws_state(home: &std::path::Path) -> WsState {
         WsState {
             daemon: Arc::new(crate::DaemonState {
-                session_manager: Arc::new(SessionRegistry::new()),
+                session_manager: Arc::new(SessionRegistry::new(home, home)),
                 mcp_align: crate::mcp_align::McpAligner::spawn(
                     Arc::new(McpRegistry::new()),
                     Arc::new(ToolRegistry::new()),

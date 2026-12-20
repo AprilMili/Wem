@@ -285,12 +285,13 @@ mod tests {
     /// 文本参数原样渲染进结果，角色标头分开各条消息
     #[tokio::test]
     async fn text_messages_keep_their_roles() {
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let rendered = render_prompt(
             prompt_messages(vec![
                 text_message("请审阅：fn main() {}"),
                 PromptMessage::new_text(PromptMessageRole::Assistant, "看过了"),
             ]),
-            &crate::agent::sessions::artifact_store::SessionArtifactStore::new("unused"),
+            &crate::agent::storage::FileArtifactStore::new(sessions_root.path(), "unused"),
         )
         .await
         .unwrap();
@@ -304,10 +305,10 @@ mod tests {
     /// 图片消息不进上下文：落盘给路径
     #[tokio::test]
     async fn image_messages_are_saved_instead_of_pasted() {
-        // 图片落盘进数据根（session_dir），先把它指到临时目录
-        crate::tests::init_test_data_root();
+        // 图片落盘进数据根的会话目录：独占的临时目录
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let session = format!("mcp-prompt-test-{}", uuid::Uuid::new_v4().simple());
-        let store = crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session);
+        let store = crate::agent::storage::FileArtifactStore::new(sessions_root.path(), &session);
         let rendered = render_prompt(
             prompt_messages(vec![PromptMessage::new_image(
                 PromptMessageRole::User,
@@ -332,7 +333,6 @@ mod tests {
             .and_then(|rest| rest.split(" — ").next())
             .expect("路径要写在结果里");
         assert_eq!(tokio::fs::read(path).await.unwrap(), b"png-bytes");
-        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 
     /// 内嵌资源走资源那套：文本直出
@@ -353,10 +353,11 @@ mod tests {
                 resource: EmbeddedResource { .. }
             }
         ));
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         assert_eq!(
             render_prompt(
                 prompt_messages(vec![embedded]),
-                &crate::agent::sessions::artifact_store::SessionArtifactStore::new("unused"),
+                &crate::agent::storage::FileArtifactStore::new(sessions_root.path(), "unused"),
             )
             .await,
             Ok("审阅一段代码\n\n[user]\n文档正文".to_string())
@@ -380,13 +381,12 @@ mod tests {
             },
         };
         let session = format!("mcp-prompt-test-{}", uuid::Uuid::new_v4().simple());
-        let store = crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session);
+        let store = crate::agent::storage::FileArtifactStore::new(sessions_root.path(), &session);
         let rendered = render_prompt(prompt_messages(vec![message]), &store)
             .await
             .unwrap();
         assert!(rendered.contains("binary content saved to"), "{rendered}");
         assert!(!rendered.contains("cGF5bG9hZA=="), "{rendered}");
-        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 
     /// 参数名清单：必填的标出来，没有参数的模板不画蛇添足

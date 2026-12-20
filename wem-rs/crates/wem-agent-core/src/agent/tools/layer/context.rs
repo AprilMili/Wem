@@ -83,10 +83,10 @@ pub struct ToolContext {
     pub prompt: Arc<dyn crate::agent::prompt_text::PromptText>,
     pub resources: ToolResources,
     /// 产品的能力包（任务登记、后台执行……）：平台不解释，工具自己取回。
-    /// 与 RuntimeDeps.execution.capabilities 是同一份 Arc
+    /// 与组件集的 execution.capabilities 是同一份 Arc
     pub capabilities: Arc<dyn std::any::Any + Send + Sync>,
-    /// 工具产物的存储出口（结果太大时的全文、二进制产出）：与
-    /// RuntimeDeps.artifact_store 是同一份 Arc。存哪由业务决定，内核只产出事实
+    /// 工具产物的存储出口（结果太大时的全文、二进制产出）：与组件集的 artifacts
+    /// 是同一份 Arc。存哪由业务决定，内核只产出事实
     pub artifacts: Arc<dyn ArtifactStore>,
     /// 工具回报执行进度用
     pub progress: Arc<dyn EventSink>,

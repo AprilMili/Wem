@@ -366,16 +366,15 @@ impl Session {
                 runtime.context_manager.clone(),
             )
         };
-        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         let (model, model_window) = {
             let (model, model_window) = current.catalog.resolve_window(&agent_config.model);
             (model.to_string(), model_window)
         };
-        let context_budget_tokens = effective_context_budget_tokens(
-            model_window,
-            current.context_limits.max_tokens_for(kind),
-        );
-        let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+        let limits = crate::agent::sessions::settings::load(&self.deps.settings).context_limits;
+        let context_budget_tokens =
+            effective_context_budget_tokens(model_window, limits.max_tokens_for(kind));
+        let tool_names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
             self.enabled_sources.clone(),
             kind,
         )
@@ -640,7 +639,7 @@ impl Session {
     /// registry::resolve_window 一处；roster 交给界面的是真实模型名，
     /// 不是可能为空的原始配置值
     fn effective_model(&self, config_model: &str) -> String {
-        crate::agent::sessions::runtime_config::load(&self.deps.config)
+        crate::agent::catalog::snapshot::load(&self.deps.catalog)
             .catalog
             .resolve_window(config_model)
             .0
@@ -684,14 +683,13 @@ impl Session {
 mod tests {
     use crate::agent::config::AgentConfig;
 
-    use crate::agent::sessions::registry::SessionRegistry;
-    use crate::agent::sessions::runtime_config::RuntimeConfig;
+    use crate::agent::sessions::settings::SessionSettings;
 
     /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
     /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
     #[tokio::test]
     async fn session_snapshot_carries_current_model() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig {
                 model: "m-a".into(),
@@ -718,7 +716,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_snapshot_lifecycle_is_derived_from_runtime() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -741,7 +739,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_snapshot_carries_roster_and_queue() {
-        let mgr = SessionRegistry::new();
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -775,11 +773,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_snapshot_recovers_history_and_terminal_fact() {
-        let mgr = SessionRegistry::with_db(
-            crate::repo::init_memory_db(),
-            RuntimeConfig::default(),
-            crate::agent::tools::ToolRegistry::new(),
-        );
+        let (mgr, _data_root) = crate::tests::registry_with_db(SessionSettings::default());
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -787,7 +781,7 @@ mod tests {
         let log = session.agent_message_log();
         log.append(&crate::agent::message::AgentMessage::user("hello"))
             .unwrap();
-        log.write(&crate::agent::history::HistoryWrite::RunEnded {
+        log.write(&crate::agent::storage::HistoryWrite::RunEnded {
             run: crate::agent::runtime::RunEnded {
                 outcome: crate::agent::runtime::RunOutcome::Failed,
                 error: Some("boom".into()),

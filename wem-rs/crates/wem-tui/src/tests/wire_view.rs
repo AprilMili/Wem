@@ -128,7 +128,7 @@ fn kind_view(kind: &wem_agent::agent::message::MessageKind) -> MessageKind {
 /// 业务自己的消息记录标签 → 线上那一档（与 daemon 的投影同一张表）
 fn business_kind_view(label: &str) -> MessageKind {
     match label {
-        wem_agent::agent::sessions::message_label::SUB_AGENT_REPORT => MessageKind::SubAgent,
+        wem_agent::agent::message_label::SUB_AGENT_REPORT => MessageKind::SubAgent,
         _ => MessageKind::Notice,
     }
 }

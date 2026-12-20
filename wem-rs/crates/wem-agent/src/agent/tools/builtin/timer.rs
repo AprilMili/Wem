@@ -18,7 +18,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agent::sessions::notice_bus::Notice;
 use crate::agent::tools::{
     Tool, ToolContext, ToolContextCapabilities, ToolResult, parse_tool_args, schema_for,
 };
@@ -85,15 +84,13 @@ impl Tool for Timer {
             return ToolResult::error("note 不能为空：唤醒消息要说明回来做什么".to_string());
         }
 
-        // 主 agent 用 None（通知循环按 MAIN_AGENT_ID 路由），子 agent 投给自己
-        let target = (ctx.ident.agent_id != crate::agent::sessions::MAIN_AGENT_ID)
-            .then(|| ctx.ident.agent_id.clone());
-        // 来源前缀（[timer]）由 InboundSource::label 统一生成，这里只给正文
+        // 来源前缀（[timer]）由会话的收件箱统一加，这里只给正文
         let text = note.clone();
         let after = std::time::Duration::from_secs(a.after_secs);
-        ctx.inbox().notify_after(
+        ctx.inbox().wakeup_after(
+            &ctx.ident.agent_id,
             after,
-            Notice::timer(target, text),
+            text,
             ctx.env.scope_cancel.clone(),
         );
 

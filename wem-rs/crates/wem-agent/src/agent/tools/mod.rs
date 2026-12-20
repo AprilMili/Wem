@@ -3,42 +3,51 @@
 //! 工具平台（Tool trait、声明面、结果形状、注册表、执行门、审批）在
 //! wem-agent-core；这里只放用平台写出来的具体工具：builtin（内置工具）与
 //! mcp（外部来源的客户端）。平台不认识任何具体工具——装配期由会话侧调
-//! builtin::register 把内置工具注册进去。
+//! builtin::register 把内置工具注册进去。编辑快照与读追踪的端口在 agent::storage。
 //!
 //! 名字仍从这里转出：wem_agent::agent::tools::X 对调用方不变（平台的项经
 //! 下面的 glob 从内核转出）。
 
 use std::sync::Arc;
 
+use crate::agent::prompt::AssemblyPrompt;
+
+pub(crate) mod args_normalizer;
 pub mod builtin;
 pub(crate) mod capabilities;
 pub mod mcp;
 pub(crate) mod shared;
 pub mod suggestion;
 
-pub(crate) use builtin::history_query_source::{
-    HistoryQuery, HistoryQuerySource, HistoryRecord, HistorySearchHit,
-};
+pub(crate) use args_normalizer::args_normalizer;
+pub(crate) use builtin::history_query_source::{HistoryQuery, HistoryQuerySource, NoHistory};
 pub(crate) use capabilities::{ToolCapabilities, ToolContextCapabilities};
 pub(crate) use shared::{paths, source_disclosure};
 
 /// 装配一份完整的内置工具箱（daemon 校验配置里的工具名、文档列举等场合用）。
-/// 查询源与指纹追踪器用占位实现：这些场合只看名字与规格，不执行工具
-pub fn builtin_registry() -> ToolRegistry {
+/// 查询源与指纹追踪器用占位实现：这些场合只看名字与规格，不执行工具。
+/// 编辑守卫的措辞从 prompt 取
+pub fn builtin_registry(prompt: Arc<dyn AssemblyPrompt>) -> ToolRegistry {
     let registry = ToolRegistry::new();
-    register_builtin_tools(&registry);
+    register_builtin_tools(&registry, prompt, /* shell */ None);
     registry
 }
 
 /// 把内置工具注册进一个工具箱，不带产品能力：历史查询没有记录可查（返回空）、
-/// 文件指纹只在内存里、编辑快照是内存实现。独立装配用它；产品装配走
-/// builtin::register，交进落库的查询源与持久化的追踪器
-pub fn register_builtin_tools(registry: &ToolRegistry) {
+/// 文件指纹只在内存里、编辑快照是内存实现；解释器按 shell 解析（None = 平台默认）。
+/// 独立装配用它；产品装配走 builtin::register，交进落库的查询源与持久化的追踪器
+pub fn register_builtin_tools(
+    registry: &ToolRegistry,
+    prompt: Arc<dyn AssemblyPrompt>,
+    shell: Option<&str>,
+) {
     builtin::register(
         registry,
-        Arc::new(super::sessions::session_deps::SessionHistoryQuery { db: None }),
-        Arc::new(shared::file_tracker::FileReadTracker::new()),
-        Arc::new(super::sessions::edit_snapshot::SharedSnapshots::default()),
+        Arc::new(NoHistory),
+        Arc::new(crate::agent::storage::FileReadTracker::new()),
+        Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+        prompt,
+        shell,
     );
 }
 
@@ -58,9 +67,11 @@ mod tests {
         let registry = ToolRegistry::new();
         builtin::register(
             &registry,
-            std::sync::Arc::new(crate::tests::EmptyHistory),
-            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new()),
-            std::sync::Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+            std::sync::Arc::new(NoHistory),
+            std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
+            /* shell */ None,
         );
         registry
     }
@@ -120,30 +131,6 @@ mod tests {
             "元素属性应内联，实际: {item}"
         );
         assert!(item.pointer("/properties/options").is_some());
-    }
-
-    /// 可选来源默认只可发现、不声明；核心工具不受影响
-    #[test]
-    fn optional_sources_are_discoverable_but_not_declared_by_default() {
-        let registry = assembled_registry();
-        crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
-        // 来源没启用 → 工具面不给它候选；内核只按名单吸附
-        let names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
-            Default::default(),
-            crate::agent::AgentKind::Main,
-        )
-        .names(&[], &registry);
-        let set = AgentToolSet::resolve(
-            &registry,
-            &names,
-            "",
-            crate::agent::runtime::ContextPolicy::default().tool_schema_budget_tokens,
-        );
-
-        assert!(set.contains("read_file"));
-        assert!(set.contains("source_list"));
-        assert!(!set.contains("mcp__demo__probe"));
-        assert!(set.discoverable_source_ids().contains("mcp:demo"));
     }
 
     fn collect_refs(v: &serde_json::Value) -> Vec<String> {

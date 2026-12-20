@@ -1,6 +1,5 @@
 //! Session 子 Agent 池：出生、生命周期、通信、休眠与唤醒。
 
-use crate::agent::sessions::prompt_text::AssemblyPrompt as _;
 use std::sync::Arc;
 
 use crate::agent::config::AgentConfig;
@@ -20,7 +19,7 @@ impl Session {
     /// 池占用（已用, 上限）。agent_list 用它提示「接近上限，考虑释放」——
     /// 提醒出现在模型准备再派活的时候，而不是随便打断
     pub(crate) fn sub_pool_usage(&self) -> (usize, usize) {
-        let max = crate::agent::sessions::runtime_config::load(&self.deps.config).max_sub_agents;
+        let max = crate::agent::sessions::settings::load(&self.deps.settings).max_sub_agents;
         (self.sub_count(), max)
     }
 
@@ -192,11 +191,11 @@ impl Session {
         let harness = self.harness_config_of(harness)?;
         if let Some((harness_name, shape)) = &harness {
             use crate::agent::tools::ToolSurface;
-            let surface_main = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            let surface_main = crate::agent::sessions::tool_surface::SessionToolSurface::new(
                 self.enabled_sources.clone(),
                 crate::agent::AgentKind::Main,
             );
-            let surface_sub = crate::agent::sessions::agent_tools::SessionToolSurface::new(
+            let surface_sub = crate::agent::sessions::tool_surface::SessionToolSurface::new(
                 self.enabled_sources.clone(),
                 crate::agent::AgentKind::Sub,
             );
@@ -205,16 +204,19 @@ impl Session {
                 .tools
                 .as_ref()
                 .map(|tools| self.deps.tools.canonicalize_names(tools));
-            let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-            crate::agent::harness::apply_to(
+            let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+            let policy = crate::agent::sessions::settings::load(&self.deps.settings)
+                .context_policy
+                .clone();
+            crate::agent::sessions::harness::apply_to(
                 &mut config,
                 harness_name,
                 shape,
                 tools.as_deref(),
                 &surface_main.names(&main_config.allowed_tools, &self.deps.tools),
                 &surface_sub.names(&[], &self.deps.tools),
-                &current.catalog.list_models(),
-                &current.global_policy,
+                &catalog.catalog.list_models(),
+                &policy,
             )?;
         }
         // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
@@ -245,8 +247,7 @@ impl Session {
             // 白纸：只给任务书
             SpawnOrigin::Fresh => {
                 config.system_prompt_override = Some(with_harness_prompt(
-                    crate::agent::sessions::prompt_text::DefaultPrompt
-                        .sub_agent_identity(MAIN_AGENT_ID, task),
+                    crate::agent::prompt::DefaultPrompt.sub_agent_identity(MAIN_AGENT_ID, task),
                     harness_prompt,
                 ));
                 (config, vec![initial_message.clone()], false)
@@ -261,28 +262,25 @@ impl Session {
             }
         };
         let event_tx = self.new_member_stream(&agent_id);
-        let runtime = if is_copy {
-            Arc::new(Mutex::new(
-                self.build_fork_runtime(
-                    &main_runtime,
-                    agent_id.clone(),
-                    config.clone(),
-                    trailing.clone(),
-                    Arc::new(event_tx.clone()),
-                )
-                .await,
-            ))
+        let agent = if is_copy {
+            self.build_fork_runtime(
+                &main_runtime,
+                agent_id.clone(),
+                config.clone(),
+                trailing.clone(),
+                Arc::new(event_tx.clone()),
+            )
+            .await
         } else {
-            Arc::new(Mutex::new(
-                self.build_sub_runtime(
-                    agent_id.clone(),
-                    config.clone(),
-                    trailing.clone(),
-                    Arc::new(event_tx.clone()),
-                )
-                .await,
-            ))
+            self.build_sub_runtime(
+                agent_id.clone(),
+                config.clone(),
+                trailing.clone(),
+                Arc::new(event_tx.clone()),
+            )
+            .await
         };
+        let runtime = agent.runtime().clone();
         let prepared_run = AgentRuntime::prepare_run(
             runtime.clone(),
             self.id.clone(),
@@ -343,18 +341,18 @@ impl Session {
     fn harness_config_of(
         &self,
         name: Option<String>,
-    ) -> Result<Option<(String, crate::agent::harness::HarnessConfig)>, String> {
+    ) -> Result<Option<(String, crate::agent::sessions::harness::HarnessConfig)>, String> {
         let Some(name) = name
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
         else {
             return Ok(None);
         };
-        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-        match current.harness.get(&name) {
+        let settings = crate::agent::sessions::settings::load(&self.deps.settings);
+        match settings.harness.get(&name) {
             Some(shape) => Ok(Some((name, shape.clone()))),
             None => {
-                let names = current.harness.names();
+                let names = settings.harness.names();
                 let available = if names.is_empty() {
                     "（还没有配置任何一份 harness）".to_string()
                 } else {
@@ -367,78 +365,91 @@ impl Session {
         }
     }
 
-    /// 构造子 agent 的 runtime（spawn 出生 / 唤醒重建共用）。
-    /// 事件流由成员身份持有，休眠唤醒时沿用同一个 epoch。
+    /// 构造子 agent（spawn 出生 / 唤醒重建共用）。
+    /// 事件流由成员身份持有，休眠唤醒时沿用同一个 epoch
     async fn build_sub_runtime(
         &self,
         agent_id: String,
         config: AgentConfig,
         initial_context: Vec<AgentMessage>,
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
-    ) -> AgentRuntime {
-        let env = self.assembly_env(&agent_id, sink).await;
+    ) -> wem_agent_core::agent::runtime::Agent {
+        let components = self.sub_components(&agent_id, sink, &config).await;
         // 活的逐 agent 配置表：唤醒重建同样登记，路由与投影按 id 读得到
         self.configs
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(agent_id.clone(), config.clone());
+        let settings = crate::agent::sessions::settings::load(&self.deps.settings);
         crate::agent::assembly::create_agent(
             &config,
             crate::agent::assembly::AgentIdentity {
                 agent_key: Some(agent_id.clone()),
                 id: agent_id,
-                kind: crate::agent::AgentKind::Sub,
                 initial_context,
                 user_context: crate::agent::runtime::UserContext::default(),
                 scope_cancel: self.session_cancel.clone(),
+                context_max_tokens: settings
+                    .context_limits
+                    .max_tokens_for(crate::agent::AgentKind::Sub),
+                window: crate::agent::catalog::snapshot::load(&self.deps.catalog)
+                    .catalog
+                    .resolve_window(&config.model)
+                    .1,
+                global_policy: settings.context_policy.clone(),
             },
-            &env,
+            components,
         )
     }
 
-    /// 子 agent 的装配环境：与主 agent 共享工具箱、执行资源、统计、文案、探针、配置；
-    /// 记录与落盘按 agent_id 各一份。权限引擎与主 agent 共用同一份
+    /// 子 agent 的组件集：与主 agent 共享工具箱、执行资源、统计、文案、探针、配置、钩子、
+    /// 产物存储；记录与事件流按 agent_id 各一份。权限引擎与主 agent 共用同一份
     ///（审批沉淀留在会话那份上），不是构造后覆盖
-    async fn assembly_env(
+    async fn sub_components(
         &self,
         agent_id: &str,
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
-    ) -> crate::agent::assembly::AssemblyEnv {
+        config: &AgentConfig,
+    ) -> wem_agent_core::agent::runtime::ComponentSet {
         let permission = self.runtime().lock().await.permission();
-        crate::agent::assembly::AssemblyEnv {
-            tools: self.deps.tools.clone(),
-            execution: self.execution.clone(),
-            permission,
-            recorder: Arc::new(crate::agent::sessions::SessionRecorder::new(
-                self.deps.sub_persist_fn(agent_id.to_string()),
-                self.deps.sub_input_persist_fn(agent_id.to_string()),
-                self.deps.snapshots.clone(),
-                self.id.clone(),
-                agent_id.to_string(),
-            )),
-            sink,
-            stats: self.deps.stats.clone(),
-            prompt: self.deps.prompt.clone(),
-            probe: self.deps.probe.clone(),
-            settings: self.deps.config.clone(),
-            hooks: self.deps.hooks.clone(),
-            artifacts: self.artifacts.clone(),
-            selector: Some(Arc::new(crate::agent::endpoints::ConfigSelector::new(
-                self.deps.config.clone(),
+        let recorder = Arc::new(crate::agent::storage::SessionRecorder::new(
+            self.deps.sub_persist_fn(agent_id.to_string()),
+            self.deps.sub_input_persist_fn(agent_id.to_string()),
+            self.deps.snapshots.clone(),
+            self.id.clone(),
+            agent_id.to_string(),
+        ));
+        let mut components = wem_agent_core::agent::runtime::ComponentSet::new(
+            Arc::new(crate::agent::sessions::model_selector::ConfigSelector::new(
+                self.deps.catalog.clone(),
                 self.configs.clone(),
                 crate::repo::agent_repo::main_agent_key(&self.id),
-            ))),
-            global_policy: crate::agent::sessions::runtime_config::load(&self.deps.config)
-                .global_policy
-                .clone(),
-            enabled_sources: self.enabled_sources.clone(),
-        }
+            )),
+            self.deps.context_factory(recorder.clone(), config),
+            self.deps.prompt.clone(),
+        );
+        components.permission = permission;
+        components.recorder = recorder;
+        components.sink = sink;
+        components.tools = self.deps.tools.clone();
+        components.stats = self.deps.stats.clone();
+        components.execution = self.execution.clone();
+        components.hooks = self.deps.hooks.clone();
+        components.artifacts = self.artifacts.clone();
+        components.surface = Arc::new(
+            crate::agent::sessions::tool_surface::SessionToolSurface::new(
+                self.enabled_sources.clone(),
+                crate::agent::AgentKind::Sub,
+            ),
+        );
+        components
     }
 
     /// fork 出的子 agent（spawn 的复制 / fork_current）走和 spawn 一样的出生路径，
     /// 只是三样从主 agent 此刻的样子带过来：上下文、生效策略、用户上下文。
-    /// 上下文用转交视图全量继承——不裁历史、不重排、不换前缀（与主 agent 逐字节
-    /// 相同才吃得到前缀缓存），trailing 接在它后面（spawn 的任务书；fork 没有）。
+    /// 上下文用转交视图全量带进出生档案的初始消息，出生时交给新的上下文管理器——
+    /// 不裁历史、不重排、不换前缀（与主 agent 逐字节相同才吃得到前缀缓存），
+    /// trailing 接在它后面（spawn 的任务书；fork 没有）。
     /// 权限引擎与 spawn 一样显式传入：克隆的是上下文，引擎共享（构造时交出，
     /// 不是构造后覆盖）
     async fn build_fork_runtime(
@@ -448,7 +459,7 @@ impl Session {
         config: AgentConfig,
         trailing: Vec<AgentMessage>,
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
-    ) -> AgentRuntime {
+    ) -> wem_agent_core::agent::runtime::Agent {
         let (context, policy, user_context) = {
             let handle = main_runtime.lock().await.context_handle();
             (
@@ -459,20 +470,27 @@ impl Session {
         };
         let mut initial_context = context;
         initial_context.extend(trailing);
-        // 生效策略从主 agent 带来，盖过快照里的全局默认
-        let mut env = self.assembly_env(&agent_id, sink).await;
-        env.global_policy = policy;
+        let components = self.sub_components(&agent_id, sink, &config).await;
+        let settings = crate::agent::sessions::settings::load(&self.deps.settings);
         crate::agent::assembly::create_agent(
             &config,
             crate::agent::assembly::AgentIdentity {
                 agent_key: Some(agent_id.clone()),
                 id: agent_id,
-                kind: crate::agent::AgentKind::Sub,
                 initial_context,
                 user_context,
                 scope_cancel: self.session_cancel.clone(),
+                context_max_tokens: settings
+                    .context_limits
+                    .max_tokens_for(crate::agent::AgentKind::Sub),
+                window: crate::agent::catalog::snapshot::load(&self.deps.catalog)
+                    .catalog
+                    .resolve_window(&config.model)
+                    .1,
+                // 生效策略从主 agent 带来，盖过快照里的全局默认
+                global_policy: policy,
             },
-            &env,
+            components,
         )
     }
 
@@ -784,16 +802,17 @@ impl Session {
             .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let sub_tx = self.new_member_stream(&agent_id);
-        let runtime = Arc::new(Mutex::new(
-            self.build_fork_runtime(
+        let runtime = self
+            .build_fork_runtime(
                 &main_runtime,
                 agent_id.clone(),
                 main_config.clone(),
                 Vec::new(),
                 Arc::new(sub_tx.clone()),
             )
-            .await,
-        ));
+            .await
+            .runtime()
+            .clone();
         let prepared_run = AgentRuntime::prepare_run(
             runtime.clone(),
             self.id.clone(),
@@ -1011,15 +1030,16 @@ impl Session {
                 .and_then(|db| crate::repo::agent_repo::get_config(db, &agent_id))
                 .ok_or_else(|| format!("子 Agent {agent_id} 缺少当前配置"))?;
             let viewed = history.effective_messages()?;
-            let runtime = Arc::new(Mutex::new(
-                self.build_sub_runtime(
+            let runtime = self
+                .build_sub_runtime(
                     agent_id.clone(),
                     config,
                     viewed,
                     Arc::new(entry.event_tx.clone()),
                 )
-                .await,
-            ));
+                .await
+                .runtime()
+                .clone();
             let outcome = AgentRuntime::deliver(
                 &runtime,
                 &self.id,

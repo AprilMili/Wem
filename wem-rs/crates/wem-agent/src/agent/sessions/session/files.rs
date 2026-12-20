@@ -1,11 +1,11 @@
-//! 工作目录的只读视图：列目录、读文件（fs.list / fs.read）。
+//! 工作目录的文件视图：列目录、读文件、按版本写（fs.list / fs.read / fs.write）。
 //!
 //! 三件事共用一条边界：路径必须落在本会话主 agent 的工作目录之内——词法先判
 //! `..` 与越界，canonicalize 之后再判一次（挡符号链接指到外面），然后过权限门。
 //! 权限门就是 read_file 工具用的那个引擎、那套规则，这里不另造一份。
 //!
 //! 两套调用面住在这里，因为边界与权限只有一份：会话入口的 `fs_list` / `fs_read`
-//! 与按文件夹入口的那一份。都只读，没有写入接口。
+//! 与按文件夹入口的那一份。写入只有 fs.write 一条，落盘走 tools 的原子写。
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -185,7 +185,7 @@ pub async fn fs_read_in(
 
     // 边读边算版本：预览只留开头这一段，但 version 必须是**完整字节**的哈希——
     // 否则被截断的大文件打开后一保存就撞冲突
-    let mut hasher = crate::agent::tools::shared::file_tracker::VersionHasher::new();
+    let mut hasher = crate::agent::storage::file_tracker::VersionHasher::new();
     let mut head = Vec::new();
     {
         let mut file = tokio::fs::File::open(&target)
@@ -352,7 +352,6 @@ async fn authorize(
     }
 }
 
-/// 二进制文件的内容视图：只给标记与真实大小，正文空
 /// fs.write：按版本写。expected_version=None 只许新建；Some(v) 必须等于磁盘当前版本。
 /// 成功与冲突都走正常返回（业务分支不用错误码），错误只留给越界/IO/鉴权
 pub async fn fs_write_in(
@@ -367,7 +366,7 @@ pub async fn fs_write_in(
     let current = tokio::fs::read(&target).await.ok();
     let current_version = current
         .as_ref()
-        .map(|bytes| crate::agent::tools::shared::file_tracker::content_version(bytes));
+        .map(|bytes| crate::agent::storage::file_tracker::content_version(bytes));
     let allowed = match (expected_version, &current_version) {
         // 只许新建：文件不在才放行
         (None, None) => true,
@@ -388,31 +387,14 @@ pub async fn fs_write_in(
             }),
         });
     }
-    atomic_write(&target, content.as_bytes())?;
+    crate::agent::tools::shared::atomic_write(&target, content.as_bytes())
+        .map_err(|e| FileReadError::BadRequest(format!("写入失败：{e}")))?;
     Ok(FileWriteOutcome {
-        version: Some(crate::agent::tools::shared::file_tracker::content_version(
+        version: Some(crate::agent::storage::file_tracker::content_version(
             content.as_bytes(),
         )),
         conflict: None,
     })
-}
-
-/// 原子写：同目录临时文件 + rename。落盘要么整份新的、要么整份旧的——半截文件
-/// 不会出现；写失败时临时文件随 drop 删掉。fs.write 与 write_file 共用这一份
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileReadError> {
-    use std::io::Write as _;
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)
-        .map_err(|e| FileReadError::BadRequest(format!("写入失败：{e}")))?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|e| FileReadError::BadRequest(format!("写入失败：{e}")))?;
-    temp.write_all(bytes)
-        .map_err(|e| FileReadError::BadRequest(format!("写入失败：{e}")))?;
-    temp.flush()
-        .map_err(|e| FileReadError::BadRequest(format!("写入失败：{e}")))?;
-    temp.persist(path)
-        .map_err(|e| FileReadError::BadRequest(format!("写入失败：{}", e.error)))?;
-    Ok(())
 }
 
 /// 二进制文件的内容视图：只给标记与真实大小，正文空
@@ -454,8 +436,6 @@ mod tests {
     /// 就该看见内容，不必先发一句话建会话
     #[tokio::test]
     async fn the_tree_lists_without_any_session() {
-        // 家目录与数据根搬到临时目录：权限引擎读的是那里的全局规则
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         std::fs::write(dir.path().join("a.txt"), "hi").unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
@@ -479,7 +459,6 @@ mod tests {
     /// 越界仍然拒：按文件夹入口的校验与会话入口是同一条
     #[tokio::test]
     async fn paths_outside_the_folder_are_still_refused() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let engine = tokio::sync::Mutex::new(engine_for(dir.path()));
 
@@ -507,7 +486,6 @@ mod tests {
     /// 新建：expected_version=None 且文件不存在 → 写成，交回新版本
     #[tokio::test]
     async fn fs_write_creates_a_new_file() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let engine = write_engine(dir.path());
 
@@ -526,7 +504,6 @@ mod tests {
     /// 覆盖：版本与磁盘一致 → 写成，交回新版本
     #[tokio::test]
     async fn fs_write_overwrites_when_the_version_matches() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let engine = write_engine(dir.path());
         let first = fs_write_in(dir.path(), &engine, "a.txt", "v1", None)
@@ -548,7 +525,6 @@ mod tests {
     /// 版本不符：**正常返回**冲突（不走错误码），带磁盘上的 current_version 与内容
     #[tokio::test]
     async fn fs_write_reports_a_conflict_when_the_version_is_stale() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let engine = write_engine(dir.path());
         fs_write_in(dir.path(), &engine, "a.txt", "from disk", None)
@@ -573,7 +549,6 @@ mod tests {
     /// expected_version=None 只许新建：文件已存在就是冲突，不覆盖
     #[tokio::test]
     async fn fs_write_null_version_refuses_an_existing_file() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let engine = write_engine(dir.path());
         fs_write_in(dir.path(), &engine, "a.txt", "keep me", None)
@@ -592,35 +567,11 @@ mod tests {
         );
     }
 
-    /// 原子写：写成之后目录里只剩目标文件（临时文件已 rename 掉）；写不进去时
-    /// 也不留残骸
-    #[tokio::test]
-    async fn atomic_write_leaves_no_temp_file_behind() {
-        crate::tests::init_test_data_root();
-        let dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let target = dir.path().join("x.txt");
-
-        atomic_write(&target, b"content").expect("写成功");
-
-        let names: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            names,
-            vec!["x.txt".to_string()],
-            "不许残留临时文件: {names:?}"
-        );
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "content");
-    }
-
     // ─── fs.read 的 version：编辑器的 baseVersion ──────────────
 
     /// 同一个文件读两次 version 相同（客户端拿它当 baseVersion，绝不能抖）
     #[tokio::test]
     async fn fs_read_version_is_stable_for_the_same_file() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
         let engine = write_engine(dir.path());
@@ -635,7 +586,6 @@ mod tests {
     /// 内容变了 version 就变
     #[tokio::test]
     async fn fs_read_version_changes_when_the_content_changes() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let engine = write_engine(dir.path());
         std::fs::write(dir.path().join("a.txt"), "v1").unwrap();
@@ -651,7 +601,6 @@ mod tests {
     /// ——否则打开大文件后一保存就撞冲突
     #[tokio::test]
     async fn fs_read_version_hashes_the_whole_file_even_when_truncated() {
-        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let engine = write_engine(dir.path());
         let full = "a".repeat(READ_MAX_BYTES + 1024);
@@ -665,7 +614,7 @@ mod tests {
         assert!(view.content.len() < full.len(), "正文只给前面一段");
         assert_eq!(
             view.version,
-            crate::agent::tools::shared::file_tracker::content_version(full.as_bytes()),
+            crate::agent::storage::file_tracker::content_version(full.as_bytes()),
             "version 必须是完整字节的哈希，不是截断后那段的"
         );
     }

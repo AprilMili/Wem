@@ -341,22 +341,29 @@ mod tests {
     }
 
     fn session() -> String {
-        // 二进制载荷落盘进数据根（session_dir），先把它指到临时目录
-        crate::tests::init_test_data_root();
         format!("mcp-resource-test-{}", uuid::Uuid::new_v4().simple())
     }
 
-    fn store(session: &str) -> crate::agent::sessions::artifact_store::SessionArtifactStore {
-        crate::agent::sessions::artifact_store::SessionArtifactStore::new(session)
+    /// 二进制载荷落盘进它的会话目录：独占的临时目录，随返回值删除
+    fn sessions_root() -> tempfile::TempDir {
+        tempfile::tempdir().expect("系统临时目录不可用")
+    }
+
+    fn store(
+        sessions_root: &std::path::Path,
+        session: &str,
+    ) -> crate::agent::storage::FileArtifactStore {
+        crate::agent::storage::FileArtifactStore::new(sessions_root, session)
     }
 
     /// 文本资源原样进上下文；多段内容按顺序拼起来
     #[tokio::test]
     async fn text_contents_are_returned_as_they_are() {
+        let root = sessions_root();
         assert_eq!(
             render_contents(
                 vec![text("wem://doc/1", "第一段"), text("wem://doc/2", "第二段")],
-                &store(&session())
+                &store(root.path(), &session())
             )
             .await,
             Ok("第一段\n\n第二段".to_string())
@@ -367,7 +374,8 @@ mod tests {
     #[tokio::test]
     async fn blob_contents_land_in_a_file_instead_of_the_context() {
         let session = session();
-        let store = store(&session);
+        let root = sessions_root();
+        let store = store(root.path(), &session);
 
         let rendered = render_contents(vec![blob("wem://blob", b"payload", "image/png")], &store)
             .await
@@ -385,15 +393,14 @@ mod tests {
             .expect("路径要写在结果里");
         assert!(path.ends_with(".png"), "后缀按 mime 取: {path}");
         assert_eq!(tokio::fs::read(path).await.unwrap(), b"payload");
-
-        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 
     /// 解不开的 base64 是失败，不是一份数字节的文件
     #[tokio::test]
     async fn broken_base64_fails_the_read() {
         let session = session();
-        let store = store(&session);
+        let root = sessions_root();
+        let store = store(root.path(), &session);
         let broken = ResourceContents::BlobResourceContents {
             uri: "wem://blob".to_string(),
             mime_type: None,
@@ -413,10 +420,10 @@ mod tests {
     #[tokio::test]
     async fn save_binary_never_reuses_a_path() {
         let session = session();
-        let store = crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session);
+        let root = sessions_root();
+        let store = store(root.path(), &session);
         let first = store.put_binary(b"a", "bin").await.unwrap();
         let second = store.put_binary(b"b", "bin").await.unwrap();
         assert_ne!(first, second);
-        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 }

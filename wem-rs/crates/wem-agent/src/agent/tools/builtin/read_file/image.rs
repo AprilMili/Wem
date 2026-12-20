@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::agent::tools::shared::file_tracker::ReadTracker;
+use crate::agent::storage::file_tracker::ReadTracker;
 use crate::agent::tools::{ToolContext, ToolResult};
 
 /// 图片读取上限（宽）：请求载荷内的缩放由投影层统一兜底（超载图自动
@@ -42,7 +42,7 @@ pub(super) async fn read_image(
         path,
         &ctx.env.working_dir,
         bytes.len() as u64,
-        crate::agent::tools::shared::file_tracker::content_hash(&bytes),
+        crate::agent::storage::file_tracker::content_hash(&bytes),
     );
     ToolResult::ok_with_images(
         format!(
@@ -60,9 +60,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_image_small_ok_and_large_passes_to_projection() {
-        let tracker =
-            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new());
-        let (dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let tracker = std::sync::Arc::new(crate::agent::storage::FileReadTracker::new());
+        let (dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
         // 小图：摘要文字 + 图片路径
         let path = dir.path().join("read_img.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
@@ -80,7 +79,7 @@ mod tests {
                     &path,
                     &ctx.env.working_dir,
                     bytes.len() as u64,
-                    crate::agent::tools::shared::file_tracker::content_hash(&bytes)
+                    crate::agent::storage::file_tracker::content_hash(&bytes)
                 )
                 .is_ok(),
             "读图片后应能通过编辑守卫"

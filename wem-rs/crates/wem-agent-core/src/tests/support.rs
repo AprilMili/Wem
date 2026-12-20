@@ -1,4 +1,4 @@
-//! 工具域测试共用设施（仅测试编译）
+//! 内核测试共用设施（仅测试编译）
 //!
 //! 最小 ToolContext 的构造只此一份——各工具测试不必各自复制，
 //! 复制出来的会随 ToolContext 字段演进各自腐烂。
@@ -11,8 +11,38 @@ use crate::model::{
 };
 use futures::stream;
 
-use crate::agent::runtime::ContextManager;
+use crate::agent::runtime::component_set::{self, ComponentSet};
+use crate::agent::runtime::profile::AgentProfile;
+use crate::agent::runtime::{AgentRuntime, ContextManager, ContextPolicy, UserContext};
 use crate::agent::tools::context::ToolContext;
+
+// ─── 最小运行时 ────────────────────────────────────────────────
+
+/// 最小 runtime：组件集按用例给，出生档案除 id 与工作目录外全默认。
+/// 取件、占位这类用例只碰运行时自己的状态，不必真起 provider / 工具安装 / 执行服务
+pub(crate) fn test_runtime(
+    components: ComponentSet,
+    working_dir: &std::path::Path,
+) -> AgentRuntime {
+    AgentRuntime::new(
+        AgentProfile {
+            id: "main".to_string(),
+            agent_id: None,
+            working_dir: working_dir.to_path_buf(),
+            budget_tokens: None,
+            context_max_tokens: None,
+            window: None,
+            allowed_tools: Vec::new(),
+            system_prompt_override: None,
+            context_policy: None,
+            global_policy: ContextPolicy::default(),
+            user_context: UserContext::default(),
+            initial_context: Vec::new(),
+            scope_cancel: tokio_util::sync::CancellationToken::new(),
+        },
+        component_set::handle(components),
+    )
+}
 
 // ─── 入站来源替身 ──────────────────────────────────────────────
 
@@ -559,6 +589,14 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
 
     fn background_timed_out(&self, summary: &str) -> String {
         format!("<background-timed-out:{summary}>")
+    }
+
+    fn tools_changed(&self, added: &[String], removed: &[String]) -> String {
+        format!(
+            "<tools-changed:+{}:-{}>",
+            added.join(","),
+            removed.join(",")
+        )
     }
 }
 

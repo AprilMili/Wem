@@ -12,41 +12,41 @@ use std::sync::{Arc, Weak};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::catalog::snapshot::{CatalogHandle, load as load_catalog};
 use crate::agent::message::AgentMessage;
+use crate::agent::prompt::EnvironmentSnapshot;
 use crate::agent::runtime::{
     AssembleRequest, CompactStatus, ContextHandle, ContextManager, ContextManagerFactory,
     ContextManagerInit, ContextPolicy, ContextPreview, ModelContext, PreviewRequest, UsageSamples,
     UserContext,
 };
-use crate::agent::sessions::prompt_text::EnvironmentSnapshot;
-use crate::agent::sessions::runtime_config::ConfigSnapshot;
-use crate::agent::tools::{AgentToolSet, sanitize_transferred_messages};
 use wem_agent_core::agent::runtime::{RecorderBoundary, RunRecorder};
+use wem_agent_core::agent::tools::{AgentToolSet, sanitize_transferred_messages};
 use wem_agent_core::model::ModelApi;
 use wem_agent_core::model::vocabulary::Usage;
 
-use super::assembly::probe::EnvironmentProbe;
 use super::assembly::{folder_doc, pipeline};
 use super::compaction::compact::{self, SummaryRequest};
 use super::compaction::decide;
 use super::compaction::strategy::CompactionStrategy;
 use super::fold::{MessageFold, MessageView};
 use super::metering::usage::ContextUsage;
+use super::probe::EnvironmentProbe;
 
 /// 上下文管理的长生命周期依赖（每个 agent 一份）：文案、探针、记录出口、
 /// 配置快照与压缩策略。它同时是出生入口——born 按内核的出生输入造一个
 /// 新的管理器（共享句柄）
 #[derive(Clone)]
 pub(crate) struct ContextManagerDeps {
-    /// 模型可见文案的出口（与 RuntimeDeps.prompt 同一份 Arc 的克隆，不另找来源）
-    pub(crate) prompt: Arc<dyn crate::agent::sessions::prompt_text::AssemblyPrompt>,
+    /// 模型可见文案的出口（与组件集的 prompt 同一份 Arc 的克隆，不另找来源）
+    pub(crate) prompt: Arc<dyn crate::agent::prompt::AssemblyPrompt>,
     /// 环境探针：仓库根 / 文件夹名 / git 状态从哪来（业务对本机的约定）
     pub(crate) probe: Arc<dyn EnvironmentProbe>,
-    /// 记录出口：压缩 / 清空 / 回退的边界经它写消息记录。与 RuntimeDeps.recorder
+    /// 记录出口：压缩 / 清空 / 回退的边界经它写消息记录。与组件集的 recorder
     /// 是同一个实例——消息记录只有这一条写路径，管理器不另拿一个落盘闭包
     pub(crate) recorder: Arc<dyn RunRecorder>,
     /// 全局配置快照：压缩用哪个模型接口用时读，热重载即生效
-    pub(crate) snapshot: ConfigSnapshot,
+    pub(crate) catalog: CatalogHandle,
     /// 压缩策略（装配时按 agent 类型选好）：要不要压、压哪一段由它答
     pub(crate) compaction: Arc<dyn CompactionStrategy>,
 }
@@ -55,11 +55,11 @@ impl ContextManagerDeps {
     /// 出生。Arc::new_cyclic 留下自我弱引用：后台摘要任务完成时要写回来，
     /// 而管理器在 Arc 里出生，拿不到自己的 Arc，只能在出生时留下
     pub(crate) fn born(self, init: ContextManagerInit) -> Arc<DefaultContextManager> {
-        let snapshot = self.snapshot.clone();
+        let catalog = self.catalog.clone();
         Arc::new_cyclic(|me| DefaultContextManager {
             me: me.clone(),
             state: Mutex::new(ContextState::new(init, self)),
-            snapshot,
+            catalog,
         })
     }
 }
@@ -80,7 +80,7 @@ pub(crate) struct DefaultContextManager {
     /// 自己的弱引用：后台摘要任务经它写回结果
     me: Weak<Self>,
     /// 全局配置快照：触发压缩时读「压缩用哪个模型接口」
-    snapshot: ConfigSnapshot,
+    catalog: CatalogHandle,
 }
 
 /// 上下文管理的全部可变状态（锁里的那一份）。
@@ -89,7 +89,7 @@ pub(crate) struct DefaultContextManager {
 pub(super) struct ContextState {
     /// 全局默认策略。会话移除 override 后必须回到这份基线。
     default_policy: ContextPolicy,
-    /// 全局助手会话这条环境事实（由装配方把界面概念翻译进来；身份文案在 PromptText）
+    /// 全局助手会话这条环境事实（由装配方把界面概念翻译进来；身份文案在 AssemblyPrompt）
     is_global_assistant: bool,
     /// 当前生效策略（会话 override 或全局默认）。
     policy: ContextPolicy,
@@ -123,7 +123,7 @@ pub(super) struct ContextState {
     /// 指南文字等压缩（本来就要重写上下文）或重启时再归拢
     guide_tools: Option<AgentToolSet>,
     /// 模型可见文案的出口（构造时从 deps 克隆；system 段、折叠摘要、摘要指令都从这里取）
-    prompt: Arc<dyn crate::agent::sessions::prompt_text::AssemblyPrompt>,
+    prompt: Arc<dyn crate::agent::prompt::AssemblyPrompt>,
     /// 环境探针（构造时从 deps 克隆）
     probe: Arc<dyn EnvironmentProbe>,
     /// 记录出口（构造时从 deps 克隆）：边界经它写消息记录，唯一写路径
@@ -210,7 +210,7 @@ impl ContextState {
         state
     }
 
-    pub(super) fn prompt(&self) -> &Arc<dyn crate::agent::sessions::prompt_text::AssemblyPrompt> {
+    pub(super) fn prompt(&self) -> &Arc<dyn crate::agent::prompt::AssemblyPrompt> {
         &self.prompt
     }
 
@@ -622,7 +622,7 @@ impl ContextState {
     }
 
     /// 全局助手会话这条事实（界面概念，由装配方翻译进来）：system 的身份段
-    /// 据此选角色，具体说什么话仍由 PromptText 决定
+    /// 据此选角色，具体说什么话仍由 AssemblyPrompt 决定
     pub(super) fn is_global_assistant(&self) -> bool {
         self.is_global_assistant
     }
@@ -635,7 +635,7 @@ impl DefaultContextManager {
         &self,
     ) -> (
         Vec<AgentMessage>,
-        Arc<dyn crate::agent::sessions::prompt_text::AssemblyPrompt>,
+        Arc<dyn crate::agent::prompt::AssemblyPrompt>,
     ) {
         let state = self.state.lock().await;
         (state.messages().to_vec(), state.prompt().clone())
@@ -755,7 +755,7 @@ impl ContextManager for DefaultContextManager {
         };
         // 压缩模型配了就用快照里造好的接口（与模型成对；用时读，热重载即生效）；
         // 没配 = 沿用本轮
-        let api = crate::agent::sessions::runtime_config::load(&self.snapshot)
+        let api = load_catalog(&self.catalog)
             .compaction_api
             .clone()
             .unwrap_or(run_api);
@@ -803,17 +803,17 @@ impl ContextManager for DefaultContextManager {
 mod tests {
     use super::*;
     use crate::agent::message::MessageKind;
-    use crate::agent::tools::ToolRegistry;
     use wem_agent_core::agent::runtime::ContextProjector;
     use wem_agent_core::agent::runtime::recorder::InMemoryRecorder;
+    use wem_agent_core::agent::tools::ToolRegistry;
 
     /// 测试依赖：文案 / 探针替身 + 内存记录器 + 默认配置快照 + 阈值策略
     fn test_deps() -> ContextManagerDeps {
         ContextManagerDeps {
-            prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+            prompt: Arc::new(crate::agent::prompt::DefaultPrompt),
             probe: Arc::new(crate::tests::TestProbe),
             recorder: Arc::new(InMemoryRecorder::default()),
-            snapshot: crate::agent::sessions::runtime_config::snapshot(Default::default()),
+            catalog: crate::agent::catalog::snapshot::handle(Default::default()),
             compaction: Arc::new(super::super::compaction::ThresholdStrategy),
         }
     }

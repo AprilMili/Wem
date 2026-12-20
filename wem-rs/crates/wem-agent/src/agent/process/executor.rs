@@ -5,11 +5,11 @@
 //! 向 guard 报终态。监视循环的五个终态分支（起失败 / wait 失败 / 正常完成 /
 //! 终止 / 作用域销毁）在框架的 BackgroundFinalizer 汇合，分支里只留差异。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::agent::process::commands::build_shell_command;
+use crate::agent::process::commands::ShellBackend;
 use crate::agent::process::terminal::TerminalCleaner;
 use crate::agent::tasks::output_sources::{FileOutput, TokenStop};
 use crate::repo::background_repo::BackgroundTaskRow;
@@ -72,9 +72,10 @@ fn spawn_failure(
 }
 
 /// 后台命令的输出文件：会话数据目录下 agents/<agent_id>/tools/bg-<id>.txt
-///（与工具超大输出落盘同一处，重启后路径仍有效）。布局是业务的，框架不认识
-pub fn output_path_for(scope_id: &str, agent_id: &str, id: &str) -> PathBuf {
-    wem_layout::session_dir(scope_id)
+///（与工具超大输出落盘同一处，重启后路径仍有效）。布局是业务的，框架不认识；
+/// 会话目录由装配方传（产品是数据根下的 sessions/<会话 id>，测试给临时目录）
+pub fn output_path_for(session_dir: &Path, agent_id: &str, id: &str) -> PathBuf {
+    session_dir
         .join("agents")
         .join(agent_id)
         .join("tools")
@@ -105,6 +106,10 @@ pub struct ProcessTask {
 pub struct ProcessExecutor {
     registry: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
     scope_id: String,
+    /// 本作用域的后台输出落在这里（会话数据目录）
+    session_dir: PathBuf,
+    /// 起命令用的解释器：装配时按配置解析一次，之后不改
+    shell: ShellBackend,
     /// 持久登记（None = 测试态，内存自足）
     ledger: Option<Arc<dyn BackgroundLedger>>,
     /// 前台命令的等待窗口基线：工具等这么久还没结束就把同一任务转后台。
@@ -143,10 +148,14 @@ impl ProcessExecutor {
         registry: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
         ledger: Option<Arc<dyn BackgroundLedger>>,
         foreground_wait: Duration,
+        session_dir: PathBuf,
+        shell: ShellBackend,
     ) -> Self {
         Self {
             registry,
             scope_id,
+            session_dir,
+            shell,
             ledger,
             foreground_wait,
             gate: Mutex::new(TrackerGate {
@@ -159,6 +168,15 @@ impl ProcessExecutor {
     /// 前台等待窗口的基线（工具读它决定等多久；模型的 timeout_secs 只能在它之内更小）
     pub fn foreground_wait(&self) -> Duration {
         self.foreground_wait
+    }
+
+    /// 本作用域起命令用的解释器（shell 工具组装脚本、写说明都从这里取）
+    pub fn shell(&self) -> &ShellBackend {
+        &self.shell
+    }
+
+    fn output_path(&self, agent_id: &str, id: &str) -> PathBuf {
+        output_path_for(&self.session_dir, agent_id, id)
     }
 
     /// 收编一个后台执行任务。返回 false = 执行器已关闭（作用域销毁中），
@@ -206,7 +224,7 @@ impl ProcessExecutor {
             if registry.find(&row.id).is_some() {
                 continue;
             }
-            let path = output_path_for(&self.scope_id, &row.origin_agent, &row.id);
+            let path = self.output_path(&row.origin_agent, &row.id);
             let updated_at = row
                 .settled_at
                 .clone()
@@ -334,8 +352,8 @@ impl ProcessExecutor {
         let handle_handoff = handoff.clone();
         let scope_id = self.scope_id.clone();
         // 出生后 id 才有，输出源给定位闭包（读法 = 读落盘文件）
-        let output_scope = scope_id.clone();
         let output_owner = agent_id.clone();
+        let output_dir = self.session_dir.clone();
         let task_token = CancellationToken::new();
         let stop_token = task_token.clone();
         let summary = summary.unwrap_or_else(|| command.clone());
@@ -345,7 +363,7 @@ impl ProcessExecutor {
             summary: summary.clone(),
             output: Some(Arc::new(move |id: &str| {
                 Arc::new(FileOutput::new(output_path_for(
-                    &output_scope,
+                    &output_dir,
                     &output_owner,
                     id,
                 )))
@@ -353,7 +371,7 @@ impl ProcessExecutor {
             stop: Some(Arc::new(TokenStop::new(stop_token))),
             deadline: None,
         });
-        let out_path = output_path_for(&scope_id, &agent_id, &guard.id);
+        let out_path = self.output_path(&agent_id, &guard.id);
         let started_at = crate::time::now_iso();
         // 前台任务在等待期内不落库：转后台时才补登记（promote_to_background）
         if handoff.is_none() {
@@ -370,7 +388,7 @@ impl ProcessExecutor {
         }
         let ledger = self.ledger.clone();
 
-        let mut cmd = build_shell_command(&command, &working_dir);
+        let mut cmd = self.shell.build_command(&command, &working_dir);
         // kill_on_drop：取消分支显式 start_kill，kill_on_drop 兜底
         // （整个监视任务被丢弃时 child 随之 drop 被杀，不留孤儿进程）
         cmd.kill_on_drop(true);
@@ -674,28 +692,41 @@ mod tests {
         tempfile::tempdir().expect("系统临时目录不可用")
     }
 
-    /// 测试执行器：登记表 + 收件箱 + 可选的内存库
+    /// 测试执行器：登记表 + 收件箱 + 可选的内存库（有库就带持久登记），输出落进
+    /// 独占的临时目录。
+    /// 第四项是那个目录本体，必须绑到变量上活到用例结尾——任务还在往里写时
+    /// 目录没了，输出就落空
     fn executor(
         scope: String,
-        ledger: Option<Arc<dyn BackgroundLedger>>,
+        db: Option<wem_db::Db>,
     ) -> (
         Arc<ProcessExecutor>,
         Arc<wem_agent_core::agent::background::BackgroundRegistry>,
         Arc<NoticeBus>,
+        tempfile::TempDir,
     ) {
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ledger: Option<Arc<dyn BackgroundLedger>> = db.map(|db| {
+            Arc::new(crate::agent::tasks::TaskLedger::new(
+                db,
+                data_root.path().join(&scope),
+            )) as Arc<dyn BackgroundLedger>
+        });
         let bus = Arc::new(NoticeBus::new(scope.clone()));
         let registry = Arc::new(wem_agent_core::agent::background::BackgroundRegistry::new(
             Arc::new(|| {}),
             bus.clone(),
-            Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+            Arc::new(crate::agent::prompt::DefaultPrompt),
         ));
         let executor = Arc::new(ProcessExecutor::new(
-            scope,
+            scope.clone(),
             registry.clone(),
             ledger,
             Duration::from_secs(5),
+            data_root.path().join(&scope),
+            ShellBackend::new(None),
         ));
-        (executor, registry, bus)
+        (executor, registry, bus, data_root)
     }
 
     fn echo_ok() -> &'static str {
@@ -724,8 +755,8 @@ mod tests {
     /// 出生通道视角：spawn 登记、完成落定（状态只在登记表一份）
     #[tokio::test]
     async fn spawn_registers_in_task_registry() {
-        crate::tests::init_test_data_root();
-        let (mgr, registry, bus) = executor(crate::tests::unique_session_id("spawn"), None);
+        let (mgr, registry, bus, _data_root) =
+            executor(crate::tests::unique_session_id("spawn"), None);
         let mut rx = bus.take_receiver().await.unwrap();
         let dir = work_dir();
         mgr.spawn_with_report(
@@ -769,8 +800,8 @@ mod tests {
     /// 前台等待者放弃后，同一任务完成时回到后台通知路径。
     #[tokio::test]
     async fn foreground_task_notifies_after_waiter_drops() {
-        crate::tests::init_test_data_root();
-        let (mgr, _registry, bus) = executor(crate::tests::unique_session_id("foreground"), None);
+        let (mgr, _registry, bus, _data_root) =
+            executor(crate::tests::unique_session_id("foreground"), None);
         let mut rx = bus.take_receiver().await.unwrap();
         let dir = work_dir();
         let task = mgr.spawn_for_foreground(
@@ -796,16 +827,9 @@ mod tests {
 
     #[tokio::test]
     async fn quick_foreground_command_does_not_create_persistent_task() {
-        crate::tests::init_test_data_root();
         let session = crate::tests::unique_session_id("quick");
         let db = wem_db::init_memory_db();
-        let (manager, registry, _bus) = executor(
-            session.clone(),
-            Some(Arc::new(crate::agent::tasks::TaskLedger::new(
-                db.clone(),
-                session.clone(),
-            ))),
-        );
+        let (manager, registry, _bus, _data_root) = executor(session.clone(), Some(db.clone()));
         let dir = work_dir();
         let task = manager.spawn_for_foreground(
             echo_ok().to_string(),
@@ -814,7 +838,7 @@ mod tests {
             dir.path(),
             CancellationToken::new(),
         );
-        let output_path = output_path_for(&session, "main", &task.task_id);
+        let output_path = manager.output_path("main", &task.task_id);
         let completion = tokio::time::timeout(Duration::from_secs(30), task.completion)
             .await
             .expect("command should finish")
@@ -842,16 +866,9 @@ mod tests {
 
     #[tokio::test]
     async fn promoted_foreground_command_gets_persistent_task_row() {
-        crate::tests::init_test_data_root();
         let session = crate::tests::unique_session_id("promote");
         let db = wem_db::init_memory_db();
-        let (manager, registry, _bus) = executor(
-            session.clone(),
-            Some(Arc::new(crate::agent::tasks::TaskLedger::new(
-                db.clone(),
-                session.clone(),
-            ))),
-        );
+        let (manager, registry, _bus, _data_root) = executor(session.clone(), Some(db.clone()));
         let cmd = if cfg!(target_os = "windows") {
             "Start-Sleep -Seconds 15"
         } else {
@@ -881,9 +898,8 @@ mod tests {
     /// 输出文件读到已产出部分——task_output 读的就是这个文件
     #[tokio::test]
     async fn running_background_output_is_readable_from_file() {
-        crate::tests::init_test_data_root();
         let session = crate::tests::unique_session_id("stream");
-        let (mgr, registry, _bus) = executor(session.clone(), None);
+        let (mgr, registry, _bus, _data_root) = executor(session.clone(), None);
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output early; Start-Sleep -Seconds 30"
         } else {
@@ -899,7 +915,7 @@ mod tests {
             token.clone(),
             None,
         );
-        let path = output_path_for(&session, "main", &task_id);
+        let path = mgr.output_path("main", &task_id);
 
         // 轮询等「early」落到文件（进程活着——sleep 30 远未到）
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -930,9 +946,8 @@ mod tests {
     /// 而落定前已写盘的输出始终读得到
     #[tokio::test]
     async fn settle_follows_process_exit_even_when_grandchild_holds_the_pipe() {
-        crate::tests::init_test_data_root();
         let session = crate::tests::unique_session_id("pipe");
-        let (mgr, registry, bus) = executor(session.clone(), None);
+        let (mgr, registry, bus, _data_root) = executor(session.clone(), None);
         let mut rx = bus.take_receiver().await.unwrap();
         // 孙进程继承 stdout 并活过排空上限：EOF 要等它自己退
         let cmd = if cfg!(target_os = "windows") {
@@ -970,7 +985,7 @@ mod tests {
             "进程退出即落终态"
         );
 
-        let path = output_path_for(&session, "main", &task_id);
+        let path = mgr.output_path("main", &task_id);
         let at_settle = tokio::fs::read_to_string(&path).await.unwrap_or_default();
         assert!(
             !at_settle.contains(DRAIN_TRUNCATED_NOTE),
@@ -1002,7 +1017,8 @@ mod tests {
     /// 旧实现会新建一个没人等的 tracker，任务跑在 shutdown 视野之外
     #[tokio::test]
     async fn shutdown_waits_for_tasks_then_refuses_new_ones() {
-        let (mgr, _registry, _bus) = executor(crate::tests::unique_session_id("shutdown"), None);
+        let (mgr, _registry, _bus, _data_root) =
+            executor(crate::tests::unique_session_id("shutdown"), None);
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = finished.clone();
         assert!(

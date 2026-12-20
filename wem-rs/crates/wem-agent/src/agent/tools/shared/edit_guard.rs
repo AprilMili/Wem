@@ -5,15 +5,17 @@
 //!   （防覆盖用户手改；write_file 也没有绕过守卫的例外）
 //! - 落盘后回带行级 diff（模型与 UI 都能看到确切改了什么）
 //!
+//! 拒绝的措辞从文案组件取（prompt 参数）：工具不认识具体文案，注册时注入哪套就用哪套。
+//!
 //! 路径边界不在这里：编辑不硬绑工作目录（全局助手要改任意文件夹文件），
-//! 越界的第一道在调用方入口（wem_layout::contained_path，词法判定）；
+//! 越界的第一道在调用方入口（contained_path，词法判定）；
 //! 这里是第二道安全网——工具把目标路径交给权限引擎
 //!（各工具的 path_targets），判定与执行共用同一条路径解析。
 
 use std::path::Path;
 
-use super::file_tracker::{ReadTracker, VerifyError, content_hash};
-use crate::agent::sessions::prompt_text::{AssemblyPrompt as _, DefaultPrompt};
+use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::storage::file_tracker::{ReadTracker, VerifyError, content_hash};
 use wem_agent_core::agent::tools::ToolContext;
 
 /// 编辑前校验：文件已存在时必须「本 agent 读过且内容指纹一致」——未读过或
@@ -22,6 +24,7 @@ pub(crate) async fn verify_before_edit(
     tracker: &dyn ReadTracker,
     ctx: &ToolContext,
     path: &Path,
+    prompt: &dyn AssemblyPrompt,
 ) -> Result<(), String> {
     let Ok(meta) = tokio::fs::metadata(path).await else {
         return Ok(()); // 新建：无既有内容可覆盖，无需先读
@@ -40,9 +43,9 @@ pub(crate) async fn verify_before_edit(
             content_hash(&bytes),
         )
         .map_err(|err| match err {
-            VerifyError::NotRead => DefaultPrompt.file_not_read(),
+            VerifyError::NotRead => prompt.file_not_read(),
             VerifyError::Modified { recorded, current } => {
-                DefaultPrompt.file_modified_since_read(recorded, current)
+                prompt.file_modified_since_read(recorded, current)
             }
         })
 }
@@ -55,6 +58,7 @@ pub(crate) async fn refresh_for_patch(
     tracker: &dyn ReadTracker,
     ctx: &ToolContext,
     path: &Path,
+    prompt: &dyn AssemblyPrompt,
 ) -> Result<bool, String> {
     let Ok(meta) = tokio::fs::metadata(path).await else {
         return Ok(false); // 新建：无既有内容可覆盖
@@ -82,9 +86,9 @@ pub(crate) async fn refresh_for_patch(
             Ok(true)
         }
         Err(err) => Err(match err {
-            VerifyError::NotRead => DefaultPrompt.file_not_read(),
+            VerifyError::NotRead => prompt.file_not_read(),
             VerifyError::Modified { recorded, current } => {
-                DefaultPrompt.file_modified_since_read(recorded, current)
+                prompt.file_modified_since_read(recorded, current)
             }
         }),
     }
