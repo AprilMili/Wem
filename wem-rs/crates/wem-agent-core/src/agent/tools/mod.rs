@@ -10,7 +10,7 @@ mod layer;
 pub mod question;
 pub mod tool_source;
 
-pub use layer::artifact::{ArtifactError, ArtifactStore};
+pub use layer::artifact::{ArtifactError, ArtifactStore, MemoryArtifactStore};
 pub use layer::pairing::{sanitize_model_messages, sanitize_transferred_messages};
 pub use layer::{args, context, interface, registry, result};
 pub(crate) use layer::{spec, tool_surface};
@@ -25,4 +25,4 @@ pub use interface::{parse_tool_args, schema_for};
 pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
 pub use result::{Outcome, ToolResult, plain_summary};
 pub use spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec};
-pub use tool_surface::{AgentToolSet, ToolSurface, is_core_source};
+pub use tool_surface::{AgentToolSet, AllTools, ToolSurface, is_core_source};

@@ -1,4 +1,4 @@
-﻿use crate::model::vocabulary::ToolArtifactRef;
+use crate::model::vocabulary::ToolArtifactRef;
 use serde::{Deserialize, Serialize};
 
 use super::artifact::ArtifactStore;
@@ -244,6 +244,7 @@ fn truncate_preview(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SPILL_LIMIT_FLOOR_CHARS, SPILL_PREVIEW_CHARS, ToolResult};
+    use crate::agent::tools::MemoryArtifactStore;
     use crate::model::vocabulary::ToolArtifactRef;
 
     #[tokio::test]
@@ -252,13 +253,14 @@ mod tests {
         let content = "0123456789".repeat(1_000);
         let mut result = ToolResult::ok(content.clone());
 
-        result.spill(&crate::tests::TestArtifactStore).await;
+        let store = MemoryArtifactStore::default();
+        result.spill(&store).await;
 
         let artifact = result.artifact.expect("artifact should be saved");
         assert_eq!(artifact.original_bytes, content.len() as u64);
         assert_eq!(
-            tokio::fs::read_to_string(&artifact.path).await.unwrap(),
-            content
+            store.text(std::path::Path::new(&artifact.path)).as_deref(),
+            Some(content.as_str())
         );
         assert!(result.content.contains("[... truncated"));
     }
@@ -266,13 +268,13 @@ mod tests {
     #[tokio::test]
     async fn repeated_spill_keeps_the_original_artifact() {
         let original = ToolArtifactRef {
-            path: "original.txt".into(),
+            path: "memory:original.txt".into(),
             original_bytes: 100_000,
         };
         let mut result = ToolResult::ok("x".repeat(10_000));
         result.artifact = Some(original.clone());
 
-        result.spill(&crate::tests::TestArtifactStore).await;
+        result.spill(&MemoryArtifactStore::default()).await;
 
         assert_eq!(result.artifact, Some(original));
         assert!(result.content.len() < 10_000);
@@ -295,7 +297,7 @@ mod tests {
         let content = "0123456789".repeat(2_000);
         let mut result = ToolResult::ok(content.clone());
 
-        result.spill(&crate::tests::TestArtifactStore).await;
+        result.spill(&MemoryArtifactStore::default()).await;
 
         // split 至少产出一段：取不到首段是不可能的
         let head = result.content.split("\n\n[...").next().unwrap_or_default();

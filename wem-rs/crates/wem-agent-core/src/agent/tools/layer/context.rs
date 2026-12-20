@@ -49,11 +49,11 @@ pub trait AskSink: Send + Sync {
 
 /// 事件出口：收下内核的一条更新。循环把它当唯一的事件通道，
 /// ToolContext.progress 让工具回报执行进度，走的是同一个口——
-/// 工具层定义，循环与会话侧交实现
+/// 工具层定义，实现在 agent::events 的 AgentEventStream
 #[async_trait::async_trait]
 pub trait EventSink: Send + Sync {
-    /// 引擎每产生一个事实就调一次。实现必须等自己的事办完再返回——
-    /// 消息记录在这里落盘，返回时消息必须已经写进库，否则断电会少一条
+    /// 每产生一条更新调一次。这里只把更新送出去，不承担消息记录：
+    /// 记录经 RunRecorder，先落盘后进窗口的约束在那边
     async fn emit(&self, update: AgentUpdate);
 }
 

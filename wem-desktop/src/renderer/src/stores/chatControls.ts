@@ -8,7 +8,7 @@
  */
 
 import { compactSession, listPermissions, resolvePermission, resolveQuestions, setSessionModel } from '@/api/agent'
-import type { ApprovalDecision, QuestionAnswer } from '@/api/types'
+import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
 import type { ChatShard } from '@/stores/chatShard'
 import { type ThinkingLevel, hasThinking, thinkingToRpc } from '@/stores/chat-kit'
 
@@ -20,7 +20,7 @@ export interface ChatShardHost {
 
 export function chatControls(host: ChatShardHost) {
   return {
-    async answerQuestions(key: string, answers: QuestionAnswer[] | null): Promise<void> {
+    async answerQuestions(key: string, answers: QuestionAnswerView[] | null): Promise<void> {
       const shard = host.shard(key)
       const ctx = shard?.ctx
       if (shard === undefined || ctx === undefined || !ctx.sessionId) return

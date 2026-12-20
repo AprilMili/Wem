@@ -13,11 +13,14 @@
 //!
 //! 记录侧的折叠词汇（HistoryAction）在业务的 agent::history，跟这件事是一家。
 
+use std::sync::Mutex;
+
 use crate::agent::inbox::QueuedInput;
-use crate::agent::message::AgentMessage;
+use crate::agent::message::{AgentMessage, MessageSender};
 use crate::agent::runtime::PendingMessage;
 use crate::agent::runtime::RunEnded;
-use crate::agent::tools::ToolResult;
+use crate::agent::tools::{ToolResult, model_input};
+use crate::model::vocabulary::ContentBlock;
 
 /// 记录出口的失败。只有「写不进记录」一类，按写的是哪本账分两个变体；
 /// 业务实现把底层错误（DB 故障、序列化失败）的原话带在里层。
@@ -61,6 +64,92 @@ pub struct ToolResultFact {
     pub outcome: ToolResult,
 }
 
+// ─── 事实 → 消息 ──────────────────────────────────────────────
+
+impl ModelOutputFact {
+    /// 一次模型输出落成助手消息：思考 → 正文 → 工具调用，顺序即模型输出顺序
+    ///（回传时各协议按此投影：Chat→reasoning_content、Responses→reasoning item）。
+    /// 记录器们共用这一份拼法，消息记录里的形状只有一种
+    pub fn to_message(&self) -> AgentMessage {
+        let mut blocks = Vec::new();
+        if !self.thinking.is_empty() {
+            blocks.push(ContentBlock::Thinking {
+                text: self.thinking.clone(),
+                signature: self.thinking_signature.clone(),
+            });
+        }
+        if !self.text_response.is_empty() {
+            blocks.push(ContentBlock::Text {
+                text: self.text_response.clone(),
+            });
+        }
+        for tool_call in &self.tool_calls {
+            blocks.push(ContentBlock::ToolUse {
+                id: tool_call.id.clone(),
+                name: tool_call.name.clone(),
+                input: model_input(&tool_call.args_json),
+            });
+        }
+        AgentMessage::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), blocks)
+    }
+
+    /// 断流保全的半截输出：签名没拿到，按无签名落
+    pub fn interrupted(text: String, thinking: String) -> Self {
+        Self {
+            thinking,
+            thinking_signature: None,
+            text_response: text,
+            tool_calls: Vec::new(),
+        }
+    }
+}
+
+impl ToolResultFact {
+    /// 同一步的全部 tool_result 合成一条消息（与 assistant 的 tool_use 一一对应相邻）；
+    /// 事实里的产出（文字 + 图片路径 + 出错标记）在此组装成内容块列表
+    pub fn to_message(facts: &[Self]) -> AgentMessage {
+        let blocks = facts
+            .iter()
+            .map(|fact| {
+                let mut blocks = vec![ContentBlock::Text {
+                    text: fact.outcome.content.clone(),
+                }];
+                blocks.extend(
+                    fact.outcome
+                        .images
+                        .iter()
+                        .map(|path| ContentBlock::Image { path: path.clone() }),
+                );
+                ContentBlock::ToolResult {
+                    tool_use_id: fact.call_id.clone(),
+                    content: blocks,
+                    is_error: fact.outcome.is_error(),
+                    artifact: fact.outcome.artifact.clone(),
+                    // 附加事实由结果自带，这里只搬运
+                    metadata: fact.outcome.metadata.clone(),
+                    task_id: fact.outcome.task_id.clone(),
+                }
+            })
+            .collect();
+        AgentMessage::tool_results(MessageSender::new(MessageSender::TOOL), blocks)
+    }
+}
+
+/// 上下文管理的边界事实：压缩、清空、回退改写了有效视图，消息记录得知道
+/// 「从哪条起被取代」「截到哪条」。内核只定事实的种类，怎么落盘归记录实现
+#[derive(Debug, Clone)]
+pub enum RecorderBoundary {
+    /// 压缩：前导的 replaced_messages 条被 summary 取代，尾部原样保留
+    Compact {
+        summary: AgentMessage,
+        replaced_messages: usize,
+    },
+    /// 对话清空：之前的消息不再进入后续上下文
+    Clear,
+    /// 回退：只保留最前面的 target_seq 条消息
+    Rewind { target_seq: usize, reason: String },
+}
+
 /// 循环的记录出口。实现要求：所有方法先落盘、后返回（见模块注释的不变量）。
 #[async_trait::async_trait]
 pub trait RunRecorder: Send + Sync {
@@ -97,4 +186,155 @@ pub trait RunRecorder: Send + Sync {
 
     /// 一轮终态事实。终态不进上下文，无消息返回
     async fn run_ended(&self, run: RunEnded) -> Result<(), RecorderError>;
+
+    /// 上下文管理的边界（压缩 / 清空 / 回退）。与循环事实走同一个出口：
+    /// 消息记录只有这一条写路径，上下文管理器不另拿一个落盘闭包
+    async fn boundary(&self, boundary: RecorderBoundary) -> Result<(), RecorderError>;
+}
+
+// ─── 内存记录器 ────────────────────────────────────────────────
+
+/// 内存记录器：消息、终态与边界留在进程里，供测试与独立使用读回。
+/// 「盘」就是内存里的 Vec，返回即可读——同样守住先落盘后返回的约束
+#[derive(Debug, Default)]
+pub struct InMemoryRecorder {
+    messages: Mutex<Vec<AgentMessage>>,
+    runs: Mutex<Vec<RunEnded>>,
+    boundaries: Mutex<Vec<RecorderBoundary>>,
+}
+
+impl InMemoryRecorder {
+    /// 按写入顺序的全部消息
+    pub fn messages(&self) -> Vec<AgentMessage> {
+        self.messages
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// 每轮的终态，按结束顺序
+    pub fn run_outcomes(&self) -> Vec<RunEnded> {
+        self.runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// 上下文管理器交来的边界，按发生顺序
+    pub fn boundaries(&self) -> Vec<RecorderBoundary> {
+        self.boundaries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn push(&self, message: AgentMessage) {
+        self.messages
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(message);
+    }
+}
+
+#[async_trait::async_trait]
+impl RunRecorder for InMemoryRecorder {
+    /// 入队账在内存里不记：没有重启就没有重投；被取走的输入经 claimed_inputs 落成消息
+    fn enqueued(&self, _id: &str, _input: &QueuedInput) -> Result<(), RecorderError> {
+        Ok(())
+    }
+
+    async fn model_output(&self, output: &ModelOutputFact) -> Result<AgentMessage, RecorderError> {
+        let message = output.to_message();
+        self.push(message.clone());
+        Ok(message)
+    }
+
+    async fn interrupted_output(
+        &self,
+        text: String,
+        thinking: String,
+    ) -> Result<AgentMessage, RecorderError> {
+        let message = ModelOutputFact::interrupted(text, thinking).to_message();
+        self.push(message.clone());
+        Ok(message)
+    }
+
+    async fn tool_results(
+        &self,
+        results: &[ToolResultFact],
+    ) -> Result<AgentMessage, RecorderError> {
+        let message = ToolResultFact::to_message(results);
+        self.push(message.clone());
+        Ok(message)
+    }
+
+    async fn claimed_inputs(
+        &self,
+        inputs: &[PendingMessage],
+    ) -> Result<Vec<AgentMessage>, RecorderError> {
+        for input in inputs {
+            self.push(input.input.message.clone());
+        }
+        Ok(inputs
+            .iter()
+            .map(|input| input.input.message.clone())
+            .collect())
+    }
+
+    async fn notice(&self, message: AgentMessage) -> Result<(), RecorderError> {
+        self.push(message);
+        Ok(())
+    }
+
+    async fn run_ended(&self, run: RunEnded) -> Result<(), RecorderError> {
+        self.runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(run);
+        Ok(())
+    }
+
+    async fn boundary(&self, boundary: RecorderBoundary) -> Result<(), RecorderError> {
+        self.boundaries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(boundary);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 模型输出的三段按输出顺序落成一条助手消息；断流保全的没有签名
+    #[test]
+    fn model_output_becomes_one_assistant_message_in_output_order() {
+        let fact = ModelOutputFact {
+            thinking: "想".into(),
+            thinking_signature: Some("sig".into()),
+            text_response: "答".into(),
+            tool_calls: vec![ToolUseFact {
+                id: "t1".into(),
+                name: "read_file".into(),
+                args_json: r#"{"path":"a.rs"}"#.into(),
+            }],
+        };
+        let message = fact.to_message();
+        let kinds: Vec<&str> = message
+            .content()
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Thinking { .. } => "thinking",
+                ContentBlock::Text { .. } => "text",
+                ContentBlock::ToolUse { .. } => "tool_use",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, vec!["thinking", "text", "tool_use"]);
+
+        let interrupted = ModelOutputFact::interrupted("半截".into(), String::new());
+        assert_eq!(interrupted.thinking_signature, None, "断流没有签名");
+        assert!(interrupted.tool_calls.is_empty(), "断流不会有工具调用");
+    }
 }

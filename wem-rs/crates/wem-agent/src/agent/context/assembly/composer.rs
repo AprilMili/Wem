@@ -60,7 +60,7 @@ pub(crate) fn compose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::runtime::{ContextProject, ContextProjector};
+    use crate::agent::runtime::ContextProjector;
     use wem_agent_core::model::vocabulary::Role;
 
     /// 带一个可选来源（mcp:demo）的工具面：可选来源走的是另一条解析分支

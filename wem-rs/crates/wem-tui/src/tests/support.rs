@@ -1,4 +1,4 @@
-﻿//! 测试支撑（仅测试编译）
+//! 测试支撑（仅测试编译）
 //!
 //! 渲染层与状态层的测试都需要一个可用的 App：这里用 MemoryDaemon（内存
 //! 实现）构造，测试不连网。放在共用模块里，免得每个测试文件各抄一份。
@@ -10,7 +10,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use wem_agent::agent::endpoints::{Catalog, EndpointInfo, ModelInfo};
 use wem_agent::agent::hook::HookEngine;
-use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
+use wem_agent::agent::sessions::SessionRegistry;
+use wem_agent::agent::sessions::runtime_config::RuntimeConfig;
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
 use wem_agent_core::model::ModelApiKind;
@@ -147,13 +148,13 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
     let registry = Catalog::from_endpoints(vec![(provider, info)]).expect("test registry");
     let runtime = Arc::new(SessionRegistry::with_db(
         db,
-        SessionRegistryConfig {
+        RuntimeConfig {
+            catalog: registry,
+            hooks: HookEngine::new(vec![]),
             max_sub_agents: 4,
             ..Default::default()
         },
-        registry,
         ToolRegistry::new(),
-        HookEngine::new(vec![]),
     ));
     let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));
     let client = daemon.clone();

@@ -26,13 +26,20 @@ pub(crate) use shared::{paths, source_disclosure};
 /// 查询源与指纹追踪器用占位实现：这些场合只看名字与规格，不执行工具
 pub fn builtin_registry() -> ToolRegistry {
     let registry = ToolRegistry::new();
+    register_builtin_tools(&registry);
+    registry
+}
+
+/// 把内置工具注册进一个工具箱，不带产品能力：历史查询没有记录可查（返回空）、
+/// 文件指纹只在内存里、编辑快照是内存实现。独立装配用它；产品装配走
+/// builtin::register，交进落库的查询源与持久化的追踪器
+pub fn register_builtin_tools(registry: &ToolRegistry) {
     builtin::register(
-        &registry,
+        registry,
         Arc::new(super::sessions::session_deps::SessionHistoryQuery { db: None }),
         Arc::new(shared::file_tracker::FileReadTracker::new()),
         Arc::new(super::sessions::edit_snapshot::SharedSnapshots::default()),
     );
-    registry
 }
 
 pub use wem_agent_core::agent::tools::*;

@@ -5,16 +5,14 @@
 //! 返回 Ok 即承诺「事实已持久」，内核随后才把消息写进内存上下文。
 
 use crate::agent::history::{HistoryWrite, InputCommand, InputPersistFn, PersistFn};
-use crate::agent::message::MessageSender;
 use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
 use std::sync::Arc;
 use wem_agent_core::agent::inbox::QueuedInput;
 use wem_agent_core::agent::message::AgentMessage;
 use wem_agent_core::agent::runtime::PendingMessage;
-use wem_agent_core::agent::runtime::RecorderError;
 use wem_agent_core::agent::runtime::RunEnded;
 use wem_agent_core::agent::runtime::recorder::{ModelOutputFact, RunRecorder, ToolResultFact};
-use wem_agent_core::model::vocabulary::ContentBlock;
+use wem_agent_core::agent::runtime::{RecorderBoundary, RecorderError};
 
 pub(crate) struct SessionRecorder {
     persist: PersistFn,
@@ -46,60 +44,6 @@ impl SessionRecorder {
     fn write(&self, write: HistoryWrite) -> Result<(), RecorderError> {
         (self.persist)(write).map_err(RecorderError::History)
     }
-
-    /// 同一步的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use
-    /// 一一对应相邻）；事实里的产出（文字 + 图片路径 + 出错标记）在此组装成
-    /// 协议层块列表（Text + Image 子块）
-    fn tool_result_blocks(facts: &[ToolResultFact]) -> Vec<ContentBlock> {
-        facts
-            .iter()
-            .map(|fact| {
-                let mut blocks = vec![ContentBlock::Text {
-                    text: fact.outcome.content.clone(),
-                }];
-                blocks.extend(
-                    fact.outcome
-                        .images
-                        .iter()
-                        .map(|p| ContentBlock::Image { path: p.clone() }),
-                );
-                ContentBlock::ToolResult {
-                    tool_use_id: fact.call_id.clone(),
-                    content: blocks,
-                    is_error: fact.outcome.is_error(),
-                    artifact: fact.outcome.artifact.clone(),
-                    // 附加事实由结果自带，这里只搬运
-                    metadata: fact.outcome.metadata.clone(),
-                    task_id: fact.outcome.task_id.clone(),
-                }
-            })
-            .collect()
-    }
-
-    /// 助手消息的内容块，拼装顺序即模型输出顺序（思考 → 正文 → 工具调用），
-    /// 回传时各协议按此投影（Chat→reasoning_content 字段、Responses→reasoning item）
-    fn assistant_blocks(fact: &ModelOutputFact) -> Vec<ContentBlock> {
-        let mut blocks = Vec::new();
-        if !fact.thinking.is_empty() {
-            blocks.push(ContentBlock::Thinking {
-                text: fact.thinking.clone(),
-                signature: fact.thinking_signature.clone(),
-            });
-        }
-        if !fact.text_response.is_empty() {
-            blocks.push(ContentBlock::Text {
-                text: fact.text_response.clone(),
-            });
-        }
-        for tc in &fact.tool_calls {
-            blocks.push(ContentBlock::ToolUse {
-                id: tc.id.clone(),
-                name: tc.name.clone(),
-                input: wem_agent_core::agent::tools::model_input(&tc.args_json),
-            });
-        }
-        blocks
-    }
 }
 
 #[async_trait::async_trait]
@@ -114,10 +58,7 @@ impl RunRecorder for SessionRecorder {
     }
 
     async fn model_output(&self, output: &ModelOutputFact) -> Result<AgentMessage, RecorderError> {
-        let message = AgentMessage::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            Self::assistant_blocks(output),
-        );
+        let message = output.to_message();
         self.write(HistoryWrite::Message(message.clone()))?;
         Ok(message)
     }
@@ -127,18 +68,7 @@ impl RunRecorder for SessionRecorder {
         text: String,
         thinking: String,
     ) -> Result<AgentMessage, RecorderError> {
-        let mut blocks = Vec::new();
-        if !thinking.is_empty() {
-            blocks.push(ContentBlock::Thinking {
-                text: thinking,
-                signature: None,
-            });
-        }
-        if !text.is_empty() {
-            blocks.push(ContentBlock::Text { text });
-        }
-        let message =
-            AgentMessage::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), blocks);
+        let message = ModelOutputFact::interrupted(text, thinking).to_message();
         self.write(HistoryWrite::Message(message.clone()))?;
         Ok(message)
     }
@@ -147,10 +77,7 @@ impl RunRecorder for SessionRecorder {
         &self,
         results: &[ToolResultFact],
     ) -> Result<AgentMessage, RecorderError> {
-        let message = AgentMessage::tool_results(
-            MessageSender::new(MessageSender::TOOL),
-            Self::tool_result_blocks(results),
-        );
+        let message = ToolResultFact::to_message(results);
         self.write(HistoryWrite::Message(message.clone()))?;
         Ok(message)
     }
@@ -184,5 +111,9 @@ impl RunRecorder for SessionRecorder {
         self.edit_snapshots
             .close_point(&self.scope_id, &self.agent_id);
         Ok(())
+    }
+
+    async fn boundary(&self, boundary: RecorderBoundary) -> Result<(), RecorderError> {
+        self.write(boundary.into())
     }
 }

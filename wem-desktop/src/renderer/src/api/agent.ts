@@ -9,7 +9,7 @@
 import { wsClient } from './ws'
 import type {
   ApprovalDecision,
-  QuestionAnswer,
+  QuestionAnswerView,
   SessionSummary,
 } from './types'
 import type { AgentSnapshotView } from './generated/AgentSnapshotView'
@@ -18,6 +18,7 @@ import type { McpServerConfig } from './generated/McpServerConfig'
 import type { McpStatus } from './generated/McpStatus'
 import type { ModelListView } from './generated/ModelListView'
 import type { PermissionRuleView } from './generated/PermissionRuleView'
+import type { QuestionReplyView } from './generated/QuestionReplyView'
 import type { ProviderModelsView } from './generated/ProviderModelsView'
 import type { SessionListView } from './generated/SessionListView'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
@@ -253,10 +254,13 @@ export async function resolvePermission(
 
 export async function resolveQuestions(
   sessionId: string,
-  answers: QuestionAnswer[] | null,
+  answers: QuestionAnswerView[] | null,
 ): Promise<void> {
+  // null 是「跳过」：没答的题交空答案、结束原因标 dismissed，模型才分得清「用户没答」
+  const reply: QuestionReplyView =
+    answers === null ? { answers: [], resolution: 'dismissed' } : { answers, resolution: 'answered' }
   await wsClient.rpc(rpcMethods.session_resolve_question, {
     session_id: sessionId,
-    answers,
+    reply,
   })
 }

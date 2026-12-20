@@ -23,7 +23,7 @@ import {
   blocksText,
   thinkingText,
 } from '@/stores/chat-kit'
-import type { ApprovalDecision, QuestionAnswer, UserQuestionView } from '@/api/types'
+import type { ApprovalDecision, QuestionAnswerView, UserQuestionView } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 import { useFolderStore } from '@/stores/folderStore'
@@ -66,7 +66,7 @@ export interface ChatViewProps {
   onSend(text: string): void
   onAbort(): void
   onApprove(decision: ApprovalDecision): void
-  onAnswerQuestions(answers: QuestionAnswer[] | null): void
+  onAnswerQuestions(answers: QuestionAnswerView[] | null): void
   onToggleEntry(id: string): void
   /** 除 /model 外的命令分发（/new /compact /permissions /clear） */
   onCommand(name: string): void
@@ -652,7 +652,7 @@ function QuestionPanel({
   onAnswer,
 }: {
   questions: UserQuestionView[]
-  onAnswer(answers: QuestionAnswer[] | null): void
+  onAnswer(answers: QuestionAnswerView[] | null): void
 }) {
   const [selected, setSelected] = useState<Record<string, number[]>>({})
   const [custom, setCustom] = useState<Record<string, string>>({})
@@ -678,7 +678,7 @@ function QuestionPanel({
       questions.map((question) => ({
         id: question.id,
         selected: selected[question.id] ?? [],
-        custom: custom[question.id]?.trim() || undefined,
+        custom: custom[question.id]?.trim() || null,
       })),
     )
   }

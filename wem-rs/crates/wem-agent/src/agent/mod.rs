@@ -4,6 +4,7 @@
 //! SessionRegistry（集合 + 装配 + 全局资源）、SessionDeps（注入 Session 的
 //! 共享依赖）、端点装配（产品配置合流成 Catalog）、消息分类索引。
 
+pub mod assembly;
 pub mod config;
 pub mod context;
 pub mod endpoints;
@@ -25,12 +26,12 @@ pub mod tools;
 
 // 内核按原路径转出：wem_agent::agent::{runtime, events, ...}。上下文的实现
 // 在本 crate 的 agent::context（内核只有 trait），工具域三件与事件流按新家
-// 转出（agent::tools::{question, tool_source, tool_stats}、
+// 转出（agent::tools::{question, tool_source}、agent::stats、
 // agent::events::event_stream），原路径不留别名。
 pub use kind::AgentKind;
 // daemon / TUI 从这里拿的入口（其余类型的正确入口：crate 内走 sessions:: 全路径，
 // 客户端走 wem-protocol）
-pub use sessions::{SessionRegistry, SessionRegistryConfig};
+pub use sessions::{RuntimeConfig, SessionRegistry};
 pub use wem_agent_core::agent::{
     AgentRuntime, PendingInteraction, background, events, inbox, prompt_text, runtime,
 };

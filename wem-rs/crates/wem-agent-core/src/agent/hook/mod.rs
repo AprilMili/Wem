@@ -15,8 +15,10 @@ mod decision;
 mod event;
 mod hook;
 mod runner;
+mod shared;
 
 pub use decision::{HookDecision, HookOutcome};
 pub use event::HookEvent;
 pub use hook::Hook;
 pub use runner::HookEngine;
+pub use shared::SharedHooks;

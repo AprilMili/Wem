@@ -684,7 +684,8 @@ impl Session {
 mod tests {
     use crate::agent::config::AgentConfig;
 
-    use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
+    use crate::agent::sessions::registry::SessionRegistry;
+    use crate::agent::sessions::runtime_config::RuntimeConfig;
 
     /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
     /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
@@ -776,10 +777,8 @@ mod tests {
     async fn agent_snapshot_recovers_history_and_terminal_fact() {
         let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            SessionRegistryConfig::default(),
-            crate::agent::endpoints::Catalog::empty(),
+            RuntimeConfig::default(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hook::HookEngine::new(Vec::new()),
         );
         let id = mgr
             .create_session(AgentConfig::default())

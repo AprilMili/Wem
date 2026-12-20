@@ -1,6 +1,7 @@
 //! 执行上下文：ToolContext 的构造与已放行的调用。
 
 use crate::agent::permission::Clearance;
+use crate::agent::tools::EventSink;
 use crate::agent::tools::{
     AgentToolSet, ToolContext, ToolEntry, ToolEnv, ToolIdent, ToolResources,
 };
@@ -42,6 +43,8 @@ impl ToolGate {
     ) -> ToolContext {
         let snap = self.context_manager.snapshot().await;
         let scope_cancel = self.runtime.lock().await.scope_cancel.clone();
+        // 事件流以 trait 视图交给工具：工具只认「能发进度」这个口，不认识流本体
+        let sink: std::sync::Arc<dyn EventSink> = self.deps.sink.clone();
         ToolContext {
             prompt: self.deps.prompt.clone(),
             ident: ToolIdent {
@@ -65,13 +68,13 @@ impl ToolGate {
                 ),
                 ask: std::sync::Arc::new(LoopAskSink {
                     runtime: self.runtime.clone(),
-                    sink: self.deps.sink.clone(),
+                    sink: sink.clone(),
                     cancel: self.cancel.clone(),
                 }),
             },
             capabilities: self.deps.execution.capabilities.clone(),
             artifacts: self.deps.artifact_store.clone(),
-            progress: self.deps.sink.clone(),
+            progress: sink,
             clearance,
         }
     }

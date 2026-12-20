@@ -137,7 +137,7 @@ mod tests {
     use crate::agent::message::MessageSender;
 
     use crate::agent::context::assembly::composer::{CompositionInput, compose};
-    use crate::agent::runtime::{ContextProject, ContextProjector};
+    use crate::agent::runtime::ContextProjector;
 
     /// 折叠的判据在工具面上：用例用探针注册表解析一份（read_file 探针声明可折，
     /// 其余默认不折），调用点保持两参数

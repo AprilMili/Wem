@@ -42,6 +42,16 @@ pub fn is_core_source(source: &str) -> bool {
     source.starts_with(ToolSource::BUILTIN_PREFIX)
 }
 
+/// 全量工具面：名单 = 注册表全量，允许名单不收窄。没有产品偏好的调用方用它
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AllTools;
+
+impl ToolSurface for AllTools {
+    fn names(&self, _allowed: &[String], registry: &ToolRegistry) -> Vec<String> {
+        registry.all_names()
+    }
+}
+
 /// 某个 Agent 在某个 Step 实际可用的工具快照。
 ///
 /// ToolRegistry 是进程级工具箱，会随来源变化；AgentToolSet 在 Step
@@ -250,6 +260,15 @@ mod tests {
         let set = AgentToolSet::resolve(&registry, &s(&["read_file", "grep"]), "", 0);
         let names: Vec<&str> = set.defs().iter().map(|def| def.name.as_str()).collect();
         assert_eq!(names, vec!["grep", "read_file"]);
+    }
+
+    /// 全量工具面交回注册表的全部名字，允许名单不收窄
+    #[test]
+    fn all_tools_names_the_whole_registry_regardless_of_the_allowlist() {
+        let registry = crate::tests::probe_registry();
+        let names = AllTools.names(&s(&["read_file"]), &registry);
+        assert_eq!(names, registry.all_names());
+        assert!(names.contains(&"grep".to_string()), "名单外的也在");
     }
 
     #[test]

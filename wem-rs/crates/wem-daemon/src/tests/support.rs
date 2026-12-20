@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use wem_agent::agent::SessionRegistry;
-use wem_agent::agent::hook::HookEngine;
+
 use wem_agent::agent::tools::ToolRegistry;
 
 use crate::api::methods::{blocks, documents};
@@ -43,9 +43,7 @@ pub(crate) fn hub_with_db() -> Arc<SessionRegistry> {
     Arc::new(SessionRegistry::with_db(
         wem_agent::repo::init_memory_db(),
         Default::default(),
-        wem_agent::agent::endpoints::Catalog::empty(),
         ToolRegistry::new(),
-        HookEngine::new(Vec::new()),
     ))
 }
 

@@ -12,7 +12,7 @@ import { useModelStore } from '@/stores/modelStore'
 import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
 import { ChatView, type ChatCommand } from './ChatView'
 import { emptyContext, type ThinkingLevel } from '@/stores/chat-kit'
-import type { ApprovalDecision, QuestionAnswer } from '@/api/types'
+import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
 
 /** 助手无 /new（单会话，不新建） */
 const ASSISTANT_COMMANDS: ChatCommand[] = [
@@ -51,7 +51,7 @@ export function AssistantPanel() {
     [actions],
   )
   const onAnswerQuestions = useCallback(
-    (answers: QuestionAnswer[] | null) => void actions.answerQuestions(KEY, answers),
+    (answers: QuestionAnswerView[] | null) => void actions.answerQuestions(KEY, answers),
     [actions],
   )
   const onToggleEntry = useCallback((id: string) => actions.toggleEntry(KEY, id), [actions])

@@ -1,13 +1,14 @@
 import { rpc } from './bridge'
 import type {
   ApprovalDecision,
-  QuestionAnswer,
+  QuestionAnswerView,
   SessionSummary,
 } from './types'
 import type { AgentSnapshotView } from './generated/AgentSnapshotView'
 import type { ContextSnapshot } from './generated/ContextSnapshot'
 import type { CreatedSession } from './generated/CreatedSession'
 import type { ModelListView } from './generated/ModelListView'
+import type { QuestionReplyView } from './generated/QuestionReplyView'
 import type { SessionListView } from './generated/SessionListView'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
@@ -137,12 +138,10 @@ export async function resolveApproval(
 
 export async function resolveQuestions(
   sessionId: string,
-  answers: QuestionAnswer[],
+  answers: QuestionAnswerView[],
 ): Promise<void> {
-  await rpc('session.resolve_question', {
-    session_id: sessionId,
-    answers,
-  })
+  const reply: QuestionReplyView = { answers, resolution: 'answered' }
+  await rpc(rpcMethods.session_resolve_question, { session_id: sessionId, reply })
 }
 
 export async function updateSessionModel(input: {

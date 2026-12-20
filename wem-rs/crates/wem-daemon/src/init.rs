@@ -4,10 +4,9 @@
 
 use std::sync::Arc;
 
-use wem_agent::agent::endpoints::Catalog;
-use wem_agent::agent::hook::HookEngine;
+use wem_agent::agent::SessionRegistry;
+use wem_agent::agent::sessions::runtime_config::RuntimeConfig;
 use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
-use wem_agent::agent::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::repo::Db;
 use wem_protocol::settings::Config;
 
@@ -35,7 +34,6 @@ pub(crate) async fn init() -> DaemonContext {
         std::process::exit(1);
     });
 
-    let model_registry = build_model_registry(&cfg);
     let tools = build_tools(&cfg);
     // 启动即校验 harness 配置：坏配置不允许带着跑起来（写盘与热重载走 commit::apply 的同一份校验）
     if let Err(error) =
@@ -45,7 +43,7 @@ pub(crate) async fn init() -> DaemonContext {
         std::process::exit(1);
     }
     recover_interrupted_tasks(&db);
-    let hub = build_runtime(&cfg, db.clone(), model_registry.clone(), tools);
+    let hub = build_runtime(&cfg, db.clone(), tools);
     // 启动与配置热重载走同一个对齐入口：连不上的 server 记 warn 跳过
     let mcp = Arc::new(McpRegistry::new());
     crate::mcp_align::align_once(
@@ -77,23 +75,6 @@ fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
     Knowledge::load(&registry)
 }
 
-fn build_model_registry(cfg: &Config) -> Catalog {
-    let settings = crate::config::translate::agent_settings(&cfg.agent);
-    match wem_agent::agent::endpoints::build_catalog(
-        &settings,
-        &wem_agent::agent::sessions::prompt_text::DefaultPrompt,
-    ) {
-        Ok(registry) => registry,
-        Err(e) => {
-            // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
-            // 用户是在界面里配供应商的；真用模型时再给「未配置供应商」的
-            // 明确错误。配好后配置热重载，注册表随之生效
-            tracing::warn!("{e}；以内核空注册表启动，配置供应商后自动生效");
-            Catalog::empty()
-        }
-    }
-}
-
 fn build_tools(cfg: &Config) -> ToolRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
     wem_agent::agent::process::set_shell_override(cfg.agent.shell.clone());
@@ -109,21 +90,20 @@ fn recover_interrupted_tasks(db: &wem_agent::repo::Db) {
     }
 }
 
-fn build_runtime(
-    cfg: &Config,
-    db: Db,
-    model_registry: Catalog,
-    tools: ToolRegistry,
-) -> Arc<SessionRegistry> {
+fn build_runtime(cfg: &Config, db: Db, tools: ToolRegistry) -> Arc<SessionRegistry> {
     let settings = crate::config::translate::agent_settings(&cfg.agent);
-    let hooks = HookEngine::new(settings.hooks.clone().into_iter().map(Into::into).collect());
-    Arc::new(SessionRegistry::with_db(
-        db,
-        SessionRegistryConfig::from(&settings),
-        model_registry,
-        tools,
-        hooks,
-    ))
+    // 与热重载同一条路：目录、钩子、压缩选择、策略默认在 from_settings 里一次解析
+    let runtime = RuntimeConfig::from_settings(
+        &settings,
+        &wem_agent::agent::sessions::prompt_text::DefaultPrompt,
+    )
+    .unwrap_or_else(|error| {
+        // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
+        // 用户是在界面里配供应商的；真用模型时再给「未配置供应商」的明确错误
+        tracing::warn!("{error}；以内核空注册表启动，配置供应商后自动生效");
+        RuntimeConfig::from_settings_with_empty_catalog(&settings)
+    });
+    Arc::new(SessionRegistry::with_db(db, runtime, tools))
 }
 
 fn build_daemon_state(

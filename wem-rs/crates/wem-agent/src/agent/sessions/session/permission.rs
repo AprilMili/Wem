@@ -20,7 +20,7 @@ impl Session {
     /// 优先级）+ 免打扰开关
     pub async fn list_permissions(&self) -> crate::agent::permission::PermissionSnapshot {
         let runtime = self.runtime();
-        let permission = runtime.lock().await.permission.clone();
+        let permission = runtime.lock().await.permission();
         permission.lock().await.snapshot()
     }
 

@@ -7,6 +7,7 @@
 //!（runtime::recorder：交事实，不碰存储）。
 
 use wem_agent_core::agent::message::AgentMessage;
+use wem_agent_core::agent::runtime::RecorderBoundary;
 use wem_agent_core::agent::runtime::RunEnded;
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,31 @@ pub enum InputCommand {
 pub type PersistFn = Arc<dyn Fn(HistoryWrite) -> Result<(), String> + Send + Sync>;
 
 pub type InputPersistFn = Arc<dyn Fn(InputCommand) -> Result<(), String> + Send + Sync>;
+
+// ─── 内核边界 → 写命令 ────────────────────────────────────────
+
+/// 上下文管理器交来的边界翻成数据库写命令。回退经记录出口时没有文件快照点，
+/// 通知就是原因本身；带快照点的回退仍由会话直接写 HistoryWrite::Rewind
+impl From<RecorderBoundary> for HistoryWrite {
+    fn from(boundary: RecorderBoundary) -> Self {
+        match boundary {
+            RecorderBoundary::Compact {
+                summary,
+                replaced_messages,
+            } => HistoryWrite::Compact {
+                summary,
+                replaced_messages,
+            },
+            RecorderBoundary::Clear => HistoryWrite::Clear,
+            RecorderBoundary::Rewind { target_seq, reason } => HistoryWrite::Rewind {
+                target_seq: target_seq as i64,
+                snapshot_point: None,
+                notice: AgentMessage::user(reason.clone()),
+                reason,
+            },
+        }
+    }
+}
 
 /// 消息记录上消息之外的第二类事实（读侧折叠的词汇）。
 /// serde 形状是持久形状的一部分：改任何字段或标签，老行就读丢。

@@ -57,13 +57,13 @@ impl Session {
         limit: Option<usize>,
     ) -> Result<DirectoryListing, FileReadError> {
         let root = self.working_root().await?;
-        let permission = self.runtime().lock().await.permission.clone();
+        let permission = self.runtime().lock().await.permission();
         fs_list_in(&root, permission.as_ref(), path, offset, limit).await
     }
 
     pub async fn fs_read(&self, path: &str) -> Result<FileReadResult, FileReadError> {
         let root = self.working_root().await?;
-        let permission = self.runtime().lock().await.permission.clone();
+        let permission = self.runtime().lock().await.permission();
         fs_read_in(&root, permission.as_ref(), path).await
     }
 }

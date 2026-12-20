@@ -9,7 +9,9 @@ use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig};
 use wem_protocol::wire::agent::audio::AudioSectionView;
 use wem_protocol::wire::agent::config::AgentSectionView;
 use wem_protocol::wire::agent::context::ContextSnapshot;
-use wem_protocol::wire::agent::event::AgentStreamEvent;
+use wem_protocol::wire::agent::event::{
+    AgentStreamEvent, QuestionAnswerView, QuestionReplyView, QuestionResolutionView,
+};
 use wem_protocol::wire::agent::files::{
     DirectoryEntryView, DirectoryListingView, FileContentView, FileWriteConflictView,
     FileWriteOutcome,
@@ -50,6 +52,10 @@ fn main() {
         }
         export::<SessionSnapshot>(&dir);
         export::<AgentStreamEvent>(&dir);
+        // session.resolve_question 的回执：形状从协议来，两端不再手写 answers
+        export::<QuestionReplyView>(&dir);
+        export::<QuestionAnswerView>(&dir);
+        export::<QuestionResolutionView>(&dir);
         export::<wem_protocol::wire::agent::snapshot::EventCursorView>(&dir);
         export::<SessionMetadataNotification>(&dir);
         export::<TaskOutputResultView>(&dir);

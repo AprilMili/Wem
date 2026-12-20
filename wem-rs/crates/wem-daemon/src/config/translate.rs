@@ -2,9 +2,13 @@
 //!
 //! 文件的形状（[agent] 段、audio 段、providers 与 mcp_servers 条目）是前端表单与
 //! daemon 之间的约定，住在 wem-protocol 的 settings；内核只认自己那一套词
-//! （wem-agent 的 AgentSettings / AudioConfig / McpServerConfig、endpoint 的
+//!（wem-agent 的 AgentSettings / AudioConfig / McpServerConfig、endpoint 的
 //! EndpointInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个内核
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
+//!
+//! 为什么住在 daemon 而不是 wem-agent：内核不依赖接口层（wem-agent 的
+//! tests/dependencies.rs 钉着），读文件、翻译文件形状是应用层的事。翻译出的
+//! AgentSettings 交给 wem-agent 的 RuntimeConfig::from_settings 造成快照
 
 use wem_agent::agent::endpoints::{EndpointInfo, ModelInfo};
 use wem_agent::agent::harness::{HarnessConfig, HarnessConfigTable};

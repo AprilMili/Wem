@@ -3,14 +3,9 @@
 //! 变化的理由：用户怎么整理自己的对话——清空、退回某个点、压缩、翻历史。
 //! 这里每一处都同时动持久事实（消息流事件）与内存窗口，两者必须成对。
 
-use std::sync::Arc;
-
-use tokio::sync::Mutex;
-
 use crate::agent::events::AgentUpdate;
 use crate::agent::message::AgentMessage;
 use crate::agent::message::MessageSender;
-use crate::agent::runtime::AgentRunState;
 use crate::repo::session_repo::{RewindPoint, RewindPointKind};
 
 use crate::agent::history::HistoryWrite;
@@ -18,50 +13,6 @@ use crate::agent::history::HistoryWrite;
 use crate::agent::runtime::AgentRuntime;
 
 use super::state::Session;
-
-/// 手动占用运行态时的兜底复位。正常路径会先同步复位再 disarm；
-/// 只有「future 被取消 / 压缩内 panic」这类走不到末尾的情形才由 Drop 兜底，
-/// 避免会话永久停在 Running（之后用户消息只会静默入队、没人起轮）
-struct RunPlaceholder {
-    runtime: Arc<Mutex<AgentRuntime>>,
-    /// 占位时的执行代数：期间若新一轮起跑，代数已变，迟到的复位不得生效
-    generation: u64,
-    armed: bool,
-}
-
-impl RunPlaceholder {
-    fn new(runtime: Arc<Mutex<AgentRuntime>>, generation: u64) -> Self {
-        Self {
-            runtime,
-            generation,
-            armed: true,
-        }
-    }
-
-    /// 正常路径已自行复位：撤销兜底，避免重复写状态
-    fn disarm(mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for RunPlaceholder {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let runtime = self.runtime.clone();
-        let generation = self.generation;
-        // Drop 里不能 await：交给后台任务复位，保证取消路径也生效
-        tokio::spawn(async move {
-            let mut rt = runtime.lock().await;
-            // 代数变了 = 新一轮已经起跑，这次复位是上一轮的迟到动作，丢掉
-            if rt.run_generation != generation {
-                return;
-            }
-            rt.set_state(AgentRunState::Idle);
-        });
-    }
-}
 
 impl Session {
     /// 检索客户端当前时间线；压缩边界保留，清空与回退已经应用。
@@ -262,51 +213,39 @@ impl Session {
             .await
             .ok_or_else(|| "会话正在关闭，不能压缩".to_string())?;
 
-        // 路由：配置的压缩选择优先（接口成对换；对齐后台压缩的路由），
-        // 未配置或查不到回退会话当前模型。拒绝性的检查都放在占 Running 位
-        // 之前：被拒绝的请求不碰运行态
+        // 拒绝性的检查都放在占运行位之前：被拒绝的请求不碰运行态。
+        // 压缩模型配了就用快照里造好的接口（与后台压缩同一路由），没配沿用
+        // 会话当前模型
         let agent_config = self
             .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
             .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
-        let session_model = agent_config.model.clone();
-        let generation = (agent_config.temperature, agent_config.thinking.clone());
-        let route = {
-            let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-            let registry = &current.catalog;
-            match current.compaction_selection.clone() {
-                Some(selection) => registry
-                    .resolve_selection(&selection, generation.0, generation.1.as_deref(), None)
-                    .map(|(_, model, api)| (model, api)),
-                None => {
-                    registry.resolve_route(&session_model, generation.0, generation.1.as_deref())
-                }
+        let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
+        let provider = match current.compaction_api.clone() {
+            Some(api) => api,
+            None => {
+                current
+                    .catalog
+                    .resolve_route(
+                        &agent_config.model,
+                        agent_config.temperature,
+                        agent_config.thinking.as_deref(),
+                    )?
+                    .1
             }
         };
-        let (_model, provider) = route?;
 
         let runtime = self.runtime();
-        let (generation, cm) = {
-            let mut rt = runtime.lock().await;
-            if rt.is_busy() || !rt.pending.is_empty() {
-                return Err("会话正在运行或压缩中，或还有排队输入；空闲后再压缩".to_string());
-            }
-            // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新执行
-            rt.set_state(AgentRunState::Running);
-            (rt.run_generation, rt.context_manager.clone())
-        };
-        // 占位必须由 RAII 收尾：spawn 出去的任务可能在压缩里 panic，天真的
-        // 「末尾复位」一旦走不到，会话就永久停在 Running，之后用户消息只会
-        // 静默入队、没有人起轮
-        let placeholder = RunPlaceholder::new(runtime.clone(), generation);
+        // 占住运行位（不发事件）：压缩期间 start_chat 因 Running 拒绝新执行。
+        // 占位由 RAII 收尾，spawn 出去的任务在压缩里 panic 也不会把会话永久留在 Running
+        let occupancy = AgentRuntime::occupy(&runtime).await?;
+        let cm = runtime.lock().await.context_handle();
         let event_tx = self.main_agent.event_tx.clone();
         tokio::spawn(async move {
             // 租约随任务活着：压缩做完之前会话不会被冷卸载或销毁
             let _lease = lease;
-            // 消息记录写回用管理器自己持有的 persist（与本轮 persist_fn 同一目标）
             let result = cm.compact(provider.as_ref()).await;
-            // 正常路径同步复位（调用方紧接着就能起新一轮），并撤掉兜底
-            runtime.lock().await.set_state(AgentRunState::Idle);
-            placeholder.disarm();
+            // 正常路径同步复位，调用方紧接着就能起新一轮
+            occupancy.release().await;
             match result {
                 Ok(()) => {
                     event_tx.send(AgentUpdate::SystemNotice {
@@ -351,9 +290,9 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use crate::agent::config::AgentConfig;
-    use crate::agent::sessions::session::conversation::RunPlaceholder;
 
-    use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
+    use crate::agent::sessions::registry::SessionRegistry;
+    use crate::agent::sessions::runtime_config::RuntimeConfig;
 
     #[tokio::test]
     async fn rewind_point_binds_snapshot_and_restores_conversation()
@@ -362,10 +301,8 @@ mod tests {
         crate::tests::init_test_data_root();
         let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            SessionRegistryConfig::default(),
-            crate::agent::endpoints::Catalog::empty(),
+            RuntimeConfig::default(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hook::HookEngine::new(Vec::new()),
         );
         let id = mgr
             .create_session(AgentConfig::default())
@@ -439,51 +376,5 @@ mod tests {
             .await
             .expect_err("运行中不允许回退");
         assert!(err.contains("正在运行"), "错误应说明会话仍在运行：{err}");
-    }
-
-    /// 占位未 disarm 期间新一轮已经起跑：Drop 的兜底复位是上一轮的迟到动作，
-    /// 不得把忙碌状态抹成 Idle（判据是执行代数）
-    #[tokio::test]
-    async fn late_placeholder_reset_does_not_clobber_a_new_run()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::agent::runtime::AgentRunState;
-
-        crate::tests::init_test_data_root();
-        let mgr = SessionRegistry::with_db(
-            crate::repo::init_memory_db(),
-            SessionRegistryConfig::default(),
-            crate::agent::endpoints::Catalog::empty(),
-            crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hook::HookEngine::new(Vec::new()),
-        );
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let session = mgr.get_session(&id).unwrap();
-        let runtime = session.runtime();
-
-        // 上一轮占位：Running + 记下当时的代数
-        let generation = {
-            let mut rt = runtime.lock().await;
-            rt.set_state(AgentRunState::Running);
-            rt.run_generation
-        };
-        let placeholder = RunPlaceholder::new(runtime.clone(), generation);
-
-        // 期间新一轮起跑：代数前进、状态仍是 Running
-        {
-            let mut rt = runtime.lock().await;
-            rt.run_generation += 1;
-            rt.set_state(AgentRunState::Running);
-        }
-        // 占位没 disarm 就被丢掉：兜底复位必须被代数挡住
-        drop(placeholder);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(
-            runtime.lock().await.state(),
-            AgentRunState::Running,
-            "迟到的复位不得抹掉新一轮的 Running"
-        );
-        Ok(())
     }
 }

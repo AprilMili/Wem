@@ -34,19 +34,6 @@ pub(crate) fn test_queued(
     }
 }
 
-/// 记账替身：循环的记账点照叫，计数留给需要它的业务测试
-#[derive(Default)]
-pub(crate) struct NoopStats;
-
-impl crate::agent::runtime::StatsSink for NoopStats {
-    fn record_step(&self) {}
-    fn record_tokens(&self, _: u64, _: u64) {}
-    fn record_tools(&self, _: &[(&str, bool)]) {}
-    fn record_completed(&self) {}
-    fn record_error(&self) {}
-    fn record_cancelled(&self) {}
-}
-
 /// 记录出口替身：内核测试不落盘——带消息回交的事实报「没落盘」，
 /// 通知、入队账、销账、终态直接放行（这些测试不开写路径）
 pub(crate) struct NoopRecorder;
@@ -118,6 +105,13 @@ impl crate::agent::runtime::RunRecorder for NoopRecorder {
     async fn run_ended(
         &self,
         _: crate::agent::runtime::RunEnded,
+    ) -> Result<(), crate::agent::runtime::RecorderError> {
+        Ok(())
+    }
+
+    async fn boundary(
+        &self,
+        _: crate::agent::runtime::RecorderBoundary,
     ) -> Result<(), crate::agent::runtime::RecorderError> {
         Ok(())
     }
@@ -469,12 +463,7 @@ impl ContextManager for TestContextManager {
         Err("测试替身不产出摘要".into())
     }
 
-    async fn schedule_compaction(
-        &self,
-        _: &Option<Arc<dyn crate::model::ModelApi>>,
-        _: Option<&Arc<dyn crate::model::ModelApi>>,
-    ) {
-    }
+    async fn schedule_compaction(&self, _: &Option<Arc<dyn crate::model::ModelApi>>) {}
 
     async fn take_stalled_notice(&self) -> Option<String> {
         None
@@ -519,19 +508,6 @@ pub(crate) fn probe_registry() -> crate::agent::tools::ToolRegistry {
     registry.register_shell(ProbeShell);
     registry.register_in(ToolSource::builtin("system"), Arc::new(ProbeTime));
     registry
-}
-
-/// 工具面替身：名单 = 注册表全量（平台测试只关心「名单被吸附」这件事）
-pub(crate) struct AllToolsSurface;
-
-impl crate::agent::tools::ToolSurface for AllToolsSurface {
-    fn names(
-        &self,
-        _allowed: &[String],
-        registry: &crate::agent::tools::ToolRegistry,
-    ) -> Vec<String> {
-        registry.all_names()
-    }
 }
 
 // ─── 文案替身 ────────────────────────────────────────────────
@@ -834,44 +810,6 @@ impl crate::agent::tools::Tool for ProbeTime {
 // 落盘不在内核：测试只关心「引用能取回全文」「存不了时正文留在结果里」，
 // 布局归业务实现的测试。产物写进本进程独占的临时目录——目录刻意留到进程
 // 退出后不删，理由同 init_test_data_root
-
-/// 写得进去的产物存储：每份一个 uuid 文件，引用带回原文字节数
-pub(crate) struct TestArtifactStore;
-
-fn artifact_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().expect("系统临时目录不可用"))
-        .path()
-}
-
-#[async_trait::async_trait]
-impl crate::agent::tools::ArtifactStore for TestArtifactStore {
-    async fn put_text(
-        &self,
-        content: &str,
-    ) -> Result<crate::model::vocabulary::ToolArtifactRef, crate::agent::tools::ArtifactError> {
-        let path = artifact_dir().join(format!("{}.txt", uuid::Uuid::new_v4()));
-        tokio::fs::write(&path, content).await?;
-        Ok(crate::model::vocabulary::ToolArtifactRef {
-            path: path.to_string_lossy().into_owned(),
-            original_bytes: content.len() as u64,
-        })
-    }
-
-    async fn put_binary(
-        &self,
-        bytes: &[u8],
-        extension: &str,
-    ) -> Result<std::path::PathBuf, crate::agent::tools::ArtifactError> {
-        let path = artifact_dir().join(format!("{}.{extension}", uuid::Uuid::new_v4()));
-        tokio::fs::write(&path, bytes).await?;
-        Ok(path)
-    }
-
-    fn is_artifact(&self, path: &std::path::Path) -> bool {
-        path.starts_with(artifact_dir())
-    }
-}
 
 /// 永远存不了：守「落盘失败不把成功的工具调用变成错误」
 pub(crate) struct FailingArtifactStore;

@@ -9,20 +9,17 @@
 //! ——append 回调是 sync 的，不能碰 tokio Mutex）与子 agent 流（裸 append，
 //! 键 = agent_id，不进 sessions 索引表）。
 
-use crate::agent::runtime::ContextPolicy;
 use std::sync::Arc;
 
-use crate::agent::endpoints::{AgentConfigTable, ConfigSelector};
 use crate::agent::sessions::runtime_config::ConfigSnapshot;
 
 use crate::agent::history::{InputPersistFn, PersistFn};
 use crate::agent::sessions::prompt_text::DefaultPrompt;
 
-use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::{
-    EventSink, HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
+    HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
     HistorySearchHit as ToolHistorySearchHit, ToolRegistry,
 };
 use crate::repo::Db;
@@ -73,10 +70,14 @@ pub struct SessionDeps {
     /// 全局生效配置：模型路由、钩子、池上限、空闲超时、上下文额度。
     /// 热重载整体换一份，读的一方看到的是同一版本（不会新模型配旧钩子）
     pub config: ConfigSnapshot,
+    /// 钩子的共享句柄：与配置快照同一来源出生，热重载时换内容；
+    /// 运行中的 agent 用时读，改 /hooks 不必重开会话
+    pub hooks: wem_agent_core::agent::hook::SharedHooks,
     pub tools: Arc<ToolRegistry>,
     pub stats: Arc<AgentStats>,
-    /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
-    pub global_policy: ContextPolicy,
+    /// 编辑快照的账：编辑工具在它上面开点，记录器在一轮收尾时关点。
+    /// 两边必须拿同一份——各 new 一份的话关点落在空表上，永远不会发生
+    pub snapshots: Arc<crate::agent::sessions::edit_snapshot::SharedSnapshots>,
     /// 模型可见文案的出口：会话装配时确定一次，RuntimeDeps 与 ExecutionResources
     /// 都拿这一份的克隆（内核里 RuntimeDeps.prompt 是唯一的家；换文案只换这一处）
     pub prompt: Arc<DefaultPrompt>,
@@ -195,203 +196,12 @@ impl SessionDeps {
             db: self.db.clone(),
         })
     }
-
-    /// 从执行上下文构造 runtime 依赖。主/子共用模型、工具、执行服务、hooks
-    /// 和统计；事件出口、会话令牌与持久化目标由调用方决定，投影与压缩用引擎
-    /// 的默认实现。agent_id 是装配方自己的身份：按它定角色，角色决定上下文
-    /// 额度取哪一档、工具面拿哪一份
-    pub(crate) fn runtime_deps(
-        &self,
-        sink: Arc<dyn EventSink>,
-        persist_fn: PersistFn,
-        input_persist_fn: InputPersistFn,
-        execution: Arc<ExecutionResources>,
-        artifacts: Arc<dyn crate::agent::tools::ArtifactStore>,
-        configs: &AgentConfigTable,
-        main_config_key: &str,
-        agent_config: &crate::agent::config::AgentConfig,
-        agent_id: &str,
-        scope_id: &str,
-        enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
-    ) -> RuntimeDeps {
-        let kind = crate::agent::sessions::role_of(agent_id);
-        let current = crate::agent::sessions::runtime_config::load(&self.config);
-        let compact_api = compaction_api_of(&current, agent_config).map(|(_, api)| api);
-        // 两档额度在这里定档：内核只收算好的一个数
-        let context_max_tokens = current.context_limits.max_tokens_for(kind);
-        RuntimeDeps {
-            // 会话主 agent 不给关联键（内核据此知道它没有上级）；子 agent 拿自己的 id
-            agent_id: (kind == crate::agent::AgentKind::Sub).then(|| agent_id.to_string()),
-            selector: Arc::new(ConfigSelector::new(
-                self.config.clone(),
-                configs.clone(),
-                main_config_key.to_string(),
-            )),
-            compaction_protocol: compact_api,
-            working_dir: agent_config.working_dir.clone(),
-            budget_tokens: agent_config.budget_tokens,
-            context_max_tokens,
-            allowed_tools: agent_config.allowed_tools.clone(),
-            system_prompt_override: agent_config.system_prompt_override.clone(),
-            tools: self.tools.clone(),
-            execution,
-            artifact_store: artifacts,
-            // 钩子在 agent 出生时从当前配置定格一份（运行期不再跟随热重载）
-            hooks: Arc::new(current.hooks.clone()),
-            stats: self.stats.clone(),
-            sink,
-            projector: Arc::new(wem_agent_core::agent::runtime::ContextProjector),
-            context_factory: Arc::new(crate::agent::context::ContextManagerDeps {
-                prompt: self.prompt.clone(),
-                probe: self.probe.clone(),
-                persist: persist_fn.clone(),
-                compaction: compaction_strategy_of(agent_config),
-            }),
-            surface: Arc::new(
-                crate::agent::sessions::agent_tools::SessionToolSurface::new(enabled_sources, kind),
-            ),
-            prompt: self.prompt.clone(),
-            // 记录出口：循环交事实，这里落消息记录并交回进上下文的消息
-            recorder: Arc::new(crate::agent::sessions::SessionRecorder::new(
-                persist_fn,
-                input_persist_fn,
-                Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
-                scope_id.to_string(),
-                agent_id.to_string(),
-            )),
-        }
-    }
-}
-
-/// 压缩这一路用的模型接口：配了 `[agent].compaction.model` 就按那个选择造接口
-///（模型接口必须与模型成对——沿用本轮的接口调别家模型只会反复 400）；
-/// 没配或造不出 = None，沿用本轮
-fn compaction_api_of(
-    current: &crate::agent::sessions::runtime_config::RuntimeConfig,
-    agent_config: &crate::agent::config::AgentConfig,
-) -> Option<(String, Arc<dyn wem_agent_core::model::ModelApi>)> {
-    let selection = current.compaction_selection.clone()?;
-    current
-        .catalog
-        .resolve_selection(
-            &selection,
-            agent_config.temperature,
-            agent_config.thinking.as_deref(),
-            None,
-        )
-        .ok()
-        .map(|(endpoint, _, api)| (endpoint, api))
-}
-
-/// 压缩策略按 agent 自己那份配置选：harness 配置在装配时把名字落在这里，
-/// 没配就是 core 的阈值策略。名字认不出来只可能是手改了库里的行，退回默认并留痕
-fn compaction_strategy_of(
-    agent_config: &crate::agent::config::AgentConfig,
-) -> Arc<dyn crate::agent::context::compaction::CompactionStrategy> {
-    let Some(name) = agent_config.compaction_strategy.as_deref() else {
-        return Arc::new(crate::agent::context::compaction::ThresholdStrategy::default());
-    };
-    crate::agent::harness::compaction_strategy(name).unwrap_or_else(|| {
-        tracing::warn!(strategy = name, "不认识的压缩策略名，退回阈值策略");
-        Arc::new(crate::agent::context::compaction::ThresholdStrategy::default())
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::endpoints::Catalog;
     use crate::agent::message::AgentMessage;
-
-    /// 配了 `[agent].compaction.model` 就按它造接口（接口与模型成对）；没配 = None
-    #[test]
-    fn compaction_model_switches_the_compaction_provider() {
-        use wem_agent_core::model::{EndpointConfig, ModelApi};
-
-        let compact_provider: std::sync::Arc<dyn ModelApi> = std::sync::Arc::new(
-            wem_agent_core::model::api::chat::OpenaiCompletions::new(EndpointConfig::default()),
-        );
-        let routed = compact_provider.clone();
-        let registry = Catalog::from_endpoints_with(
-            vec![(
-                EndpointConfig::default(),
-                crate::agent::endpoints::EndpointInfo {
-                    models: vec![crate::agent::endpoints::declaration::test_model(
-                        "cheap-1", None,
-                    )],
-                    ..crate::agent::endpoints::EndpointInfo::blank("mock")
-                },
-            )],
-            std::sync::Arc::new(move |_, _: &EndpointConfig| routed.clone()),
-        )
-        .expect("测试注册表");
-
-        let mut config = crate::agent::config::AgentConfig::default();
-        config.temperature = 0.3;
-        let runtime = |selection: Option<crate::agent::endpoints::ModelSelection>| {
-            crate::agent::sessions::runtime_config::RuntimeConfig {
-                catalog: registry.clone(),
-                hooks: crate::agent::hook::HookEngine::new(vec![]),
-                max_sub_agents: 10,
-                idle_timeout_secs: 300,
-                context_limits: Default::default(),
-                harness: Default::default(),
-                compaction_selection: selection,
-            }
-        };
-
-        let (endpoint, _chosen) = compaction_api_of(
-            &runtime(Some(crate::agent::endpoints::ModelSelection {
-                path: crate::agent::endpoints::ModelSelectionPath::Endpoint("mock".to_string()),
-                model: "cheap-1".to_string(),
-            })),
-            &config,
-        )
-        .expect("配了就有模型接口");
-        assert_eq!(
-            endpoint, "mock",
-            "压缩用的必须按压缩模型自己的选择报端点：{endpoint}"
-        );
-
-        assert!(
-            compaction_api_of(&runtime(None), &config).is_none(),
-            "没配 compression.model 就不另造接口（沿用本轮）"
-        );
-    }
-
-    /// 没配压缩模型 = 压缩这一路用会话模型（不另造接口，None 让内核沿用本轮）
-    #[test]
-    fn compaction_api_defaults_to_the_session_model() {
-        let registry = Catalog::from_endpoints(vec![(
-            wem_agent_core::model::EndpointConfig::default(),
-            crate::agent::endpoints::EndpointInfo {
-                models: vec![crate::agent::endpoints::declaration::test_model(
-                    "session-model",
-                    None,
-                )],
-                ..crate::agent::endpoints::EndpointInfo::blank("mock")
-            },
-        )])
-        .expect("测试注册表");
-
-        let config = crate::agent::config::AgentConfig {
-            model: "session-model".into(),
-            ..Default::default()
-        };
-        let runtime = crate::agent::sessions::runtime_config::RuntimeConfig {
-            catalog: registry,
-            hooks: crate::agent::hook::HookEngine::new(vec![]),
-            max_sub_agents: 10,
-            idle_timeout_secs: 300,
-            context_limits: Default::default(),
-            harness: Default::default(),
-            compaction_selection: None,
-        };
-        assert!(
-            compaction_api_of(&runtime, &config).is_none(),
-            "缺省用会话模型：不另造接口，None 让压缩沿用本轮"
-        );
-    }
 
     #[test]
     fn history_query_resolves_the_log_by_agent_id() {

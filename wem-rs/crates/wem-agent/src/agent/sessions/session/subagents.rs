@@ -13,7 +13,6 @@ use crate::agent::message::AgentMessage;
 
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
 use crate::agent::sessions::channels::SessionChannels;
-use crate::agent::tools::EventSink;
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
@@ -215,7 +214,7 @@ impl Session {
                 &surface_main.names(&main_config.allowed_tools, &self.deps.tools),
                 &surface_sub.names(&[], &self.deps.tools),
                 &current.catalog.list_models(),
-                &self.deps.global_policy,
+                &current.global_policy,
             )?;
         }
         // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
@@ -316,27 +315,26 @@ impl Session {
             )?;
         }
 
-        // 派发窗口关闭（与 deliver 同一纪律）：run 任务要等 start_tx 触发后才
-        // 自己置 Running，而成员表登记先于它——空档里进来的投递会把状态
-        // 误判成空闲、在同一 runtime 上再起一轮（两轮并发写同一份上下文）。
-        // 登记前同步置 Running
-        runtime.lock().await.set_state(AgentRunState::Running);
-        let (start_tx, start_rx) = tokio::sync::oneshot::channel();
-        let run = prepared_run.spawn_after(start_rx);
-        self.sub_agents.insert(
-            agent_id.clone(),
-            Arc::new(Mutex::new(AgentEntry {
-                runtime: Some(runtime.clone()),
-                name: name.clone(),
-                summary,
-                event_tx,
-                last_active: std::time::Instant::now(),
-                run: Some(run),
-                transition: None,
-            })),
-        );
-        self.signal_metadata();
-        let _ = start_tx.send(());
+        // 置 Running、起跑、登记、放行在 commit 里按固定顺序做：空档里进来的投递
+        // 会把状态误判成空闲、在同一 runtime 上再起一轮（两轮并发写同一份上下文）
+        prepared_run
+            .commit(|run| {
+                self.sub_agents.insert(
+                    agent_id.clone(),
+                    Arc::new(Mutex::new(AgentEntry {
+                        runtime: Some(runtime.clone()),
+                        name: name.clone(),
+                        summary: summary.clone(),
+                        event_tx: event_tx.clone(),
+                        last_active: std::time::Instant::now(),
+                        run: Some(run.clone()),
+                        transition: None,
+                    })),
+                );
+                self.signal_metadata();
+                Ok::<(), String>(())
+            })
+            .await?;
         Ok(agent_id)
     }
 
@@ -376,45 +374,65 @@ impl Session {
         agent_id: String,
         config: AgentConfig,
         initial_context: Vec<AgentMessage>,
-        sink: Arc<dyn EventSink>,
+        sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
     ) -> AgentRuntime {
-        let deps = self.deps.runtime_deps(
-            sink,
-            self.deps.sub_persist_fn(agent_id.clone()),
-            self.deps.sub_input_persist_fn(agent_id.clone()),
-            self.execution.clone(),
-            self.artifacts.clone(),
-            &self.configs,
-            &crate::repo::agent_repo::main_agent_key(&self.id),
-            &config,
-            &agent_id,
-            &self.id,
-            self.enabled_sources.clone(),
-        );
-        // 权限继承：运行时规则（审批沉淀）随主 agent 走，子 agent 与主共用同一引擎
-        let permission = self.runtime().lock().await.permission.clone();
+        let env = self.assembly_env(&agent_id, sink).await;
         // 活的逐 agent 配置表：唤醒重建同样登记，路由与投影按 id 读得到
         self.configs
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(agent_id.clone(), config.clone());
-        AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
-            id: agent_id,
-            context_policy: config.context_policy.clone(),
-            window: {
-                crate::agent::sessions::runtime_config::load(&self.deps.config)
-                    .catalog
-                    .resolve_window(&config.model)
-                    .1
+        crate::agent::assembly::create_agent(
+            &config,
+            crate::agent::assembly::AgentIdentity {
+                agent_key: Some(agent_id.clone()),
+                id: agent_id,
+                kind: crate::agent::AgentKind::Sub,
+                initial_context,
+                user_context: crate::agent::runtime::UserContext::default(),
+                scope_cancel: self.session_cancel.clone(),
             },
-            // 子 agent 与主 agent 共用同一份权限引擎（审批沉淀留在会话那份上）
+            &env,
+        )
+    }
+
+    /// 子 agent 的装配环境：与主 agent 共享工具箱、执行资源、统计、文案、探针、配置；
+    /// 记录与落盘按 agent_id 各一份。权限引擎与主 agent 共用同一份
+    ///（审批沉淀留在会话那份上），不是构造后覆盖
+    async fn assembly_env(
+        &self,
+        agent_id: &str,
+        sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
+    ) -> crate::agent::assembly::AssemblyEnv {
+        let permission = self.runtime().lock().await.permission();
+        crate::agent::assembly::AssemblyEnv {
+            tools: self.deps.tools.clone(),
+            execution: self.execution.clone(),
             permission,
-            global_policy: self.deps.global_policy.clone(),
-            user_context: crate::agent::runtime::UserContext::default(),
-            initial_context,
-            scope_cancel: self.session_cancel.clone(),
-            deps,
-        })
+            recorder: Arc::new(crate::agent::sessions::SessionRecorder::new(
+                self.deps.sub_persist_fn(agent_id.to_string()),
+                self.deps.sub_input_persist_fn(agent_id.to_string()),
+                self.deps.snapshots.clone(),
+                self.id.clone(),
+                agent_id.to_string(),
+            )),
+            sink,
+            stats: self.deps.stats.clone(),
+            prompt: self.deps.prompt.clone(),
+            probe: self.deps.probe.clone(),
+            settings: self.deps.config.clone(),
+            hooks: self.deps.hooks.clone(),
+            artifacts: self.artifacts.clone(),
+            selector: Some(Arc::new(crate::agent::endpoints::ConfigSelector::new(
+                self.deps.config.clone(),
+                self.configs.clone(),
+                crate::repo::agent_repo::main_agent_key(&self.id),
+            ))),
+            global_policy: crate::agent::sessions::runtime_config::load(&self.deps.config)
+                .global_policy
+                .clone(),
+            enabled_sources: self.enabled_sources.clone(),
+        }
     }
 
     /// fork 出的子 agent（spawn 的复制 / fork_current）走和 spawn 一样的出生路径，
@@ -429,7 +447,7 @@ impl Session {
         agent_id: String,
         config: AgentConfig,
         trailing: Vec<AgentMessage>,
-        sink: Arc<dyn EventSink>,
+        sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
     ) -> AgentRuntime {
         let (context, policy, user_context) = {
             let handle = main_runtime.lock().await.context_handle();
@@ -441,36 +459,21 @@ impl Session {
         };
         let mut initial_context = context;
         initial_context.extend(trailing);
-        let deps = self.deps.runtime_deps(
-            sink,
-            self.deps.sub_persist_fn(agent_id.clone()),
-            self.deps.sub_input_persist_fn(agent_id.clone()),
-            self.execution.clone(),
-            self.artifacts.clone(),
-            &self.configs,
-            &crate::repo::agent_repo::main_agent_key(&self.id),
+        // 生效策略从主 agent 带来，盖过快照里的全局默认
+        let mut env = self.assembly_env(&agent_id, sink).await;
+        env.global_policy = policy;
+        crate::agent::assembly::create_agent(
             &config,
-            &agent_id,
-            &self.id,
-            self.enabled_sources.clone(),
-        );
-        let permission = main_runtime.lock().await.permission.clone();
-        AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
-            id: agent_id,
-            context_policy: config.context_policy.clone(),
-            window: {
-                crate::agent::sessions::runtime_config::load(&self.deps.config)
-                    .catalog
-                    .resolve_window(&config.model)
-                    .1
+            crate::agent::assembly::AgentIdentity {
+                agent_key: Some(agent_id.clone()),
+                id: agent_id,
+                kind: crate::agent::AgentKind::Sub,
+                initial_context,
+                user_context,
+                scope_cancel: self.session_cancel.clone(),
             },
-            permission,
-            global_policy: policy,
-            user_context,
-            initial_context,
-            scope_cancel: self.session_cancel.clone(),
-            deps,
-        })
+            &env,
+        )
     }
 
     /// 给子 agent 起一个执行（spawn 出生 / 派活 / 唤醒后复用）。
@@ -826,25 +829,25 @@ impl Session {
                 )?;
             }
 
-            // 同 spawn_sub_agent：登记进成员表前同步置 Running，关掉
-            // 「成员表已见、run 未起」的派发窗口
-            runtime.lock().await.set_state(AgentRunState::Running);
-            let (start_tx, start_rx) = tokio::sync::oneshot::channel();
-            let run = prepared_run.spawn_after(start_rx);
-            session.sub_agents.insert(
-                agent_id.clone(),
-                Arc::new(Mutex::new(AgentEntry {
-                    runtime: Some(runtime.clone()),
-                    name: String::new(),
-                    summary: "fork 自主 agent".into(),
-                    event_tx: sub_tx,
-                    last_active: std::time::Instant::now(),
-                    run: Some(run),
-                    transition: None,
-                })),
-            );
-            session.signal_metadata();
-            let _ = start_tx.send(());
+            // 同 spawn_sub_agent：置 Running、起跑、登记、放行在 commit 里做
+            prepared_run
+                .commit(|run| {
+                    session.sub_agents.insert(
+                        agent_id.clone(),
+                        Arc::new(Mutex::new(AgentEntry {
+                            runtime: Some(runtime.clone()),
+                            name: String::new(),
+                            summary: "fork 自主 agent".into(),
+                            event_tx: sub_tx.clone(),
+                            last_active: std::time::Instant::now(),
+                            run: Some(run.clone()),
+                            transition: None,
+                        })),
+                    );
+                    session.signal_metadata();
+                    Ok::<(), String>(())
+                })
+                .await?;
             main_runtime.lock().await.cancel.cancel();
             Ok(agent_id)
         })

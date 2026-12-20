@@ -493,8 +493,7 @@ mod tests {
     use std::sync::Arc;
 
     use wem_agent_core::agent::runtime::{
-        ContextManager, ContextManagerInit, ContextPolicy, ContextProject, ContextProjector,
-        PreviewRequest,
+        ContextManager, ContextManagerInit, ContextPolicy, ContextProjector, PreviewRequest,
     };
     use wem_agent_core::agent::tools::ToolRegistry;
 
@@ -518,7 +517,8 @@ mod tests {
         let deps = ContextManagerDeps {
             prompt: Arc::new(DefaultPrompt),
             probe: Arc::new(crate::agent::folder::GitProbe),
-            persist: Arc::new(|_| Ok(())),
+            recorder: Arc::new(wem_agent_core::agent::runtime::InMemoryRecorder::default()),
+            snapshot: crate::agent::sessions::runtime_config::snapshot(Default::default()),
             compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
         };
         let cm = deps.born(ContextManagerInit {

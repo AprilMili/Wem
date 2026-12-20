@@ -13,6 +13,7 @@ use crate::agent::endpoints::declaration::EndpointInfo;
 use crate::agent::endpoints::selection::parse_model_selection;
 use crate::agent::settings::AgentSettings;
 
+use crate::agent::config::AgentConfig;
 use wem_agent_core::agent::runtime::{ModelSelector, ResolveFailure};
 use wem_agent_core::model::EndpointConfig;
 use wem_agent_core::model::Model;
@@ -87,52 +88,61 @@ impl ModelSelector for ConfigSelector {
         };
         let config = self.config_of(key).unwrap_or_default();
         let current = crate::agent::sessions::runtime_config::load(&self.config);
-        let registry = &current.catalog;
-        // agent 自己点名的模型：非空按模型名走；空则交给这一版的默认选择（[agent].model）
-        let named_model = if config.model.trim().is_empty() {
-            registry
-                .default_selection()
-                .map(|selection| selection.model.clone())
-                .unwrap_or_default()
-        } else {
-            config.model.clone()
-        };
-        // 窗口/名字都按这个模型查：空模型时它是默认选择的模型（再退默认模型）
-        let (requested, _) = registry.resolve_window(&named_model);
-        let requested = requested.to_string();
-        // 交给 route 的仍是「有没有点名」的原始事实：空 = 走默认选择
-        let lookup = if config.model.trim().is_empty() {
-            ""
-        } else {
-            named_model.as_str()
-        };
-        // 缓存路由 key 用 agent 的键：同一会话（同一 agent）的前缀才可能命中
-        match registry.resolve_turn(
-            lookup,
-            config.temperature,
-            config.thinking.as_deref(),
-            Some(key),
-        ) {
-            Ok((_endpoint, model, api)) => {
-                let Some(capabilities) = registry.capabilities(&model) else {
-                    return Err(ResolveFailure {
-                        message: format!("模型 '{model}' 的能力查不到（登记表不一致）"),
-                        requested,
-                        capabilities: None,
-                    });
-                };
-                Ok(Model {
-                    name: model,
-                    api,
-                    capabilities,
-                })
-            }
-            Err(message) => Err(ResolveFailure {
-                capabilities: registry.capabilities(&requested),
-                requested,
-                message,
-            }),
+        resolve_configured(&config, &current.catalog, &key)
+    }
+}
+
+/// 按一份 agent 配置在目录里解析这一轮的模型。配置表与快照从哪来是调用方的事，
+/// 路由规则只有这一份：ConfigSelector（查会话配置表）与独立使用的 ByNameSelector 都走它。
+/// key 是缓存路由键：同一会话（同一 agent）的前缀才可能命中
+pub(crate) fn resolve_configured(
+    config: &AgentConfig,
+    registry: &Catalog,
+    key: &str,
+) -> Result<Model, ResolveFailure> {
+    // agent 自己点名的模型：非空按模型名走；空则交给这一版的默认选择（[agent].model）
+    let named_model = if config.model.trim().is_empty() {
+        registry
+            .default_selection()
+            .map(|selection| selection.model.clone())
+            .unwrap_or_default()
+    } else {
+        config.model.clone()
+    };
+    // 窗口/名字都按这个模型查：空模型时它是默认选择的模型（再退默认模型）
+    let (requested, _) = registry.resolve_window(&named_model);
+    let requested = requested.to_string();
+    // 交给 route 的仍是「有没有点名」的原始事实：空 = 走默认选择
+    let lookup = if config.model.trim().is_empty() {
+        ""
+    } else {
+        named_model.as_str()
+    };
+    match registry.resolve_turn(
+        lookup,
+        config.temperature,
+        config.thinking.as_deref(),
+        Some(key),
+    ) {
+        Ok((_endpoint, model, api)) => {
+            let Some(capabilities) = registry.capabilities(&model) else {
+                return Err(ResolveFailure {
+                    message: format!("模型 '{model}' 的能力查不到（登记表不一致）"),
+                    requested,
+                    capabilities: None,
+                });
+            };
+            Ok(Model {
+                name: model,
+                api,
+                capabilities,
+            })
         }
+        Err(message) => Err(ResolveFailure {
+            capabilities: registry.capabilities(&requested),
+            requested,
+            message,
+        }),
     }
 }
 
@@ -359,8 +369,10 @@ mod tests {
                 max_sub_agents: 10,
                 idle_timeout_secs: 300,
                 context_limits: Default::default(),
+                global_policy: Default::default(),
                 harness: Default::default(),
                 compaction_selection: None,
+                compaction_api: None,
             }
         };
         let configs = AgentConfigTable::empty();

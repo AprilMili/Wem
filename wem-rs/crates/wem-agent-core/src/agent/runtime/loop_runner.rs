@@ -37,7 +37,7 @@ use crate::agent::runtime::{
 use crate::agent::message::AgentMessage;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::recorder::{ModelOutputFact, ToolResultFact, ToolUseFact};
-use crate::agent::tools::ToolResult;
+use crate::agent::tools::{EventSink, ToolResult};
 use crate::model::retry::{self, RetryPolicy};
 use crate::model::vocabulary::{Usage, has_any};
 use crate::model::{GenerationEvent, ModelApiError};
@@ -569,9 +569,7 @@ impl AgentLoop {
                 .await;
         }
         // assemble 出口估算也触发一次：冷启动首步没有真实 usage，这是兜底信号
-        self.context_manager
-            .schedule_compaction(&api, self.deps.compaction_protocol.as_ref())
-            .await;
+        self.context_manager.schedule_compaction(&api).await;
 
         Ok(StepInput {
             model,
@@ -957,7 +955,7 @@ impl AgentLoop {
     /// Stop hook 是「测试不过不许停」的闸门：拒绝就带着理由继续。连续拒绝到上限后
     /// 放行并广播，闸门有效但不把会话锁死
     async fn stop_hook_blocks(&self, state: &mut LoopState) -> Result<bool, AgentError> {
-        let hooks = self.deps.hooks.clone();
+        let hooks = self.deps.hooks.get();
         if !hooks.has_hooks_for(crate::agent::hook::HookEvent::Stop) {
             return Ok(false);
         }
@@ -1109,9 +1107,7 @@ impl AgentLoop {
         self.broadcast_usage(input, reported, output.endpoint.clone())
             .await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
-        self.context_manager
-            .schedule_compaction(&input.api, self.deps.compaction_protocol.as_ref())
-            .await;
+        self.context_manager.schedule_compaction(&input.api).await;
         Ok(())
     }
 
@@ -1144,14 +1140,15 @@ impl AgentLoop {
 mod tests {
     use super::*;
 
+    use crate::agent::events::event_stream::AgentEventStream;
+    use crate::agent::hook::{Hook, HookEvent};
     use crate::agent::inbox::DeliveryTiming;
     use crate::agent::message::AgentMessage;
-    use crate::agent::permission::{PermissionEngine, RuleSet};
+    use crate::agent::permission::PermissionEngine;
     use crate::agent::runtime::tool_gate::ToolGate;
-    use crate::agent::runtime::{AgentRuntime, ExecutionResources};
-    use crate::agent::runtime::{ContextHandle, ContextPolicy, ContextProjector};
+    use crate::agent::runtime::{AgentRuntime, ContextHandle, ContextPolicy};
 
-    use crate::agent::tools::{EventSink, ToolRegistry, ToolResult};
+    use crate::agent::tools::ToolResult;
 
     use crate::model::{GenerationEventStream, ModelApiError};
     use crate::tests::{ScriptedProvider, call_stream, reply_stream};
@@ -1200,25 +1197,46 @@ mod tests {
 
     // ─── 事件出口：循环发出的每一条都经 sink ──────────────────
 
-    /// 记录型事件出口：循环发出的每一条按序留下，用例断言种类与顺序
-    #[derive(Default)]
-    struct RecordingSink {
-        updates: std::sync::Mutex<Vec<AgentUpdate>>,
+    /// 记录型事件流：真 AgentEventStream 加一个早在建流时就挂上的订阅者。
+    /// send 同步进广播，run 返回时接收端缓冲里就是全部事件，take_updates 用
+    /// try_recv 排空即可，不必靠订阅任务排时序
+    struct RecordingStream {
+        stream: Arc<AgentEventStream>,
+        events: std::sync::Mutex<
+            tokio::sync::broadcast::Receiver<crate::agent::events::event_stream::SequencedUpdate>,
+        >,
     }
 
-    #[async_trait::async_trait]
-    impl EventSink for RecordingSink {
-        async fn emit(&self, update: AgentUpdate) {
-            self.updates
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(update);
+    impl Default for RecordingStream {
+        fn default() -> Self {
+            let stream = Arc::new(AgentEventStream::new("test-session", "main"));
+            Self {
+                events: std::sync::Mutex::new(stream.subscribe()),
+                stream,
+            }
         }
     }
 
-    impl RecordingSink {
+    impl RecordingStream {
+        fn stream(&self) -> Arc<AgentEventStream> {
+            self.stream.clone()
+        }
+
         fn take_updates(&self) -> Vec<AgentUpdate> {
-            std::mem::take(&mut *self.updates.lock().unwrap_or_else(|e| e.into_inner()))
+            use tokio::sync::broadcast::error::TryRecvError;
+            let mut receiver = self.events.lock().unwrap_or_else(|e| e.into_inner());
+            let mut updates = Vec::new();
+            loop {
+                match receiver.try_recv() {
+                    Ok(event) => updates.push(event.update),
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    // 慢了一拍只丢最早的；用例的事件量远小于缓冲，到这里说明夹具要改
+                    Err(TryRecvError::Lagged(dropped)) => {
+                        panic!("记录型事件流落后了 {dropped} 条：用例的事件量超过了广播缓冲")
+                    }
+                }
+            }
+            updates
         }
     }
 
@@ -1252,7 +1270,7 @@ mod tests {
         cancel: tokio_util::sync::CancellationToken,
         context_manager: ContextHandle,
         permission: Arc<Mutex<PermissionEngine>>,
-        recorder: Arc<RecordingSink>,
+        recorder: Arc<RecordingStream>,
     }
 
     impl LoopRig {
@@ -1289,38 +1307,21 @@ mod tests {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let provider = Arc::new(ScriptedProvider::new(script));
         let selector = crate::tests::TestSelector::with("mock-1", provider);
-        let recorder = Arc::new(RecordingSink::default());
-        let sink: Arc<dyn EventSink> = recorder.clone();
-        let deps = RuntimeDeps {
-            agent_id: None,
-            selector: Arc::new(selector),
-            compaction_protocol: None,
-            working_dir: dir.path().to_path_buf(),
-            budget_tokens: None,
-            context_max_tokens: None,
-            allowed_tools: Vec::new(),
-            system_prompt_override: None,
-            tools: Arc::new(ToolRegistry::new()),
-            hooks: Arc::new(crate::agent::hook::HookEngine::new(Vec::new())),
-            execution: Arc::new(ExecutionResources::new_for_test()),
-            artifact_store: Arc::new(crate::tests::TestArtifactStore),
-            stats: Arc::new(crate::tests::NoopStats),
-            sink,
-            projector: Arc::new(ContextProjector),
-            context_factory: Arc::new(crate::tests::TestContextFactory),
-            surface: Arc::new(crate::tests::AllToolsSurface),
-            prompt: Arc::new(crate::tests::TestPrompt::default()),
-            recorder: Arc::new(crate::tests::NoopRecorder),
-        };
+        let recorder = Arc::new(RecordingStream::default());
+        let sink = recorder.stream();
+        let mut deps = RuntimeDeps::new(
+            Arc::new(selector),
+            Arc::new(crate::tests::TestContextFactory),
+            Arc::new(crate::tests::TestPrompt::default()),
+        );
+        deps.working_dir = dir.path().to_path_buf();
+        deps.sink = sink;
+        deps.recorder = Arc::new(crate::tests::NoopRecorder);
         let runtime = Arc::new(Mutex::new(AgentRuntime::new(
             crate::agent::runtime::AgentRuntimeInit {
                 id: "main".to_string(),
                 context_policy: Some(crate::agent::runtime::ContextPolicy::default()),
                 window: None,
-                permission: Arc::new(Mutex::new(PermissionEngine::with_rules(
-                    RuleSet::default(),
-                    false,
-                ))),
                 global_policy: ContextPolicy::default(),
                 user_context: crate::agent::runtime::UserContext::default(),
                 initial_context: Vec::new(),
@@ -1347,7 +1348,7 @@ mod tests {
             (
                 rt.cancel.clone(),
                 rt.context_manager.clone(),
-                rt.permission.clone(),
+                rt.permission(),
             )
         };
         (
@@ -1425,5 +1426,61 @@ mod tests {
                 "RunSettled(Failed)",
             ]
         );
+    }
+
+    /// 钩子句柄换内容后下一轮生效：第一轮没有 Stop hook 照常收尾；换上一条
+    /// 「不许停」的 Stop hook 后，第二轮收尾被拦、带着理由继续，连拒到上限才放行
+    #[tokio::test]
+    async fn replaced_hooks_take_effect_on_the_next_run() {
+        let (rig, _dir) = loop_rig(vec![
+            reply_stream("", "第一轮收尾"),
+            reply_stream("", "被拦一次"),
+            reply_stream("", "被拦两次"),
+            reply_stream("", "被拦三次"),
+            reply_stream("", "放行"),
+        ])
+        .await;
+
+        rig.loop_runner().run().await.expect("第一轮正常收尾");
+        assert!(
+            !rig.recorded_kinds()
+                .iter()
+                .any(|kind| kind == "SystemNotice"),
+            "没有 Stop hook 的那一轮不会出现拦截通知"
+        );
+
+        rig.deps
+            .hooks
+            .replace(Arc::new(crate::agent::hook::HookEngine::new(vec![Hook {
+                event: HookEvent::Stop,
+                // 退出码 2 = 给模型的阻塞错误；cmd /C 与 sh -c 都认
+                command: "exit 2".into(),
+                applies: None,
+            }])));
+        rig.loop_runner()
+            .run()
+            .await
+            .expect("连拒到上限后放行，第二轮仍以完成收尾");
+
+        // 三次拒绝各往上下文注入一条带理由的通知（TestPrompt 的可辨认 token），
+        // 不发事件；第四次放行并广播一条 SystemNotice
+        let injected = rig
+            .context_manager
+            .messages()
+            .await
+            .iter()
+            .filter(|message| {
+                message
+                    .text_content()
+                    .is_some_and(|text| text.contains("<stop-hook-block"))
+            })
+            .count();
+        assert_eq!(injected, 3, "三次拒绝各注入一条带理由的通知");
+        let broadcasts = rig
+            .recorded_kinds()
+            .into_iter()
+            .filter(|kind| kind == "SystemNotice")
+            .count();
+        assert_eq!(broadcasts, 1, "第四次放行并广播一次");
     }
 }

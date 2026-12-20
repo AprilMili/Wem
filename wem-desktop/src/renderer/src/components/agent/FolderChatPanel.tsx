@@ -18,7 +18,7 @@ import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { ChatView, type ChatCommand } from './ChatView'
 import { TaskCard } from './TaskCard'
 import { emptyContext, type Entry, type ThinkingLevel } from '@/stores/chat-kit'
-import type { ApprovalDecision, QuestionAnswer } from '@/api/types'
+import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
 import type { RosterEntryView } from '@/api/generated/RosterEntryView'
 import type { ReactNode } from 'react'
 
@@ -61,7 +61,7 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
     [actions, tabKey],
   )
   const onAnswerQuestions = useCallback(
-    (answers: QuestionAnswer[] | null) => void actions.answerQuestions(tabKey, answers),
+    (answers: QuestionAnswerView[] | null) => void actions.answerQuestions(tabKey, answers),
     [actions, tabKey],
   )
   const onToggleEntry = useCallback((id: string) => actions.toggleEntry(tabKey, id), [actions, tabKey])

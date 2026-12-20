@@ -42,7 +42,7 @@ import type {
   ChatState,
   ChatUsage,
   Entry,
-  QuestionAnswer,
+  QuestionAnswerView,
   SessionSummary,
 } from './types'
 import type { AgentStreamEvent } from './generated/AgentStreamEvent'
@@ -909,10 +909,10 @@ function QuestionPanel({
 
   async function submit(): Promise<void> {
     try {
-      const answers: QuestionAnswer[] = questions.map((question, index) => ({
+      const answers: QuestionAnswerView[] = questions.map((question, index) => ({
         id: question.id,
         selected: selected[index],
-        custom: custom[index].trim() || undefined,
+        custom: custom[index].trim() || null,
       }))
       await resolveQuestions(sessionId, answers)
       onResolved()

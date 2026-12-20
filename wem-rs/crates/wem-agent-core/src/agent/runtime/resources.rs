@@ -25,8 +25,9 @@ impl ExecutionResources {
         }
     }
 
-    #[cfg(test)]
-    pub fn new_for_test() -> Self {
+    /// 无后台作业、无产品能力包：独立装配与测试用。依赖能力包的工具
+    ///（如 shell_exec）执行时取不到能力包会报错，不依赖它的工具照常
+    pub fn without_capabilities() -> Self {
         struct NoBackground;
 
         #[async_trait::async_trait]

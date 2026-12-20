@@ -111,7 +111,7 @@ pub(crate) async fn compact(
     // 摘要期间 cm 被独占借用，视图长度不可能变化：过期（判据在 apply_compact
     // 一处判）在这里必然不成立，故不设分支——过期就该在写消息记录之前被拦下，
     // 而不是写完再报错
-    let applied = cm.apply_compact(fold)?;
+    let applied = cm.apply_compact(fold).await?;
     debug_assert!(applied, "同步压缩独占 ContextManager，摘要期间视图不会变短");
     Ok(())
 }
@@ -212,7 +212,10 @@ mod tests {
             crate::agent::context::manager::ContextManagerDeps {
                 prompt: std::sync::Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
                 probe: std::sync::Arc::new(crate::tests::TestProbe),
-                persist: std::sync::Arc::new(|_| Ok(())),
+                recorder: std::sync::Arc::new(
+                    wem_agent_core::agent::runtime::InMemoryRecorder::default(),
+                ),
+                snapshot: crate::agent::sessions::runtime_config::snapshot(Default::default()),
                 compaction: std::sync::Arc::new(super::super::ThresholdStrategy),
             },
         );

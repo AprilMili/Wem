@@ -18,12 +18,14 @@ pub mod provider_input;
 
 pub use model_selector::ModelSelector;
 pub use model_selector::ResolveFailure;
+pub use occupation::RunOccupancy;
 
 pub mod agent;
 pub mod error;
 pub mod interaction_slot;
 pub mod loop_runner;
 pub mod model_selector;
+pub mod occupation;
 pub mod recorder;
 pub mod request_ledger;
 pub mod resources;
@@ -48,8 +50,11 @@ pub use context_policy::{
 pub use context_usage::{CompactStatus, UsageSample, UsageSamples};
 pub use error::AgentError;
 pub use model_context::{AssembleRequest, ContextPreview, ModelContext, PreviewRequest};
-pub use provider_input::{ContextProject, ContextProjector, ProviderInput};
-pub use recorder::{ModelOutputFact, RecorderError, RunRecorder, ToolResultFact, ToolUseFact};
+pub use provider_input::{ContextProjector, ProviderInput};
+pub use recorder::{
+    InMemoryRecorder, ModelOutputFact, RecorderBoundary, RecorderError, RunRecorder,
+    ToolResultFact, ToolUseFact,
+};
 pub use resources::ExecutionResources;
 pub use run_ended::{RunEnded, RunOutcome};
-pub use stats_sink::StatsSink;
+pub use stats_sink::{MemoryStats, StatsSink};

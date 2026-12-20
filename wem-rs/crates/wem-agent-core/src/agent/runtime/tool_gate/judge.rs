@@ -3,7 +3,7 @@
 use crate::agent::events::AgentUpdate;
 use crate::agent::permission::{Decision, DecisionReason, ToolFacts};
 use crate::agent::runtime::tool_batch::PendingToolCall;
-use crate::agent::tools::{AgentToolSet, ToolEntry};
+use crate::agent::tools::{AgentToolSet, EventSink, ToolEntry};
 
 use super::ToolGate;
 use super::{ClearedCall, ToolFootprint, merge_notes, usage_hint_for};

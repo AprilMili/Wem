@@ -319,7 +319,8 @@ mod tests {
     use crate::agent::config::AgentConfig;
     use crate::repo::agent_repo::main_agent_key;
 
-    use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
+    use crate::agent::sessions::registry::SessionRegistry;
+    use crate::agent::sessions::runtime_config::RuntimeConfig;
 
     #[tokio::test]
     async fn source_set_enabled_updates_the_next_tool_surface() {
@@ -390,10 +391,8 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let mgr = SessionRegistry::with_db(
             db.clone(),
-            SessionRegistryConfig::default(),
-            crate::agent::endpoints::Catalog::empty(),
+            RuntimeConfig::default(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hook::HookEngine::new(Vec::new()),
         );
         let id = mgr
             .create_session(AgentConfig::default())

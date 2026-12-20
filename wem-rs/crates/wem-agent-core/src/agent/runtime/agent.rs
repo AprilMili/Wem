@@ -23,24 +23,26 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::hook::HookEngine;
+use crate::agent::events::event_stream::AgentEventStream;
+use crate::agent::hook::{HookEngine, SharedHooks};
 use crate::agent::inbox::DeliveryTiming;
 use crate::agent::message::AgentMessage;
-use crate::agent::permission::PermissionEngine;
+use crate::agent::permission::{PermissionEngine, RuleSet};
+use crate::agent::prompt_text::PromptText;
 use crate::agent::runtime::ModelSelector;
 use crate::agent::runtime::loop_runner::AgentLoop;
-use crate::agent::runtime::recorder::RunRecorder;
+use crate::agent::runtime::recorder::{InMemoryRecorder, RunRecorder};
 use crate::agent::runtime::resources::ExecutionResources;
+use crate::agent::runtime::stats_sink::MemoryStats;
 use crate::agent::runtime::tool_gate::{ToolGate, ToolRunner};
 
 use super::{
-    ContextHandle, ContextManagerFactory, ContextManagerInit, ContextPolicy, ContextProject,
+    ContextHandle, ContextManagerFactory, ContextManagerInit, ContextPolicy, ContextProjector,
     UserContext, effective_context_budget_tokens,
 };
 use crate::agent::runtime::stats_sink::StatsSink;
-use crate::agent::tools::EventSink;
-use crate::agent::tools::ToolRegistry;
 use crate::agent::tools::question::{Question, QuestionReply};
+use crate::agent::tools::{AllTools, EventSink, MemoryArtifactStore, ToolRegistry};
 
 // ─── 运行状态与待处理交互 ─────────────────────────────────────
 
@@ -180,8 +182,6 @@ pub struct RuntimeDeps {
     pub agent_id: Option<String>,
     /// 模型路由：本轮用哪个模型、配哪个 provider、窗口多大（实现在业务侧）
     pub selector: Arc<dyn ModelSelector>,
-    /// 压缩这一路用的模型接口（业务装配时按压缩模型路由好；None = 沿用本轮）
-    pub compaction_protocol: Option<Arc<dyn crate::model::ModelApi>>,
     /// 这个 agent 的工作目录（文件夹事实、AGENTS.md 查找、权限引擎的工作根）
     pub working_dir: std::path::PathBuf,
     /// 单轮预算（input+output 累计硬上限；None = 不限）
@@ -193,19 +193,23 @@ pub struct RuntimeDeps {
     pub allowed_tools: Vec<String>,
     /// 角色定义的客户端覆盖（None = 用默认身份段）
     pub system_prompt_override: Option<String>,
+    /// 会话内共享的权限引擎：主 agent 与子 agent 同一份，审批沉淀落在同一处。
+    /// 活得和 runtime 一样久，是依赖不是出生事实
+    pub permission: Arc<Mutex<PermissionEngine>>,
     pub tools: Arc<ToolRegistry>,
     pub execution: Arc<ExecutionResources>,
-    /// 钩子集合（Stop / PostToolUse 这些闸门）：agent 出生时从业务装配的
-    /// 配置快照定格一份
-    pub hooks: Arc<HookEngine>,
+    /// 钩子集合（Stop / PostToolUse 这些闸门）的共享句柄：用时读当前那一份，
+    /// 业务热重载时换内容——改 /hooks 不必重开会话
+    pub hooks: SharedHooks,
     /// 工具产物的存储出口（落盘不在内核：存哪、存不存由业务实现决定）
     pub artifact_store: Arc<dyn crate::agent::tools::ArtifactStore>,
 
     pub stats: Arc<dyn StatsSink>,
-    /// 事件出口（主 agent 用会话的，子 agent 用自己新建的）
-    pub sink: Arc<dyn EventSink>,
+    /// 事件出口：这个 agent 的事件流（主 agent 用会话的，子 agent 用自己新建的）。
+    /// 它自己实现 EventSink；工具执行上下文拿的是它的 trait 视图
+    pub sink: Arc<AgentEventStream>,
     /// 内部视图 → 模型输入的投影（system 与 messages 怎么拼由它决定）
-    pub projector: Arc<dyn ContextProject>,
+    pub projector: ContextProjector,
     /// 上下文管理器的出生工厂：业务把自己的实现交进来（session_deps 装配）；
     /// 出生与 fork 恢复都经它造新的，内核不认识实现类型
     pub context_factory: Arc<dyn ContextManagerFactory>,
@@ -215,10 +219,48 @@ pub struct RuntimeDeps {
     /// 文案。装配域的 ContextManager 与作业域的 BackgroundRegistry 都拿这一份 Arc 的
     /// 克隆（构造时从 deps 取），不各自另找来源，免得某处忘了同步
     pub prompt: Arc<dyn crate::agent::prompt_text::PromptText>,
-    /// 消息历史回调（主/子都写自己的 agent_messages）
     /// 记录出口：循环只交事实（模型输出 / 工具结果 / 取走的排队输入 / 终态 /
     /// 通知），业务落记录并交回要进上下文的消息
     pub recorder: Arc<dyn RunRecorder>,
+}
+
+impl RuntimeDeps {
+    /// 带默认值的构造。三个参数是内核按边界给不了默认值的三样：模型路由、
+    /// 上下文管理器工厂、文案。其余字段都是内核自己的默认实现，调用方按需改字段
+    pub fn new(
+        selector: Arc<dyn ModelSelector>,
+        context_factory: Arc<dyn ContextManagerFactory>,
+        prompt: Arc<dyn PromptText>,
+    ) -> Self {
+        Self {
+            agent_id: None,
+            selector,
+            working_dir: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+            budget_tokens: None,
+            context_max_tokens: None,
+            allowed_tools: Vec::new(),
+            system_prompt_override: None,
+            // 空规则集：没有 deny / ask，一切按默认放行
+            permission: Arc::new(Mutex::new(PermissionEngine::from_parts(
+                RuleSet::default(),
+                std::path::Path::new("."),
+                Vec::new(),
+                false,
+            ))),
+            tools: Arc::new(ToolRegistry::new()),
+            execution: Arc::new(ExecutionResources::without_capabilities()),
+            hooks: SharedHooks::new(Arc::new(HookEngine::new(Vec::new()))),
+            artifact_store: Arc::new(MemoryArtifactStore::default()),
+            stats: Arc::new(MemoryStats::default()),
+            // 身份占位：产品按 scope / agent 换成会话的事件流
+            sink: Arc::new(AgentEventStream::new("standalone", "main")),
+            projector: ContextProjector,
+            context_factory,
+            surface: Arc::new(AllTools),
+            prompt,
+            recorder: Arc::new(InMemoryRecorder::default()),
+        }
+    }
 }
 
 /// 实际执行或持久维护操作的会话读租约，同时计入会话的 active work。
@@ -290,6 +332,35 @@ impl PreparedRun {
         run
     }
 
+    /// 两段式提交：置 Running → 起跑（等令牌）→ 登记 → 放行。
+    /// 登记失败则令牌随之丢弃，任务不起跑、不回调，运行位复位——成员表与运行位
+    /// 不会留下「有成员没任务」的一半
+    pub async fn commit<E>(
+        self,
+        register: impl FnOnce(&RunHandle) -> Result<(), E>,
+    ) -> Result<RunHandle, E> {
+        let generation = self.generation;
+        let runtime = self.runtime.clone();
+        runtime.lock().await.set_state(AgentRunState::Running);
+        let (start_tx, start_rx) = tokio::sync::oneshot::channel();
+        let run = self.spawn_after(start_rx);
+        match register(&run) {
+            Ok(()) => {
+                let _ = start_tx.send(());
+                Ok(run)
+            }
+            Err(error) => {
+                // 令牌被丢 = 任务按「起跑前取消」收尾，循环与回调都不发生
+                drop(start_tx);
+                let mut rt = runtime.lock().await;
+                if rt.run_generation == generation && rt.is_busy() {
+                    rt.set_state(AgentRunState::Idle);
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub fn spawn_after(self, start: tokio::sync::oneshot::Receiver<()>) -> RunHandle {
         let Self {
             runtime,
@@ -302,9 +373,16 @@ impl PreparedRun {
         } = self;
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
-            // 只等「可以起跑」这一下：Err 的唯一来源是发送端被丢（调用方在起跑前
-            // 取消了），那时按停止处理就是正确语义
-            let _ = start.await;
+            // 只等「可以起跑」这一下。Err 的唯一来源是发送端被丢（commit 的登记
+            // 失败）：这一轮没有开始过，不跑循环、不回调，只归位
+            if start.await.is_err() {
+                let mut rt = runtime.lock().await;
+                if rt.run_generation == generation && rt.is_busy() {
+                    rt.set_state(AgentRunState::Idle);
+                }
+                let _ = done_tx.send(true);
+                return;
+            }
             // 执行任务先接管读租约，再开始 loop。回调也在租约内执行：
             // destroy 必须等子 agent 的待机/失败落库与通知发出后才能删除事实。
             let mut work_lease = work_lease;
@@ -383,7 +461,6 @@ pub struct AgentRuntime {
     /// 会话级上下文策略覆盖（None = 用全局默认）。策略是内核对外的唯一一面，
     /// 其余产品配置（模型、采样、白名单、身份覆盖）在 RuntimeDeps 或业务侧
     pub context_policy: Option<ContextPolicy>,
-    pub permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器（per-agent；trait 对象，锁在实现内部——assemble 含
     /// provider 长 await，组装期间审批/去重等运行时操作不被阻塞）
     pub context_manager: ContextHandle,
@@ -418,9 +495,6 @@ pub struct AgentRuntimeInit {
     pub id: String,
     pub context_policy: Option<ContextPolicy>,
     pub window: Option<u32>,
-    /// 出生所需的权限引擎：加载（全局 + 文件夹配置）在业务侧完成；共享同一份
-    /// 引擎 = 审批沉淀落在同一处
-    pub permission: Arc<Mutex<PermissionEngine>>,
     pub global_policy: ContextPolicy,
     /// 出生时的用户上下文：fork 从被克隆方带来，新建给默认值
     pub user_context: UserContext,
@@ -437,7 +511,6 @@ impl AgentRuntime {
             id,
             context_policy,
             window,
-            permission,
             global_policy,
             user_context,
             initial_context,
@@ -464,7 +537,6 @@ impl AgentRuntime {
         Self {
             id,
             context_policy,
-            permission,
             context_manager,
             state: AgentRunState::Idle,
             pending_interaction: InteractionSlot::default(),
@@ -482,6 +554,11 @@ impl AgentRuntime {
     /// 策略 / 用户上下文）时经它取
     pub fn context_handle(&self) -> ContextHandle {
         self.context_manager.clone()
+    }
+
+    /// 会话内共享的权限引擎：子 agent 出生时从主 agent 这里取同一份
+    pub fn permission(&self) -> Arc<Mutex<PermissionEngine>> {
+        self.deps.permission.clone()
     }
 
     /// 准备一轮执行所需数据。准备阶段不修改状态、不创建任务；调用方完成
@@ -507,7 +584,7 @@ impl AgentRuntime {
         let tool_runner: Arc<dyn ToolRunner> = Arc::new(ToolGate::new(
             rt.deps.clone(),
             runtime.clone(),
-            rt.permission.clone(),
+            rt.deps.permission.clone(),
             rt.context_manager.clone(),
             rt.cancel.clone(),
         ));
@@ -767,41 +844,45 @@ impl AgentRuntime {
 mod tests {
     use super::*;
     use crate::agent::events::event_stream::AgentEventStream;
-    use crate::agent::permission::RuleSet;
-    use crate::agent::runtime::ContextProjector;
+
+    /// commit 的登记失败：令牌被丢、任务不起跑（循环不会把状态推到 Error），
+    /// 运行位复位，错误原样交回
+    #[tokio::test]
+    async fn a_failed_commit_leaves_the_run_unstarted_and_the_slot_idle() {
+        let runtime = Arc::new(Mutex::new(test_runtime()));
+        let prepared =
+            AgentRuntime::prepare_run(runtime.clone(), "scope".to_string(), None, None).await;
+        let refused = prepared
+            .commit(|_| Err::<(), _>("成员表登记失败".to_string()))
+            .await;
+        assert!(refused.is_err(), "登记失败必须原样交回，不能假装起跑了");
+        assert!(!runtime.lock().await.is_busy(), "运行位已复位");
+
+        // 给后台任务跑到 start.await 的机会：它必须按「起跑前取消」收尾。
+        // 真跑起来的话空选择器会让这一轮落到 Error
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            runtime.lock().await.state(),
+            AgentRunState::Idle,
+            "任务没有起跑，运行位仍是 Idle"
+        );
+    }
 
     /// 最小 runtime：deps 全用空实现。取件只读 self.pending、不碰 deps，
     /// 所以不必真起 provider / 工具安装 / 执行服务
     fn test_runtime() -> AgentRuntime {
-        let deps = RuntimeDeps {
-            agent_id: None,
-            selector: Arc::new(crate::tests::TestSelector::empty()),
-            compaction_protocol: None,
-            working_dir: std::env::temp_dir(),
-            budget_tokens: None,
-            context_max_tokens: None,
-            allowed_tools: Vec::new(),
-            system_prompt_override: None,
-            tools: Arc::new(ToolRegistry::new()),
-            hooks: Arc::new(crate::agent::hook::HookEngine::new(Vec::new())),
-            execution: Arc::new(ExecutionResources::new_for_test()),
-            artifact_store: Arc::new(crate::tests::TestArtifactStore),
-            stats: Arc::new(crate::tests::NoopStats),
-            sink: Arc::new(AgentEventStream::new("test-session", "main")),
-            projector: Arc::new(ContextProjector),
-            context_factory: Arc::new(crate::tests::TestContextFactory),
-            surface: Arc::new(crate::tests::AllToolsSurface),
-            prompt: Arc::new(crate::tests::TestPrompt::default()),
-            recorder: Arc::new(crate::tests::NoopRecorder),
-        };
+        let mut deps = RuntimeDeps::new(
+            Arc::new(crate::tests::TestSelector::empty()),
+            Arc::new(crate::tests::TestContextFactory),
+            Arc::new(crate::tests::TestPrompt::default()),
+        );
+        deps.working_dir = std::env::temp_dir();
+        deps.sink = Arc::new(AgentEventStream::new("test-session", "main"));
+        deps.recorder = Arc::new(crate::tests::NoopRecorder);
         AgentRuntime::new(AgentRuntimeInit {
             id: "main".to_string(),
             context_policy: None,
             window: None,
-            permission: Arc::new(Mutex::new(PermissionEngine::with_rules(
-                RuleSet::default(),
-                false,
-            ))),
             global_policy: ContextPolicy::default(),
             user_context: UserContext::default(),
             initial_context: Vec::new(),

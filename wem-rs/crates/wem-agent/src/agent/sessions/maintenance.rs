@@ -61,22 +61,19 @@ mod tests {
     use std::time::Duration;
 
     use crate::agent::config::AgentConfig;
-    use crate::agent::endpoints::Catalog;
-    use crate::agent::hook::HookEngine;
     use crate::agent::runtime::AgentRunState;
-    use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
+    use crate::agent::sessions::registry::SessionRegistry;
+    use crate::agent::sessions::runtime_config::RuntimeConfig;
     use crate::agent::tools::ToolRegistry;
 
     fn hub(idle_timeout_secs: u64) -> Arc<SessionRegistry> {
         Arc::new(SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            SessionRegistryConfig {
+            RuntimeConfig {
                 idle_timeout_secs,
                 ..Default::default()
             },
-            Catalog::empty(),
             ToolRegistry::new(),
-            HookEngine::new(Vec::new()),
         ))
     }
 

@@ -57,7 +57,7 @@ impl ToolGate {
         // 挂起、等、超时/取消兜底、清槽全在 suspend 里；审批的兜底语义是拒绝
         let Some(approval) = suspend(
             &self.runtime,
-            &self.deps.sink,
+            self.deps.sink.as_ref(),
             &self.cancel,
             APPROVAL_WINDOW,
             PendingInteraction::Approval {
@@ -130,7 +130,7 @@ const QUESTION_WINDOW: Duration = Duration::from_secs(600);
 /// 两条调用方的语义差异只在 `fallback`：审批按拒绝（fail-safe），提问按放弃
 async fn suspend<T>(
     runtime: &Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    sink: &Arc<dyn EventSink>,
+    sink: &dyn EventSink,
     cancel: &tokio_util::sync::CancellationToken,
     window: Duration,
     interaction: PendingInteraction,
@@ -192,7 +192,7 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         // 自动解决（可被用户的任何输入打断）。引擎侧只做长兜底超时
         let reply = suspend(
             &self.runtime,
-            &self.sink,
+            self.sink.as_ref(),
             &self.cancel,
             QUESTION_WINDOW,
             PendingInteraction::Question {
@@ -219,42 +219,23 @@ impl crate::agent::tools::AskSink for LoopAskSink {
 mod tests {
     use super::*;
     use crate::agent::events::event_stream::AgentEventStream;
-    use crate::agent::permission::{PermissionEngine, RuleSet};
-    use crate::agent::runtime::{AgentRuntime, ExecutionResources, RuntimeDeps};
-    use crate::agent::runtime::{ContextPolicy, ContextProjector};
-    use crate::agent::tools::ToolRegistry;
+    use crate::agent::runtime::ContextPolicy;
+    use crate::agent::runtime::{AgentRuntime, RuntimeDeps};
 
     async fn runtime() -> Arc<Mutex<AgentRuntime>> {
-        let deps = RuntimeDeps {
-            agent_id: None,
-            selector: Arc::new(crate::tests::TestSelector::empty()),
-            compaction_protocol: None,
-            working_dir: std::env::temp_dir(),
-            budget_tokens: None,
-            context_max_tokens: None,
-            allowed_tools: Vec::new(),
-            system_prompt_override: None,
-            tools: Arc::new(ToolRegistry::new()),
-            hooks: Arc::new(crate::agent::hook::HookEngine::new(Vec::new())),
-            execution: Arc::new(ExecutionResources::new_for_test()),
-            artifact_store: Arc::new(crate::tests::TestArtifactStore),
-            stats: Arc::new(crate::tests::NoopStats),
-            sink: Arc::new(AgentEventStream::new("test-session", "main")),
-            projector: Arc::new(ContextProjector),
-            context_factory: Arc::new(crate::tests::TestContextFactory),
-            surface: Arc::new(crate::tests::AllToolsSurface),
-            prompt: Arc::new(crate::tests::TestPrompt::default()),
-            recorder: Arc::new(crate::tests::NoopRecorder),
-        };
+        let mut deps = RuntimeDeps::new(
+            Arc::new(crate::tests::TestSelector::empty()),
+            Arc::new(crate::tests::TestContextFactory),
+            Arc::new(crate::tests::TestPrompt::default()),
+        );
+        deps.working_dir = std::env::temp_dir();
+        deps.sink = Arc::new(AgentEventStream::new("test-session", "main"));
+        deps.recorder = Arc::new(crate::tests::NoopRecorder);
         Arc::new(Mutex::new(AgentRuntime::new(
             crate::agent::runtime::AgentRuntimeInit {
                 id: "main".to_string(),
                 context_policy: None,
                 window: None,
-                permission: Arc::new(Mutex::new(PermissionEngine::with_rules(
-                    RuleSet::default(),
-                    false,
-                ))),
                 global_policy: ContextPolicy::default(),
                 user_context: crate::agent::runtime::UserContext::default(),
                 initial_context: Vec::new(),
@@ -282,7 +263,7 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         cancel.cancel();
         let (_tx, rx) = tokio::sync::oneshot::channel::<ApprovalDecision>();
-        let sink: Arc<dyn EventSink> = Arc::new(AgentEventStream::new("test-session", "main"));
+        let sink = AgentEventStream::new("test-session", "main");
         let outcome = suspend(
             &runtime,
             &sink,
@@ -312,7 +293,7 @@ mod tests {
         let runtime = runtime().await;
         let cancel = tokio_util::sync::CancellationToken::new();
         let (_tx, rx) = tokio::sync::oneshot::channel::<QuestionReply>();
-        let sink: Arc<dyn EventSink> = Arc::new(AgentEventStream::new("test-session", "main"));
+        let sink = AgentEventStream::new("test-session", "main");
         let outcome = suspend(
             &runtime,
             &sink,
@@ -345,7 +326,7 @@ mod tests {
             .expect("槽空着");
         let cancel = tokio_util::sync::CancellationToken::new();
         let (_tx, rx) = tokio::sync::oneshot::channel::<QuestionReply>();
-        let sink: Arc<dyn EventSink> = Arc::new(AgentEventStream::new("test-session", "main"));
+        let sink = AgentEventStream::new("test-session", "main");
         let outcome = suspend(
             &runtime,
             &sink,

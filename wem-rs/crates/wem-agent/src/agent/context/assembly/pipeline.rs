@@ -212,7 +212,7 @@ pub(crate) async fn assemble(
     // 过期结果（快照后发生过其他折叠）由 apply_compact 在写消息记录之前拦下，只记日志
     let mut compacted = false;
     if let Some(fold) = cm.take_pending_compact() {
-        compacted = cm.apply_compact(fold)?;
+        compacted = cm.apply_compact(fold).await?;
     }
 
     // ── ①② 环境层 + 注入区 + system：与预览同一条首段 ───────────
@@ -277,7 +277,7 @@ pub(crate) async fn assemble(
                     "机械压缩：丢弃工具输出与推理，保留对话正文"
                 );
                 // 本步期间视图不会被别人折叠：后台结果只经 pending 在 ⓪ 落地
-                if !cm.apply_compact(fold.into_fold())? {
+                if !cm.apply_compact(fold.into_fold()).await? {
                     tracing::warn!("机械压缩结果已过期，本次组装放弃压缩");
                     break composition;
                 }
@@ -363,8 +363,8 @@ fn compose_current(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use crate::agent::context::manager::{ContextManagerDeps, ContextState};
@@ -375,9 +375,10 @@ mod tests {
     use wem_agent_core::model::vocabulary::ModelMessage;
 
     use super::*;
-    use crate::agent::history::{HistoryWrite, PersistFn};
     use crate::agent::message::MessageKind;
     use crate::agent::tools::ToolRegistry;
+    use wem_agent_core::agent::runtime::RecorderBoundary;
+    use wem_agent_core::agent::runtime::recorder::InMemoryRecorder;
     use wem_agent_core::model::{GenerationStream, ModelApi, ModelApiError, ToolDef};
 
     /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k、
@@ -507,37 +508,35 @@ mod tests {
         }
     }
 
-    /// 测试依赖：文案 / 探针 / persist / 令牌 / 策略（默认阈值策略）
+    /// 测试依赖：文案 / 探针 / 内存记录器 / 默认配置快照 / 策略（默认阈值策略）
     fn test_deps() -> ContextManagerDeps {
         ContextManagerDeps {
             prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
             probe: Arc::new(crate::tests::TestProbe),
-            persist: Arc::new(|_| Ok(())),
+            recorder: Arc::new(InMemoryRecorder::default()),
+            snapshot: crate::agent::sessions::runtime_config::snapshot(Default::default()),
             compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
         }
     }
 
-    /// 计数 persist：落了几次 Compact 就是被调用压缩几次的证据
-    fn counted_deps() -> (ContextManagerDeps, Arc<Mutex<usize>>) {
-        let compacts = Arc::new(Mutex::new(0usize));
-        let counter = compacts.clone();
-        let persist: PersistFn = Arc::new(move |write: HistoryWrite| {
-            if matches!(write, HistoryWrite::Compact { .. }) {
-                *counter.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-            }
-            Ok(())
-        });
+    /// 计账：落了几次 Compact 就是被调用压缩几次的证据
+    fn counted_deps() -> (ContextManagerDeps, Arc<InMemoryRecorder>) {
+        let compacts = Arc::new(InMemoryRecorder::default());
         (
             ContextManagerDeps {
-                persist,
+                recorder: compacts.clone(),
                 ..test_deps()
             },
             compacts,
         )
     }
 
-    fn count(compacts: &Arc<Mutex<usize>>) -> usize {
-        *compacts.lock().unwrap_or_else(|e| e.into_inner())
+    fn count(compacts: &Arc<InMemoryRecorder>) -> usize {
+        compacts
+            .boundaries()
+            .iter()
+            .filter(|boundary| matches!(boundary, RecorderBoundary::Compact { .. }))
+            .count()
     }
 
     fn state_with(policy: ContextPolicy) -> ContextState {
@@ -760,7 +759,7 @@ mod tests {
             "摘要压的必须是那段正文，不是上一版摘要：{seen}"
         );
 
-        assert!(cm.apply_compact(fold).expect("落账"));
+        assert!(cm.apply_compact(fold).await.expect("落账"));
         assert!(
             cm.snapshot().used <= BUDGET * 55 / 100,
             "压完该落到 55% 以下，实际 {}",

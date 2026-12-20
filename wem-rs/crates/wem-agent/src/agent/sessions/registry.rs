@@ -23,8 +23,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::config::AgentConfig;
 use crate::agent::events::event_stream::AgentEventStream;
-use crate::agent::runtime::ContextPolicy;
-use crate::agent::settings::{AgentSettings, ContextLimits};
+use crate::agent::settings::AgentSettings;
 use crate::repo::agent_repo::main_agent_key;
 
 use super::catalog::SessionCatalog;
@@ -33,7 +32,6 @@ use super::control::SessionControl;
 use super::session::Session;
 use super::session_deps::SessionDeps;
 use super::types::ReloadSummary;
-use crate::agent::runtime::{AgentRuntime, AgentRuntimeInit};
 
 use crate::repo::session_repo::SessionSummary;
 
@@ -44,41 +42,6 @@ use crate::repo::session_repo::SessionSummary;
 ///（会话照常驻留），而不是挤掉别人的通道：被挤掉的订阅者会静默失联，宁可
 /// 少省这一份内存
 const PARKED_CHANNELS_LIMIT: usize = 128;
-
-/// SessionRegistry 从全局配置接收的运行参数。
-#[derive(Debug, Clone)]
-pub struct SessionRegistryConfig {
-    pub global_policy: ContextPolicy,
-    pub context_limits: ContextLimits,
-    pub max_sub_agents: usize,
-    pub idle_timeout_secs: u64,
-    /// harness 配置表（wem.json 的 agent.harness 段）
-    pub harness: crate::agent::harness::HarnessConfigTable,
-}
-
-impl Default for SessionRegistryConfig {
-    fn default() -> Self {
-        Self {
-            global_policy: ContextPolicy::default(),
-            context_limits: ContextLimits::default(),
-            max_sub_agents: 10,
-            idle_timeout_secs: 300,
-            harness: crate::agent::harness::HarnessConfigTable::default(),
-        }
-    }
-}
-
-impl From<&AgentSettings> for SessionRegistryConfig {
-    fn from(settings: &AgentSettings) -> Self {
-        Self {
-            global_policy: settings.context_policy.clone(),
-            context_limits: settings.context_limits,
-            max_sub_agents: settings.max_sub_agents,
-            idle_timeout_secs: settings.idle_timeout_secs,
-            harness: settings.harness.clone(),
-        }
-    }
-}
 
 pub struct SessionRegistry {
     /// 全部活跃会话（与 SessionControl / watchers 共享句柄）
@@ -151,36 +114,30 @@ impl SessionRegistry {
         super::commands::SessionCommandService::new(self)
     }
 
-    /// 无 DB 构造（测试/内存）：空配置
+    /// 无 DB 构造（测试/内存）：默认配置
     pub fn new() -> Self {
         Self::assemble(
             None,
-            SessionRegistryConfig::default(),
-            crate::agent::endpoints::Catalog::empty(),
+            crate::agent::sessions::runtime_config::RuntimeConfig::default(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hook::HookEngine::new(Vec::new()),
         )
     }
 
-    /// 带 DB + 配置构造（daemon）：启动时修复未闭合 loop，不做预装载（冷启动）。
-    /// global_policy 来自 wem.json [agent].context_policy；registry/tools/hooks
-    /// 是起执行的全局资源，一并归装配源
+    /// 带 DB 构造（daemon）：启动时修复未闭合 loop，不做预装载（冷启动）。
+    /// 全局配置由调用方经 RuntimeConfig::from_settings 造好——与热重载同一条路，
+    /// 启动与重载读到的才是同一版目录、钩子、压缩选择与策略默认
     pub fn with_db(
         db: crate::repo::Db,
-        config: SessionRegistryConfig,
-        endpoints: crate::agent::endpoints::Catalog,
+        settings: crate::agent::sessions::runtime_config::RuntimeConfig,
         tools: crate::agent::tools::ToolRegistry,
-        hooks: crate::agent::hook::HookEngine,
     ) -> Self {
-        Self::assemble(Some(db), config, endpoints, tools, hooks)
+        Self::assemble(Some(db), settings, tools)
     }
 
     fn assemble(
         db: Option<crate::repo::Db>,
-        config: SessionRegistryConfig,
-        endpoints: crate::agent::endpoints::Catalog,
+        settings: crate::agent::sessions::runtime_config::RuntimeConfig,
         tools: crate::agent::tools::ToolRegistry,
-        hooks: crate::agent::hook::HookEngine,
     ) -> Self {
         let catalog = SessionCatalog::new();
         // 会话域的 agent 工具在装配期注册：构造时捕获控制回调，
@@ -196,22 +153,15 @@ impl SessionRegistry {
                     crate::agent::sessions::fingerprint_store::FileFingerprintStore::at_data_root(),
                 )),
             );
+        let snapshots = Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default());
+        let hooks = wem_agent_core::agent::hook::SharedHooks::new(Arc::new(settings.hooks.clone()));
         let deps = SessionDeps {
             db,
-            config: crate::agent::sessions::runtime_config::snapshot(
-                crate::agent::sessions::runtime_config::RuntimeConfig {
-                    catalog: endpoints,
-                    hooks,
-                    max_sub_agents: config.max_sub_agents,
-                    idle_timeout_secs: config.idle_timeout_secs,
-                    context_limits: config.context_limits,
-                    harness: config.harness.clone(),
-                    compaction_selection: None,
-                },
-            ),
+            config: crate::agent::sessions::runtime_config::snapshot(settings),
+            hooks,
             tools: Arc::new(tools),
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
-            global_policy: config.global_policy,
+            snapshots,
             prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
             probe: Arc::new(crate::agent::folder::GitProbe),
         };
@@ -222,7 +172,7 @@ impl SessionRegistry {
             &deps.tools,
             deps.history_query_source(),
             file_tracker,
-            Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+            deps.snapshots.clone(),
         );
         super::agent_tools::register_agent_tools(&deps.tools, control);
         Self {
@@ -326,38 +276,51 @@ impl SessionRegistry {
             .insert(main_agent_id.clone(), config.clone());
         // 已启用的可选来源：会话级、与工具面共享同一份
         let enabled_sources = Arc::new(RwLock::new(config.enabled_sources.clone()));
-        let deps = self.deps.runtime_deps(
-            Arc::new(event_tx.clone()),
-            self.deps.main_persist_fn(main_agent_id.clone(), id.clone()),
-            self.deps
-                .main_input_persist_fn(main_agent_id.clone(), id.clone()),
-            services.resources.clone(),
-            artifacts.clone(),
-            &configs,
-            &main_agent_id,
-            &config,
-            crate::agent::sessions::MAIN_AGENT_ID,
-            &id,
-            enabled_sources.clone(),
-        );
-        let window = {
-            let current = crate::agent::sessions::runtime_config::load(&self.deps.config);
-            current.catalog.resolve_window(&config.model).1
-        };
-        let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(AgentRuntimeInit {
-            id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
-            context_policy: config.context_policy.clone(),
-            window,
+        let persist_fn = self.deps.main_persist_fn(main_agent_id.clone(), id.clone());
+        let env = crate::agent::assembly::AssemblyEnv {
+            tools: self.deps.tools.clone(),
+            execution: services.resources.clone(),
             // 主 agent 出生：权限引擎由业务装配（全局 + 文件夹配置在这里加载）
             permission: Arc::new(Mutex::new(crate::agent::permission::engine_for(
                 &config.working_dir,
             ))),
-            global_policy: self.deps.global_policy.clone(),
-            user_context: wem_agent_core::agent::runtime::UserContext::default(),
-            initial_context: viewed,
-            scope_cancel: session_cancel.clone(),
-            deps,
-        })));
+            recorder: Arc::new(crate::agent::sessions::SessionRecorder::new(
+                persist_fn.clone(),
+                self.deps
+                    .main_input_persist_fn(main_agent_id.clone(), id.clone()),
+                self.deps.snapshots.clone(),
+                id.clone(),
+                crate::agent::sessions::MAIN_AGENT_ID.to_string(),
+            )),
+            sink: Arc::new(event_tx.clone()),
+            stats: self.deps.stats.clone(),
+            prompt: self.deps.prompt.clone(),
+            probe: self.deps.probe.clone(),
+            settings: self.deps.config.clone(),
+            hooks: self.deps.hooks.clone(),
+            artifacts: artifacts.clone(),
+            selector: Some(Arc::new(crate::agent::endpoints::ConfigSelector::new(
+                self.deps.config.clone(),
+                configs.clone(),
+                main_agent_id.clone(),
+            ))),
+            global_policy: crate::agent::sessions::runtime_config::load(&self.deps.config)
+                .global_policy
+                .clone(),
+            enabled_sources: enabled_sources.clone(),
+        };
+        let main_runtime = Arc::new(Mutex::new(crate::agent::assembly::create_agent(
+            &config,
+            crate::agent::assembly::AgentIdentity {
+                id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
+                agent_key: None,
+                kind: crate::agent::AgentKind::Main,
+                initial_context: viewed,
+                user_context: wem_agent_core::agent::runtime::UserContext::default(),
+                scope_cancel: session_cancel.clone(),
+            },
+            &env,
+        )));
         let session = Arc::new(Session::new(super::session::SessionInit {
             id: id.clone(),
             configs,
@@ -855,40 +818,26 @@ impl SessionRegistry {
     ///（正在跑的不中断）。配置文件的读取是 daemon 的职责，core 不自己读。
     /// 经 SessionDeps 的共享句柄替换——全部 Session 立即可见
     pub fn reload_config(&self, cfg: &AgentSettings) -> Result<ReloadSummary, String> {
-        let endpoints = crate::agent::endpoints::build_catalog(cfg, self.deps.prompt.as_ref())?;
+        let fresh = crate::agent::sessions::runtime_config::RuntimeConfig::from_settings(
+            cfg,
+            self.deps.prompt.as_ref(),
+        )?;
         let summary = ReloadSummary {
             model: cfg.model.clone(),
-            default_provider: endpoints
+            default_provider: fresh
+                .catalog
                 .default_entry()
                 .map(|e| e.info.id.clone())
                 .unwrap_or_default(),
-            provider_count: endpoints.provider_count(),
+            provider_count: fresh.catalog.provider_count(),
             max_tokens: cfg.max_tokens,
         };
-        let hooks = crate::agent::hook::HookEngine::new(
-            cfg.hooks.clone().into_iter().map(Into::into).collect(),
-        );
-        // 压缩这一路的选择：与 models 同一批解析、同一批替换（解析失败即整份重载失败）
-        let ids: Vec<String> = endpoints.provider_ids();
-        let compaction_selection = cfg
-            .compaction
-            .model
-            .as_deref()
-            .map(|raw| {
-                crate::agent::endpoints::parse_model_selection(&cfg.routes, &ids, raw.trim())
-            })
-            .transpose()?;
+        let hooks = Arc::new(fresh.hooks.clone());
         // 提交阶段：构建全成之后一次换掉整份快照——读的一方要么全旧、要么全新
-        *self.deps.config.write().unwrap_or_else(|e| e.into_inner()) =
-            Arc::new(crate::agent::sessions::runtime_config::RuntimeConfig {
-                catalog: endpoints,
-                hooks,
-                compaction_selection,
-                max_sub_agents: cfg.max_sub_agents,
-                idle_timeout_secs: cfg.idle_timeout_secs,
-                context_limits: cfg.context_limits,
-                harness: cfg.harness.clone(),
-            });
+        *self.deps.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);
+        // 钩子与快照是两个句柄，换的先后无法原子：先换快照再换钩子，中间读到的
+        // 是新快照配旧钩子——钩子只会晚一拍生效，不会拿着新钩子配旧模型
+        self.deps.hooks.replace(hooks);
         Ok(summary)
     }
 
@@ -1208,10 +1157,8 @@ mod tests {
     fn registry_with_db() -> SessionRegistry {
         SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            SessionRegistryConfig::default(),
-            crate::agent::endpoints::Catalog::empty(),
+            crate::agent::sessions::runtime_config::RuntimeConfig::default(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hook::HookEngine::new(Vec::new()),
         )
     }
 
@@ -1414,10 +1361,8 @@ mod tests {
         let db = crate::repo::init_db(&path.to_string_lossy())?;
         let mgr = SessionRegistry::with_db(
             db,
-            SessionRegistryConfig::default(),
-            crate::agent::endpoints::Catalog::empty(),
+            crate::agent::sessions::runtime_config::RuntimeConfig::default(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hook::HookEngine::new(Vec::new()),
         );
         let id = mgr
             .create_session(AgentConfig::default())

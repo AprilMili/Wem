@@ -88,14 +88,9 @@ pub trait ContextManager: Send + Sync {
     /// 失败返回 Err（上下文与消息记录保持原样），原因展示给用户
     async fn compact(&self, api: &dyn ModelApi) -> Result<(), String>;
     /// 触发点（用量校准后 / 装配出口估算后）：过了压缩线就起后台摘要，下个
-    /// step 边界应用。去重、压不动上限、压缩模型路由都在实现里；
-    /// run_api 是本轮正在用的接口（压缩模型没配就沿用），compact_api 是
-    /// 业务配好的压缩接口
-    async fn schedule_compaction(
-        &self,
-        run_api: &Option<Arc<dyn ModelApi>>,
-        compact_api: Option<&Arc<dyn ModelApi>>,
-    );
+    /// step 边界应用。去重、压不动上限、压缩模型用哪个接口都在实现里；
+    /// run_api 是本轮正在用的接口，压缩模型没配时沿用
+    async fn schedule_compaction(&self, run_api: &Option<Arc<dyn ModelApi>>);
     /// 装配出口：压不动的警告取一次（取走即清）
     async fn take_stalled_notice(&self) -> Option<String>;
     /// 超窗恢复：填账 → 就地压缩。返回是否压成；没压成由调用方走普通失败路径

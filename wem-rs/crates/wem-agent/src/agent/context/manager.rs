@@ -12,7 +12,6 @@ use std::sync::{Arc, Weak};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::history::{HistoryWrite, PersistFn};
 use crate::agent::message::AgentMessage;
 use crate::agent::runtime::{
     AssembleRequest, CompactStatus, ContextHandle, ContextManager, ContextManagerFactory,
@@ -20,7 +19,9 @@ use crate::agent::runtime::{
     UserContext,
 };
 use crate::agent::sessions::prompt_text::EnvironmentSnapshot;
+use crate::agent::sessions::runtime_config::ConfigSnapshot;
 use crate::agent::tools::{AgentToolSet, sanitize_transferred_messages};
+use wem_agent_core::agent::runtime::{RecorderBoundary, RunRecorder};
 use wem_agent_core::model::ModelApi;
 use wem_agent_core::model::vocabulary::Usage;
 
@@ -32,8 +33,8 @@ use super::compaction::strategy::CompactionStrategy;
 use super::fold::{MessageFold, MessageView};
 use super::metering::usage::ContextUsage;
 
-/// 上下文管理的长生命周期依赖（每个 agent 一份）：文案、探针、persist、
-/// 作用域令牌与压缩策略。它同时是出生入口——born 按内核的出生输入造一个
+/// 上下文管理的长生命周期依赖（每个 agent 一份）：文案、探针、记录出口、
+/// 配置快照与压缩策略。它同时是出生入口——born 按内核的出生输入造一个
 /// 新的管理器（共享句柄）
 #[derive(Clone)]
 pub(crate) struct ContextManagerDeps {
@@ -41,8 +42,11 @@ pub(crate) struct ContextManagerDeps {
     pub(crate) prompt: Arc<dyn crate::agent::sessions::prompt_text::AssemblyPrompt>,
     /// 环境探针：仓库根 / 文件夹名 / git 状态从哪来（业务对本机的约定）
     pub(crate) probe: Arc<dyn EnvironmentProbe>,
-    /// 消息历史回调：压缩边界经它写消息记录（消息记录唯一写路径）
-    pub(crate) persist: PersistFn,
+    /// 记录出口：压缩 / 清空 / 回退的边界经它写消息记录。与 RuntimeDeps.recorder
+    /// 是同一个实例——消息记录只有这一条写路径，管理器不另拿一个落盘闭包
+    pub(crate) recorder: Arc<dyn RunRecorder>,
+    /// 全局配置快照：压缩用哪个模型接口用时读，热重载即生效
+    pub(crate) snapshot: ConfigSnapshot,
     /// 压缩策略（装配时按 agent 类型选好）：要不要压、压哪一段由它答
     pub(crate) compaction: Arc<dyn CompactionStrategy>,
 }
@@ -51,16 +55,18 @@ impl ContextManagerDeps {
     /// 出生。Arc::new_cyclic 留下自我弱引用：后台摘要任务完成时要写回来，
     /// 而管理器在 Arc 里出生，拿不到自己的 Arc，只能在出生时留下
     pub(crate) fn born(self, init: ContextManagerInit) -> Arc<DefaultContextManager> {
+        let snapshot = self.snapshot.clone();
         Arc::new_cyclic(|me| DefaultContextManager {
             me: me.clone(),
             state: Mutex::new(ContextState::new(init, self)),
+            snapshot,
         })
     }
 }
 
 impl ContextManagerFactory for ContextManagerDeps {
     /// 内核要的出生工厂：这份依赖自己知道本产品怎么造管理器
-    ///（文案、探针、persist、压缩策略都是本产品的约定）
+    ///（文案、探针、记录出口、压缩策略都是本产品的约定）
     fn create(&self, init: ContextManagerInit) -> ContextHandle {
         self.clone().born(init)
     }
@@ -73,6 +79,8 @@ pub(crate) struct DefaultContextManager {
     state: Mutex<ContextState>,
     /// 自己的弱引用：后台摘要任务经它写回结果
     me: Weak<Self>,
+    /// 全局配置快照：触发压缩时读「压缩用哪个模型接口」
+    snapshot: ConfigSnapshot,
 }
 
 /// 上下文管理的全部可变状态（锁里的那一份）。
@@ -118,8 +126,8 @@ pub(super) struct ContextState {
     prompt: Arc<dyn crate::agent::sessions::prompt_text::AssemblyPrompt>,
     /// 环境探针（构造时从 deps 克隆）
     probe: Arc<dyn EnvironmentProbe>,
-    /// 消息历史回调（构造时从 deps 克隆）：boundary 写日志走消息记录唯一写路径
-    persist: PersistFn,
+    /// 记录出口（构造时从 deps 克隆）：边界经它写消息记录，唯一写路径
+    recorder: Arc<dyn RunRecorder>,
     /// 作用域级取消令牌（构造时从 deps 克隆）：后台摘要任务挂它
     scope_cancel: CancellationToken,
     /// 压缩策略（构造时从 deps 克隆）
@@ -194,7 +202,7 @@ impl ContextState {
             guide_tools: None,
             prompt: deps.prompt,
             probe: deps.probe,
-            persist: deps.persist,
+            recorder: deps.recorder,
             scope_cancel: init.scope_cancel,
             compaction: deps.compaction,
         };
@@ -273,7 +281,7 @@ impl ContextState {
     /// 第 N 条」却折不动视图，两边从此不同源——恢复时以消息记录为准，会得到一份
     /// 和内存不一致的上下文，没有任何消费者修得回来。所以这里只允许「要么都
     /// 写、要么都不写」，判据只此一处
-    pub(super) fn apply_compact(&mut self, fold: MessageFold) -> Result<bool, String> {
+    pub(super) async fn apply_compact(&mut self, fold: MessageFold) -> Result<bool, String> {
         if !self.message_view.accepts(fold.snapshot_len) {
             tracing::warn!(
                 snapshot_len = fold.snapshot_len,
@@ -282,10 +290,13 @@ impl ContextState {
             );
             return Ok(false);
         }
-        (self.persist)(HistoryWrite::Compact {
-            summary: fold.summary.clone(),
-            replaced_messages: fold.replaced,
-        })?;
+        self.recorder
+            .boundary(RecorderBoundary::Compact {
+                summary: fold.summary.clone(),
+                replaced_messages: fold.replaced,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
         self.message_view.fold(fold);
         // 视图换了：锚点作废，并立刻按新视图重算。
         // 只作废不重算是错的。
@@ -737,17 +748,17 @@ impl ContextManager for DefaultContextManager {
         self.state.lock().await.compact(api, None).await
     }
 
-    async fn schedule_compaction(
-        &self,
-        run_api: &Option<Arc<dyn ModelApi>>,
-        compact_api: Option<&Arc<dyn ModelApi>>,
-    ) {
-        // 压缩模型由业务在装配时选好（compact_api 与模型成对）；没配 = 沿用本轮。
+    async fn schedule_compaction(&self, run_api: &Option<Arc<dyn ModelApi>>) {
         // 没有本轮接口就无从触发
         let Some(run_api) = run_api.clone() else {
             return;
         };
-        let api = compact_api.cloned().unwrap_or(run_api);
+        // 压缩模型配了就用快照里造好的接口（与模型成对；用时读，热重载即生效）；
+        // 没配 = 沿用本轮
+        let api = crate::agent::sessions::runtime_config::load(&self.snapshot)
+            .compaction_api
+            .clone()
+            .unwrap_or(run_api);
         let Some(me) = self.me.upgrade() else {
             // 会话已销毁：没有可写回的对象，摘不起也不必摘
             return;
@@ -792,15 +803,17 @@ impl ContextManager for DefaultContextManager {
 mod tests {
     use super::*;
     use crate::agent::message::MessageKind;
-    use crate::agent::runtime::{ContextProject, ContextProjector};
     use crate::agent::tools::ToolRegistry;
+    use wem_agent_core::agent::runtime::ContextProjector;
+    use wem_agent_core::agent::runtime::recorder::InMemoryRecorder;
 
-    /// 测试依赖：文案 / 探针替身 + no-op persist + 阈值策略
+    /// 测试依赖：文案 / 探针替身 + 内存记录器 + 默认配置快照 + 阈值策略
     fn test_deps() -> ContextManagerDeps {
         ContextManagerDeps {
             prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
             probe: Arc::new(crate::tests::TestProbe),
-            persist: Arc::new(|_| Ok(())),
+            recorder: Arc::new(InMemoryRecorder::default()),
+            snapshot: crate::agent::sessions::runtime_config::snapshot(Default::default()),
             compaction: Arc::new(super::super::compaction::ThresholdStrategy),
         }
     }
@@ -1030,30 +1043,32 @@ mod tests {
         // 决策——首段与组装共用同一条路之后，预览不再自带只读的加载分支
     }
 
-    /// 记账替身：记下消息记录上写过哪几个压缩边界（判「该不该写」）
-    fn compact_ledger() -> (ContextManagerDeps, Arc<std::sync::Mutex<Vec<usize>>>) {
-        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let recorder = written.clone();
+    /// 记账：内存记录器记下管理器交来的边界（判「该不该写」）
+    fn compact_ledger() -> (ContextManagerDeps, Arc<InMemoryRecorder>) {
+        let recorder = Arc::new(InMemoryRecorder::default());
         let deps = ContextManagerDeps {
-            persist: Arc::new(move |write: HistoryWrite| {
-                if let HistoryWrite::Compact {
-                    replaced_messages, ..
-                } = write
-                {
-                    recorder
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(replaced_messages);
-                }
-                Ok(())
-            }),
+            recorder: recorder.clone(),
             ..test_deps()
         };
-        (deps, written)
+        (deps, recorder)
     }
 
-    #[test]
-    fn apply_compact_keeps_messages_added_after_snapshot() {
+    /// 记过账的压缩边界各取代了几条
+    fn replaced_counts(recorder: &InMemoryRecorder) -> Vec<usize> {
+        recorder
+            .boundaries()
+            .into_iter()
+            .filter_map(|boundary| match boundary {
+                RecorderBoundary::Compact {
+                    replaced_messages, ..
+                } => Some(replaced_messages),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn apply_compact_keeps_messages_added_after_snapshot() {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let (deps, ledger) = compact_ledger();
         let mut cm = ContextState::new(init_with(ContextPolicy::default(), 1000), deps);
@@ -1072,6 +1087,7 @@ mod tests {
 
         assert!(
             cm.apply_compact(MessageFold::new("summary".into(), 4, 6))
+                .await
                 .unwrap()
         );
         let texts: Vec<String> = cm
@@ -1088,7 +1104,7 @@ mod tests {
             &MessageKind::Custom("probe_kind".into())
         );
         assert_eq!(
-            *ledger.lock().unwrap_or_else(|e| e.into_inner()),
+            replaced_counts(&ledger),
             vec![4],
             "消息记录记的是被取代的条数"
         );
@@ -1096,11 +1112,12 @@ mod tests {
         // 过期守卫：快照比当前视图长（期间发生过其他折叠）→ 消息记录与视图都不动
         assert!(
             !cm.apply_compact(MessageFold::new("stale".into(), 0, 999))
+                .await
                 .unwrap()
         );
         assert_eq!(cm.messages().len(), 5, "过期结果不得改动消息列表");
         assert_eq!(
-            *ledger.lock().unwrap_or_else(|e| e.into_inner()),
+            replaced_counts(&ledger),
             vec![4],
             "过期结果不得写消息记录：判据落在写之前，才没有「消息记录已写、视图拒收」"
         );
@@ -1109,8 +1126,8 @@ mod tests {
     /// 折叠一落账，「占了多少」立刻降到新视图的估算。
     /// 只清锚点不重算是错的：它会继续返回折叠前那个数，直到下一次组装。
     /// 手动 /compact 之后没人补这一步，界面上就永远不降
-    #[test]
-    fn fold_resets_usage_to_the_new_view() {
+    #[tokio::test]
+    async fn fold_resets_usage_to_the_new_view() {
         let mut cm = cm_with(ContextPolicy::default());
         cm.set_messages(vec![
             AgentMessage::user("字".repeat(400)),
@@ -1129,6 +1146,7 @@ mod tests {
         // 前两条折成一条 10 token 的摘要，保留最后一条 200
         assert!(
             cm.apply_compact(MessageFold::new("字".repeat(10), 2, 3))
+                .await
                 .unwrap()
         );
 
@@ -1174,22 +1192,11 @@ mod tests {
         }
     }
 
-    /// 一台管理器 + 计账的 persist：落了几次 Compact 就是被调用压缩几次的证据
-    fn manager_with_ledger(
-        budget: u32,
-    ) -> (
-        Arc<DefaultContextManager>,
-        Arc<std::sync::atomic::AtomicUsize>,
-    ) {
-        let compacts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = Arc::clone(&compacts);
+    /// 一台管理器 + 计账的记录器：落了几次 Compact 就是被调用压缩几次的证据
+    fn manager_with_ledger(budget: u32) -> (Arc<DefaultContextManager>, Arc<InMemoryRecorder>) {
+        let compacts = Arc::new(InMemoryRecorder::default());
         let deps = ContextManagerDeps {
-            persist: Arc::new(move |write: HistoryWrite| {
-                if matches!(write, HistoryWrite::Compact { .. }) {
-                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                }
-                Ok(())
-            }),
+            recorder: compacts.clone(),
             ..test_deps()
         };
         (
@@ -1199,10 +1206,7 @@ mod tests {
     }
 
     /// 六条 20k 的正文（120k，装不进 100k 窗口）
-    async fn overflowed_handle() -> (
-        Arc<DefaultContextManager>,
-        Arc<std::sync::atomic::AtomicUsize>,
-    ) {
+    async fn overflowed_handle() -> (Arc<DefaultContextManager>, Arc<InMemoryRecorder>) {
         let (handle, compacts) = manager_with_ledger(100_000);
         handle
             .set_messages(
@@ -1229,7 +1233,7 @@ mod tests {
             100_000,
             "账已填到窗口上限，失败也不回滚"
         );
-        assert_eq!(compacts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(replaced_counts(&compacts).len(), 0);
 
         let ok: Arc<dyn ModelApi> = Arc::new(SummaryProvider { fail: false });
         assert!(cm.recover_overflow(ok.as_ref()).await, "压缩成功才重发");

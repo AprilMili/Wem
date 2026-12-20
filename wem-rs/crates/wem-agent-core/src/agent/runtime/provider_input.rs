@@ -2,8 +2,8 @@
 //!
 //! 真实请求与摘要请求共用这一份：摘要请求要命中 prompt cache，前缀必须与
 //! 真实请求逐字节一致，投影规则各写一份就开始漂移。业务自定义的角色
-//!（子 agent 汇报、系统提示、环境注入）在 ContextProject 实现里决定
-//! 「翻译成什么」或「丢掉」，引擎不认识这些角色。
+//!（子 agent 汇报、系统提示、环境注入）在这里决定「翻译成什么」或「丢掉」，
+//! 引擎不认识这些角色。
 
 use crate::agent::message::{AgentMessage, MessageKind};
 use crate::agent::runtime::context_entry::ContextEntry;
@@ -43,18 +43,14 @@ pub fn project_message(message: &AgentMessage) -> ModelMessage {
     ModelMessage { role, content }
 }
 
-/// 内部视图 → 模型输入的投影（system 与 messages 怎么拼由实现决定）
-pub trait ContextProject: Send + Sync {
-    fn project(&self, context: &ModelContext) -> ProviderInput;
-}
-
-/// 默认投影：System 条目与首次 Runtime 基线拼成 system 字段；消息、Hook 与
+/// 内部视图 → 模型输入的投影：System 条目与首次 Runtime 基线拼成 system 字段；消息、Hook 与
 /// 后续 Runtime 更新按列表顺序投影成消息。结构不变量（基线在前缀、更新在尾部）
 /// 由构造顺序保证：ModelContext 只在组装里构造，system 恒在最前
+#[derive(Clone, Copy, Default)]
 pub struct ContextProjector;
 
-impl ContextProject for ContextProjector {
-    fn project(&self, context: &ModelContext) -> ProviderInput {
+impl ContextProjector {
+    pub fn project(&self, context: &ModelContext) -> ProviderInput {
         let mut system = context.system.clone();
         for entry in &context.entries {
             match entry {

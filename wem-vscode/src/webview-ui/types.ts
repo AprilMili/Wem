@@ -1,15 +1,7 @@
 import type { CompactStatus } from './generated/CompactStatus'
 import type { UserQuestionView } from './generated/UserQuestionView'
 
-/**
- * 结构化提问的答案：按问题 id 回填，selected 是选项下标（-1 = 自填答案）。
- * 协议里只有提问方向（UserQuestionView）生成了 TS，回答方向由客户端决定形状。
- */
-export interface QuestionAnswer {
-  id: string
-  selected: number[]
-  custom?: string
-}
+export type { QuestionAnswerView } from './generated/QuestionAnswerView'
 
 export type ApprovalDecision =
   | { action: 'allow_once' }

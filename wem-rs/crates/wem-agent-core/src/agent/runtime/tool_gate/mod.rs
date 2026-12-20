@@ -289,11 +289,10 @@ impl ToolGate {
             );
         }
     }
-    /// 钩子集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
-    /// 收尾的 Post 判定用同一份 hook 集合（中途 reload 不影响进行中的工具），
-    /// 且 std RwLock guard 不能跨 await
+    /// 调用前取当前那一份引擎。clone-on-read 是有意设计——收尾的 Post 判定
+    /// 用同一份 hook 集合（中途换内容不影响进行中的工具），且读锁守卫不能跨 await
     fn hooks_snapshot(&self) -> Arc<crate::agent::hook::HookEngine> {
-        self.deps.hooks.clone()
+        self.deps.hooks.get()
     }
 
     /// 这次执行属于哪个 agent（关联键为空的恒是会话主 agent）
@@ -317,8 +316,8 @@ mod tests {
     use crate::agent::events::event_stream::AgentEventStream;
     use crate::agent::permission::engine::RuleSet;
     use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
-    use crate::agent::runtime::{AgentRuntime, ExecutionResources, RuntimeDeps};
-    use crate::agent::runtime::{ContextPolicy, ContextProjector};
+    use crate::agent::runtime::ContextPolicy;
+    use crate::agent::runtime::{AgentRuntime, RuntimeDeps};
     use crate::agent::tools::registry::ToolHandler;
 
     use crate::agent::tools::{FsTool, Outcome, ShellTool, Tool, ToolRegistry};
@@ -417,49 +416,33 @@ mod tests {
     ) -> (ToolGate, AgentToolSet, String) {
         crate::tests::init_test_data_root();
         let session = crate::tests::unique_scope_id("gate");
-        let deps = RuntimeDeps {
-            agent_id: None,
-            selector: Arc::new(crate::tests::TestSelector::empty()),
-            compaction_protocol: None,
-            working_dir: working_dir.to_path_buf(),
-            budget_tokens: None,
-            context_max_tokens: None,
-            allowed_tools: Vec::new(),
-            system_prompt_override: None,
-            tools: registry.clone(),
-            hooks: Arc::new(crate::agent::hook::HookEngine::new(Vec::new())),
-            execution: Arc::new(ExecutionResources::new_for_test()),
-            artifact_store: Arc::new(crate::tests::TestArtifactStore),
-            stats: Arc::new(crate::tests::NoopStats),
-            sink: Arc::new(AgentEventStream::new(session.clone(), "main")),
-            projector: Arc::new(ContextProjector),
-            context_factory: Arc::new(crate::tests::TestContextFactory),
-            surface: Arc::new(crate::tests::AllToolsSurface),
-            prompt: Arc::new(crate::tests::TestPrompt::default()),
-            recorder: Arc::new(crate::tests::NoopRecorder),
-        };
-        let mut runtime = AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
+        let mut deps = RuntimeDeps::new(
+            Arc::new(crate::tests::TestSelector::empty()),
+            Arc::new(crate::tests::TestContextFactory),
+            Arc::new(crate::tests::TestPrompt::default()),
+        );
+        deps.working_dir = working_dir.to_path_buf();
+        deps.permission = Arc::new(Mutex::new(engine));
+        deps.tools = registry.clone();
+        deps.sink = Arc::new(AgentEventStream::new(session.clone(), "main"));
+        deps.recorder = Arc::new(crate::tests::NoopRecorder);
+        let runtime = AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
             id: "main".to_string(),
             context_policy: None,
             window: None,
-            permission: Arc::new(Mutex::new(PermissionEngine::with_rules(
-                RuleSet::default(),
-                false,
-            ))),
             global_policy: ContextPolicy::default(),
             user_context: crate::agent::runtime::UserContext::default(),
             initial_context: Vec::new(),
             scope_cancel: tokio_util::sync::CancellationToken::new(),
             deps: deps.clone(),
         });
-        runtime.permission = Arc::new(Mutex::new(engine));
         let runtime = Arc::new(Mutex::new(runtime));
         let (cancel, context_manager, permission) = {
             let rt = runtime.lock().await;
             (
                 rt.cancel.clone(),
                 rt.context_manager.clone(),
-                rt.permission.clone(),
+                rt.permission(),
             )
         };
         let gate = ToolGate::new(deps, runtime, permission, context_manager, cancel);
