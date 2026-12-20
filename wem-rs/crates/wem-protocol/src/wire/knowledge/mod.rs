@@ -14,7 +14,8 @@ pub use change::{BlockChange, Position};
 pub use document_change::DocumentChangeNotification;
 pub use tree::{BlockNodeView, DocTreeView};
 pub use wire::{
-    AssetsPutParams, AssetsPutResult, BlockLookupView, BlockSearchView, BlocksLookupParams,
-    BlocksLookupResult, DocumentList, DocumentSnapshot, DocumentSummary, SearchHitView,
+    AssetsPutParams, AssetsPutResult, BlockLookupView, BlockSearchView, BlocksFromMarkdownParams,
+    BlocksFromMarkdownResult, BlocksLookupParams, BlocksLookupResult, BlocksToMarkdownParams,
+    BlocksToMarkdownResult, DocumentList, DocumentSnapshot, DocumentSummary, SearchHitView,
     WorkspaceInfoView, WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
 };

@@ -1,4 +1,4 @@
-﻿//! 内核报告「正在发生什么」的更新。
+//! 内核报告「正在发生什么」的更新。
 //!
 //! 字段一律用内核自己的类型：消息记录里的消息种类、provider 上报的用量、内核的
 //! 提问词汇、循环阶段。出线的形状是 wem-protocol 的 AgentEvent，由 daemon 逐档
@@ -9,15 +9,14 @@
 //!   → ToolCallBegin → [PermissionRequired]? → ToolCallEnd → PhaseChanged(准备) …
 //!   → Usage → RunSettled
 
-use std::sync::Arc;
-
-use crate::agent::inbox::{DeliveryTiming, InboundSource};
+use crate::agent::inbox::{DeliveryTiming, InputOrigin};
 use crate::agent::permission::{DecisionReason, RuleUpdate};
 
 use crate::model::vocabulary::Usage;
 
-use crate::agent::context::CompactStatus;
-use crate::agent::ledger::{MessageKind, RunOutcome};
+use crate::agent::message::MessageKind;
+use crate::agent::runtime::CompactStatus;
+use crate::agent::runtime::RunOutcome;
 use crate::agent::tools::question::Question;
 use crate::model::vocabulary::ToolArtifactRef;
 
@@ -36,8 +35,8 @@ pub enum AgentUpdate {
     InputQueued {
         id: String,
         text: String,
-        /// 来源：决定排队区的显示与「能不能撤回」
-        source: Arc<dyn InboundSource>,
+        /// 来源事实（业务翻好）：决定排队区的显示与「能不能撤回」
+        origin: InputOrigin,
         /// 投递档位：说清「下一步生效」还是「本轮结束后」
         delivery: DeliveryTiming,
     },
@@ -47,7 +46,7 @@ pub enum AgentUpdate {
     InputClaimed {
         id: String,
         text: String,
-        source: Arc<dyn InboundSource>,
+        origin: InputOrigin,
     },
     ToolCallBegin {
         id: String,

@@ -2,6 +2,8 @@
 //! 还原成可读文案。循环本体、工具闸门、会话通知层三处都要隔离 panic，提取器
 //! 住在这里而不是循环本体。
 
+use super::recorder::RecorderError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
     #[error("Invalid loop phase transition: {0}")]
@@ -28,6 +30,11 @@ pub enum AgentError {
     /// 轮次以可恢复错误收尾（不自动重放——内容会重复）
     #[error("Stream interrupted with partial output")]
     StreamInterrupted { text: String, thinking: String },
+
+    /// 记录出口失败（History = 消息记录写失败，Input = 排队账写失败；
+    /// 业务侧错误的原文在里层）
+    #[error("{0}")]
+    Record(#[from] RecorderError),
 }
 
 /// 从 panic payload 提取可读信息（panic! 的 &str 与 String 两种形态）

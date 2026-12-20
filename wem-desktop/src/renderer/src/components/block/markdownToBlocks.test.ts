@@ -15,7 +15,7 @@ import type { BlockNodeView } from '@/types/knowledge'
 import type { InlineNode } from '../editor/core/inlineMarkdown.ts'
 import { inlineMarkdownToHtml, renderInlineHtml } from '../editor/core/inlineMarkdown.ts'
 import { parseAlignment, parseCells } from '../editor/core/tableMarkdown.ts'
-import { blockSource, inlineMarkdown, isMultiBlockMarkdown, markdownToBlocks, plainText, rootBlockOf } from './markdownToBlocks.ts'
+import { blockSource, inlineMarkdown, markdownToBlocks, plainText, rootBlockOf } from './markdownToBlocks.ts'
 import { inlineNodesFrom } from './inlineNodes.ts'
 
 // ─── 块树 ────────────────────────────────────────────────────────
@@ -153,21 +153,6 @@ test('没有结构的东西只剩文字', () => {
     'ab',
   )
   assert.equal(inlineMarkdown([]), '')
-})
-
-// ─── 粘贴：什么时候拆块 ──────────────────────────────────────────
-
-test('多块 Markdown 的判断：有块级结构才拆块，单段的留着走行内粘贴', () => {
-  assert.equal(isMultiBlockMarkdown('| a | b |\n| --- | --- |\n| 1 | 2 |'), true, '表格是块')
-  assert.equal(isMultiBlockMarkdown('- a\n- b'), true, '列表是块')
-  assert.equal(isMultiBlockMarkdown('# 标题\n正文'), true, '标题是块')
-  // 带竖线但没有分隔行：成不了表格，两段普通段落
-  assert.equal(isMultiBlockMarkdown('| a | b |\n普通一行'), false)
-  assert.equal(isMultiBlockMarkdown('a | b | c\nd | e'), false)
-  assert.equal(isMultiBlockMarkdown('a\n\nb'), false, '两段之间的空行不算块级结构')
-  // 单行不拆：粘贴一行 `# 标题` 是往当前块里写字，不是造一个标题块
-  assert.equal(isMultiBlockMarkdown('# 标题'), false)
-  assert.equal(isMultiBlockMarkdown('普通文字'), false)
 })
 
 test('容器块只带子块、不带正文：后端不许引用、列表、分割线自己有 content', () => {

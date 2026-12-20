@@ -83,18 +83,18 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
         AgentUpdate::InputQueued {
             id,
             text,
-            source,
+            origin,
             delivery,
         } => AgentEvent::InputQueued {
             id: id.clone(),
             text: text.clone(),
-            source: inbound_source_view(source.as_ref()),
+            source: inbound_source_view(origin),
             delivery: delivery_mode_view(*delivery),
         },
-        AgentUpdate::InputClaimed { id, text, source } => AgentEvent::InputClaimed {
+        AgentUpdate::InputClaimed { id, text, origin } => AgentEvent::InputClaimed {
             id: id.clone(),
             text: text.clone(),
-            source: inbound_source_view(source.as_ref()),
+            source: inbound_source_view(origin),
         },
         AgentUpdate::ToolCallBegin { id, name, args } => AgentEvent::ToolCallBegin {
             id: id.clone(),
@@ -272,7 +272,7 @@ mod tests {
 
     use super::{agent_event, usage_report};
     use wem_agent::agent::events::{AgentUpdate, LoopPhase};
-    use wem_agent::agent::ledger::MessageKind;
+    use wem_agent::agent::message::MessageKind;
     use wem_agent::agent::tools::question::{Question, QuestionOption};
     use wem_agent_core::model::vocabulary::Usage;
     use wem_protocol::wire::agent::event::AgentEvent;

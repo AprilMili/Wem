@@ -44,6 +44,8 @@ export const rpcMethods = {
   blocks_delete: "blocks.delete",
   blocks_search: "blocks.search",
   blocks_lookup: "blocks.lookup",
+  blocks_to_markdown: "blocks.to_markdown",
+  blocks_from_markdown: "blocks.from_markdown",
   assets_put: "assets.put",
   settings_get: "settings.get",
   settings_set: "settings.set",

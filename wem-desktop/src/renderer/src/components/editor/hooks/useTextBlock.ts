@@ -12,7 +12,7 @@ import {
 } from '../core/InlineParser'
 import { inlineMarkdownToHtml } from '../core/inlineMarkdown'
 import { matchEvent } from '../core/shortcuts/registry'
-import { isMultiBlockMarkdown } from '@/components/block/markdownToBlocks'
+import * as api from '@/api/knowledge'
 
 /** 空块按 Enter/Backspace 应转为 paragraph 而非删除的类型 */
 function shouldConvertWhenEmpty(blockType: string): boolean {
@@ -135,7 +135,18 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
     [block.id, slashMenu],
   )
 
-  // ── 粘贴 → 智能识别 Markdown ──
+  // ── 粘贴 → Markdown 由内核切成块 ──
+
+  /** 把一段文字写进当前块：有行内记号的按行内 Markdown 解析，其余照抄。 */
+  const insertInline = useCallback((text: string) => {
+    if (/[*`$=+]/.test(text)) {
+      document.execCommand('insertHTML', false, inlineMarkdownToHtml(text))
+      const el = ref.current
+      if (el) renderMathInElement(el)
+    } else {
+      document.execCommand('insertText', false, text)
+    }
+  }, [])
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent) => {
@@ -143,22 +154,26 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       if (!text) return
       e.preventDefault()
 
-      // 多块 Markdown → smart-paste action
-      if (isMultiBlockMarkdown(text)) {
-        onActionRef.current({ type: 'smart-paste', blockId: block.id, text })
+      // 单行不成块，写进当前块；多行的交给内核切，切出来只有一段的也写进当前块
+      if (!text.includes('\n')) {
+        insertInline(text)
         return
       }
-
-      // 单行：解析行内 markdown，保留格式
-      if (/[*`$=+]/.test(text)) {
-        document.execCommand('insertHTML', false, inlineMarkdownToHtml(text))
-        const el = ref.current
-        if (el) renderMathInElement(el)
-      } else {
-        document.execCommand('insertText', false, text)
-      }
+      api
+        .blocksFromMarkdown(text)
+        .then((blocks) => {
+          const oneParagraph =
+            blocks.length === 1 && blocks[0].type === 'paragraph' && blocks[0].children.length === 0
+          if (oneParagraph) insertInline(blocks[0].content ?? '')
+          else onActionRef.current({ type: 'smart-paste', blockId: block.id, blocks })
+        })
+        .catch((error: unknown) => {
+          // 内核没切成块，文字不能丢：按行内文字写进去
+          console.error('[editor] 粘贴的 Markdown 没能切成块', error)
+          insertInline(text)
+        })
     },
-    [block.id],
+    [block.id, insertInline],
   )
 
   const handleInput = useCallback(

@@ -8,14 +8,13 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::ledger::AgentMessage;
-use crate::agent::ledger::MessageSender;
+use crate::agent::message::AgentMessage;
+use crate::agent::message::MessageSender;
 use crate::agent::runtime::AgentRunState;
-use crate::repo::agent_repo::main_agent_key;
 use crate::repo::session_repo::{RewindPoint, RewindPointKind};
 
-use crate::agent::ledger::HistoryWrite;
-use crate::agent::ledger::PersistFn;
+use crate::agent::history::HistoryWrite;
+
 use crate::agent::runtime::AgentRuntime;
 
 use super::state::Session;
@@ -234,9 +233,8 @@ impl Session {
 
         // 内存窗口同步：清空计量 / 压缩状态后填入回退后的有效视图
         let new_view = history.effective_messages()?;
-        let mut cm = rt.context_manager.lock().await;
-        cm.clear_conversation();
-        cm.set_messages(new_view);
+        rt.context_manager.clear_conversation().await;
+        rt.context_manager.set_messages(new_view).await;
 
         let _ = self.main_agent.event_tx.send(AgentUpdate::SystemNotice {
             text: if restored_files == 0 {
@@ -293,16 +291,9 @@ impl Session {
                 }
             }
         };
-        let persist: PersistFn = self
-            .deps
-            .main_persist_fn(main_agent_key(&self.id), self.id.clone());
         let result = match route {
-            Ok((_model, provider)) => {
-                cm.lock()
-                    .await
-                    .compact(provider.as_ref(), &persist, None)
-                    .await
-            }
+            // 消息记录写回用管理器自己持有的 persist（与本轮 persist_fn 同一目标）
+            Ok((_model, provider)) => cm.compact(provider.as_ref()).await,
             Err(e) => Err(e),
         };
         // 正常路径同步复位（调用方紧接着就能起新一轮），并撤掉兜底
@@ -330,7 +321,7 @@ impl Session {
             // start_chat / 通知注入一起拖住
             drop(rt);
             self.agent_message_log().write(&HistoryWrite::Clear)?;
-            cm.lock().await.clear_conversation();
+            cm.clear_conversation().await;
         }
         Ok(())
     }
@@ -361,8 +352,8 @@ mod tests {
         let session = mgr.get_session(&id).unwrap();
         let history = session.agent_message_log();
 
-        history.append(&crate::agent::ledger::AgentMessage::user("帮我改文件"))?;
-        history.append(&crate::agent::ledger::AgentMessage::assistant("已经改完"))?;
+        history.append(&crate::agent::message::AgentMessage::user("帮我改文件"))?;
+        history.append(&crate::agent::message::AgentMessage::assistant("已经改完"))?;
 
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let file = dir.path().join("a.txt");

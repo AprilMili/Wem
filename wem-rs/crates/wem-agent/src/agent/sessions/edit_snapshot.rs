@@ -1,4 +1,4 @@
-//! EditSnapshot — 编辑快照（撤销的数据层）：内核 EditSnapshotStore 的实现
+//! EditSnapshot — 编辑快照（撤销的数据层）：工具侧 EditSnapshotStore 的实现
 //!
 //! 快照点 = 一轮（一次 run / 一个 AgentLoop 实例）编辑前的原文集合。
 //! 存储：<data_root>/sessions/<session_id>/snapshots/<point>/
@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use wem_agent_core::agent::tools::EditSnapshotStore;
+use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
 
 pub struct SnapshotStore {
     root: PathBuf,
@@ -50,9 +50,17 @@ pub struct RestoreIntent {
 }
 
 impl SnapshotStore {
+    /// 会话绑定实例：RPC（列表 / 恢复）用它
     pub fn new(session_id: &str) -> Self {
         Self {
             root: wem_layout::session_dir(session_id).join("snapshots"),
+        }
+    }
+
+    /// 注册表共享实例：trait 侧按调用传 scope 解析根（工具注册时持有）
+    pub fn shared() -> Self {
+        Self {
+            root: PathBuf::new(),
         }
     }
 
@@ -289,14 +297,54 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// 内核的出口：本轮首次编辑时开点、同文件存一次由内核保证，这里只管存
-impl EditSnapshotStore for SnapshotStore {
-    fn open_point(&self) -> Option<String> {
-        SnapshotStore::open_point(self)
+/// 注册表共享的快照出口：无会话根（scope 由调用传），按 (scope, agent) 记
+/// 本轮的开点与已存文件；落盘走同目录布局的会话实例。一轮收尾由记录实现
+/// close_point 关掉，下一轮的首次编辑重新开
+#[derive(Default)]
+pub struct SharedSnapshots {
+    points: std::sync::Mutex<
+        std::collections::HashMap<(String, String), (String, std::collections::HashSet<String>)>,
+    >,
+}
+
+impl EditSnapshotStore for SharedSnapshots {
+    fn open_point(&self, scope_id: &str, agent_id: &str) -> Option<String> {
+        let store = SnapshotStore::new(scope_id);
+        let mut points = self.points.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((point, _)) = points.get(&(scope_id.to_string(), agent_id.to_string())) {
+            return Some(point.clone());
+        }
+        let point = store.open_point()?;
+        points.insert(
+            (scope_id.to_string(), agent_id.to_string()),
+            (point.clone(), std::collections::HashSet::new()),
+        );
+        Some(point)
     }
 
-    fn save_file(&self, point: &str, path: &Path) -> bool {
-        SnapshotStore::save_file(self, point, path)
+    fn save_file(&self, scope_id: &str, agent_id: &str, path: &Path) -> bool {
+        let store = SnapshotStore::new(scope_id);
+        let mut points = self.points.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((point, seen)) = points.get_mut(&(scope_id.to_string(), agent_id.to_string()))
+        else {
+            return false;
+        };
+        let key = path.to_string_lossy().into_owned();
+        if seen.contains(&key) {
+            return true;
+        }
+        let stored = store.save_file(point, path);
+        if stored {
+            seen.insert(key);
+        }
+        stored
+    }
+
+    fn close_point(&self, scope_id: &str, agent_id: &str) {
+        self.points
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(scope_id.to_string(), agent_id.to_string()));
     }
 }
 

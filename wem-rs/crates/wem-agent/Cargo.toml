@@ -71,6 +71,10 @@ base64 = "0.22"
 # 超限图片缩放重编码（多模态投影统一防线；只带编解码器，不带 GUI 等默认特性）
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 regex = "1.12.3"
+# 内容指纹（file_tracker 的编辑前「先读后写」校验，ripgrep 同源）
+blake3 = "1"
+# 编辑守卫的行级 diff（apply_patch/write_file 回显）
+similar = "2"
 
 # 原子写：临时文件 + rename，落盘要么整份新的要么整份旧的（fs.write 与 write_file 共用）
 tempfile = "3"

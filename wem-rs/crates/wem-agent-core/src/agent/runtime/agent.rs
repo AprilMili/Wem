@@ -6,7 +6,7 @@
 //! 完全复用。
 //!
 //! 执行资源经 RuntimeDeps 注入（models/tools/execution/hooks/stats/sink/
-//! persist_fn），run 用它起 AgentLoop——不靠外部装配。
+//! recorder），run 用它起 AgentLoop——不靠外部装配。
 //!
 //! 数据侧的消息记录在上层（历史可重放重建）；作用域关联键不挂这里——归属由上层
 //! 持有本对象表达，落盘键（流 id）是 AgentLoop 的字段；user_context 归
@@ -22,23 +22,25 @@ use super::request_ledger::RequestLedger;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::context::{ContextManager, effective_context_budget_tokens};
-use crate::agent::context::{ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::events::AgentUpdate;
 use crate::agent::hook::HookEngine;
 use crate::agent::inbox::DeliveryTiming;
-use crate::agent::ledger::AgentMessage;
-use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
+use crate::agent::message::AgentMessage;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::runtime::ModelSelector;
 use crate::agent::runtime::loop_runner::AgentLoop;
+use crate::agent::runtime::recorder::RunRecorder;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::tool_gate::{ToolGate, ToolRunner};
+
+use super::{
+    ContextHandle, ContextManagerFactory, ContextManagerInit, ContextPolicy, ContextProject,
+    UserContext, effective_context_budget_tokens,
+};
+use crate::agent::runtime::stats_sink::StatsSink;
 use crate::agent::tools::EventSink;
-use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;
 use crate::agent::tools::question::{Question, QuestionReply};
-use crate::agent::tools::tool_stats::AgentStats;
 
 // ─── 运行状态与待处理交互 ─────────────────────────────────────
 
@@ -128,30 +130,20 @@ pub enum PendingInteraction {
     },
 }
 
-/// 待投递的消息：内容 + 投递时机 + 来源（三者并列的字段；来源不藏在
-/// AgentMessage 里——盘上的 AgentMessage 只有 sender / kind / content）。
-/// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）；
-/// 来源只给两件事：队列内优先级（内核按它排）与日志里的称呼（见 InboundSource）
+/// 待投递的消息：入队形状（内容 / 优先级 / 时机 / 来源事实）+ 入队账 id。
+/// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）
 #[derive(Debug, Clone)]
 pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
-    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: crate::agent::ledger::AgentMessage,
-    /// 最早什么时候能投递
-    pub timing: DeliveryTiming,
-    /// 来源：排序权重与界面渲染都看它
-    pub source: Arc<dyn crate::agent::inbox::InboundSource>,
+    /// 排队区的条目形状（内核只认内容 / 优先级 / 时机 / 来源事实）
+    pub input: crate::agent::inbox::QueuedInput,
 }
 
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
-    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: crate::agent::ledger::AgentMessage,
-    /// 来源：谁发的（排序与渲染依据）
-    pub source: Arc<dyn crate::agent::inbox::InboundSource>,
-    /// 投递档位：并入当前轮 / 等本轮结束
-    pub mode: crate::agent::inbox::DeliveryTiming,
+    /// 排队区的条目形状：业务把来源翻好（优先级 / 时机 / 来源事实）再交进来
+    pub input: crate::agent::inbox::QueuedInput,
     /// 用户请求的幂等键（仅用户消息带；起轮时记账用）
     pub request_id: Option<String>,
     /// 起轮后的完成回调（子 agent 回待机用；主 agent 无）
@@ -179,14 +171,6 @@ pub enum Delivered {
     AlreadyProcessed,
 }
 
-/// 全局生效配置在内核眼里的读口：钩子集合。
-///
-/// 只有一个方法是有意的——内核认识的东西越少越好。实现侧把全局配置装进
-/// 一份快照，热重载整体换一次；这里每次读到的都是同一版本内的自洽组合
-pub trait RuntimeGlobals: Send + Sync {
-    fn hooks(&self) -> HookEngine;
-}
-
 /// AgentRuntime 的执行依赖——起 loop 需要的外部资源（构造时注入）。
 /// 所有 agent 同型，run 复用；差异只在装配时给的资源与输出端
 #[derive(Clone)]
@@ -211,40 +195,30 @@ pub struct RuntimeDeps {
     pub system_prompt_override: Option<String>,
     pub tools: Arc<ToolRegistry>,
     pub execution: Arc<ExecutionResources>,
-    /// 全局生效的那份配置（钩子）：热重载一次整体换，内核只按需读当前快照，
-    /// 别的配置项它不认识
-    pub globals: Arc<dyn RuntimeGlobals>,
+    /// 钩子集合（Stop / PostToolUse 这些闸门）：agent 出生时从业务装配的
+    /// 配置快照定格一份
+    pub hooks: Arc<HookEngine>,
     /// 工具产物的存储出口（落盘不在内核：存哪、存不存由业务实现决定）
     pub artifact_store: Arc<dyn crate::agent::tools::ArtifactStore>,
-    /// 编辑快照的存储出口（本轮首次编辑时开点、同文件存一次）
-    pub edit_snapshots: Arc<dyn crate::agent::tools::EditSnapshotStore>,
-    pub stats: Arc<AgentStats>,
+
+    pub stats: Arc<dyn StatsSink>,
     /// 事件出口（主 agent 用会话的，子 agent 用自己新建的）
     pub sink: Arc<dyn EventSink>,
     /// 内部视图 → 模型输入的投影（system 与 messages 怎么拼由它决定）
     pub projector: Arc<dyn ContextProject>,
-    /// 压缩出口：触发、压不动通知、超窗恢复都在实现里
-    pub transform: Arc<dyn ContextTransform>,
-    /// 压缩策略：装配时按 agent 自己那份配置里的策略名选（没配 = ThresholdStrategy）
-    pub compaction: Arc<dyn crate::agent::context::compaction::strategy::CompactionStrategy>,
+    /// 上下文管理器的出生工厂：业务把自己的实现交进来（session_deps 装配）；
+    /// 出生与 fork 恢复都经它造新的，内核不认识实现类型
+    pub context_factory: Arc<dyn ContextManagerFactory>,
     /// 每步的工具名单（业务装配：哪些工具给哪个 agent 由实现决定）
     pub surface: Arc<dyn crate::agent::tools::ToolSurface>,
     /// 模型可见文案的出口——内核里唯一的家：换文案只改这一处，一个 agent 只有一套
     /// 文案。装配域的 ContextManager 与作业域的 BackgroundRegistry 都拿这一份 Arc 的
     /// 克隆（构造时从 deps 取），不各自另找来源，免得某处忘了同步
     pub prompt: Arc<dyn crate::agent::prompt_text::PromptText>,
-    /// 环境探针：环境块与文件夹说明书要的「文件夹是什么样」从哪来。
-    /// 采集动作（找仓库根、跑 git、缓存多久）是业务对本机的约定，内核不起进程
-    pub probe: Arc<dyn crate::agent::context::EnvironmentProbe>,
-    /// 产品自己的配置文件名（含密钥那类）：危险路径判定与通用名单同等对待。
-    /// 内核不认识配置文件叫什么，装配时交进来
-    pub sensitive_files: Vec<String>,
     /// 消息历史回调（主/子都写自己的 agent_messages）
-    pub persist_fn: PersistFn,
-    /// 待处理输入队列回调；不进入对话历史。
-    pub input_persist_fn: InputPersistFn,
-    /// 按 agent id 查询追加历史，供 history_search 使用。
-    pub history: Arc<dyn HistoryQuerySource>,
+    /// 记录出口：循环只交事实（模型输出 / 工具结果 / 取走的排队输入 / 终态 /
+    /// 通知），业务落记录并交回要进上下文的消息
+    pub recorder: Arc<dyn RunRecorder>,
 }
 
 /// 实际执行或持久维护操作的会话读租约，同时计入会话的 active work。
@@ -401,7 +375,8 @@ pub type DoneCallback = Arc<
 
 /// 执行实体（每个活跃 agent 一个实例）
 ///
-/// 权限差异不靠新标识：工具面走 RuntimeDeps.surface，不写主历史走 persist_fn。
+/// 权限差异不靠新标识：工具面走 RuntimeDeps.surface，不写主历史（记录出口
+/// 在 RuntimeDeps.recorder，只交事实）。
 pub struct AgentRuntime {
     /// 会话内唯一身份：主 agent 恒为 "main"，其余由装配方分配
     pub id: String,
@@ -409,9 +384,9 @@ pub struct AgentRuntime {
     /// 其余产品配置（模型、采样、白名单、身份覆盖）在 RuntimeDeps 或业务侧
     pub context_policy: Option<ContextPolicy>,
     pub permission: Arc<Mutex<PermissionEngine>>,
-    /// 上下文管理器（per-agent；独立锁——assemble 含 provider 长 await，
-    /// 组装期间审批/去重等运行时操作不被阻塞）
-    pub context_manager: Arc<Mutex<ContextManager>>,
+    /// 上下文管理器（per-agent；trait 对象，锁在实现内部——assemble 含
+    /// provider 长 await，组装期间审批/去重等运行时操作不被阻塞）
+    pub context_manager: ContextHandle,
     /// 运行状态：只经 [`AgentRuntime::set_state`] 改、经 [`AgentRuntime::state`] 读
     state: AgentRunState,
     /// 当前等待用户处理的交互（审批或提问）：同一时刻只挂一个
@@ -437,68 +412,51 @@ pub struct AgentRuntime {
     sent_to_main_this_run: bool,
 }
 
-/// 一次出生（新建与快照恢复）所需的全部输入：字段有名字，不再靠位置记。
+/// 一次出生所需的全部输入：字段有名字，不再靠位置记。
 ///
-/// permission 留空时由 [`AgentRuntime::new`] 当场造一份（装配方没有既有引擎可共享
-/// 时）；要共享同一份引擎（审批沉淀落在同一处）就必须交出来
 pub struct AgentRuntimeInit {
     pub id: String,
     pub context_policy: Option<ContextPolicy>,
     pub window: Option<u32>,
-    pub permission: Option<Arc<Mutex<PermissionEngine>>>,
+    /// 出生所需的权限引擎：加载（全局 + 文件夹配置）在业务侧完成；共享同一份
+    /// 引擎 = 审批沉淀落在同一处
+    pub permission: Arc<Mutex<PermissionEngine>>,
     pub global_policy: ContextPolicy,
+    /// 出生时的用户上下文：fork 从被克隆方带来，新建给默认值
+    pub user_context: UserContext,
     pub initial_context: Vec<AgentMessage>,
     pub scope_cancel: CancellationToken,
     pub deps: RuntimeDeps,
 }
 
 impl AgentRuntime {
-    /// 出生：所有 agent 共用这一份输入
+    /// 出生：所有 agent 共用这一份输入。fork 也是一次出生，只是上下文 / 策略 /
+    /// 用户上下文从被克隆方带来
     pub fn new(init: AgentRuntimeInit) -> Self {
-        // 权限引擎的归属在这里定下：留空 = 当场造一份新的
-        let permission = init.permission.clone().unwrap_or_else(|| {
-            Arc::new(Mutex::new(PermissionEngine::new(
-                &init.deps.working_dir,
-                init.deps.sensitive_files.clone(),
-            )))
-        });
-        let init = AgentRuntimeInit {
-            permission: Some(permission),
-            ..init
-        };
-        let policy = init
-            .context_policy
-            .clone()
-            .unwrap_or_else(|| init.global_policy.clone());
-        // 出生窗口由业务给（它知道这个 agent 选的是哪个模型），窗口只是额度输入
-        let context_budget_tokens =
-            effective_context_budget_tokens(init.window, init.deps.context_max_tokens);
-        let mut cm = ContextManager::with_max(
-            policy,
-            context_budget_tokens,
-            init.deps.prompt.clone(),
-            init.deps.probe.clone(),
-        );
-        cm.set_messages(init.initial_context.clone());
-        let context_manager = Arc::new(Mutex::new(cm));
-        Self::from_parts(init, context_manager)
-    }
-
-    /// 全字段直构点：出生（new）与快照恢复（checkpoint.rs 的
-    /// from_checkpoint）共用——差异只在各自备好的成品件（permission /
-    /// context_manager），字段清单只此一份
-    pub(crate) fn from_parts(
-        init: AgentRuntimeInit,
-        context_manager: Arc<Mutex<ContextManager>>,
-    ) -> Self {
         let AgentRuntimeInit {
             id,
             context_policy,
+            window,
             permission,
+            global_policy,
+            user_context,
+            initial_context,
             scope_cancel,
             deps,
-            ..
         } = init;
+        let policy = context_policy
+            .clone()
+            .unwrap_or_else(|| global_policy.clone());
+        // 出生窗口由业务给（它知道这个 agent 选的是哪个模型），窗口只是额度输入
+        let context_budget_tokens =
+            effective_context_budget_tokens(window, deps.context_max_tokens);
+        let context_manager = deps.context_factory.create(ContextManagerInit {
+            policy,
+            context_budget_tokens,
+            user_context,
+            initial_context,
+            scope_cancel: scope_cancel.clone(),
+        });
         // 轮级令牌是作用域令牌的子令牌：销毁作用域取消 scope_cancel 时，
         // 即使关闭竞态里刚好又起了一轮，新 Run 也会立即被同一信号取消。
         // 子令牌仍可被 abort 单独取消，不影响兄弟轮次或后续轮次。
@@ -506,7 +464,7 @@ impl AgentRuntime {
         Self {
             id,
             context_policy,
-            permission: permission.expect("出生路径必须带上权限引擎（new 已兜好）"),
+            permission,
             context_manager,
             state: AgentRunState::Idle,
             pending_interaction: InteractionSlot::default(),
@@ -518,6 +476,12 @@ impl AgentRuntime {
             run_generation: 0,
             sent_to_main_this_run: false,
         }
+    }
+
+    /// 上下文管理器的共享句柄：业务要读这个 agent 此刻的上下文（fork 带走消息 /
+    /// 策略 / 用户上下文）时经它取
+    pub fn context_handle(&self) -> ContextHandle {
+        self.context_manager.clone()
     }
 
     /// 准备一轮执行所需数据。准备阶段不修改状态、不创建任务；调用方完成
@@ -640,9 +604,7 @@ impl AgentRuntime {
         delivery: Delivery,
     ) -> Result<Delivered, String> {
         let Delivery {
-            message,
-            source,
-            mode,
+            input,
             request_id,
             on_done,
             run_lease,
@@ -650,7 +612,7 @@ impl AgentRuntime {
         } = delivery;
         let id = uuid::Uuid::new_v4().simple().to_string();
         // 推送挂起的输入时广播的正文：没有文本块（纯附件）时为空
-        let text = message.text_content().unwrap_or_default().to_string();
+        let text = input.message.text_content().unwrap_or_default().to_string();
         let (start, position) = {
             let mut rt = runtime.lock().await;
             // 幂等：同一 request_id 只要还在这台 runtime 的账上（正在跑 / 已
@@ -663,12 +625,18 @@ impl AgentRuntime {
                     return Ok(Delivered::InFlight);
                 }
             }
-            (rt.deps.input_persist_fn)(InputCommand::Enqueue {
-                id: id.clone(),
-                delivery: mode,
-                message: message.clone(),
-            })?;
-            let position = rt.enqueue(mode, id.clone(), message.clone(), source.clone());
+            // 入队账在幂等锁内写：判定与落账原子，重投不会双份
+            rt.deps
+                .recorder
+                .enqueued(&id, &input)
+                .map_err(|error| error.to_string())?;
+            let crate::agent::inbox::QueuedInput {
+                message,
+                priority,
+                timing: mode,
+                origin: source,
+            } = input;
+            let position = rt.enqueue(mode, id.clone(), message.clone(), priority, source.clone());
             // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达
             // （起轮分支的 claim 发生在 spawn 的任务里，仍在此之后）
             rt.deps
@@ -676,7 +644,7 @@ impl AgentRuntime {
                 .emit(AgentUpdate::InputQueued {
                     id,
                     text,
-                    source,
+                    origin: source,
                     delivery: mode,
                 })
                 .await;
@@ -710,23 +678,27 @@ impl AgentRuntime {
         &mut self,
         timing: DeliveryTiming,
         id: String,
-        message: crate::agent::ledger::AgentMessage,
-        source: Arc<dyn crate::agent::inbox::InboundSource>,
+        message: crate::agent::message::AgentMessage,
+        priority: u8,
+        origin: crate::agent::inbox::InputOrigin,
     ) -> usize {
         // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
         // 甩到后面，也不必等它们先清空——同一边界内只是先后顺序
         let at = self
             .pending
             .iter()
-            .position(|p| p.source.priority() > source.priority())
+            .position(|p| p.input.priority > priority)
             .unwrap_or(self.pending.len());
         self.pending.insert(
             at,
             PendingMessage {
                 id,
-                message,
-                timing,
-                source,
+                input: crate::agent::inbox::QueuedInput {
+                    message,
+                    priority,
+                    timing,
+                    origin,
+                },
             },
         );
         at + 1
@@ -754,7 +726,7 @@ impl AgentRuntime {
         let mut taken = Vec::new();
         let mut rest = VecDeque::new();
         for item in self.pending.drain(..) {
-            if take(item.timing) {
+            if take(item.input.timing) {
                 taken.push(item)
             } else {
                 rest.push_back(item)
@@ -769,7 +741,7 @@ impl AgentRuntime {
     /// 在下次显式 send 时按序生效）
     pub fn promote_all_to_next_step(&mut self) {
         for item in self.pending.iter_mut() {
-            item.timing = DeliveryTiming::NextStep;
+            item.input.timing = DeliveryTiming::NextStep;
         }
     }
 
@@ -794,19 +766,9 @@ impl AgentRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::context::ContextProjector;
     use crate::agent::events::event_stream::AgentEventStream;
-    use crate::agent::tools::{HistoryQuery, HistorySearchHit};
-    use crate::tests::NoCompaction;
-
-    /// 空历史源：队列测试不查历史，它只为凑齐 RuntimeDeps
-    struct NoHistory;
-
-    impl HistoryQuerySource for NoHistory {
-        fn search(&self, _query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
-            Ok(Vec::new())
-        }
-    }
+    use crate::agent::permission::RuleSet;
+    use crate::agent::runtime::ContextProjector;
 
     /// 最小 runtime：deps 全用空实现。取件只读 self.pending、不碰 deps，
     /// 所以不必真起 provider / 工具安装 / 执行服务
@@ -820,30 +782,28 @@ mod tests {
             context_max_tokens: None,
             allowed_tools: Vec::new(),
             system_prompt_override: None,
-            probe: Arc::new(crate::tests::TestProbe),
-            sensitive_files: Vec::new(),
             tools: Arc::new(ToolRegistry::new()),
-            globals: Arc::new(crate::tests::TestGlobals::new()),
+            hooks: Arc::new(crate::agent::hook::HookEngine::new(Vec::new())),
             execution: Arc::new(ExecutionResources::new_for_test()),
             artifact_store: Arc::new(crate::tests::TestArtifactStore),
-            edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
-            stats: Arc::new(AgentStats::new()),
+            stats: Arc::new(crate::tests::NoopStats),
             sink: Arc::new(AgentEventStream::new("test-session", "main")),
             projector: Arc::new(ContextProjector),
-            transform: Arc::new(NoCompaction),
-            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
+            context_factory: Arc::new(crate::tests::TestContextFactory),
             surface: Arc::new(crate::tests::AllToolsSurface),
             prompt: Arc::new(crate::tests::TestPrompt::default()),
-            persist_fn: Arc::new(|_| Ok(())),
-            input_persist_fn: Arc::new(|_| Ok(())),
-            history: Arc::new(NoHistory),
+            recorder: Arc::new(crate::tests::NoopRecorder),
         };
         AgentRuntime::new(AgentRuntimeInit {
             id: "main".to_string(),
             context_policy: None,
             window: None,
-            permission: None,
+            permission: Arc::new(Mutex::new(PermissionEngine::with_rules(
+                RuleSet::default(),
+                false,
+            ))),
             global_policy: ContextPolicy::default(),
+            user_context: UserContext::default(),
             initial_context: Vec::new(),
             scope_cancel: CancellationToken::new(),
             deps,
@@ -855,7 +815,12 @@ mod tests {
             timing,
             id.to_string(),
             AgentMessage::user(id),
-            crate::tests::test_source(1, "user"),
+            1,
+            crate::agent::inbox::InputOrigin {
+                kind: "user".into(),
+                id: None,
+                display_name: None,
+            },
         );
     }
 
@@ -875,7 +840,7 @@ mod tests {
         let claimed = rt.claim_next_step();
         assert_eq!(ids(&claimed), vec!["b", "d"], "steer 按入队序取走");
         assert_eq!(
-            claimed[0].message.text_content(),
+            claimed[0].input.message.text_content(),
             Some("b"),
             "取走的是完整消息"
         );
@@ -883,7 +848,7 @@ mod tests {
         let left = rt
             .pending
             .iter()
-            .map(|item| (item.id.as_str(), item.timing))
+            .map(|item| (item.id.as_str(), item.input.timing))
             .collect::<Vec<_>>();
         assert_eq!(
             left,
@@ -920,23 +885,24 @@ mod tests {
     ///（它们是模型正在等的答案），同类之间保持先来先到
     #[test]
     fn enqueue_orders_by_source_priority() {
-        fn put(
-            rt: &mut AgentRuntime,
-            id: &str,
-            source: Arc<dyn crate::agent::inbox::InboundSource>,
-        ) {
+        fn put(rt: &mut AgentRuntime, id: &str, priority: u8, kind: &str) {
             rt.enqueue(
                 DeliveryTiming::NextStep,
                 id.to_string(),
                 AgentMessage::user(id),
-                source,
+                priority,
+                crate::agent::inbox::InputOrigin {
+                    kind: kind.into(),
+                    id: None,
+                    display_name: None,
+                },
             );
         }
         let mut rt = test_runtime();
-        put(&mut rt, "user-1", crate::tests::test_source(1, "user"));
-        put(&mut rt, "task-1", crate::tests::test_source(0, "task"));
-        put(&mut rt, "user-2", crate::tests::test_source(1, "user"));
-        put(&mut rt, "timer-1", crate::tests::test_source(0, "timer"));
+        put(&mut rt, "user-1", 1, "user");
+        put(&mut rt, "task-1", 0, "task");
+        put(&mut rt, "user-2", 1, "user");
+        put(&mut rt, "timer-1", 0, "timer");
 
         let order: Vec<String> = rt.claim_next_step().into_iter().map(|p| p.id).collect();
         assert_eq!(
@@ -950,12 +916,8 @@ mod tests {
     /// 忙态由测试直接置上——真起一轮要 provider 与工具执行，这里只验判定本身
     #[tokio::test]
     async fn deliver_dedups_the_same_request_id_in_the_enqueue_critical_section() {
-        use crate::agent::inbox::DeliveryTiming;
-
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
-            message: AgentMessage::user(text),
-            source: crate::tests::test_source(1, "user"),
-            mode: DeliveryTiming::NextTurn,
+            input: crate::tests::test_queued(AgentMessage::user(text), 1, "user"),
             request_id: request_id.map(str::to_string),
             on_done: None,
             run_lease: None,

@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use wem_agent_core::agent::context::EnvironmentProbe;
+use crate::agent::context::EnvironmentProbe;
 
 /// 从目录向上找仓库根（marker = .git，目录或文件都算——git worktree 的
 /// .git 是文件；找不到返回 dir 本身）

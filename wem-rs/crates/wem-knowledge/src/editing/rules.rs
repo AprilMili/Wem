@@ -1,13 +1,13 @@
-//! 块的类型规则：哪些类型能装子块，每种类型的属性和内容长什么样。
+//! 块的类型规则：谁能装谁，每种类型的属性和内容长什么样。
 //!
 //! 文档包的格式只管结构，读的时候对类型是宽容的，认不出的类型原样保留。
 //! 这里是写的时候用的尺子：保存、插入、更新、移动之后，树必须过这一关。
 //! 非法组合整个操作拒绝，不替用户改数据：改写用户数据的事要明说。
 //!
-//! 规则和块模型一致：列表只装列表项；列表项、blockquote、提示块装任意块；
-//! 叶子不装任何块；文档根装任意块。
+//! 谁能装谁不在这里写死，问 BlockType::spec 那张表：列表只装列表项；列表项、blockquote、
+//! 提示块装任意块；其余不装子块；文档根装任意块。这里只管查，和报出是哪一块不合规。
 
-use crate::tree::{BlockNode, BlockType, DocTree};
+use crate::tree::{BlockNode, BlockType, ChildRule, DocTree};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -22,8 +22,13 @@ pub enum RuleError {
         block_type: String,
         count: usize,
     },
-    #[error("列表 {id} 里出现了 {found}，列表只能装列表项")]
-    ListHoldsItemsOnly { id: String, found: String },
+    #[error("块 {id} 是 {block_type}，只能装 {allowed}，里面出现了 {found}")]
+    ChildNotAllowed {
+        id: String,
+        block_type: String,
+        found: String,
+        allowed: &'static str,
+    },
     #[error("块 {id} 是 {block_type}，不能有正文")]
     ContainerWithContent { id: String, block_type: String },
     #[error("块 {id} 是 {block_type}，要用 ref 指向它引用的东西")]
@@ -57,21 +62,28 @@ fn check_node(node: &BlockNode) -> Result<(), RuleError> {
     };
     let kind = block_type.as_str();
 
-    if !block_type.is_structural() && !node.children.is_empty() {
-        return Err(RuleError::LeafWithChildren {
-            id: node.id.clone(),
-            block_type: kind.to_string(),
-            count: node.children.len(),
-        });
-    }
-    if block_type == BlockType::List {
-        for child in &node.children {
-            if child.block_type != BlockType::ListItem.as_str() {
-                return Err(RuleError::ListHoldsItemsOnly {
+    if !node.children.is_empty() {
+        match block_type.spec().children {
+            ChildRule::None => {
+                return Err(RuleError::LeafWithChildren {
                     id: node.id.clone(),
-                    found: child.block_type.clone(),
+                    block_type: kind.to_string(),
+                    count: node.children.len(),
                 });
             }
+            ChildRule::Only(allowed) => {
+                for child in &node.children {
+                    if BlockType::from_tag(&child.block_type) != Some(allowed) {
+                        return Err(RuleError::ChildNotAllowed {
+                            id: node.id.clone(),
+                            block_type: kind.to_string(),
+                            found: child.block_type.clone(),
+                            allowed: allowed.as_str(),
+                        });
+                    }
+                }
+            }
+            ChildRule::Any => {}
         }
     }
     if matches!(
@@ -214,7 +226,8 @@ mod tests {
     fn a_list_holds_only_list_items() {
         assert!(matches!(
             rejected(r#"[{"id":"l1","type":"list","children":[{"id":"p1","type":"paragraph"}]}]"#),
-            RuleError::ListHoldsItemsOnly { id, found } if id == "l1" && found == "paragraph"
+            RuleError::ChildNotAllowed { id, found, allowed, .. }
+                if id == "l1" && found == "paragraph" && allowed == "list_item"
         ));
     }
 

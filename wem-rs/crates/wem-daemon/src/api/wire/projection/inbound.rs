@@ -104,9 +104,9 @@ fn rule_value(value: permission::RuleValueView) -> RuleValue {
 /// 客户端上报的用户当前状态 → 内核的环境层输入
 pub(crate) fn user_context(
     context: wem_protocol::wire::agent::context::UserContextView,
-) -> wem_agent::agent::context::UserContext {
+) -> wem_agent_core::agent::runtime::UserContext {
     let wem_protocol::wire::agent::context::UserContextView { ide_context } = context;
-    wem_agent::agent::context::UserContext { ide_context }
+    wem_agent_core::agent::runtime::UserContext { ide_context }
 }
 
 // ─── 知识库：块操作 ────────────────────────────────────────────

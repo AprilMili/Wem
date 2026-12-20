@@ -43,7 +43,6 @@ import {
 } from './core/Commands'
 import type { CommandContext } from './core/Commands'
 import { executeSmartPaste } from './core/smartPaste'
-import { blockToMarkdown, blocksToMarkdown } from './core/blockMarkdown'
 import { headingLevel, makeNode } from './core/node'
 import { planReplay } from './core/replay'
 import { clearTarget, useEditorSession } from './core/session'
@@ -587,8 +586,8 @@ export function WemEditor({
           break
         }
         case 'smart-paste': {
-          const { blockId, text } = action
-          runCommand((context) => executeSmartPaste(context, { blockId, text }))
+          const { blockId, blocks } = action
+          runCommand((context) => executeSmartPaste(context, { blockId, blocks }))
           break
         }
         case 'set-image': {
@@ -728,12 +727,15 @@ export function WemEditor({
         })
         return
       }
-      // Ctrl+C：块级选中时复制选中块的 Markdown 源码（文字选区照旧走浏览器）
+      // Ctrl+C：块级选中时复制选中块的 Markdown（文字选区照旧走浏览器）。块写成文字在内核
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && blockRangeRef.current) {
         const root = treeRef.current
         const { anchor, extent } = blockRangeRef.current
         e.preventDefault()
-        navigator.clipboard.writeText(blocksToMarkdown(root.slice(anchor, extent + 1))).catch(() => {})
+        api
+          .blocksToMarkdown(root.slice(anchor, extent + 1))
+          .then((markdown) => navigator.clipboard.writeText(markdown))
+          .catch(() => {})
         return
       }
       // Esc 阶梯（照 SiYuan）：跨块文字选区 → 块级选中 → 清选中 → 当前块进入块级选中
@@ -822,7 +824,10 @@ export function WemEditor({
         label: '复制',
         shortcut: 'Ctrl+C',
         run: (block) => {
-          navigator.clipboard.writeText(blockToMarkdown(block)).catch(() => {})
+          api
+            .blocksToMarkdown([block])
+            .then((markdown) => navigator.clipboard.writeText(markdown))
+            .catch(() => {})
         },
       },
       {
@@ -830,7 +835,10 @@ export function WemEditor({
         label: '剪切',
         shortcut: 'Ctrl+X',
         run: (block) => {
-          navigator.clipboard.writeText(blockToMarkdown(block)).catch(() => {})
+          api
+            .blocksToMarkdown([block])
+            .then((markdown) => navigator.clipboard.writeText(markdown))
+            .catch(() => {})
           handleAction({ type: 'delete', blockId: block.id })
         },
       },

@@ -343,7 +343,12 @@ mod tests {
     #[test]
     fn shell_tool_family_is_one_name() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        crate::agent::tools::builtin::register(&registry);
+        crate::agent::tools::builtin::register(
+            &registry,
+            std::sync::Arc::new(crate::tests::EmptyHistory),
+            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new()),
+            std::sync::Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+        );
         let names = registry.all_names();
         assert!(names.iter().any(|name| name == "shell_exec"));
     }

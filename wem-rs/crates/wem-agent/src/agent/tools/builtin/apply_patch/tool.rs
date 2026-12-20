@@ -2,17 +2,23 @@
 //!
 //! 两个实现共用同一次 parse_patch——权限引擎看到的路径就是执行写到的路径。
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
 use crate::agent::tools::shared::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 use super::exec::execute_patch;
 use super::patch::{FileOp, parse_patch};
 
-pub(crate) struct ApplyPatch;
+pub(crate) struct ApplyPatch {
+    file_tracker: crate::agent::tools::shared::file_tracker::ReadTrackerHandle,
+    edit_snapshots: Arc<dyn EditSnapshotStore>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct ApplyPatchArgs {
@@ -79,11 +85,17 @@ impl Tool for ApplyPatch {
         };
 
         // 路径边界不放工具里：编辑不硬绑工作目录——全局助手要改任意文件夹文件，
-        // read_file/write_file 本就按绝对路径可达。越界由权限引擎的危险路径
-        // 检查兜底：工具把全部目标路径交给引擎（path_targets），判定与执行
+        // read_file/write_file 本就按绝对路径可达。越界由权限引擎的路径规则
+        // 判定：工具把全部目标路径交给引擎（path_targets），判定与执行
         // 共用同一条路径解析（edit_guard 头注释同此约定）。
 
-        let results = execute_patch(&ops, ctx).await;
+        let results = execute_patch(
+            &ops,
+            self.file_tracker.as_ref(),
+            self.edit_snapshots.as_ref(),
+            ctx,
+        )
+        .await;
 
         let mut output = String::new();
         let success_count = results.iter().filter(|r| r.success).count();
@@ -147,21 +159,36 @@ impl FsTool for ApplyPatch {
     }
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
-    reg.register_fs(ApplyPatch);
+pub(crate) fn register(
+    reg: &crate::agent::tools::registry::ToolRegistry,
+    file_tracker: crate::agent::tools::shared::file_tracker::ReadTrackerHandle,
+    edit_snapshots: Arc<dyn EditSnapshotStore>,
+) {
+    reg.register_fs(ApplyPatch {
+        file_tracker,
+        edit_snapshots,
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     // 文案从 PromptText 取：断言要比对它的输出，方法在 trait 上
-    use wem_agent_core::agent::prompt_text::PromptText as _;
+    use crate::agent::sessions::prompt_text::AssemblyPrompt as _;
 
     /// 读后被外部改过（fmt 重写 / 别的 agent 动过）不再一律拒绝：补丁按
     /// 当前内容做上下文匹配，匹配得上就应用，并在结果里提示一句。
     /// 「从未读过」仍是硬拒——那是「先读后写」纪律本身
     #[tokio::test]
     async fn patch_after_external_modification_applies() {
+        let tool = ApplyPatch {
+            file_tracker: std::sync::Arc::new(
+                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
+            ),
+            edit_snapshots: std::sync::Arc::new(
+                crate::agent::sessions::edit_snapshot::SharedSnapshots::default(),
+            ),
+        };
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let target = dir.path().join("a.txt");
         std::fs::write(&target, "alpha\nbeta\n").unwrap();
@@ -169,19 +196,19 @@ mod tests {
 
         // 模拟 read_file 记过指纹
         let bytes = std::fs::read(&target).unwrap();
-        ctx.resources.file_tracker.touch(
+        tool.file_tracker.touch(
             "main",
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            crate::agent::tools::file_tracker::content_hash(&bytes),
+            crate::agent::tools::shared::file_tracker::content_hash(&bytes),
         );
 
         // 外部重写（格式化工具的典型效果：文件变了、要改的那几行还在）
         std::fs::write(&target, "alpha\nbeta\ngamma\n").unwrap();
 
         let patch = "*** Begin Patch\n*** Update File: a.txt\n-alpha\n+ALPHA\n*** End Patch";
-        let r = ApplyPatch
+        let r = tool
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(!r.is_error(), "外部改过应放行: {}", r.content);
@@ -199,7 +226,7 @@ mod tests {
         let other = dir.path().join("fresh.txt");
         std::fs::write(&other, "x\n").unwrap();
         let patch = "*** Begin Patch\n*** Update File: fresh.txt\n-x\n+y\n*** End Patch";
-        let r = ApplyPatch
+        let r = tool
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(r.is_error(), "未读过仍应拒绝");
@@ -211,6 +238,14 @@ mod tests {
     /// 读过（touch）后放行，删除成功后追踪条目随之消失
     #[tokio::test]
     async fn delete_requires_read_and_clears_tracker() {
+        let tool = ApplyPatch {
+            file_tracker: std::sync::Arc::new(
+                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
+            ),
+            edit_snapshots: std::sync::Arc::new(
+                crate::agent::sessions::edit_snapshot::SharedSnapshots::default(),
+            ),
+        };
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let target = dir.path().join("old.txt");
         std::fs::write(&target, "bye\n").unwrap();
@@ -218,7 +253,7 @@ mod tests {
         let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch";
 
         // 未读过：拒绝删除，文件原样保留
-        let r = ApplyPatch
+        let r = tool
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(r.is_error(), "未读过应拒绝删除");
@@ -228,21 +263,20 @@ mod tests {
 
         // 标记读过 → 删除成功，追踪条目随删除消失（verify 回到「未读过」）
         let bytes = std::fs::read(&target).unwrap();
-        ctx.resources.file_tracker.touch(
+        tool.file_tracker.touch(
             "main",
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            crate::agent::tools::file_tracker::content_hash(&bytes),
+            crate::agent::tools::shared::file_tracker::content_hash(&bytes),
         );
-        let r = ApplyPatch
+        let r = tool
             .execute(serde_json::json!({ "patch": patch }), &ctx)
             .await;
         assert!(!r.is_error(), "读过应放行: {}", r.content);
         assert!(!target.exists());
         assert!(
-            ctx.resources
-                .file_tracker
+            tool.file_tracker
                 .verify("main", &target, &ctx.env.working_dir, 4, 4)
                 .is_err(),
             "删除后条目应被清掉"

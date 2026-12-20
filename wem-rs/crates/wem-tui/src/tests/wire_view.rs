@@ -6,7 +6,7 @@
 //! 改了线上字段两处都要跟着改。
 
 use wem_agent::agent::context::ContextView;
-use wem_agent::agent::ledger::AgentMessage;
+use wem_agent::agent::message::AgentMessage;
 use wem_agent::agent::sessions::session::{AgentView, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
@@ -43,23 +43,23 @@ pub(crate) fn message_view(message: &AgentMessage) -> MessageView {
     let sender = MessageSenderView::new(sender.as_str());
     let blocks = content.iter().map(block_view).collect::<Vec<_>>();
     match kind {
-        wem_agent::agent::ledger::MessageKind::User => MessageView::user_blocks(sender, blocks),
-        wem_agent::agent::ledger::MessageKind::Assistant => {
+        wem_agent::agent::message::MessageKind::User => MessageView::user_blocks(sender, blocks),
+        wem_agent::agent::message::MessageKind::Assistant => {
             MessageView::assistant_blocks(sender, blocks)
         }
-        wem_agent::agent::ledger::MessageKind::ToolResult => {
+        wem_agent::agent::message::MessageKind::ToolResult => {
             MessageView::tool_results(sender, blocks)
         }
-        wem_agent::agent::ledger::MessageKind::Environment => {
+        wem_agent::agent::message::MessageKind::Environment => {
             MessageView::environment(text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Compact => {
+        wem_agent::agent::message::MessageKind::Compact => {
             MessageView::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Notice => {
+        wem_agent::agent::message::MessageKind::Notice => {
             MessageView::notice(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Custom(label) => match business_kind_view(label) {
+        wem_agent::agent::message::MessageKind::Custom(label) => match business_kind_view(label) {
             MessageKind::SubAgent => MessageView::sub_agent(sender, text_of(&blocks)),
             _ => MessageView::notice(sender, text_of(&blocks)),
         },
@@ -113,15 +113,15 @@ fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Conten
     }
 }
 
-fn kind_view(kind: &wem_agent::agent::ledger::MessageKind) -> MessageKind {
+fn kind_view(kind: &wem_agent::agent::message::MessageKind) -> MessageKind {
     match kind {
-        wem_agent::agent::ledger::MessageKind::User => MessageKind::User,
-        wem_agent::agent::ledger::MessageKind::Assistant => MessageKind::Assistant,
-        wem_agent::agent::ledger::MessageKind::ToolResult => MessageKind::ToolResult,
-        wem_agent::agent::ledger::MessageKind::Environment => MessageKind::Environment,
-        wem_agent::agent::ledger::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::ledger::MessageKind::Notice => MessageKind::Notice,
-        wem_agent::agent::ledger::MessageKind::Custom(label) => business_kind_view(label),
+        wem_agent::agent::message::MessageKind::User => MessageKind::User,
+        wem_agent::agent::message::MessageKind::Assistant => MessageKind::Assistant,
+        wem_agent::agent::message::MessageKind::ToolResult => MessageKind::ToolResult,
+        wem_agent::agent::message::MessageKind::Environment => MessageKind::Environment,
+        wem_agent::agent::message::MessageKind::Compact => MessageKind::Compact,
+        wem_agent::agent::message::MessageKind::Notice => MessageKind::Notice,
+        wem_agent::agent::message::MessageKind::Custom(label) => business_kind_view(label),
     }
 }
 
@@ -367,7 +367,7 @@ pub(crate) fn context_view(
         stats,
         usage,
     } = view;
-    let wem_agent::agent::context::UsageSamples {
+    let wem_agent_core::agent::runtime::UsageSamples {
         used,
         max,
         compact,
@@ -415,16 +415,18 @@ pub(crate) fn context_view(
     }
 }
 
-fn compact_view(status: wem_agent::agent::context::CompactStatus) -> CompactStatus {
+fn compact_view(status: wem_agent_core::agent::runtime::CompactStatus) -> CompactStatus {
     match status {
-        wem_agent::agent::context::CompactStatus::Idle => CompactStatus::Idle,
-        wem_agent::agent::context::CompactStatus::Running => CompactStatus::Running,
-        wem_agent::agent::context::CompactStatus::Pending => CompactStatus::Pending,
+        wem_agent_core::agent::runtime::CompactStatus::Idle => CompactStatus::Idle,
+        wem_agent_core::agent::runtime::CompactStatus::Running => CompactStatus::Running,
+        wem_agent_core::agent::runtime::CompactStatus::Pending => CompactStatus::Pending,
     }
 }
 
-fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> ContextUsageSampleView {
-    let wem_agent::agent::context::UsageSample {
+fn usage_sample_view(
+    sample: &wem_agent_core::agent::runtime::UsageSample,
+) -> ContextUsageSampleView {
+    let wem_agent_core::agent::runtime::UsageSample {
         input_tokens,
         output_tokens,
         cached_input_tokens,
@@ -450,10 +452,8 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
     }
 }
 
-pub(crate) fn stats_view(
-    snapshot: &wem_agent::agent::tools::tool_stats::StatsSnapshot,
-) -> StatsSnapshot {
-    let wem_agent::agent::tools::tool_stats::StatsSnapshot {
+pub(crate) fn stats_view(snapshot: &wem_agent::agent::stats::StatsSnapshot) -> StatsSnapshot {
+    let wem_agent::agent::stats::StatsSnapshot {
         total_steps,
         total_tokens_in,
         total_tokens_out,
@@ -553,8 +553,8 @@ fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentCon
     }
 }
 
-fn context_policy_view(policy: &wem_agent::agent::context::ContextPolicy) -> ContextPolicy {
-    let wem_agent::agent::context::ContextPolicy {
+fn context_policy_view(policy: &wem_agent_core::agent::runtime::ContextPolicy) -> ContextPolicy {
+    let wem_agent_core::agent::runtime::ContextPolicy {
         compact_threshold,
         compact_keep_tail,
         compact_max_retries,
@@ -572,25 +572,29 @@ fn context_policy_view(policy: &wem_agent::agent::context::ContextPolicy) -> Con
     }
 }
 
-fn run_ended_view(run: &wem_agent::agent::ledger::RunEnded) -> RunEnded {
-    let wem_agent::agent::ledger::RunEnded { outcome, error, at } = run;
+fn run_ended_view(run: &wem_agent::agent::runtime::RunEnded) -> RunEnded {
+    let wem_agent::agent::runtime::RunEnded { outcome, error, at } = run;
     RunEnded {
         outcome: match outcome {
-            wem_agent::agent::ledger::RunOutcome::Completed => RunOutcome::Completed,
-            wem_agent::agent::ledger::RunOutcome::Cancelled => RunOutcome::Cancelled,
-            wem_agent::agent::ledger::RunOutcome::Failed => RunOutcome::Failed,
+            wem_agent::agent::runtime::RunOutcome::Completed => RunOutcome::Completed,
+            wem_agent::agent::runtime::RunOutcome::Cancelled => RunOutcome::Cancelled,
+            wem_agent::agent::runtime::RunOutcome::Failed => RunOutcome::Failed,
         },
         error: error.clone(),
         at: at.clone(),
     }
 }
 
-fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInputView {
-    let wem_agent::agent::inbox::QueuedInput { id, text, timing } = input;
+fn queued_input_view(input: &wem_agent::agent::runtime::PendingMessage) -> QueuedInputView {
     QueuedInputView {
-        id: id.clone(),
-        text: text.clone(),
-        timing: match timing {
+        id: input.id.clone(),
+        text: input
+            .input
+            .message
+            .text_content()
+            .unwrap_or_default()
+            .to_string(),
+        timing: match input.input.timing {
             wem_agent::agent::inbox::DeliveryTiming::NextStep => "next_step",
             wem_agent::agent::inbox::DeliveryTiming::NextTurn => "next_turn",
         }
@@ -598,7 +602,7 @@ fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInpu
     }
 }
 
-fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshotView {
+fn usage_view(samples: &wem_agent_core::agent::runtime::UsageSamples) -> AgentUsageSnapshotView {
     AgentUsageSnapshotView {
         input_tokens: samples.last_usage.map(|usage| usage.input_tokens),
         output_tokens: samples.last_usage.map(|usage| usage.output_tokens),
@@ -816,20 +820,20 @@ pub(crate) fn approval_decision(
 
 pub(crate) fn user_context(
     context: wem_protocol::wire::agent::context::UserContextView,
-) -> wem_agent::agent::context::UserContext {
+) -> wem_agent_core::agent::runtime::UserContext {
     let wem_protocol::wire::agent::context::UserContextView { ide_context } = context;
-    wem_agent::agent::context::UserContext { ide_context }
+    wem_agent_core::agent::runtime::UserContext { ide_context }
 }
 
-fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntryView {
+fn context_entry_view(entry: &wem_agent_core::agent::runtime::ContextEntry) -> ContextEntryView {
     match entry {
-        wem_agent::agent::context::ContextEntry::Runtime { initial, content } => {
+        wem_agent_core::agent::runtime::ContextEntry::Runtime { initial, content } => {
             ContextEntryView::Runtime(ContextRuntimeView {
                 initial: *initial,
                 content: content.clone(),
             })
         }
-        wem_agent::agent::context::ContextEntry::Message(message) => {
+        wem_agent_core::agent::runtime::ContextEntry::Message(message) => {
             ContextEntryView::Message(message_view(message))
         }
     }

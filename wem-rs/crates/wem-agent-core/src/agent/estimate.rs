@@ -5,14 +5,14 @@ use crate::model::ToolDef;
 
 /// 单个工具的声明估算：工具名、说明和 JSON schema 都会进入请求，按完整声明
 /// 编码后估
-pub(crate) fn estimate_tool(tool: &ToolDef) -> u32 {
+pub fn estimate_tool(tool: &ToolDef) -> u32 {
     // 序列化失败会让这个工具的占用估成 0（低估 → 裁剪算得下、组装却超预算），
     // 而 ToolDef 全是字符串/数组，不可能失败：真失败也要当场炸出来
     let encoded = serde_json::to_string(tool).expect("工具声明必然可序列化");
     estimate_text_tokens(&encoded)
 }
 
-pub(crate) fn estimate_tools(tools: &[ToolDef]) -> u32 {
+pub fn estimate_tools(tools: &[ToolDef]) -> u32 {
     tools.iter().map(estimate_tool).sum()
 }
 
@@ -26,7 +26,7 @@ const ASCII_CHARS_PER_TOKEN: f32 = 4.0;
 /// token/字，而两侧出错的代价不对等——低估会让上下文悄悄超出预算被服务端
 /// 拒（400），高估只是提前压缩。不按字节数除以 1.5 估：一个汉字 3 字节会
 /// 估成 2 token，中文为主的会话里把上下文夸大 2 倍以上
-pub(crate) fn estimate_text_tokens(text: &str) -> u32 {
+pub fn estimate_text_tokens(text: &str) -> u32 {
     if text.is_empty() {
         return 0;
     }

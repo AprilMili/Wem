@@ -68,7 +68,7 @@ pub struct PermissionRuleView {
 /// 就能回答「为什么没问我权限」——分两次取会让两个事实在显示上打架
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct PermissionSnapshotView {
-    /// 免打扰：跳 Ask（ask 规则 / 危险路径 / 危险命令），deny 与 Forbid 仍生效
+    /// 免打扰：跳过 ask 规则的询问，deny 与 Forbid 仍生效
     pub bypass: bool,
     /// 规则快照（deny 组在前，组内 Session > Folder > Global）
     pub rules: Vec<PermissionRuleView>,

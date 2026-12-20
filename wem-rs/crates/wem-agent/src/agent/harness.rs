@@ -8,8 +8,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use wem_agent_core::agent::context::ContextPolicy;
-use wem_agent_core::agent::context::compaction::{CompactionStrategy, ThresholdStrategy};
+use wem_agent_core::agent::runtime::ContextPolicy;
+
+use crate::agent::context::compaction::{CompactionStrategy, ThresholdStrategy};
 
 use crate::agent::config::AgentConfig;
 

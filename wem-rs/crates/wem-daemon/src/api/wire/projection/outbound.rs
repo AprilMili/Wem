@@ -3,7 +3,7 @@
 //! 入线方向在 inbound.rs，事件方向在 events.rs。
 
 use wem_agent::agent::context::ContextView;
-use wem_agent::agent::ledger::AgentMessage;
+use wem_agent::agent::message::AgentMessage;
 use wem_agent::agent::sessions::message_label;
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
 use wem_agent::agent::tools::question::Question;
@@ -58,47 +58,47 @@ pub(crate) fn message_view(message: &AgentMessage) -> MessageView {
     let blocks = content.iter().map(block_view).collect::<Vec<_>>();
     match kind {
         // 块式入口：正文与附件图片、思考与工具调用原样带走
-        wem_agent::agent::ledger::MessageKind::User => MessageView::user_blocks(sender, blocks),
-        wem_agent::agent::ledger::MessageKind::Assistant => {
+        wem_agent::agent::message::MessageKind::User => MessageView::user_blocks(sender, blocks),
+        wem_agent::agent::message::MessageKind::Assistant => {
             MessageView::assistant_blocks(sender, blocks)
         }
-        wem_agent::agent::ledger::MessageKind::ToolResult => {
+        wem_agent::agent::message::MessageKind::ToolResult => {
             MessageView::tool_results(sender, blocks)
         }
         // 文本类：这几档只装正文（消息记录一侧的构造纪律已核），正文拼回一段。环境与
         // hook 的发送者在接口对象里是固定的一份，照它自己的入口定
-        wem_agent::agent::ledger::MessageKind::Environment => {
+        wem_agent::agent::message::MessageKind::Environment => {
             MessageView::environment(text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Compact => {
+        wem_agent::agent::message::MessageKind::Compact => {
             MessageView::compact(sender, text_of(&blocks))
         }
-        wem_agent::agent::ledger::MessageKind::Notice => {
+        wem_agent::agent::message::MessageKind::Notice => {
             MessageView::notice(sender, text_of(&blocks))
         }
         // 业务自己的种类：查表出线，线上仍是产品的那几档；不认识的落 notice 并留痕
-        wem_agent::agent::ledger::MessageKind::Custom(label) => match business_kind_view(label) {
+        wem_agent::agent::message::MessageKind::Custom(label) => match business_kind_view(label) {
             MessageKind::SubAgent => MessageView::sub_agent(sender, text_of(&blocks)),
             _ => MessageView::notice(sender, text_of(&blocks)),
         },
     }
 }
 
-fn sender_view(sender: &wem_agent::agent::ledger::MessageSender) -> MessageSenderView {
+fn sender_view(sender: &wem_agent::agent::message::MessageSender) -> MessageSenderView {
     MessageSenderView::new(sender.as_str())
 }
 
 /// 种类级投影：八档一一对应。消息本体按档分支构造（见 message_view），
 /// 分类统计与用量事件的分账走这里
-pub(crate) fn kind_view(kind: &wem_agent::agent::ledger::MessageKind) -> MessageKind {
+pub(crate) fn kind_view(kind: &wem_agent::agent::message::MessageKind) -> MessageKind {
     match kind {
-        wem_agent::agent::ledger::MessageKind::User => MessageKind::User,
-        wem_agent::agent::ledger::MessageKind::Assistant => MessageKind::Assistant,
-        wem_agent::agent::ledger::MessageKind::ToolResult => MessageKind::ToolResult,
-        wem_agent::agent::ledger::MessageKind::Environment => MessageKind::Environment,
-        wem_agent::agent::ledger::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::ledger::MessageKind::Notice => MessageKind::Notice,
-        wem_agent::agent::ledger::MessageKind::Custom(label) => business_kind_view(label),
+        wem_agent::agent::message::MessageKind::User => MessageKind::User,
+        wem_agent::agent::message::MessageKind::Assistant => MessageKind::Assistant,
+        wem_agent::agent::message::MessageKind::ToolResult => MessageKind::ToolResult,
+        wem_agent::agent::message::MessageKind::Environment => MessageKind::Environment,
+        wem_agent::agent::message::MessageKind::Compact => MessageKind::Compact,
+        wem_agent::agent::message::MessageKind::Notice => MessageKind::Notice,
+        wem_agent::agent::message::MessageKind::Custom(label) => business_kind_view(label),
     }
 }
 
@@ -430,7 +430,7 @@ pub(crate) fn context_view(
         stats,
         usage,
     } = view;
-    let wem_agent::agent::context::UsageSamples {
+    let wem_agent_core::agent::runtime::UsageSamples {
         used,
         max,
         compact,
@@ -482,17 +482,19 @@ pub(crate) fn context_view(
 }
 
 /// 后台压缩状态 → 线上三档：一一对应。
-pub(crate) fn compact_view(status: wem_agent::agent::context::CompactStatus) -> CompactStatus {
+pub(crate) fn compact_view(status: wem_agent_core::agent::runtime::CompactStatus) -> CompactStatus {
     match status {
-        wem_agent::agent::context::CompactStatus::Idle => CompactStatus::Idle,
-        wem_agent::agent::context::CompactStatus::Running => CompactStatus::Running,
-        wem_agent::agent::context::CompactStatus::Pending => CompactStatus::Pending,
+        wem_agent_core::agent::runtime::CompactStatus::Idle => CompactStatus::Idle,
+        wem_agent_core::agent::runtime::CompactStatus::Running => CompactStatus::Running,
+        wem_agent_core::agent::runtime::CompactStatus::Pending => CompactStatus::Pending,
     }
 }
 
 /// 一次用量样本 → 线上样本：十一个字段一一对应。
-fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> ContextUsageSampleView {
-    let wem_agent::agent::context::UsageSample {
+fn usage_sample_view(
+    sample: &wem_agent_core::agent::runtime::UsageSample,
+) -> ContextUsageSampleView {
+    let wem_agent_core::agent::runtime::UsageSample {
         input_tokens,
         output_tokens,
         cached_input_tokens,
@@ -518,15 +520,15 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
     }
 }
 
-fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntryView {
+fn context_entry_view(entry: &wem_agent_core::agent::runtime::ContextEntry) -> ContextEntryView {
     match entry {
-        wem_agent::agent::context::ContextEntry::Runtime { initial, content } => {
+        wem_agent_core::agent::runtime::ContextEntry::Runtime { initial, content } => {
             ContextEntryView::Runtime(ContextRuntimeView {
                 initial: *initial,
                 content: content.clone(),
             })
         }
-        wem_agent::agent::context::ContextEntry::Message(message) => {
+        wem_agent_core::agent::runtime::ContextEntry::Message(message) => {
             ContextEntryView::Message(message_view(message))
         }
     }
@@ -552,10 +554,8 @@ fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEnt
 // ─── 统计、会话列表与任务输出 ───────────────────────────────────
 
 /// 统计快照 → 线上快照：工具累计在线上是三元组（名, 调用数, 失败数）。
-pub(crate) fn stats_view(
-    snapshot: &wem_agent::agent::tools::tool_stats::StatsSnapshot,
-) -> StatsSnapshot {
-    let wem_agent::agent::tools::tool_stats::StatsSnapshot {
+pub(crate) fn stats_view(snapshot: &wem_agent::agent::stats::StatsSnapshot) -> StatsSnapshot {
+    let wem_agent::agent::stats::StatsSnapshot {
         total_steps,
         total_tokens_in,
         total_tokens_out,
@@ -664,9 +664,9 @@ pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) 
 
 /// 上下文策略 → 线上策略：七个字段一一对应
 pub(crate) fn context_policy_view(
-    policy: &wem_agent::agent::context::ContextPolicy,
+    policy: &wem_agent_core::agent::runtime::ContextPolicy,
 ) -> ContextPolicy {
-    let wem_agent::agent::context::ContextPolicy {
+    let wem_agent_core::agent::runtime::ContextPolicy {
         compact_threshold,
         compact_keep_tail,
         compact_max_retries,
@@ -685,8 +685,8 @@ pub(crate) fn context_policy_view(
 }
 
 /// 一次 Run 的终态事实：三个字段一一对应
-pub(crate) fn run_ended_view(run: &wem_agent::agent::ledger::RunEnded) -> RunEnded {
-    let wem_agent::agent::ledger::RunEnded { outcome, error, at } = run;
+pub(crate) fn run_ended_view(run: &wem_agent::agent::runtime::RunEnded) -> RunEnded {
+    let wem_agent::agent::runtime::RunEnded { outcome, error, at } = run;
     RunEnded {
         outcome: run_outcome_view(*outcome),
         error: error.clone(),
@@ -695,21 +695,27 @@ pub(crate) fn run_ended_view(run: &wem_agent::agent::ledger::RunEnded) -> RunEnd
 }
 
 /// 终态三档一一对应
-pub(crate) fn run_outcome_view(outcome: wem_agent::agent::ledger::RunOutcome) -> RunOutcome {
+pub(crate) fn run_outcome_view(outcome: wem_agent::agent::runtime::RunOutcome) -> RunOutcome {
     match outcome {
-        wem_agent::agent::ledger::RunOutcome::Completed => RunOutcome::Completed,
-        wem_agent::agent::ledger::RunOutcome::Cancelled => RunOutcome::Cancelled,
-        wem_agent::agent::ledger::RunOutcome::Failed => RunOutcome::Failed,
+        wem_agent::agent::runtime::RunOutcome::Completed => RunOutcome::Completed,
+        wem_agent::agent::runtime::RunOutcome::Cancelled => RunOutcome::Cancelled,
+        wem_agent::agent::runtime::RunOutcome::Failed => RunOutcome::Failed,
     }
 }
 
 /// 排队输入 → 线上条目：档位在线上是那两个字符串（接口形状的约定），内核用枚举
-pub(crate) fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInputView {
-    let wem_agent::agent::inbox::QueuedInput { id, text, timing } = input;
+pub(crate) fn queued_input_view(
+    input: &wem_agent::agent::runtime::PendingMessage,
+) -> QueuedInputView {
     QueuedInputView {
-        id: id.clone(),
-        text: text.clone(),
-        timing: match timing {
+        id: input.id.clone(),
+        text: input
+            .input
+            .message
+            .text_content()
+            .unwrap_or_default()
+            .to_string(),
+        timing: match input.input.timing {
             wem_agent::agent::inbox::DeliveryTiming::NextStep => "next_step",
             wem_agent::agent::inbox::DeliveryTiming::NextTurn => "next_turn",
         }
@@ -728,22 +734,26 @@ pub(crate) fn delivery_mode_view(timing: wem_agent::agent::inbox::DeliveryTiming
 /// 入站来源六档一一对应：内核只给种类名（业务词汇）与搬过来的身份，按种类名
 /// 查表出线。不认识的、或缺身份的，落 system 并留一条 warn
 pub(crate) fn inbound_source_view(
-    source: &dyn wem_agent::agent::inbox::InboundSource,
+    origin: &wem_agent::agent::inbox::InputOrigin,
 ) -> InboundSourceView {
-    match source.kind() {
+    match origin.kind.as_str() {
         "user" => InboundSourceView::User,
-        "task" => match source.id() {
+        "task" => match origin.id.as_deref() {
             Some(id) => InboundSourceView::Task { id: id.to_string() },
             None => missing_identity("task"),
         },
-        "task_progress" => match source.id() {
+        "task_progress" => match origin.id.as_deref() {
             Some(id) => InboundSourceView::TaskProgress { id: id.to_string() },
             None => missing_identity("task_progress"),
         },
-        "sub_agent" => match source.id() {
+        "sub_agent" => match origin.id.as_deref() {
             Some(id) => InboundSourceView::SubAgent {
                 id: id.to_string(),
-                name: source.display_name().unwrap_or_default().to_string(),
+                name: origin
+                    .display_name
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_string(),
             },
             None => missing_identity("sub_agent"),
         },
@@ -765,7 +775,7 @@ fn missing_identity(kind: &str) -> InboundSourceView {
 /// 用量观测 → 线上快照：只出六个数。分账与采样历史在 ContextSnapshot 与
 /// Usage 事件里各有一份归属，快照不带它们
 pub(crate) fn usage_view(
-    samples: &wem_agent::agent::context::UsageSamples,
+    samples: &wem_agent_core::agent::runtime::UsageSamples,
 ) -> AgentUsageSnapshotView {
     AgentUsageSnapshotView {
         // 没有样本就是 null：不拿 0 冒充一次测量（界面据此不显示数字）
@@ -1124,7 +1134,7 @@ pub(crate) fn assets_put_result_view(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use wem_agent::agent::ledger::{AgentMessage, MessageSender};
+    use wem_agent::agent::message::{AgentMessage, MessageSender};
     use wem_agent_core::model::vocabulary::{ContentBlock, ToolArtifactRef};
 
     /// 五种块、八种种类各自翻成线上形状：断言的是整条 JSON（字段名与结构），
@@ -1299,7 +1309,12 @@ mod tests {
             (SessionSource::System, InboundSourceView::System),
         ];
         for (source, expected) in cases {
-            assert_eq!(super::inbound_source_view(&source), expected);
+            let origin = wem_agent::agent::inbox::InputOrigin {
+                kind: source.kind().to_string(),
+                id: source.id().map(str::to_string),
+                display_name: source.display_name().map(str::to_string),
+            };
+            assert_eq!(super::inbound_source_view(&origin), expected);
         }
     }
 }

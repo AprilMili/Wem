@@ -15,8 +15,7 @@ use tokio_util::task::TaskTracker;
 use wem_agent_core::agent::background::{
     BackgroundNotice, BackgroundNoticeKind, BackgroundNotify, BackgroundTask,
 };
-use wem_agent_core::agent::ledger::AgentMessage;
-use wem_agent_core::agent::prompt_text::PromptText;
+use wem_agent_core::agent::message::AgentMessage;
 
 use super::MAIN_AGENT_ID;
 use super::inbound_source::InboundSource;
@@ -292,19 +291,19 @@ fn dispatch(
 /// 列举与消息形态在这里；返回 None = 没有在跑的作业，不需要交代。
 pub fn interruption_notice(
     running: &[Arc<BackgroundTask>],
-    prompt: &dyn PromptText,
+    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
 ) -> Option<AgentMessage> {
-    let lines: Vec<wem_agent_core::agent::prompt_text::TaskLine<'_>> = running
+    let lines: Vec<crate::agent::sessions::prompt_text::TaskLine<'_>> = running
         .iter()
         // 每条都带 id：重跑与 task_output 靠它认任务，光有摘要认不出来
-        .map(|task| wem_agent_core::agent::prompt_text::TaskLine {
+        .map(|task| crate::agent::sessions::prompt_text::TaskLine {
             summary: &task.summary,
             id: &task.id,
         })
         .collect();
     prompt.task_interruption(&lines).map(|text| {
         AgentMessage::notice(
-            wem_agent_core::agent::ledger::MessageSender::new("system"),
+            wem_agent_core::agent::message::MessageSender::new("system"),
             text,
         )
     })
@@ -408,7 +407,7 @@ mod tests {
         let text = message.text_content().unwrap_or_default();
         assert_eq!(
             message.kind(),
-            &wem_agent_core::agent::ledger::MessageKind::Notice
+            &wem_agent_core::agent::message::MessageKind::Notice
         );
         assert!(text.contains("被中断"), "{text}");
         assert!(text.contains("cargo test"), "说明要指明是哪个任务: {text}");

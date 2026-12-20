@@ -4,9 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::agent::ledger::MessageKind;
+use crate::agent::message::MessageKind;
 
-use crate::agent::ledger::AgentMessage;
+use crate::agent::message::AgentMessage;
 
 #[derive(Debug, Clone, Default)]
 pub struct MessageIndex {
@@ -33,11 +33,11 @@ impl MessageIndex {
 #[cfg(test)]
 mod tests {
     use super::MessageIndex;
-    use crate::agent::ledger::MessageKind;
-    use crate::agent::ledger::MessageSender;
+    use crate::agent::message::MessageKind;
+    use crate::agent::message::MessageSender;
     use crate::agent::sessions::message_label;
 
-    use crate::agent::ledger::AgentMessage;
+    use crate::agent::message::AgentMessage;
 
     #[test]
     fn classifies_custom_senders_and_kinds() {

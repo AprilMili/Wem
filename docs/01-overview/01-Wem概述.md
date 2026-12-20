@@ -118,8 +118,8 @@ flowchart TB
 | `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态              | 这台机器上的约定，agent、daemon、tui 三家同一份 | 任何依赖              |
 | `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）      | 它是两边的接口，在最底下                    | 任何一端的实现与规则        |
 | `wem-db`        | SQLite 的连接和公共设置                            | 会话库和知识库的索引库都要它，不在两边各写一份         | 表和表里的业务           |
-| `wem-agent-core` | 引擎：循环骨架、上下文装配与压缩、事件序号、计量、权限门、工具平台、框架钩子，以及模型接口（三家协议适配）与词汇。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-agent-core与可装配harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
-| `wem-agent`     | 会话与应用层：装配、文案、工具实现、后台执行、存储实现、环境探针 | 它认识业务，也认识 core；core 不认识它 | 知识库、daemon、界面 |
+| `wem-agent-core` | 引擎：循环骨架、上下文管理与计量的接口、事件序号、权限门、工具平台、框架钩子，以及模型接口（三家协议适配）与词汇。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-agent-core与可装配harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
+| `wem-agent`     | 会话与应用层：上下文的装配/压缩/计量、hook 配置、装配、文案、工具实现、后台执行、存储实现、环境探针 | 它认识业务，也认识 core；core 不认识它 | 知识库、daemon、界面 |
 | `wem-doc`       | 文档内核：wemd 的解析与写回、块级操作与并发提交（块版本、占位、按提交撤销）   | 一篇文档的格式与块操作只有一份实现，知识库和将来的编辑入口共用 | 知识库、agent、界面      |
 | `wem-knowledge` | 知识库的领域语义与索引：块树、编辑规则、从包算出的索引行、工作空间          | 知识库是另一条能力，不依赖 agent             | agent、daemon、界面   |
 | `wem-daemon`    | 把上面各部分装配起来，对外开 WebSocket 和 HTTP。配置和热重载也在这里 | 它认识所有人，别人不认识它                   | 对话怎么跑、文档怎么存的细节    |
@@ -144,7 +144,7 @@ flowchart TB
 | 接入   | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                            | 收请求、解参数、翻译结果和错误                                                                     |
 | 应用   | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、settings）                | 一个用例一个入口。会话、子 agent、装配都在这层                                                      |
 | 执行   | `wem-agent-core/src/agent/runtime/`                                                                                | 一轮怎么跑。循环只认接口，不认识工具本体、不认识会话                                                |
-| 领域   | core：`permission`、`context`、`tools/layer`、`hook`、`ledger`、`events`；业务：`tools/builtin`、`tasks`、`shell`、`folder`；`wem-knowledge/src/editing/` | 规则和状态，一个能力一个目录。core 里只放机制，具体能力（哪些工具、怎么起进程、用不用 git）在业务侧 |
+| 领域   | core：`permission`、runtime 的上下文接口、`tools/layer`、`hook`（机制）、`ledger`、`events`；业务：`context`、`hook`（配置）、`tools/builtin`、`tasks`、`shell`、`folder`；`wem-knowledge/src/editing/` | 规则和状态，一个能力一个目录。core 里只放机制，具体能力（哪些工具、怎么起进程、用不用 git）在业务侧 |
 | 基础设施 | `wem-doc`；`wem-agent/src/agent/` 下 `process`、`folder`；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/` | 存、取、发请求、起进程。core 不碰盘、不起进程，全走注入的接口                                       |
 | 共用   | `wem-agent-core/src/agent/` 顶层的几个文件                                                                                   | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                        |
 | 接口   | `wem-protocol`、`wem-db`                                                                                            | 协议两面：`wire/` 是报文形状（域里按概念分文件，不属于任何一域的放顶层），`settings/` 是整份 wem.json 的形状               |
@@ -252,16 +252,12 @@ wem-rs/crates/wem-agent-core/src/
 │   ├── runtime/      执行。agent 是执行体，loop_runner 是循环，tool_gate 是执行门
 │   │                 （权限、并发、审批、审计都在门里），tool_batch 是一批调用的形状，
 │   │                 checkpoint 是分身用的快照，resources 是执行资源
-│   ├── context/      每一步发给模型什么。assembly 是组装（pipeline、composer、environment、
-│   │                 folder_doc、repeat_results、system），manager 管状态，compaction 是压缩
-│   │                 （decide 判据、masking 折叠、compact 摘要、transform 三个触点、unit 单元），
-│   │                 metering 是计量（usage、limits、estimate），fold 是消息折叠
 │   ├── events/       内核事件：AgentUpdate 与 LoopPhase
 │   ├── ledger/       消息记录的词汇：消息、种类、发送者、历史、写入
-│   ├── permission/   权限引擎：规则、引擎、决策链、危险命令
+│   ├── permission/   权限引擎：规则、引擎、决策链
 │   ├── tools/        工具平台：Tool trait、参数、调用环境、结果、登记表、规格、
 │   │                 可见性、编辑守卫、编辑快照、产物存储、结果配对
-│   ├── hook/         框架钩子：event、config、decision、runner
+│   ├── hook/         框架钩子：event、hook（机制形状）、decision、runner（配置形状在业务）
 │   ├── prompt_text.rs  文案接口（实现在业务侧）
 │   ├── background/   后台作业：登记、落定、输出、通知、交接（执行器在业务侧）
 │   └── …             事件流、来源标识、问询、收件箱、工具统计各一个文件
@@ -275,6 +271,10 @@ wem-rs/crates/wem-agent-core/src/
 ```
 wem-rs/crates/wem-agent/src/
 ├── agent/
+│   ├── context/      每一步发给模型什么。assembly 是组装（pipeline、composer、environment、
+│   │                 folder_doc、repeat_results、system），manager 管状态，compaction 是压缩
+│   │                 （decide 判据、masking 折叠、compact 摘要、unit 单元），metering 是计量，
+│   │                 fold 是消息折叠，view 是预览读模型
 │   ├── sessions/     应用层。session/ 是一个会话自己的事；registry 管会话集合与生命周期；
 │   │                 commands 是会话级命令的落点；catalog 是活跃会话的内存目录；
 │   │                 history 是不属于消息的消息记录记录（清空/压缩/回退/收尾）；
@@ -282,6 +282,7 @@ wem-rs/crates/wem-agent/src/
 │   ├── tools/        具体工具：builtin 一个工具一个文件，shared 是共用的概念，
 │   │                 mcp 是外部来源的客户端
 │   ├── process/      起进程的手艺：选解释器、处理 && 语法、伪终端、洗输出
+│   ├── hook/         钩子配置：HookConfig 形状与 matcher 的 glob 语义，翻译成内核的机制形状
 │   ├── folder.rs     环境探针：仓库根、目录名、git 状态
 │   ├── shell/        （已并入 process/，若仍在则同义）
 │   ├── endpoints/    端点与选择：声明、模型表、选择串、自动路由、装配、拉模型列表
@@ -301,8 +302,8 @@ wem-rs/crates/wem-doc/src/
 ├── document.rs       文档对象：块表、ID 到位置的映射、按 ID 或位置取块、标题大纲
 ├── block.rs          块与块的类型、属性，含认不出的类型和字段
 ├── archive.rs        zip 外壳：条目的读写，同一组条目打出来字节完全相同
-├── manifest.rs       清单：格式版本与正文条目名，多余的键原样留着
-├── body.rs           正文：块树的文本形式，读成块树、写成规范形式
+├── manifest.rs       清单：正文条目名，多余的键原样留着
+├── body.rs           正文：块树的文本形式，根上带格式版本，读成块树、写成规范形式
 ├── parse.rs          字节到文档：清单、正文、资源，认不出的条目原样留在文档里
 ├── write.rs          文档到字节，写文件时原子替换
 ├── edit.rs           一次提交一组操作：块级版本号、整批生效或整批退回、按提交撤销
@@ -313,11 +314,13 @@ wem-rs/crates/wem-doc/src/
 
 ```
 wem-rs/crates/wem-knowledge/src/
-├── tree/             领域模型。文档、块、块的属性、块的类型（文件里的那份同形结构在 wem-doc）
+├── tree/             领域模型。文档、块、块的属性、块类型的规则表（版本、能装什么子块）、
+│                     块按类型的迁移（文件里的那份同形结构在 wem-doc）
 ├── wemd/             包。格式的读写在 wem-doc，这里做文件与块树之间的换算、资源的内容
 │                     哈希（assets）、身份（id），package 是一篇文档的文件表示
 ├── index/            索引。rows 从一个包算出索引行，schema 是表，store 是读写
 ├── editing/          领域。ops 是块的四个操作，rules 是每种块类型的规则
+├── transform/        块 ↔ 文字。给 AI 的纯文本和 Markdown 导出是同一遍历的两种形式，导入是它的一份解析器
 └── workspace/        应用。open 是初始化和打开，scan 是扫描，documents 是一篇的读与改，
                       lifecycle 是新建、改名、移动、删除，naming 是文件名和文件夹的规则
 ```

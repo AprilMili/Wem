@@ -613,8 +613,8 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
                     "no synthetic completion notice"
                 );
             }
-            wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
-                if source.kind() == "sub_agent" && text.contains(&report) =>
+            wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. }
+                if origin.kind == "sub_agent" && text.contains(&report) =>
             {
                 saw_complete_report = true;
                 break;
@@ -747,8 +747,8 @@ async fn failed_sub_agent_notifies_main() {
         };
         let event = event.expect("event channel open");
         match event.update {
-            wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
-                if source.kind() == "sub_agent" && text.contains("run 失败，任务未完成") =>
+            wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. }
+                if origin.kind == "sub_agent" && text.contains("run 失败，任务未完成") =>
             {
                 saw_failure_notice = true;
                 break;
@@ -865,8 +865,8 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
                 assert!(!is_error, "stop_sub_agent 应执行成功: {summary}");
                 stopped_tool_ok = true;
             }
-            wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
-                if source.kind() == "sub_agent" && text.contains("已被主 agent 打断") =>
+            wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. }
+                if origin.kind == "sub_agent" && text.contains("已被主 agent 打断") =>
             {
                 stopped_notice = true;
             }
@@ -909,9 +909,9 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
             break;
         };
         let event = event.expect("event channel open");
-        if let wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. } =
+        if let wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. } =
             event.update
-            && source.kind() == "sub_agent"
+            && origin.kind == "sub_agent"
             && text.contains("第二轮干完了")
         {
             second_report = true;
@@ -1161,8 +1161,9 @@ async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
 #[tokio::test]
 async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
     use std::time::Duration;
-    use wem_agent::agent::context::{ContextEntry, ContextView};
-    use wem_agent::agent::ledger::MessageKind;
+    use wem_agent::agent::context::ContextView;
+    use wem_agent::agent::message::MessageKind;
+    use wem_agent_core::agent::runtime::ContextEntry;
 
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProtocol::new(vec![
@@ -1569,7 +1570,7 @@ async fn snapshot_carries_context_usage() {
 /// 收尾后还能再起一轮）。
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_request_id_is_delivered_once() {
-    use wem_agent::agent::ledger::MessageKind;
+    use wem_agent::agent::message::MessageKind;
 
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));

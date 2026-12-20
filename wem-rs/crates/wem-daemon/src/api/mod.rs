@@ -95,6 +95,10 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::BLOCKS_DELETE => reply::answer(id, blocks::delete(&params, &state.knowledge)),
         m::BLOCKS_SEARCH => reply::answer(id, blocks::search(&params, &state.knowledge)),
         m::BLOCKS_LOOKUP => reply::answer(id, blocks::lookup(&params, &state.knowledge)),
+        m::BLOCKS_TO_MARKDOWN => reply::answer(id, blocks::to_markdown(&params, &state.knowledge)),
+        m::BLOCKS_FROM_MARKDOWN => {
+            reply::answer(id, blocks::from_markdown(&params, &state.knowledge))
+        }
         m::ASSETS_PUT => reply::answer(id, assets::put(&params, &state.knowledge)),
         // ─── 设置与语音（settings.* / audio.*）───────────────────
         m::SETTINGS_GET => reply::answer(id, settings::get(&state.settings)),

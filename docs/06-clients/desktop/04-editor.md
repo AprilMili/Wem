@@ -36,7 +36,7 @@ agent 刚把 `src/config.rs` 改坏了一行，你要改回去。现在只有两
 
 **结论：版本用内容指纹，写带版本，不符拒绝；agent 侧已经有同一套机制，`fs.write` 复用它。**
 
-agent 改文件时已经有一道守卫。`wem-agent-core/src/agent/tools/layer/file_tracker.rs` 的 `FileReadTracker` 按（agent、归一化路径）记下该 agent 最后一次读或写时的内容指纹，指纹由 `content_hash` 对整段字节算出；`edit_guard.rs` 的 `verify_before_edit` 在 `write_file` 前比对当前指纹，不一致就拒绝并要求先 `read_file`。这道守卫解决的就是「agent 改了、人或别的工具也改了，不能静默覆盖」。桌面端的保存只要站到同一条线上：编辑器记住它读到的指纹，保存时交回，daemon 用同一个函数比对。
+agent 改文件时已经有一道守卫。`wem-agent/src/agent/tools/shared/file_tracker.rs` 的 `FileReadTracker` 按（agent、归一化路径）记下该 agent 最后一次读或写时的内容指纹，指纹由 `content_hash` 对整段字节算出；`shared/edit_guard.rs` 的 `verify_before_edit` 在 `write_file` 前比对当前指纹，不一致就拒绝并要求先 `read_file`。这道守卫解决的就是「agent 改了、人或别的工具也改了，不能静默覆盖」。桌面端的保存只要站到同一条线上：编辑器记住它读到的指纹，保存时交回，daemon 用同一个函数比对。
 
 为什么不选另外两种版本号：mtime 粒度粗，`touch` 与 `git checkout` 会误报，编辑器原样回写也会刷新它；daemon 自己维护的修订号看不见绕过 daemon 的改动（git、格式化工具、VSCode）。内容指纹只认内容：原样回写不报，绕过 daemon 的改动躲不掉。代价是每次读写多算一遍哈希，源码文件的量级可以忽略。
 
@@ -90,7 +90,7 @@ stateDiagram-v2
 - **保留我的**：以冲突时拿到的 `current_version` 为 `expected_version` 再写一次。这中间文件又变了，仍是 -32002，横幅不消失。
 - **用它的**：放弃我的改动，重读。
 
-`apply_patch` 的守卫比 `write_file` 松：内容变了只刷新指纹，由补丁的上下文匹配决定成败（`edit_guard.rs` 的 `refresh_for_patch`）。这个不对称保留，补丁本身就不会盲覆盖。
+`apply_patch` 的守卫比 `write_file` 松：内容变了只刷新指纹，由补丁的上下文匹配决定成败（`shared/edit_guard.rs` 的 `refresh_for_patch`）。这个不对称保留，补丁本身就不会盲覆盖。
 
 与 wemd 共编草案（`03-content-types-and-capabilities.md` 第四节的 `EditBatch`）的关系：类型不复用，它是块级操作，代码文件是整文件。三条规则照搬：agent 的改动**直接落地但留痕**，编辑器标出 agent 改了哪几处；**人正在编辑时 agent 的操作降级为建议**，第三期做，靠 daemon 知道「这个文件在某个编辑器里是脏的」；**成批可撤回**，第三期做，一次工具调用就是一批，daemon 落盘前的快照就是撤回的数据。
 

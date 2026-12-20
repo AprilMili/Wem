@@ -1,6 +1,9 @@
 /**
  * Markdown 正文变成 wemd 的块树。对话里助手的一段话先过这里，再交给 BlockView。
  *
+ * 编辑器的粘贴不走这里：剪贴板的文字发给内核切成块（blocks.from_markdown），和导入导出
+ * 共用内核那一份解析。
+ *
  * 解析用 mdast（CommonMark + GFM + 公式 + ==高亮==），这里只做 mdast → BlockNodeView 的搬运：文本块的正文是
  * 行内 Markdown，由 mdast-util-to-markdown 写回；表格整张写回 GFM 表格源码，表格块自己拆格子。
  * 块的 ID 由它在原文里的偏移决定：同一段文字解析多少次都是同一批 ID，流式追加只改尾块。
@@ -38,18 +41,6 @@ export function markdownToBlocks(text: string): BlockNodeView[] {
     rememberRoot(block, block)
     return block
   })
-}
-
-/**
- * 一段粘贴文本要不要拆成块：含块级结构才拆，单段的留着走行内粘贴。
- *
- * 判据是解析结果里有没有非段落块，不另写一套行扫描：两套「什么算块」的规则迟早对不上，
- * 粘贴看到的形状就和渲染看到的不是同一份。单行一律不拆——粘贴一行 `# 标题` 是往当前块
- * 里写字，不是造一个标题块。
- */
-export function isMultiBlockMarkdown(text: string): boolean {
-  if (!text.includes('\n')) return false
-  return parseMarkdown(text).children.some((node) => node.type !== 'paragraph')
 }
 
 // ─── mdast 的块 → BlockNodeView ─────────────────────────────────────

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
-use crate::agent::context::UserContext;
 use crate::agent::permission::ApprovalDecision;
+use crate::agent::runtime::UserContext;
 
 use super::registry::SessionRegistry;
 use super::session::Session;

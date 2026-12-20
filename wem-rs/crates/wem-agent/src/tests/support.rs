@@ -5,18 +5,18 @@
 
 use std::sync::Arc;
 
-use wem_agent_core::agent::runtime::ExecutionResources;
 use wem_agent_core::agent::tools::question::{Question, QuestionReply, QuestionResolution};
 use wem_agent_core::agent::tools::{
-    AskSink, EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, Tool, ToolContext,
-    ToolEnv, ToolIdent, ToolRegistry, ToolResources, ToolResult,
+    AskSink, EventSink, Tool, ToolContext, ToolEnv, ToolIdent, ToolRegistry, ToolResources,
+    ToolResult,
 };
 
-use wem_agent_core::agent::background::BackgroundRegistry;
-
+use crate::agent::context::EnvironmentProbe;
 use crate::agent::process::ProcessExecutor;
 use crate::agent::sessions::notice_bus::NoticeBus;
 use crate::agent::tools::ToolCapabilities;
+use crate::agent::tools::{HistoryQuery, HistoryQuerySource, HistorySearchHit};
+use wem_agent_core::agent::background::BackgroundRegistry;
 
 // ─── 数据根隔离 ──────────────────────────────────────────────
 
@@ -56,48 +56,48 @@ pub(crate) fn unique_session_id(label: &str) -> String {
     format!("{label}-{}", uuid::Uuid::new_v4().simple())
 }
 
-/// 会话级执行资源的测试装配：与 SessionDeps::session_execution 同一条路，
-/// 只是不落库（纯内存）
-pub(crate) fn test_execution(session_id: &str) -> Arc<ExecutionResources> {
-    let inbox = Arc::new(NoticeBus::new(session_id.to_string()));
-    let tasks = Arc::new(BackgroundRegistry::new(
-        Arc::new(|| {}),
-        inbox.clone(),
-        Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
-    ));
-    let background = Arc::new(ProcessExecutor::new(
-        session_id.to_string(),
-        tasks.clone(),
-        None,
-        // 真进程启动在慢机器上可达数秒（powershell -NoProfile 实测约 2.5 秒）：
-        // 窗口放宽到分钟级，前台路径的断言才不会随负载抖动
-        std::time::Duration::from_secs(60),
-    ));
-    let execution = Arc::new(ExecutionResources::new(
-        Arc::new(
-            wem_agent_core::agent::tools::file_tracker::FileReadTracker::persistent(Arc::new(
-                crate::agent::sessions::fingerprint_store::FileFingerprintStore::at_data_root(),
-            )),
-        ),
-        tasks.clone(),
-        Arc::new(ToolCapabilities {
-            background: background.clone(),
-            tasks: tasks.clone(),
-            inbox: inbox.clone(),
-        }),
-    ));
-    execution
+// ─── 上下文与工具 ────────────────────────────────────────────
+
+/// 环境探针替身：不起进程、不碰文件——仓库根就是目录自己，无 git。
+/// 上下文域的用例（装配、压缩、计量）只关心装配链路本身，不关心本机的
+/// git 事实
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TestProbe;
+
+impl EnvironmentProbe for TestProbe {
+    fn repo_root(&self, dir: &std::path::Path) -> std::path::PathBuf {
+        dir.to_path_buf()
+    }
+
+    fn folder_name(&self, dir: &std::path::Path) -> String {
+        dir.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            // 探针：根目录没有名字，空串即「没有」
+            .unwrap_or_default()
+    }
+
+    fn git_status(&self, _: &std::path::Path) -> (Option<String>, u32) {
+        (None, 0)
+    }
+
+    /// 测试替身不认识产品文件名：给空清单，说明书加载按「没有」处理
+    fn doc_names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
-// ─── 上下文与工具 ────────────────────────────────────────────
+/// 装配后的内置注册表：重复结果折叠与预览的用例用真实 read_file
+///（声明 repeat_safe，折叠的判据跟着生产的声明走）
+pub(crate) fn probe_registry() -> ToolRegistry {
+    crate::agent::tools::builtin_registry()
+}
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 出口指向无人订阅的事件流（工具回报进度是安全空操作）。
 /// 注册表按装配的样子补齐内置工具——内省工具（source_list / source_get）
 /// 靠它看到来源
 pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
-    let sources = Arc::new(ToolRegistry::new());
-    crate::agent::tools::builtin::register(&sources);
+    let sources = Arc::new(crate::agent::tools::builtin_registry());
     test_ctx_with(working_dir, sources)
 }
 
@@ -129,7 +129,23 @@ pub(crate) fn test_ctx_with(
     let progress: Arc<dyn EventSink> = Arc::new(
         crate::agent::events::event_stream::AgentEventStream::new(session_id.clone(), "main"),
     );
-    let execution = test_execution(&session_id);
+    // 能力包与生产同构（任务登记 / 后台进程 / 收件箱），只是不出内核
+    let inbox = Arc::new(NoticeBus::new(session_id.clone()));
+    let tasks = Arc::new(BackgroundRegistry::new(
+        Arc::new(|| {}),
+        inbox.clone(),
+        Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+    ));
+    let capabilities = Arc::new(ToolCapabilities {
+        background: Arc::new(ProcessExecutor::new(
+            session_id.clone(),
+            tasks.clone(),
+            None,
+            std::time::Duration::from_secs(60),
+        )),
+        tasks: tasks.clone(),
+        inbox,
+    }) as Arc<dyn std::any::Any + Send + Sync>;
     let visible_sources: std::collections::HashSet<String> = sources
         .source_ids()
         .into_iter()
@@ -158,17 +174,13 @@ pub(crate) fn test_ctx_with(
         },
         resources: ToolResources {
             sources,
-            history: Arc::new(EmptyHistory),
             visible_sources: Arc::new(visible_sources),
             active_sources: Arc::new(active_sources),
             deferred_sources: Arc::new(Default::default()),
-            file_tracker: execution.file_tracker.clone(),
             // 默认按「放弃」返回；需要断言回答的测试自行替换（见 ask_user 测试）
             ask: Arc::new(NoAnswer),
-            // 默认不落快照（测试不触碰真实数据目录）
-            snapshot: Arc::new(|_| {}),
         },
-        capabilities: execution.capabilities.clone(),
+        capabilities,
         artifacts,
         progress,
         // 单元测试直接驱动工具本体（不经执行门），凭据走过测试专用通道
@@ -211,7 +223,7 @@ pub(crate) fn install_optional_source(reg: &ToolRegistry, server: &str, operatio
 
 // ─── 空替身 ──────────────────────────────────────────────────
 
-struct EmptyHistory;
+pub(crate) struct EmptyHistory;
 
 impl HistoryQuerySource for EmptyHistory {
     fn search(&self, _query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {

@@ -7,6 +7,7 @@
 //! - workspace — 工作空间：一个文件夹加它的 .wem。打开、扫描、改文档都从这里走；
 //!   它的 naming 管文档的文件名和文件夹规则
 //! - editing — 改一棵块树：在树上做的四个操作（ops），和每种块类型的规则（rules）
+//! - transform — 块 ↔ 文字：给 AI 的纯文本、Markdown 的导入导出，界面和 AI 都从这里走
 //!
 //! 块树（tree）是知识库自己的领域模型：文档、块、块的属性、块的类型。文件里的那份同形
 //! 结构在 wem-doc，管原样存取；线上的同形类型在 wem-protocol。三份各自独立，换算分别在
@@ -17,6 +18,7 @@
 
 pub mod editing;
 pub mod index;
+pub mod transform;
 pub mod tree;
 pub mod wemd;
 pub mod workspace;

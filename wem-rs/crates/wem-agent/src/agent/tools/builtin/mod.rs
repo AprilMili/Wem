@@ -7,6 +7,7 @@ pub(crate) mod ask_user;
 pub(crate) mod current_time;
 pub(crate) mod glob;
 pub(crate) mod grep;
+pub(crate) mod history_query_source;
 pub(crate) mod history_search;
 pub(crate) mod read_file;
 pub(crate) mod shell_exec;
@@ -19,14 +20,24 @@ pub(crate) mod timer;
 pub(crate) mod write_file;
 
 use crate::agent::tools::ToolRegistry;
+use std::sync::Arc;
+
+use super::builtin::history_query_source::HistoryQuerySource;
+use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
+use crate::agent::tools::shared::file_tracker::ReadTracker;
 
 /// 装配期调一次
-pub fn register(registry: &ToolRegistry) {
-    read_file::register(registry);
-    write_file::register(registry);
-    apply_patch::register(registry);
+pub(crate) fn register(
+    registry: &ToolRegistry,
+    history: Arc<dyn HistoryQuerySource>,
+    file_tracker: Arc<dyn ReadTracker>,
+    edit_snapshots: Arc<dyn EditSnapshotStore>,
+) {
+    read_file::register(registry, file_tracker.clone());
+    write_file::register(registry, file_tracker.clone(), edit_snapshots.clone());
+    apply_patch::register(registry, file_tracker.clone(), edit_snapshots.clone());
     // glob/grep 不走 register_fs：搜索根目录不是「要碰的目标文件」，
-    // 危险路径检查管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
+    // 路径规则管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
     glob::register(registry);
     grep::register(registry);
     shell_exec::register(registry);
@@ -39,19 +50,17 @@ pub fn register(registry: &ToolRegistry) {
     task_terminate::register(registry);
     source_list::register(registry);
     source_get::register(registry);
-    history_search::register(registry);
+    history_search::register(registry, history);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::agent::tools::tool_source::ToolSource;
     use crate::agent::tools::{ToolHandler, ToolOrigin};
 
     #[test]
     fn handler_shape_follows_registration_entry() {
-        let registry = ToolRegistry::new();
-        register(&registry);
+        let registry = crate::agent::tools::builtin_registry();
 
         let plain = registry.get("current_time").unwrap();
         assert!(matches!(plain.handler, ToolHandler::Plain(_)));
@@ -79,8 +88,7 @@ mod tests {
     /// 内置工具按来源分组（source_list 靠它回答「有哪些能力」）
     #[test]
     fn builtin_operations_are_grouped_by_source() {
-        let registry = ToolRegistry::new();
-        register(&registry);
+        let registry = crate::agent::tools::builtin_registry();
         assert_eq!(
             registry.source_operations(&ToolSource::builtin("filesystem")),
             vec!["apply_patch", "read_file", "write_file"]
@@ -106,8 +114,7 @@ mod tests {
     /// 每个操作一份完整规格（目录、披露、执行声明共用）
     #[test]
     fn every_operation_has_a_complete_spec() {
-        let registry = ToolRegistry::new();
-        register(&registry);
+        let registry = crate::agent::tools::builtin_registry();
         for name in registry.all_names() {
             let entry = registry.get(&name).expect("名称必须能取回条目");
             assert_eq!(entry.spec.name, name);

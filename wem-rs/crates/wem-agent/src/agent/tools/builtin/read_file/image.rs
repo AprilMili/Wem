@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::agent::tools::shared::file_tracker::ReadTracker;
 use crate::agent::tools::{ToolContext, ToolResult};
 
 /// 图片读取上限（宽）：请求载荷内的缩放由投影层统一兜底（超载图自动
@@ -12,7 +13,11 @@ const MAX_IMAGE_BYTES: u64 = 52_428_800; // 50 MB
 /// 发给多模态模型；超载荷图在投影时缩放）。
 /// 读出内容同样记入 file_tracker——图片与文本走同一守卫协议：不记指纹的话
 /// 「先 read_file 再写」对图片永远无法满足（读了不 touch，写入永远被拒）
-pub(super) async fn read_image(ctx: &ToolContext, path: &Path) -> ToolResult {
+pub(super) async fn read_image(
+    tracker: &dyn ReadTracker,
+    ctx: &ToolContext,
+    path: &Path,
+) -> ToolResult {
     let meta = match tokio::fs::metadata(path).await {
         Ok(m) => m,
         Err(e) => {
@@ -32,12 +37,12 @@ pub(super) async fn read_image(ctx: &ToolContext, path: &Path) -> ToolResult {
             return ToolResult::soft_error(format!("Failed to read {}: {}", path.display(), e));
         }
     };
-    ctx.resources.file_tracker.touch(
+    tracker.touch(
         &ctx.ident.agent_id,
         path,
         &ctx.env.working_dir,
         bytes.len() as u64,
-        crate::agent::tools::file_tracker::content_hash(&bytes),
+        crate::agent::tools::shared::file_tracker::content_hash(&bytes),
     );
     ToolResult::ok_with_images(
         format!(
@@ -55,25 +60,27 @@ mod tests {
 
     #[tokio::test]
     async fn read_image_small_ok_and_large_passes_to_projection() {
+        let tracker =
+            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new());
         let (dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         // 小图：摘要文字 + 图片路径
         let path = dir.path().join("read_img.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
-        let r = read_image(&ctx, &path).await;
+        let r = read_image(tracker.as_ref(), &ctx, &path).await;
         assert!(!r.is_error());
         assert!(r.content.contains("(image:"));
         assert_eq!(r.images, vec![path.to_string_lossy().into_owned()]);
         // 读图片同样记指纹：守卫的「先读后写」对图片文件也成立
         let bytes = std::fs::read(&path).unwrap();
         assert!(
-            ctx.resources
-                .file_tracker
+            tracker
+                .as_ref()
                 .verify(
                     "main",
                     &path,
                     &ctx.env.working_dir,
                     bytes.len() as u64,
-                    crate::agent::tools::file_tracker::content_hash(&bytes)
+                    crate::agent::tools::shared::file_tracker::content_hash(&bytes)
                 )
                 .is_ok(),
             "读图片后应能通过编辑守卫"
@@ -83,7 +90,7 @@ mod tests {
         //（provider/types.rs 的 read_image_data）
         let big = dir.path().join("read_big.png");
         std::fs::write(&big, vec![0u8; 4 * 1024 * 1024]).unwrap();
-        let r = read_image(&ctx, &big).await;
+        let r = read_image(tracker.as_ref(), &ctx, &big).await;
         assert!(!r.is_error(), "{}", r.content);
         assert_eq!(r.images.len(), 1);
     }

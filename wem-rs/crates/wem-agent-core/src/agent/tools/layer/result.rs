@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::artifact::ArtifactStore;
 
-use crate::agent::context::tokens_to_chars;
+use crate::agent::estimate::tokens_to_chars;
 
 /// 工具结果的两种落点。
 ///
@@ -124,11 +124,6 @@ impl ToolResult {
             task_id: None,
             outcome: Outcome::Done { bad: false },
         }
-    }
-    /// 挂上业务给的附加事实（不透明字符串，core 不碰内容）
-    pub fn with_metadata(mut self, metadata: Option<String>) -> Self {
-        self.metadata = metadata;
-        self
     }
     /// 记下这次调用转成的后台任务 id（只有后台化的工具结果才有）
     pub fn with_task_id(mut self, task_id: Option<String>) -> Self {

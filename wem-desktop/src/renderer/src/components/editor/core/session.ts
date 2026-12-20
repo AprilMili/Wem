@@ -19,6 +19,8 @@ interface EditorSession {
   focusBlockId: string | null
   /** 要跳过去停下的块。 */
   target: { workspace: string; docId: string; blockId: string | null } | null
+  /** 图片块在屏幕上拖出来的宽度，占一行的百分比。呈现态，不进文件，重开文档就没有了。 */
+  imageWidths: Record<string, number>
 }
 
 export const useEditorSession = create<EditorSession>(() => ({
@@ -28,7 +30,15 @@ export const useEditorSession = create<EditorSession>(() => ({
   tree: [],
   focusBlockId: null,
   target: null,
+  imageWidths: {},
 }))
+
+/** 记下一张图拖到的宽度。 */
+export function setImageWidth(blockId: string, percent: number): void {
+  useEditorSession.setState((state) => ({
+    imageWidths: { ...state.imageWidths, [blockId]: percent },
+  }))
+}
 
 /** 请求停到某一篇文档的某个块上。blockId 不给就停在开头。 */
 export function goTo(workspace: string, docId: string, blockId: string | null = null): void {

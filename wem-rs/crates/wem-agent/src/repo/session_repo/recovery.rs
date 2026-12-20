@@ -12,7 +12,8 @@
 use wem_db::{Db, InputWrite, RepoError, SessionStore, Store};
 
 use crate::agent::config::AgentConfig;
-use crate::agent::ledger::{AgentMessage, InputCommand};
+use crate::agent::history::InputCommand;
+use crate::agent::message::AgentMessage;
 
 use super::append::append_in_transaction;
 use crate::repo::agent_repo::parse_config;
@@ -131,7 +132,8 @@ mod tests {
     use super::super::{effective_messages, load_messages};
     use super::*;
     use crate::agent::config::AgentConfig;
-    use crate::agent::ledger::{HistoryWrite, MessageSender};
+    use crate::agent::history::HistoryWrite;
+    use crate::agent::message::MessageSender;
 
     /// 未消费的排队输入（按入队序）——测试对账用；生产读取走
     /// claim_pending_queued_inputs 的事务内查询。

@@ -133,13 +133,14 @@ impl Package {
 fn read_error(error: ParseError) -> PackageError {
     match error {
         ParseError::Archive(error) => PackageError::Archive(error),
+        // 版本太新的包要原样报出来：用户知道的是「这个文件太新」，不是正文坏了一块
+        ParseError::Body(wem_doc::BodyError::UnsupportedFormat { found, supported }) => {
+            PackageError::UnsupportedFormat { found, supported }
+        }
         ParseError::Body(error) => PackageError::Body(body::read_error(error)),
         ParseError::MissingManifest => PackageError::MissingManifest,
         ParseError::ManifestNotUtf8 => PackageError::ManifestNotUtf8,
         ParseError::BadManifest(reason) => PackageError::BadManifest(reason),
-        ParseError::UnsupportedFormat { found, supported } => {
-            PackageError::UnsupportedFormat { found, supported }
-        }
         ParseError::MissingText(name) => PackageError::MissingText(name),
         ParseError::TextNotUtf8(name) => PackageError::TextNotUtf8(name),
         ParseError::Io(error) => PackageError::Io(error),
@@ -165,7 +166,7 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00";
 
     /// 一个正常的清单。
-    const MANIFEST: &[u8] = br#"{"format":1,"text":"doc.json"}"#;
+    const MANIFEST: &[u8] = br#"{"text":"doc.json"}"#;
 
     /// 手打一个包：条目按给的顺序写进去。测试里要造出别的工具写进来的东西。
     fn pack(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -262,8 +263,8 @@ mod tests {
         assert_eq!(written[4].1.as_slice(), b"x");
         assert_eq!(
             written[0].1.as_slice(),
-            br#"{"format":1,"text":"doc.json","x-tool":"kanban 0.3"}"#,
-            "清单上多出来的键写回时还在"
+            br#"{"text":"doc.json","x-tool":"kanban 0.3"}"#,
+            "清单上多出来的键写回时还在；版本原来写在清单上，现在在正文根上，清单上的不再带"
         );
         assert_eq!(
             Package::read(&package.write().unwrap()).unwrap(),
@@ -306,18 +307,16 @@ mod tests {
     fn broken_packages_name_what_is_wrong() {
         let doc = body::canonical(&sample(AssetId::of(PNG)).doc).unwrap();
 
+        let newer_doc = doc.replacen("\"format\":2", "\"format\":3", 1);
         let newer = pack(&[
-            (
-                "manifest.json",
-                br#"{"format":2,"text":"doc.json"}"#.as_slice(),
-            ),
-            ("doc.json", doc.as_bytes()),
+            ("manifest.json", MANIFEST),
+            ("doc.json", newer_doc.as_bytes()),
         ]);
         assert!(matches!(
             Package::read(&newer),
             Err(PackageError::UnsupportedFormat {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             })
         ));
 

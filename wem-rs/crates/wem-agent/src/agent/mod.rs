@@ -5,26 +5,32 @@
 //! 共享依赖）、端点装配（产品配置合流成 Catalog）、消息分类索引。
 
 pub mod config;
+pub mod context;
 pub mod endpoints;
 pub mod folder;
 pub mod harness;
+pub mod history;
+pub mod hook;
 pub mod kind;
+pub mod message;
 pub mod message_index;
+pub mod permission;
 pub mod process;
 pub mod sessions;
 pub mod settings;
+pub mod stats;
 
 pub mod tasks;
 pub mod tools;
 
-// 内核按原路径转出：wem_agent::agent::{context, runtime, ...}。工具域三件与
-// 事件流按新家转出（agent::tools::{question, tool_source, tool_stats}、
+// 内核按原路径转出：wem_agent::agent::{runtime, events, ...}。上下文的实现
+// 在本 crate 的 agent::context（内核只有 trait），工具域三件与事件流按新家
+// 转出（agent::tools::{question, tool_source, tool_stats}、
 // agent::events::event_stream），原路径不留别名。
 pub use kind::AgentKind;
 // daemon / TUI 从这里拿的入口（其余类型的正确入口：crate 内走 sessions:: 全路径，
 // 客户端走 wem-protocol）
 pub use sessions::{SessionRegistry, SessionRegistryConfig};
 pub use wem_agent_core::agent::{
-    AgentRuntime, PendingInteraction, background, context, events, hook, inbox, ledger, permission,
-    prompt_text, runtime,
+    AgentRuntime, PendingInteraction, background, events, inbox, prompt_text, runtime,
 };

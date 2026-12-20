@@ -4,8 +4,8 @@
 //! 种类有哪几档、模型侧前缀怎么拼、出线（wem-protocol 的 InboundSource）是什么
 //! 形状、来源定下什么消息身份——都在业务这一侧。
 
-use wem_agent_core::agent::inbox::InboundSource as CoreInboundSource;
-use wem_agent_core::agent::ledger::{AgentMessage, MessageSender};
+use wem_agent_core::agent::inbox::{DeliveryTiming, InputOrigin, QueuedInput};
+use wem_agent_core::agent::message::{AgentMessage, MessageSender};
 use wem_agent_core::model::vocabulary::ContentBlock;
 
 use super::MAIN_AGENT_ID;
@@ -74,15 +74,13 @@ impl InboundSource {
     }
 }
 
-/// 内核要的那一面：只给排队顺序与种类名。种类名的取值就是线上那几档的词根
-///（出线投影按它查表），内核不解释它
-impl CoreInboundSource for InboundSource {
+impl InboundSource {
     /// 队列内排序权重：越小越先被消费。
     ///
     /// 任务完成与定时唤醒排最前——它们是模型正在等的「答案」，越早进上下文
     /// 越好；用户输入其次（同一边界内才比先后，抢占不存在）；子 agent 汇报
     /// 再次，系统提示最后
-    fn priority(&self) -> u8 {
+    pub fn priority(&self) -> u8 {
         match self {
             Self::Task { .. } | Self::Timer => 0,
             Self::User => 1,
@@ -93,7 +91,8 @@ impl CoreInboundSource for InboundSource {
         }
     }
 
-    fn kind(&self) -> &str {
+    /// 种类名：线上那几档的词根（出线投影按它查表），内核不解释它
+    pub fn kind(&self) -> &str {
         match self {
             Self::User => "user",
             Self::Task { .. } => "task",
@@ -105,7 +104,8 @@ impl CoreInboundSource for InboundSource {
     }
 
     /// 有身份的那几档：任务 / 进度带任务 id，另一个 agent 的汇报带它的 id
-    fn id(&self) -> Option<&str> {
+    /// 有身份的那几档：任务 / 进度带任务 id，另一个 agent 的汇报带它的 id
+    pub fn id(&self) -> Option<&str> {
         match self {
             Self::Task { id } | Self::TaskProgress { id } | Self::SubAgent { id, .. } => Some(id),
             Self::User | Self::Timer | Self::System => None,
@@ -113,10 +113,26 @@ impl CoreInboundSource for InboundSource {
     }
 
     /// 只有另一个 agent 的汇报带显示名；无名 agent 就是没有，不写成空串
-    fn display_name(&self) -> Option<&str> {
+    /// 只有另一个 agent 的汇报带显示名；无名 agent 就是没有，不写成空串
+    pub fn display_name(&self) -> Option<&str> {
         match self {
             Self::SubAgent { name, .. } if !name.is_empty() => Some(name),
             _ => None,
+        }
+    }
+
+    /// 翻成内核要的排队条目：优先级、时机与来源事实在这一步算好，
+    /// 内核只认「一条输入 + 优先级 + 时机」
+    pub fn queued(&self, message: AgentMessage, timing: DeliveryTiming) -> QueuedInput {
+        QueuedInput {
+            message,
+            priority: self.priority(),
+            timing,
+            origin: InputOrigin {
+                kind: self.kind().to_string(),
+                id: self.id().map(str::to_string),
+                display_name: self.display_name().map(str::to_string),
+            },
         }
     }
 }
@@ -124,8 +140,7 @@ impl CoreInboundSource for InboundSource {
 #[cfg(test)]
 mod tests {
     use super::InboundSource;
-    use wem_agent_core::agent::inbox::InboundSource as CoreInboundSource;
-    use wem_agent_core::agent::ledger::MessageKind;
+    use wem_agent_core::agent::message::MessageKind;
 
     use super::super::message_label;
 

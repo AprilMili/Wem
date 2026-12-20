@@ -10,56 +10,116 @@ use crate::model::{
     GenerationEvent, GenerationEventStream, GenerationStream, ModelApi, ModelApiError, ToolDef,
 };
 use futures::stream;
-use tokio::sync::Mutex;
 
-use crate::agent::context::{ContextManager, ContextTransform};
+use crate::agent::runtime::ContextManager;
 use crate::agent::tools::context::ToolContext;
-
-// ─── 全局配置快照（测）：内核只认一个读口，测试按需换内容 ─────────────────
-
-/// 测试用 RuntimeGlobals：钩子可换，读的一方每次拿到当前值
-pub(crate) struct TestGlobals {
-    hooks: std::sync::RwLock<crate::agent::hook::HookEngine>,
-}
-
-impl TestGlobals {
-    pub(crate) fn new() -> Self {
-        Self {
-            hooks: std::sync::RwLock::new(crate::agent::hook::HookEngine::new(Vec::new())),
-        }
-    }
-}
-
-impl crate::agent::runtime::RuntimeGlobals for TestGlobals {
-    fn hooks(&self) -> crate::agent::hook::HookEngine {
-        self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-}
 
 // ─── 入站来源替身 ──────────────────────────────────────────────
 
-/// 测试用来源：内核只认它两样——排队权重与标签
-#[derive(Debug)]
-pub(crate) struct TestSource {
+/// 一条测试排队输入：给定优先级与种类名（内核不解释种类，只按它出线）
+pub(crate) fn test_queued(
+    message: crate::agent::message::AgentMessage,
     priority: u8,
-    kind: String,
-}
-
-/// 一个来源替身：权重 + 标签（内核不解释标签）
-pub(crate) fn test_source(priority: u8, kind: &str) -> Arc<dyn crate::agent::inbox::InboundSource> {
-    Arc::new(TestSource {
+    kind: &str,
+) -> crate::agent::inbox::QueuedInput {
+    crate::agent::inbox::QueuedInput {
+        message,
         priority,
-        kind: kind.to_string(),
-    })
+        timing: crate::agent::inbox::DeliveryTiming::NextStep,
+        origin: crate::agent::inbox::InputOrigin {
+            kind: kind.to_string(),
+            id: None,
+            display_name: None,
+        },
+    }
 }
 
-impl crate::agent::inbox::InboundSource for TestSource {
-    fn priority(&self) -> u8 {
-        self.priority
+/// 记账替身：循环的记账点照叫，计数留给需要它的业务测试
+#[derive(Default)]
+pub(crate) struct NoopStats;
+
+impl crate::agent::runtime::StatsSink for NoopStats {
+    fn record_step(&self) {}
+    fn record_tokens(&self, _: u64, _: u64) {}
+    fn record_tools(&self, _: &[(&str, bool)]) {}
+    fn record_completed(&self) {}
+    fn record_error(&self) {}
+    fn record_cancelled(&self) {}
+}
+
+/// 记录出口替身：内核测试不落盘——带消息回交的事实报「没落盘」，
+/// 通知、入队账、销账、终态直接放行（这些测试不开写路径）
+pub(crate) struct NoopRecorder;
+
+#[async_trait::async_trait]
+impl crate::agent::runtime::RunRecorder for NoopRecorder {
+    fn enqueued(
+        &self,
+        _: &str,
+        _: &crate::agent::inbox::QueuedInput,
+    ) -> Result<(), crate::agent::runtime::RecorderError> {
+        Ok(())
     }
 
-    fn kind(&self) -> &str {
-        &self.kind
+    // 三个带消息回交的事实：返回一条空 assistant 消息，让循环的记账路径
+    // 照常走完（测试断言事件序列与状态，不关消息内容）
+    async fn model_output(
+        &self,
+        _: &crate::agent::runtime::ModelOutputFact,
+    ) -> Result<crate::agent::message::AgentMessage, crate::agent::runtime::RecorderError> {
+        Ok(crate::agent::message::AgentMessage::assistant_blocks(
+            crate::agent::message::MessageSender::new(
+                crate::agent::message::MessageSender::ASSISTANT,
+            ),
+            Vec::new(),
+        ))
+    }
+
+    async fn interrupted_output(
+        &self,
+        _: String,
+        _: String,
+    ) -> Result<crate::agent::message::AgentMessage, crate::agent::runtime::RecorderError> {
+        Ok(crate::agent::message::AgentMessage::assistant_blocks(
+            crate::agent::message::MessageSender::new(
+                crate::agent::message::MessageSender::ASSISTANT,
+            ),
+            Vec::new(),
+        ))
+    }
+
+    async fn tool_results(
+        &self,
+        _: &[crate::agent::runtime::ToolResultFact],
+    ) -> Result<crate::agent::message::AgentMessage, crate::agent::runtime::RecorderError> {
+        Ok(crate::agent::message::AgentMessage::assistant_blocks(
+            crate::agent::message::MessageSender::new(
+                crate::agent::message::MessageSender::ASSISTANT,
+            ),
+            Vec::new(),
+        ))
+    }
+
+    async fn claimed_inputs(
+        &self,
+        _: &[crate::agent::runtime::PendingMessage],
+    ) -> Result<Vec<crate::agent::message::AgentMessage>, crate::agent::runtime::RecorderError>
+    {
+        Ok(Vec::new())
+    }
+
+    async fn notice(
+        &self,
+        _: crate::agent::message::AgentMessage,
+    ) -> Result<(), crate::agent::runtime::RecorderError> {
+        Ok(())
+    }
+
+    async fn run_ended(
+        &self,
+        _: crate::agent::runtime::RunEnded,
+    ) -> Result<(), crate::agent::runtime::RecorderError> {
+        Ok(())
     }
 }
 
@@ -242,31 +302,205 @@ fn quiet_stream() -> GenerationEventStream {
     Box::pin(stream::iter(vec![Ok(done_event())]))
 }
 
-// ─── 不压的压缩替身 ───────────────────────────────────────────
+// ─── 上下文管理器替身 ────────────────────────────────────────
+//
+// 循环与执行门的测试关心事件顺序、工具执行与取消，不关心装配：消息照记，
+// 组装回一份空 system 的上下文，压缩触发点照叫、什么都不做
 
-/// 不压：手搭 RuntimeDeps 的用例用它占位——触发点照叫，什么都不做
-pub(crate) struct NoCompaction;
+pub(crate) struct TestContextManager {
+    state: std::sync::Mutex<TestContextState>,
+}
+
+struct TestContextState {
+    messages: Vec<crate::agent::message::AgentMessage>,
+    policy: crate::agent::runtime::ContextPolicy,
+    context_budget_tokens: u32,
+    user_context: crate::agent::runtime::UserContext,
+}
 
 #[async_trait::async_trait]
-impl ContextTransform for NoCompaction {
-    async fn schedule(
+impl ContextManager for TestContextManager {
+    async fn append_message(&self, message: crate::agent::message::AgentMessage) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .messages
+            .push(message);
+    }
+
+    async fn set_messages(&self, messages: Vec<crate::agent::message::AgentMessage>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .messages = messages;
+    }
+
+    async fn messages(&self) -> Vec<crate::agent::message::AgentMessage> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .messages
+            .clone()
+    }
+
+    async fn transferable_messages(&self) -> Vec<crate::agent::message::AgentMessage> {
+        self.messages().await
+    }
+
+    async fn clear_conversation(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .messages
+            .clear();
+    }
+
+    async fn user_context(&self) -> crate::agent::runtime::UserContext {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_context
+            .clone()
+    }
+
+    async fn set_user_context(&self, ctx: crate::agent::runtime::UserContext) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_context = ctx;
+    }
+
+    async fn set_agent_roster(&self, _: String) {}
+
+    async fn policy(&self) -> crate::agent::runtime::ContextPolicy {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .policy
+            .clone()
+    }
+
+    async fn policy_for(
         &self,
-        _context: &Arc<Mutex<ContextManager>>,
-        _run_api: &Option<Arc<dyn ModelApi>>,
-        _compact_api: Option<&Arc<dyn ModelApi>>,
+        override_policy: Option<&crate::agent::runtime::ContextPolicy>,
+    ) -> crate::agent::runtime::ContextPolicy {
+        override_policy.cloned().unwrap_or_else(|| {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .policy
+                .clone()
+        })
+    }
+
+    async fn context_budget_tokens(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .context_budget_tokens
+    }
+
+    async fn set_context_budget_tokens(&self, next: u32) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .context_budget_tokens = next;
+    }
+
+    async fn assemble(
+        &self,
+        req: crate::agent::runtime::AssembleRequest,
+    ) -> Result<crate::agent::runtime::ModelContext, String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let tool_set = crate::agent::tools::AgentToolSet::resolve(
+            &req.tools,
+            &req.tool_names,
+            &req.agent_id,
+            state.policy.tool_schema_budget_tokens,
+        );
+        Ok(crate::agent::runtime::ModelContext {
+            system: String::new(),
+            tool_set,
+            entries: state
+                .messages
+                .iter()
+                .cloned()
+                .map(crate::agent::runtime::ContextEntry::Message)
+                .collect(),
+        })
+    }
+
+    async fn preview(
+        &self,
+        req: crate::agent::runtime::PreviewRequest,
+    ) -> Result<crate::agent::runtime::ContextPreview, String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let tool_set = crate::agent::tools::AgentToolSet::resolve(
+            &req.tools,
+            &req.tool_names,
+            &req.agent_id,
+            state.policy.tool_schema_budget_tokens,
+        );
+        Ok(crate::agent::runtime::ContextPreview {
+            context: crate::agent::runtime::ModelContext {
+                system: String::new(),
+                tool_set,
+                entries: state
+                    .messages
+                    .iter()
+                    .cloned()
+                    .map(crate::agent::runtime::ContextEntry::Message)
+                    .collect(),
+            },
+            usage: crate::agent::runtime::UsageSamples::default(),
+        })
+    }
+
+    async fn calibrate(&self, _: crate::model::vocabulary::Usage) {}
+
+    async fn snapshot(&self) -> crate::agent::runtime::UsageSamples {
+        crate::agent::runtime::UsageSamples {
+            max: self.context_budget_tokens().await,
+            ..Default::default()
+        }
+    }
+
+    async fn compact(&self, _: &dyn crate::model::ModelApi) -> Result<(), String> {
+        Err("测试替身不产出摘要".into())
+    }
+
+    async fn schedule_compaction(
+        &self,
+        _: &Option<Arc<dyn crate::model::ModelApi>>,
+        _: Option<&Arc<dyn crate::model::ModelApi>>,
     ) {
     }
 
-    async fn take_stalled_notice(&self, _context: &Arc<Mutex<ContextManager>>) -> Option<String> {
+    async fn take_stalled_notice(&self) -> Option<String> {
         None
     }
 
-    async fn recover_overflow(
-        &self,
-        _context: &Arc<Mutex<ContextManager>>,
-        _api: &Arc<dyn ModelApi>,
-    ) -> bool {
+    async fn recover_overflow(&self, _: &dyn crate::model::ModelApi) -> bool {
         false
+    }
+}
+
+/// 上下文管理器出生工厂的替身：按出生输入造一个替身
+pub(crate) struct TestContextFactory;
+
+impl crate::agent::runtime::ContextManagerFactory for TestContextFactory {
+    fn create(
+        &self,
+        init: crate::agent::runtime::ContextManagerInit,
+    ) -> crate::agent::runtime::ContextHandle {
+        Arc::new(TestContextManager {
+            state: std::sync::Mutex::new(TestContextState {
+                messages: init.initial_context,
+                policy: init.policy,
+                context_budget_tokens: init.context_budget_tokens,
+                user_context: init.user_context,
+            }),
+        })
     }
 }
 
@@ -302,147 +536,53 @@ impl crate::agent::tools::ToolSurface for AllToolsSurface {
 
 // ─── 文案替身 ────────────────────────────────────────────────
 //
-// 记录内核交给它的数据、返回可辨认的 token。内核测试守机制（哪段进了 system、
-// 丢了哪些数、通知发没发）；措辞的逐字守卫在业务侧（DefaultPrompt 的用例）。
-// trait 的方法必须全部实现是语言规定，这里只有被断言到的三处记数据，其余
-// 一行 token——不是产品文案的副本
+// 返回可辨认的 token。内核测试守机制（哪段进了 system、通知发没发）；
+// 措辞的逐字守卫与折叠统计在业务侧（DefaultPrompt 的用例）。
+// trait 的方法必须全部实现是语言规定，这里一律一行 token——不是产品文案的副本
 
 #[derive(Default)]
-pub(crate) struct TestPrompt {
-    /// 机械折叠交给文案的事实
-    folds: std::sync::Mutex<Vec<crate::agent::prompt_text::FoldDigest>>,
-    /// 说明书交给文案的条目 (path, truncated)
-    folder_docs: std::sync::Mutex<Vec<(Vec<std::path::PathBuf>, bool)>>,
-}
-
+pub(crate) struct TestPrompt;
 impl TestPrompt {
-    pub(crate) fn folds(&self) -> Vec<crate::agent::prompt_text::FoldDigest> {
-        self.folds.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    pub(crate) fn placeholder_factory() -> impl Fn(&str) -> String {
+        move |tool_use_id| Self.lost_result_placeholder(tool_use_id)
     }
 
-    pub(crate) fn folder_docs(&self) -> Vec<(Vec<std::path::PathBuf>, bool)> {
-        self.folder_docs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub(crate) fn lost_result_placeholder(&self, tool_use_id: &str) -> String {
+        format!("<lost-result:{tool_use_id}>")
     }
 }
 
 impl crate::agent::prompt_text::PromptText for TestPrompt {
-    fn main_identity(&self, _: &std::path::Path) -> String {
-        "<main-identity>".into()
-    }
-
-    fn copy_identity(&self, _: &str, _: &str) -> String {
-        "<copy-identity>".into()
-    }
-    fn assistant_identity(&self, _: &std::path::Path) -> String {
-        "<assistant-identity>".into()
-    }
-    fn assistant_rules(&self) -> String {
-        "<assistant-rules>".into()
-    }
-    fn rules(&self) -> String {
-        "<rules>".into()
-    }
-    fn override_rules(&self) -> String {
-        "<override-rules>".into()
-    }
-    fn safety(&self) -> String {
-        "<safety>".into()
-    }
-    fn tools_section(&self, guides: &[(&str, &str)]) -> String {
-        guides
-            .iter()
-            .map(|(name, _)| format!("<tools:{name}>"))
-            .collect()
-    }
-    fn folder_doc(&self, entries: &[(&std::path::Path, &str)], truncated: bool) -> String {
-        self.folder_docs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((
-                entries.iter().map(|(path, _)| path.to_path_buf()).collect(),
-                truncated,
-            ));
-        "<folder-doc>".into()
-    }
-    fn environment_block(&self, _: &crate::agent::context::EnvironmentSnapshot) -> String {
-        "<environment>".into()
-    }
-    fn environment_update(&self, _: &crate::agent::context::EnvironmentSnapshot) -> String {
-        "<environment-update>".into()
-    }
     fn nudge_stalled(&self) -> String {
         "<nudge-stalled>".into()
     }
+
     fn tool_calls_incomplete(&self, errors: &str) -> String {
         format!("<tool-calls-incomplete:{errors}>")
     }
+
     fn cancelled_tool_result(&self) -> String {
         "<cancelled-tool-result>".into()
     }
+
     fn stop_hook_block(&self, reason: &str) -> String {
         format!("<stop-hook-block:{reason}>")
     }
-    fn compact_stalled(&self) -> String {
-        "<compact-stalled>".into()
-    }
+
     fn budget_exceeded(&self, cap: u64) -> String {
         format!("<budget-exceeded:{cap}>")
     }
-    fn file_not_read(&self) -> String {
-        "<file-not-read>".to_string()
-    }
-    fn file_modified_since_read(&self, recorded: u64, current: u64) -> String {
-        format!("<file-modified:{recorded}->{current}>")
-    }
 
-    fn fold_digest(&self, digest: &crate::agent::prompt_text::FoldDigest) -> String {
-        self.folds
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(digest.clone());
-        // 摘要里带着保留的正文——折叠后的估算要如实反映这一点，否则「正文压不动」
-        // 的场景在替身上会被误判成「机械折叠就够小」
-        let mut out = String::from("<fold-digest>");
-        for (_, text) in &digest.kept {
-            out.push_str(text);
-        }
-        out
-    }
-    fn repeat_result_stub(&self) -> String {
-        "<repeat-result-stub>".into()
-    }
-    fn lost_result_placeholder(&self, tool_use_id: &str) -> String {
-        format!("<lost-result:{tool_use_id}>")
-    }
-    fn task_interruption(
-        &self,
-        running: &[crate::agent::prompt_text::TaskLine<'_>],
-    ) -> Option<String> {
-        (!running.is_empty()).then(|| "<task-interruption>".to_string())
-    }
     fn background_progress(&self, _: &str, _: &str) -> String {
         "<background-progress>".into()
     }
+
     fn background_silent(&self, _: &str, _: &str) -> String {
         "<background-silent>".into()
     }
+
     fn background_timed_out(&self, summary: &str) -> String {
         format!("<background-timed-out:{summary}>")
-    }
-    fn no_vision_support(&self) -> String {
-        "<no-vision>".into()
-    }
-    fn report_channel_name(&self) -> &str {
-        "<report-channel>"
-    }
-    fn summary_request(&self) -> String {
-        "<summary-request>".to_string()
-    }
-    fn earlier_summary(&self, summary: &str) -> String {
-        format!("<earlier-summary:{summary}>")
     }
 }
 
@@ -758,19 +898,6 @@ impl crate::agent::tools::ArtifactStore for FailingArtifactStore {
     }
 }
 
-/// 编辑快照替身：开得了点、存得了文件，什么都不真做
-pub(crate) struct TestEditSnapshots;
-
-impl crate::agent::tools::EditSnapshotStore for TestEditSnapshots {
-    fn open_point(&self) -> Option<String> {
-        Some("test-point".into())
-    }
-
-    fn save_file(&self, _: &str, _: &std::path::Path) -> bool {
-        true
-    }
-}
-
 /// 通知出口替身：记下框架交出的每条事实（哪个作业、哪种状态、什么正文）
 #[derive(Clone, Default)]
 pub(crate) struct RecordingNotify(
@@ -792,39 +919,13 @@ impl crate::agent::background::BackgroundNotify for RecordingNotify {
     }
 }
 
-/// 环境探针替身：不起进程、不碰文件——仓库根就是目录自己，无 git
-#[derive(Clone, Copy, Default)]
-pub(crate) struct TestProbe;
-
-impl crate::agent::context::EnvironmentProbe for TestProbe {
-    fn repo_root(&self, dir: &std::path::Path) -> std::path::PathBuf {
-        dir.to_path_buf()
-    }
-
-    fn folder_name(&self, dir: &std::path::Path) -> String {
-        dir.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            // 探针：根目录没有名字，空串即「没有」
-            .unwrap_or_default()
-    }
-
-    fn git_status(&self, _: &std::path::Path) -> (Option<String>, u32) {
-        (None, 0)
-    }
-
-    /// 测试替身不认识产品文件名：给空清单，说明书加载按「没有」处理
-    fn doc_names(&self) -> Vec<String> {
-        Vec::new()
-    }
-}
-
 /// 测试里的模型能力：窗口按用例给的来，没给就用内核默认窗口（与
 /// effective_context_budget_tokens 的 None 同口径）；其余能力测试不区分，给一份常见值
 pub(crate) fn test_capabilities(
     context_window: Option<u32>,
 ) -> crate::model::capabilities::ModelCapabilities {
     crate::model::capabilities::ModelCapabilities {
-        context_window: context_window.unwrap_or(crate::agent::context::DEFAULT_MAX_CONTEXT_TOKENS),
+        context_window: context_window.unwrap_or(crate::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS),
         max_output: 16_384,
         input: crate::model::capabilities::ModelInput {
             text: true,

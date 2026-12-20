@@ -136,7 +136,7 @@ impl AgentMessageLog {
 - `search_timeline(query, limit)`：客户端当前时间线内的文本检索，压缩边界保留，清空和回退已经应用；
 - `search_archive(query, limit, context)`：AI 历史检索对物理记录的检索，返回物理 `seq` 和命中的前后消息。
 
-`history_search` 不直接持有 Session 或数据库。它把模型参数和 `ToolContext` 里的 `session_id`、`agent_id` 组成 `HistoryQuery`，交给 `HistoryQuerySource`。会话装配层负责把查询落到具体的日志：主 Agent 的 `main` 映射为 `main-{session_id}`，子 Agent 直接用自己的 `agent_id`。然后调用对应 `AgentMessageLog` 的 `search_archive()`。主 Agent 和子 Agent 共用同一查询入口，读到的是各自的日志。
+`history_search` 不直接持有 Session 或数据库。它把模型参数和 `ToolContext` 里的 `session_id`、`agent_id` 组成 `HistoryQuery`，交给自己在注册时持有的 `HistoryQuerySource`（会话装配层交进来的，不经 ToolContext 转手）。装配层负责把查询落到具体的日志：主 Agent 的 `main` 映射为 `main-{session_id}`，子 Agent 直接用自己的 `agent_id`。然后调用对应 `AgentMessageLog` 的 `search_archive()`。主 Agent 和子 Agent 共用同一查询入口，读到的是各自的日志。
 
 待处理输入不属于历史。入队和销账通过 `InputCommand` 写入 `agent_inputs`；输入真正被消费时，才把对应 `AgentMessage` 追加到 `agent_messages`。
 

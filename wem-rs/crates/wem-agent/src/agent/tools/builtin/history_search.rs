@@ -4,10 +4,11 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::ledger::AgentMessage;
-use crate::agent::tools::{
-    HistoryQuery, HistoryRecord, HistorySearchHit, Tool, ToolContext, ToolResult, parse_tool_args,
-    schema_for,
+use crate::agent::message::AgentMessage;
+use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
+
+use super::history_query_source::{
+    HistoryQuery, HistoryQuerySource, HistoryRecord, HistorySearchHit,
 };
 use wem_agent_core::model::vocabulary::ContentBlock;
 
@@ -18,7 +19,9 @@ const MAX_CONTEXT: usize = 3;
 const MAX_RECORD_CHARS: usize = 1_600;
 const MAX_RESULT_CHARS: usize = 24_000;
 
-pub(crate) struct HistorySearch;
+pub(crate) struct HistorySearch {
+    history: std::sync::Arc<dyn HistoryQuerySource>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct HistorySearchArgs {
@@ -86,7 +89,7 @@ impl Tool for HistorySearch {
         let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let context = args.context.unwrap_or(DEFAULT_CONTEXT).min(MAX_CONTEXT);
 
-        let hits = match ctx.resources.history.search(HistoryQuery {
+        let hits = match self.history.search(HistoryQuery {
             scope_id: ctx.ident.scope_id.clone(),
             agent_id: ctx.ident.agent_id.clone(),
             query: query.to_string(),
@@ -230,17 +233,19 @@ fn head_clip(text: &str, max_chars: usize) -> String {
     format!("{head}…")
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
+pub(crate) fn register(
+    reg: &crate::agent::tools::registry::ToolRegistry,
+    history: std::sync::Arc<dyn HistoryQuerySource>,
+) {
     reg.register_in(
         crate::agent::tools::tool_source::ToolSource::builtin("history"),
-        std::sync::Arc::new(HistorySearch),
+        std::sync::Arc::new(HistorySearch { history }),
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tools::HistoryQuerySource;
     use std::sync::Arc;
 
     /// 记下调用自己的会话：检索必须按上下文里的会话路由，不能写死或串到别的会话
@@ -276,10 +281,12 @@ mod tests {
 
     #[tokio::test]
     async fn history_search_returns_sequence_and_context() {
-        let (_work_dir, mut ctx) = crate::tests::test_ctx_in_temp_dir();
+        let (_work_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let scope_id = ctx.ident.scope_id.clone();
-        ctx.resources.history = Arc::new(FixedHistory { scope_id });
-        let result = HistorySearch
+        let tool = HistorySearch {
+            history: Arc::new(FixedHistory { scope_id }),
+        };
+        let result = tool
             .execute(serde_json::json!({"query": "decision", "context": 1}), &ctx)
             .await;
 
@@ -292,7 +299,10 @@ mod tests {
 
     #[test]
     fn model_cannot_choose_the_agent_scope() {
-        let schema = HistorySearch.input_schema();
+        let schema = HistorySearch {
+            history: std::sync::Arc::new(crate::tests::EmptyHistory),
+        }
+        .input_schema();
         let properties = schema["properties"].as_object().unwrap();
         assert!(!properties.contains_key("agent_id"));
         assert!(!properties.contains_key("session_id"));

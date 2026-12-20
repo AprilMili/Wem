@@ -192,9 +192,7 @@ mod tests {
 
     /// 装配后的注册表：内置工具按会话装配的方式注册进来
     fn tool_registry() -> ToolRegistry {
-        let registry = ToolRegistry::new();
-        wem_agent::agent::tools::builtin::register(&registry);
-        registry
+        wem_agent::agent::tools::builtin_registry()
     }
 
     fn server(json: serde_json::Value) -> McpServerConfig {

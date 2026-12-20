@@ -3,8 +3,11 @@
  *
  * 块的形状来自协议：id、type、content、ref、props、children。这里不另造一套，只做三件事：
  * 造一个新块并按协议的格式生成 ID，把动态的属性读成确定的类型，判断一个父块能不能装
- * 某种子块。最后一条和后端 rules.rs 的规则是同一份，界面靠它提前拦住会被拒绝的拖放。
+ * 某种子块。最后一条读的是生成的规则表（api/generated/blockRules.ts，从 wem-knowledge 的
+ * BlockType::spec 生成），后端 rules.rs 查的是同一张表；界面靠它提前拦住会被拒绝的拖放。
  */
+// 相对路径带 .ts 后缀：这个文件在 node --test 里也跑，那边不认 @/ 别名
+import { BLOCK_CHILDREN } from '../../../api/generated/blockRules.ts'
 import type { BlockNodeView, BlockType } from '@/types/knowledge'
 
 // ─── ID ──────────────────────────────────────────────────────────
@@ -85,19 +88,22 @@ export function calloutEmoji(block: BlockNodeView): string {
 
 // ─── 父子规则 ────────────────────────────────────────────────────
 
-// 能装任意子块的块。文档根也装任意块。list 只装 list_item，其余的块不装子块。
-const HOLDS_ANY: ReadonlySet<string> = new Set(['list_item', 'blockquote', 'callout'])
+/** 规则表里这一类的行：none 不装，any 装任意块，其余是它唯一能装的那种类型。认不出的类型没有行。 */
+function childRule(type: string): string | undefined {
+  return (BLOCK_CHILDREN as Record<string, string>)[type]
+}
 
 /** 父块能不能装这种子块。parent 为 null 指文档根。 */
 export function canHold(parent: BlockNodeView | null, childType: BlockType): boolean {
   if (!parent) return true
-  if (parent.type === 'list') return childType === 'list_item'
-  return HOLDS_ANY.has(parent.type)
+  const rule = childRule(parent.type)
+  return rule === 'any' || rule === childType
 }
 
 /** 这种块能装子块。 */
 export function isContainer(type: BlockType): boolean {
-  return type === 'list' || HOLDS_ANY.has(type)
+  const rule = childRule(type)
+  return rule !== undefined && rule !== 'none'
 }
 
 /** 正文是行内 Markdown、用户直接打字输入的块。 */

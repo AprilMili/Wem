@@ -14,6 +14,7 @@
 //! 不作为工具来源安装。回调在构造时捕获，不经 ToolContext。
 
 use async_trait::async_trait;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -861,7 +862,8 @@ impl crate::agent::tools::ToolSurface for SessionToolSurface {
 
 #[cfg(test)]
 mod tests {
-    use wem_agent_core::agent::prompt_text::PromptText;
+
+    use crate::agent::sessions::prompt_text::AssemblyPrompt as _;
 
     /// 回传通道名在工具注册（数据）与提示词（措辞）之间只许有一份拼写
     #[test]

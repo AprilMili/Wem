@@ -9,13 +9,19 @@ $root = Split-Path -Parent $crate              # repo root, where git lives
 
 Push-Location $crate
 try {
-    # Two generators write the same output dir: wem-layout owns the machine conventions
-    # (default port), wem-protocol owns the wire shapes. Each removes only its own files,
-    # so the order does not matter and neither can delete the other's output.
+    # Three generators write the same output dir: wem-layout owns the machine conventions
+    # (default port), wem-knowledge owns the block type rule table, wem-protocol owns the wire
+    # shapes. Each removes only its own files, so the order does not matter and none of them
+    # can delete another's output.
     & cargo run -q -p wem-layout --bin gen-layout-ts -- `
         ..\wem-desktop\src\renderer\src\api\generated `
         ..\wem-vscode\src\webview-ui\generated
     if ($LASTEXITCODE -ne 0) { throw "gen-layout-ts failed (exit $LASTEXITCODE)" }
+
+    & cargo run -q -p wem-knowledge --bin gen-block-rules-ts -- `
+        ..\wem-desktop\src\renderer\src\api\generated `
+        ..\wem-vscode\src\webview-ui\generated
+    if ($LASTEXITCODE -ne 0) { throw "gen-block-rules-ts failed (exit $LASTEXITCODE)" }
 
     & cargo run -q -p wem-protocol --bin gen-ts -- `
         ..\wem-desktop\src\renderer\src\api\generated `

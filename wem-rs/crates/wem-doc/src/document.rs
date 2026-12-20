@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::archive::ArchiveEntry;
 use crate::block::{Block, Blocks};
+use crate::body::FORMAT;
 use crate::edit::Step;
 use crate::reserve::Reservation;
 
@@ -76,8 +77,8 @@ pub(super) fn asset_of_entry_name(name: &str) -> Option<(AssetId, String)> {
 ///
 /// 位置表必须和树同步，所以字段私有：树只能由 parse 建、由 edit 改。
 ///
-/// 版本两级：文档一个，块各一个（见 edit）。文件里不存版本，它只在一次打开的生命周期里
-/// 有意义。
+/// 改动的版本两级：文档一个，块各一个（见 edit）。文件里不存它们，只在一次打开的生命周期里
+/// 有意义。格式版本是另一回事，文件里写着，见 format。
 #[derive(Debug)]
 pub struct Document {
     id: String,
@@ -89,6 +90,9 @@ pub struct Document {
     assets: BTreeMap<AssetId, Asset>,
     unrecognized: Unrecognized,
     revision: u64,
+    /// 这一篇按哪一代格式写的。读出来的带着文件里的版本，新建的是最新的一代。
+    /// 升级不在这里做：块按类型迁移是知识库的事（wem-knowledge 的 tree::migration）。
+    pub(crate) format: u32,
     /// 最近几次提交的逆动作，撤销用。运行期状态，不写进文件。
     pub(crate) history: VecDeque<Vec<Step>>,
     /// 现在的占位。只在这一次打开的内存里，不写进文件。
@@ -108,6 +112,7 @@ impl PartialEq for Document {
             && self.assets == other.assets
             && self.unrecognized == other.unrecognized
             && self.revision == other.revision
+            && self.format == other.format
     }
 }
 
@@ -134,6 +139,7 @@ impl Document {
             assets,
             unrecognized,
             revision: 0,
+            format: FORMAT,
             history: VecDeque::new(),
             holds: Vec::new(),
         }
@@ -174,6 +180,11 @@ impl Document {
     /// 文档的第几代。每改一次加一。
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// 这一篇按哪一代格式写的。
+    pub fn format(&self) -> u32 {
+        self.format
     }
 
     // ─── 查询 ─────────────────────────────────────────────────

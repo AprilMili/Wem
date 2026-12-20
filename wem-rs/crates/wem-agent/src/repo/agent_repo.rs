@@ -6,7 +6,7 @@
 use wem_db::{AgentStore, Db, NewAgent, RepoError};
 
 use crate::agent::config::AgentConfig;
-use crate::agent::ledger::AgentMessage;
+use crate::agent::message::AgentMessage;
 
 /// 主 agent 的持久键前缀。会话内逻辑 id 仍是 main。
 pub(crate) const MAIN_AGENT_KEY_PREFIX: &str = "main-";
@@ -289,7 +289,7 @@ mod tests {
             "a1".into(),
             Some(db.clone()),
         )
-        .append(&crate::agent::ledger::AgentMessage::user("调查过程"))
+        .append(&crate::agent::message::AgentMessage::user("调查过程"))
         .unwrap();
 
         release_agent(&db, "a1", "调查完成").unwrap();
@@ -302,13 +302,16 @@ mod tests {
         assert_eq!(row.status, "released");
         assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
 
-        let messages: Vec<crate::agent::ledger::AgentMessage> =
+        let messages: Vec<crate::agent::message::AgentMessage> =
             crate::repo::session_repo::load_messages(&db, "a1")
                 .unwrap()
                 .into_iter()
                 .map(|row| row.message)
                 .collect();
         assert_eq!(messages.len(), 1, "释放不能删除已有对话记录");
-        assert_eq!(messages[0].kind(), &crate::agent::ledger::MessageKind::User);
+        assert_eq!(
+            messages[0].kind(),
+            &crate::agent::message::MessageKind::User
+        );
     }
 }

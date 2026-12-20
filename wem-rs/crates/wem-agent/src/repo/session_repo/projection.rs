@@ -16,7 +16,9 @@ use wem_db::{HistoryActionRow, MessageRow, RepoError, SessionStore};
 
 use wem_agent_core::model::vocabulary::ContentBlock;
 
-use crate::agent::ledger::{AgentMessage, HistoryAction, MessageKind, RunEnded};
+use crate::agent::history::HistoryAction;
+use crate::agent::message::{AgentMessage, MessageKind};
+use crate::agent::runtime::RunEnded;
 
 /// 一条从日志里读出来的消息及其存储位置。
 #[derive(Clone)]
@@ -758,8 +760,8 @@ mod tests {
     // 既是模块名又是函数名，从父模块导入会在两个命名空间里撞车
     use super::super::append::{append, write_history};
     use super::*;
-    use crate::agent::ledger::HistoryWrite;
-    use crate::agent::ledger::MessageSender;
+    use crate::agent::history::HistoryWrite;
+    use crate::agent::message::MessageSender;
     use wem_db::Db;
 
     /// 回退动作写下的装饰行：正文为空，不参与「视图里还剩哪些对话」的断言
@@ -1037,8 +1039,8 @@ mod tests {
                 "s1",
                 Some("s1"),
                 &HistoryWrite::RunEnded {
-                    run: crate::agent::ledger::RunEnded {
-                        outcome: crate::agent::ledger::RunOutcome::Completed,
+                    run: crate::agent::runtime::RunEnded {
+                        outcome: crate::agent::runtime::RunOutcome::Completed,
                         error: None,
                         at: "t".into(),
                     },
@@ -1552,7 +1554,7 @@ mod tests {
     /// 这些边界的全部组合，这条能
     #[test]
     fn bounded_load_folds_the_same_view_as_a_full_load_on_random_histories() {
-        use crate::agent::ledger::{RunEnded, RunOutcome};
+        use crate::agent::runtime::{RunEnded, RunOutcome};
 
         /// 确定性的小伪随机数（xorshift64）：样本可复现，不为一条测试引入 rand
         struct Rng(u64);

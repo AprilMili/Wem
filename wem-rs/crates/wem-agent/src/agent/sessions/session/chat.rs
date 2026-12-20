@@ -8,14 +8,14 @@
 use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::inbox::QueuedInput;
-use crate::agent::ledger::AgentMessage;
-use crate::agent::ledger::MessageSender;
+use crate::agent::inbox::DeliveryTiming;
+use crate::agent::message::AgentMessage;
+use crate::agent::message::MessageSender;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
-use crate::agent::ledger::InputCommand;
-use crate::agent::ledger::InputPersistFn;
+use crate::agent::history::InputCommand;
+use crate::agent::history::InputPersistFn;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
 use crate::agent::sessions::notice_bus::Notice;
 use crate::agent::sessions::types::StartChatError;
@@ -53,9 +53,8 @@ impl Session {
             &runtime,
             &self.id,
             Delivery {
-                message,
-                source: Arc::new(crate::agent::sessions::inbound_source::InboundSource::User),
-                mode,
+                input: crate::agent::sessions::inbound_source::InboundSource::User
+                    .queued(message, mode),
                 request_id: normalized_request_id,
                 on_done: None,
                 run_lease: Some(run_lease),
@@ -107,14 +106,19 @@ impl Session {
                 unreachable!("已确认条目存在，dequeue 不可能落空");
             };
             (
-                input.message.text_content().unwrap_or_default().to_string(),
-                input.source,
+                input
+                    .input
+                    .message
+                    .text_content()
+                    .unwrap_or_default()
+                    .to_string(),
+                input.input.origin,
             )
         };
         let _ = self.main_agent.event_tx.send(AgentUpdate::InputClaimed {
             id: id.to_string(),
             text: text.clone(),
-            source,
+            origin: source,
         });
         self.signal_metadata();
         Ok(text)
@@ -207,7 +211,6 @@ impl Session {
     /// 后台任务完成、子 agent 交回都是模型正在等的答案。
     /// 等整轮结束意味着本轮内看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
     pub async fn inject_and_start(&self, notice: Notice) -> Result<(), String> {
-        use crate::agent::inbox::DeliveryTiming;
         let run_lease = self
             .work_lease()
             .await
@@ -232,9 +235,7 @@ impl Session {
             &runtime,
             &self.id,
             Delivery {
-                message: msg,
-                source: Arc::new(notice.source),
-                mode: DeliveryTiming::NextStep,
+                input: notice.source.queued(msg, DeliveryTiming::NextStep),
                 request_id: None,
                 on_done: None,
                 run_lease: Some(run_lease),
@@ -256,17 +257,10 @@ impl Session {
 
     // ─── 排队输入视图 ───────────────────────────
 
-    pub async fn queued_inputs(&self) -> Vec<QueuedInput> {
+    pub async fn queued_inputs(&self) -> Vec<crate::agent::runtime::PendingMessage> {
         let runtime = self.runtime();
         let rt = runtime.lock().await;
-        rt.pending
-            .iter()
-            .map(|p| QueuedInput {
-                id: p.id.clone(),
-                text: p.message.text_content().unwrap_or_default().to_string(),
-                timing: p.timing,
-            })
-            .collect()
+        rt.pending.iter().cloned().collect()
     }
 }
 
@@ -278,6 +272,7 @@ fn normalize_request_id(request_id: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use crate::agent::config::AgentConfig;
+    use crate::agent::inbox::DeliveryTiming;
 
     use crate::agent::sessions::registry::SessionRegistry;
 
@@ -285,7 +280,6 @@ mod tests {
     /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
     #[tokio::test]
     async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
-        use crate::agent::inbox::DeliveryTiming;
         use crate::agent::runtime::AgentRunState;
 
         let mgr = SessionRegistry::new();
@@ -320,16 +314,16 @@ mod tests {
             let rt = runtime.lock().await;
             assert_eq!(rt.pending.len(), 3, "三条都进同一条待投递队列");
             assert_eq!(
-                rt.pending[0].timing,
+                rt.pending[0].input.timing,
                 DeliveryTiming::NextTurn,
                 "缺省是等本轮结束"
             );
             assert_eq!(
-                rt.pending[1].timing,
+                rt.pending[1].input.timing,
                 DeliveryTiming::NextStep,
                 "steer 是并入当前轮"
             );
-            assert_eq!(rt.pending[2].timing, DeliveryTiming::NextTurn);
+            assert_eq!(rt.pending[2].input.timing, DeliveryTiming::NextTurn);
         }
 
         // abort：队列原样保留——排着的消息由下一轮按序发出去
@@ -344,13 +338,13 @@ mod tests {
             // 下一轮起轮时整队提档，按序投递
             let drained = rt.drain_pending();
             assert_eq!(drained.len(), 3);
-            assert_eq!(drained[0].message.text_content(), Some("later task"));
+            assert_eq!(drained[0].input.message.text_content(), Some("later task"));
             assert_eq!(
-                drained[1].message.text_content(),
+                drained[1].input.message.text_content(),
                 Some("stop touching tests"),
                 "被打断时排着的那句仍在队里、位置不变"
             );
-            assert_eq!(drained[2].message.text_content(), Some("also later"));
+            assert_eq!(drained[2].input.message.text_content(), Some("also later"));
             assert!(rt.drain_pending().is_empty(), "再取为空");
         }
 
@@ -372,7 +366,7 @@ mod tests {
             .unwrap();
         let drained = runtime.lock().await.drain_pending();
         assert_eq!(drained.len(), 2, "两档混排一次取尽且保序");
-        assert_eq!(drained[0].message.text_content(), Some("steer me"));
-        assert_eq!(drained[1].message.text_content(), Some("follow me"));
+        assert_eq!(drained[0].input.message.text_content(), Some("steer me"));
+        assert_eq!(drained[1].input.message.text_content(), Some("follow me"));
     }
 }

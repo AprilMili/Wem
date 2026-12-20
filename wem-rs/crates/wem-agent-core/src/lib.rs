@@ -1,7 +1,8 @@
 ﻿//! Wem Agent Core — 内核：领域与执行层
 //!
-//! 这里放引擎本身：上下文装配、压缩、计量，权限引擎，工具平台，后台作业框架，
-//! 事件、消息记录与执行循环。会话层与应用层（SessionRegistry、
+//! 这里放引擎本身：上下文管理的接口（trait ContextManager 与它的形状），
+//! 权限引擎，工具平台，后台作业框架，事件、消息记录与执行循环。
+//! 上下文的装配/压缩/计量实现与会话层、应用层（SessionRegistry、
 //! 落库、音频、产品配置合流）在 wem-agent；本 crate 不认识它们，依赖只有
 //! 一个方向：wem-agent → 本 crate（tests/dependencies.rs 钉着）。
 //!

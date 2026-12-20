@@ -53,7 +53,7 @@ impl App {
     }
 
     /// 前插历史条目：清掉按绝对行锚定的旧选区，并把视图锚回原来的位置
-    fn prepend_history(&mut self, entries: Vec<ChatEntry>) {
+    pub(crate) fn prepend_history(&mut self, entries: Vec<ChatEntry>) {
         if entries.is_empty() {
             return;
         }
@@ -64,8 +64,13 @@ impl App {
         self.main.chat.prepend_entries(entries);
         self.main.scroll.auto_follow = false;
         // 前插会让内容整体下移：渲染侧把这批新行的行数补到 offset 上，
-        // 视图才不会跳到新内容的最顶端
-        self.main.scroll.anchor_before = Some(self.main.scroll.last_total);
+        // 视图才不会跳到新内容的最顶端。两次前插挤在同一帧（滚轮连按 + 拖选
+        // 都会触发加载）时锚点要留在**最早**那次的水位：覆盖成最新的 last_total
+        // 只会补回一页的差额，另一页把视图整体顶上去——「选着选着跳回之前的内容」
+        self.main.scroll.anchor_before = Some(match self.main.scroll.anchor_before {
+            Some(before) => before,
+            None => self.main.scroll.last_total,
+        });
         self.needs_redraw = true;
     }
 
@@ -632,9 +637,9 @@ impl App {
                 // 首行先说「会不会被打扰」——用户最常问的就是这个；
                 // 规则明细跟在后面
                 let mut lines = vec![if snapshot.bypass {
-                    "权限：免打扰已开（跳过一切询问；deny 规则仍生效）".to_string()
+                    "权限：免打扰已开（跳过 ask 规则；deny 与 Forbid 仍生效）".to_string()
                 } else {
-                    "权限：免打扰关（ask 规则 / 危险路径 / 危险命令会询问）".to_string()
+                    "权限：免打扰关（ask 规则会询问）".to_string()
                 }];
                 lines.push("规则（deny 组在前，组内 Session > Folder > Global）".to_string());
                 let rules = &snapshot.rules;

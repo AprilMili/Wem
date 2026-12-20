@@ -9,19 +9,18 @@
 //! ——append 回调是 sync 的，不能碰 tokio Mutex）与子 agent 流（裸 append，
 //! 键 = agent_id，不进 sessions 索引表）。
 
+use crate::agent::runtime::ContextPolicy;
 use std::sync::Arc;
-use tokio_util::sync::CancellationToken;
-
-use crate::agent::context::{ContextCompactor, ContextPolicy, ContextProjector};
 
 use crate::agent::endpoints::{AgentConfigTable, ConfigSelector};
 use crate::agent::sessions::runtime_config::ConfigSnapshot;
 
-use crate::agent::ledger::{InputPersistFn, PersistFn};
-use crate::agent::prompt_text::PromptText;
+use crate::agent::history::{InputPersistFn, PersistFn};
+use crate::agent::sessions::prompt_text::DefaultPrompt;
+
 use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::resources::ExecutionResources;
-use crate::agent::tools::tool_stats::AgentStats;
+use crate::agent::stats::AgentStats;
 use crate::agent::tools::{
     EventSink, HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
     HistorySearchHit as ToolHistorySearchHit, ToolRegistry,
@@ -29,10 +28,10 @@ use crate::agent::tools::{
 use crate::repo::Db;
 
 use super::agent_message_log::{AgentMessageLog, MessageRecord, MessageSearchHit};
-use crate::agent::ledger::InputCommand;
+use crate::agent::history::InputCommand;
 
-struct SessionHistoryQuery {
-    db: Option<Db>,
+pub struct SessionHistoryQuery {
+    pub db: Option<Db>,
 }
 
 impl HistoryQuerySource for SessionHistoryQuery {
@@ -80,9 +79,9 @@ pub struct SessionDeps {
     pub global_policy: ContextPolicy,
     /// 模型可见文案的出口：会话装配时确定一次，RuntimeDeps 与 ExecutionResources
     /// 都拿这一份的克隆（内核里 RuntimeDeps.prompt 是唯一的家；换文案只换这一处）
-    pub prompt: Arc<dyn PromptText>,
+    pub prompt: Arc<DefaultPrompt>,
     /// 环境探针：环境块与文件夹说明书的事实从哪来（本机找 .git、跑 git、带缓存）
-    pub probe: Arc<dyn wem_agent_core::agent::context::EnvironmentProbe>,
+    pub probe: Arc<dyn crate::agent::context::EnvironmentProbe>,
 }
 
 /// 会话装配好的一组执行服务。tasks 与 inbox 和内核能力包、执行资源里是同一份
@@ -128,15 +127,7 @@ impl SessionDeps {
             ledger,
             crate::agent::tools::builtin::shell_exec::DEFAULT_FOREGROUND_WAIT,
         ));
-        // 持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对「读过/写过
-        // 哪些文件」的记忆不清零——重启后继续打补丁不需要从头重读每个文件
-        //（file_tracker.rs 的 persist 注释）
         let execution = Arc::new(ExecutionResources::new(
-            Arc::new(
-                crate::agent::tools::file_tracker::FileReadTracker::persistent(Arc::new(
-                    crate::agent::sessions::fingerprint_store::FileFingerprintStore::at_data_root(),
-                )),
-            ),
             tasks.clone(),
             Arc::new(crate::agent::tools::ToolCapabilities {
                 background: background.clone(),
@@ -199,7 +190,7 @@ impl SessionDeps {
         Arc::new(move |command: InputCommand| stream.write_input(&command))
     }
 
-    fn history_query_source(&self) -> Arc<dyn HistoryQuerySource> {
+    pub(crate) fn history_query_source(&self) -> Arc<dyn HistoryQuerySource> {
         Arc::new(SessionHistoryQuery {
             db: self.db.clone(),
         })
@@ -216,12 +207,11 @@ impl SessionDeps {
         input_persist_fn: InputPersistFn,
         execution: Arc<ExecutionResources>,
         artifacts: Arc<dyn crate::agent::tools::ArtifactStore>,
-        edit_snapshots: Arc<dyn crate::agent::tools::EditSnapshotStore>,
-        session_cancel: CancellationToken,
         configs: &AgentConfigTable,
         main_config_key: &str,
         agent_config: &crate::agent::config::AgentConfig,
         agent_id: &str,
+        scope_id: &str,
         enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
     ) -> RuntimeDeps {
         let kind = crate::agent::sessions::role_of(agent_id);
@@ -238,7 +228,6 @@ impl SessionDeps {
                 main_config_key.to_string(),
             )),
             compaction_protocol: compact_api,
-            compaction: compaction_strategy_of(agent_config),
             working_dir: agent_config.working_dir.clone(),
             budget_tokens: agent_config.budget_tokens,
             context_max_tokens,
@@ -247,28 +236,29 @@ impl SessionDeps {
             tools: self.tools.clone(),
             execution,
             artifact_store: artifacts,
-            edit_snapshots,
-            globals: Arc::new(crate::agent::sessions::runtime_config::SessionGlobals(
-                self.config.clone(),
-            )),
+            // 钩子在 agent 出生时从当前配置定格一份（运行期不再跟随热重载）
+            hooks: Arc::new(current.hooks.clone()),
             stats: self.stats.clone(),
             sink,
-            projector: Arc::new(ContextProjector),
-            transform: Arc::new(ContextCompactor::new(persist_fn.clone(), session_cancel)),
+            projector: Arc::new(wem_agent_core::agent::runtime::ContextProjector),
+            context_factory: Arc::new(crate::agent::context::ContextManagerDeps {
+                prompt: self.prompt.clone(),
+                probe: self.probe.clone(),
+                persist: persist_fn.clone(),
+                compaction: compaction_strategy_of(agent_config),
+            }),
             surface: Arc::new(
                 crate::agent::sessions::agent_tools::SessionToolSurface::new(enabled_sources, kind),
             ),
             prompt: self.prompt.clone(),
-            probe: self.probe.clone(),
-            // 本产品的敏感名：配置目录 .wem（权限规则、hooks、commands 都在里面）
-            // 与配置文件 wem.json。名字是产品约定，内核只按它做路径判定
-            sensitive_files: vec![
-                wem_layout::CONFIG_DIR_NAME.to_string(),
-                wem_layout::CONFIG_FILE_NAME.to_string(),
-            ],
-            persist_fn,
-            input_persist_fn,
-            history: self.history_query_source(),
+            // 记录出口：循环交事实，这里落消息记录并交回进上下文的消息
+            recorder: Arc::new(crate::agent::sessions::SessionRecorder::new(
+                persist_fn,
+                input_persist_fn,
+                Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+                scope_id.to_string(),
+                agent_id.to_string(),
+            )),
         }
     }
 }
@@ -297,13 +287,13 @@ fn compaction_api_of(
 /// 没配就是 core 的阈值策略。名字认不出来只可能是手改了库里的行，退回默认并留痕
 fn compaction_strategy_of(
     agent_config: &crate::agent::config::AgentConfig,
-) -> Arc<dyn wem_agent_core::agent::context::compaction::CompactionStrategy> {
+) -> Arc<dyn crate::agent::context::compaction::CompactionStrategy> {
     let Some(name) = agent_config.compaction_strategy.as_deref() else {
-        return Arc::new(wem_agent_core::agent::context::compaction::ThresholdStrategy::default());
+        return Arc::new(crate::agent::context::compaction::ThresholdStrategy::default());
     };
     crate::agent::harness::compaction_strategy(name).unwrap_or_else(|| {
         tracing::warn!(strategy = name, "不认识的压缩策略名，退回阈值策略");
-        Arc::new(wem_agent_core::agent::context::compaction::ThresholdStrategy::default())
+        Arc::new(crate::agent::context::compaction::ThresholdStrategy::default())
     })
 }
 
@@ -311,7 +301,7 @@ fn compaction_strategy_of(
 mod tests {
     use super::*;
     use crate::agent::endpoints::Catalog;
-    use crate::agent::ledger::AgentMessage;
+    use crate::agent::message::AgentMessage;
 
     /// 配了 `[agent].compaction.model` 就按它造接口（接口与模型成对）；没配 = None
     #[test]

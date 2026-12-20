@@ -11,16 +11,16 @@ use tokio::sync::{Mutex, broadcast};
 
 use crate::agent::AgentKind;
 use crate::agent::config::AgentConfig;
-use crate::agent::inbox::QueuedInput;
-use crate::agent::ledger::RunEnded;
 use crate::agent::runtime::AgentRunState;
+use crate::agent::runtime::RunEnded;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
-use crate::agent::context::{
-    ContextStats, ContextView, UsageSamples, effective_context_budget_tokens,
+use crate::agent::context::{ContextStats, ContextView};
+use crate::agent::runtime::{
+    AgentRuntime, ApprovalRequest, PendingInteraction, QuestionRequest, UsageSamples,
+    effective_context_budget_tokens,
 };
-use crate::agent::runtime::{AgentRuntime, ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::sessions::types::SnapshotError;
 use crate::repo::session_repo::{HistoryEntry, HistoryPage};
 
@@ -62,7 +62,8 @@ pub struct SessionView {
     pub session_id: String,
     pub folder: Option<String>,
     pub roster: SessionRoster,
-    pub queued_inputs: Vec<QueuedInput>,
+    /// 排队区的条目原样出读模型：id 与内容 / 档位一起给，daemon 投影出线
+    pub queued_inputs: Vec<crate::agent::runtime::PendingMessage>,
     pub main_agent: AgentView,
 }
 
@@ -71,7 +72,7 @@ pub struct SessionView {
 pub struct SessionMetadata {
     pub session_id: String,
     pub roster: SessionRoster,
-    pub queued_inputs: Vec<QueuedInput>,
+    pub queued_inputs: Vec<crate::agent::runtime::PendingMessage>,
 }
 
 /// 一条执行单元此刻的状态（内核自己这一份；线上那份在 wem-protocol，由 daemon 投影）。
@@ -374,16 +375,13 @@ impl Session {
             model_window,
             current.context_limits.max_tokens_for(kind),
         );
-        let mut cm = context_manager.lock().await;
-        let user_context = cm.user_context().clone();
         let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface::new(
             self.enabled_sources.clone(),
             kind,
         )
         .names(&agent_config.allowed_tools, &self.deps.tools);
-        let crate::agent::context::ContextPreview { context, usage } = cm
-            .preview(crate::agent::context::PreviewRequest {
-                user_context,
+        let wem_agent_core::agent::runtime::ContextPreview { context, usage } = context_manager
+            .preview(wem_agent_core::agent::runtime::PreviewRequest {
                 working_dir: agent_config.working_dir.clone(),
                 agent_id: agent_id.to_string(),
                 system_prompt_override: agent_config.system_prompt_override.clone(),
@@ -395,14 +393,16 @@ impl Session {
         // 统计口径与条目同源：环境项按条目分类数，消息按索引数（kind / sender 两轴）
         let mut messages = Vec::new();
         for entry in &context.entries {
-            if let crate::agent::context::ContextEntry::Message(message) = entry {
+            if let wem_agent_core::agent::runtime::ContextEntry::Message(message) = entry {
                 messages.push(message.clone());
             }
         }
         let environment_count = context
             .entries
             .iter()
-            .filter(|entry| entry.context_type() == crate::agent::context::ContextType::Environment)
+            .filter(|entry| {
+                entry.context_type() == wem_agent_core::agent::runtime::ContextType::Environment
+            })
             .count()
             // system 与工具声明是字段（恒在），仍是环境项的两个
             + 2;
@@ -480,7 +480,7 @@ impl Session {
                         pending_question,
                     )
                 };
-                let snap = cm.lock().await.snapshot();
+                let snap = cm.snapshot().await;
                 (config, run_state, snap, pending_approval, pending_question)
             } else {
                 let config = self
@@ -627,12 +627,11 @@ impl Session {
         };
         // 只在拿得到锁时写：roster 是高频调用（每次元数据推送都会走），
         // 为了一行环境摘要去排运行时的锁不值得——错过这轮，下一轮补上
+        //（写法走 try_lock：实现内部的锁拿不到就跳过，语义不变）
         if let Ok(runtime) = self.runtime().try_lock() {
             let cm = runtime.context_manager.clone();
             drop(runtime);
-            if let Ok(mut cm) = cm.try_lock() {
-                cm.set_agent_roster(summary);
-            }
+            cm.set_agent_roster(summary).await;
         }
         roster
     }
@@ -749,15 +748,28 @@ mod tests {
         runtime.lock().await.enqueue(
             crate::agent::inbox::DeliveryTiming::NextTurn,
             "q1".into(),
-            crate::agent::ledger::AgentMessage::user("queued"),
-            std::sync::Arc::new(crate::agent::sessions::InboundSource::User),
+            crate::agent::message::AgentMessage::user("queued"),
+            1,
+            crate::agent::inbox::InputOrigin {
+                kind: "user".into(),
+                id: None,
+                display_name: None,
+            },
         );
 
         let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
         assert_eq!(view.session_id, id);
         assert_eq!(view.roster.main_agent.id, "main");
         assert_eq!(view.queued_inputs.len(), 1);
-        assert_eq!(view.queued_inputs[0].text, "queued");
+        assert_eq!(
+            view.queued_inputs[0]
+                .input
+                .message
+                .text_content()
+                .unwrap_or_default()
+                .to_string(),
+            "queued"
+        );
     }
 
     #[tokio::test]
@@ -774,11 +786,11 @@ mod tests {
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let log = session.agent_message_log();
-        log.append(&crate::agent::ledger::AgentMessage::user("hello"))
+        log.append(&crate::agent::message::AgentMessage::user("hello"))
             .unwrap();
-        log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
-            run: crate::agent::ledger::RunEnded {
-                outcome: crate::agent::ledger::RunOutcome::Failed,
+        log.write(&crate::agent::history::HistoryWrite::RunEnded {
+            run: crate::agent::runtime::RunEnded {
+                outcome: crate::agent::runtime::RunOutcome::Failed,
                 error: Some("boom".into()),
                 at: "2026-11-12T00:00:00Z".into(),
             },
@@ -792,7 +804,7 @@ mod tests {
         assert_eq!(snapshot.history.entries.len(), 2);
         assert_eq!(
             snapshot.last_run.unwrap().outcome,
-            crate::agent::ledger::RunOutcome::Failed
+            crate::agent::runtime::RunOutcome::Failed
         );
     }
 

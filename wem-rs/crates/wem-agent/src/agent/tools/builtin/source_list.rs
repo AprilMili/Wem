@@ -93,7 +93,12 @@ mod tests {
     #[tokio::test]
     async fn lists_installed_sources_with_their_status() {
         let sources = std::sync::Arc::new(crate::agent::tools::ToolRegistry::new());
-        crate::agent::tools::builtin::register(&sources);
+        crate::agent::tools::builtin::register(
+            &sources,
+            std::sync::Arc::new(crate::tests::EmptyHistory),
+            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new()),
+            std::sync::Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+        );
         crate::tests::install_optional_source(&sources, "demo", "mcp__demo__probe");
         let ctx = crate::tests::test_ctx_with(std::path::Path::new("."), sources);
         let list = SourceList.execute(serde_json::json!({}), &ctx).await;

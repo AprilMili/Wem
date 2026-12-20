@@ -82,7 +82,11 @@ impl Tool for TaskOutput {
          Background commands return the full spill file — pass `offset` to resume \
          reading large outputs.\n\
          Re-checking every few seconds just to see whether it finished is polling and \
-         wastes turns."
+         wastes turns.\n\
+         **A finished or unknown task is over**: its completion notice already carried \
+         the exit status and output tail, and nothing new will ever appear under that \
+         id. Do not read it again and do not schedule a wake-up to check on it — \
+         do something else or end your turn."
     }
 
     fn summary(&self, args: &Value, result: &ToolResult) -> String {
@@ -157,19 +161,18 @@ impl TaskOutput {
             .clone()
             .find_for_agent(&ctx.ident.agent_id, task_id)
         else {
-            return Err(format!(
-                "任务 {task_id} 不存在（已结束的任务会从列表移除，完成通知已带输出尾部）；\
-                 用 task_list 查看仍在运行的任务"
-            ));
+            // 查不到 = 这条工作已经有过终答：不是失败。返回 Err 会被模型读成
+            //「失败 → 重试」，配上 timer 就是无限空转（实拍子 agent 反复读同一个
+            // 已删的 id）
+            return Ok(unknown_task_note(task_id));
         };
-        // 运行中节流：短期内重复查看同一任务直接拒绝，并说明为什么不必查
-        if !task.status.is_terminal()
-            && let Some(wait) = self.throttle_check(&task.id)
-        {
+        // 运行中节流：短期内重复查看同一任务直接拒绝。不给「过几秒再看」的建议——
+        // 那是在教模型过几秒再查一次；只说完成通知会叫醒它，让它去做别的事
+        if !task.status.is_terminal() && self.throttled(&task.id) {
             return Err(format!(
-                "任务 {} 还在跑，{wait} 秒后再看也不迟：完成通知会自动到达\
-                 （带 exit 状态与输出尾部，那一刻你就被叫醒）。现在先做别的事，\
-                 或结束本轮等通知——反复查看只是在烧轮次",
+                "任务 {} 还在跑：完成通知会自动到达（带 exit 状态与输出尾部，\
+                 那一刻你会被叫醒）。不要再查这个任务，也不要为它设定时器——\
+                 去做别的事，或结束本轮等通知",
                 task.id
             ));
         }
@@ -238,20 +241,27 @@ impl TaskOutput {
 }
 
 impl TaskOutput {
-    /// 运行中任务的查看节流：距上次查看不足最小间隔返回还需等待的秒数，
+    /// 运行中任务的查看节流：距上次查看不足最小间隔就拒（true），
     /// 否则记录本次时刻放行。顺带清理过窗条目（表只随「有人在等的任务」
     /// 增长，天然很小，不需要上限）
-    fn throttle_check(&self, task_id: &str) -> Option<u64> {
+    fn throttled(&self, task_id: &str) -> bool {
         let now = std::time::Instant::now();
         let mut checks = self.recent_checks.lock().unwrap_or_else(|e| e.into_inner());
         checks.retain(|_, at| now.duration_since(*at) < OUTPUT_CHECK_MIN_INTERVAL);
-        if let Some(last) = checks.get(task_id) {
-            let wait = OUTPUT_CHECK_MIN_INTERVAL.saturating_sub(now.duration_since(*last));
-            return Some(wait.as_secs().max(1));
+        if checks.contains_key(task_id) {
+            return true;
         }
         checks.insert(task_id.to_string(), now);
-        None
+        false
     }
+}
+
+/// 查不到任务时的答复：这一次调用本身就是终答，不给模型「再试一次」的理由
+fn unknown_task_note(task_id: &str) -> String {
+    format!(
+        "任务 {task_id} 已结束并从列表移除。它的完成通知（带 exit 状态与输出尾部）已经发过；\
+         不会再有新输出，不要再轮询这个 id。要看仍在运行的任务，用 task_list。"
+    )
 }
 
 /// 跑了多久，写成人读的形式。ended_at 是 None 表示还在跑，算到现在；给了
@@ -343,10 +353,20 @@ mod tests {
     #[test]
     fn output_check_is_throttled_per_task() {
         let tool = TaskOutput::default();
-        assert_eq!(tool.throttle_check("t1"), None, "首次查看放行");
-        let wait = tool.throttle_check("t1").expect("窗口内应被节流");
-        assert!((1..=10).contains(&wait), "等待秒数在窗口内: {wait}");
-        assert_eq!(tool.throttle_check("t2"), None, "不同任务不受牵连");
+        assert!(!tool.throttled("t1"), "首次查看放行");
+        assert!(tool.throttled("t1"), "窗口内再查被拒");
+        assert!(!tool.throttled("t2"), "不同任务不受牵连");
+    }
+
+    /// 查不到的 id 是终答（Ok），不是错误：报错会被模型当成「失败 → 重试」
+    #[test]
+    fn an_unknown_task_id_is_a_terminal_answer_not_an_error() {
+        let note = unknown_task_note("bg-9");
+        assert!(note.contains("bg-9"), "{note}");
+        assert!(note.contains("已结束并从列表移除"), "{note}");
+        assert!(note.contains("完成通知"), "{note}");
+        assert!(note.contains("不要再轮询"), "{note}");
+        assert!(note.contains("task_list"), "{note}");
     }
 
     #[test]

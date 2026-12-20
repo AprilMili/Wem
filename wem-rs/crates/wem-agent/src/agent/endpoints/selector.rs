@@ -13,7 +13,6 @@ use crate::agent::endpoints::declaration::EndpointInfo;
 use crate::agent::endpoints::selection::parse_model_selection;
 use crate::agent::settings::AgentSettings;
 
-use wem_agent_core::agent::prompt_text::PromptText;
 use wem_agent_core::agent::runtime::{ModelSelector, ResolveFailure};
 use wem_agent_core::model::EndpointConfig;
 use wem_agent_core::model::Model;
@@ -139,7 +138,10 @@ impl ModelSelector for ConfigSelector {
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
-pub fn build_catalog(cfg: &AgentSettings, prompt: &dyn PromptText) -> Result<Catalog, String> {
+pub fn build_catalog(
+    cfg: &AgentSettings,
+    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
+) -> Result<Catalog, String> {
     let endpoints = build_endpoints(cfg, prompt)?;
     let ids: Vec<String> = endpoints.iter().map(|(_, info)| info.id.clone()).collect();
     let selection = if cfg.model.trim().is_empty() {
@@ -157,7 +159,7 @@ type EndpointRoute = (EndpointConfig, EndpointInfo);
 
 fn build_endpoints(
     cfg: &AgentSettings,
-    prompt: &dyn PromptText,
+    prompt: &dyn crate::agent::sessions::prompt_text::AssemblyPrompt,
 ) -> Result<Vec<EndpointRoute>, String> {
     let infos = resolve_infos(cfg)?;
 

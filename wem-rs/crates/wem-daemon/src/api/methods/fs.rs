@@ -14,8 +14,9 @@ use crate::api::wire::projection::outbound::{
 };
 use crate::api::wire::reply::{decode, to_value};
 
+use wem_agent::agent::permission::engine_for;
 use wem_agent::agent::sessions::FileReadError;
-use wem_agent::agent::sessions::session::files::{engine_for, fs_list_in, fs_read_in, fs_write_in};
+use wem_agent::agent::sessions::session::files::{fs_list_in, fs_read_in, fs_write_in};
 
 #[derive(Deserialize)]
 struct PathParams {

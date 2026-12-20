@@ -187,17 +187,16 @@ impl Session {
         if enabled {
             new_config.enabled_sources.push(source_id.to_string());
         }
-        // 两份 schema 预算一把 cm 锁内取齐：policy_for 只读配置，这里不假设
+        // 两份 schema 预算先后取齐：policy_for 只读配置，这里不假设
         // enabled_sources 与预算无关，新旧各算一次
-        let (old_budget, new_budget) = {
-            let cm = context_manager.lock().await;
-            (
-                cm.policy_for(old_config.context_policy.as_ref())
-                    .tool_schema_budget_tokens,
-                cm.policy_for(new_config.context_policy.as_ref())
-                    .tool_schema_budget_tokens,
-            )
-        };
+        let old_budget = context_manager
+            .policy_for(old_config.context_policy.as_ref())
+            .await
+            .tool_schema_budget_tokens;
+        let new_budget = context_manager
+            .policy_for(new_config.context_policy.as_ref())
+            .await
+            .tool_schema_budget_tokens;
 
         // surface 解析与校验都在锁外
         // 新旧各用一个临时工具面（来源开关就是它读的那份名单）
@@ -361,7 +360,7 @@ mod tests {
     async fn source_set_enabled_rejects_core_and_schema_overflow() {
         let mgr = SessionRegistry::new();
         crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
-        let policy = crate::agent::context::ContextPolicy {
+        let policy = crate::agent::runtime::ContextPolicy {
             tool_schema_budget_tokens: 1,
             ..Default::default()
         };

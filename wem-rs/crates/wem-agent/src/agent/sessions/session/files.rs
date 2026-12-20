@@ -75,16 +75,9 @@ impl Session {
 // 全局/文件夹规则引擎」，校验与读取是同一份代码
 
 /// 该文件夹的权限引擎：全局规则 + 该文件夹的规则（引擎本来就加载这两层）。
-/// 没有会话时用它
-pub fn engine_for(folder: &Path) -> PermissionEngine {
-    PermissionEngine::new(
-        folder,
-        vec![
-            wem_layout::CONFIG_DIR_NAME.to_string(),
-            wem_layout::CONFIG_FILE_NAME.to_string(),
-        ],
-    )
-}
+/// 只有测试用它（真实路径走会话引擎或 registry 装配）
+#[cfg(test)]
+use crate::agent::permission::engine_for;
 
 /// fs.list：一层目录的一页。空字符串 = 根本身。分页稳定：整层按名字排序
 ///（大小写归一，再按原名破平）之后才切片，翻页不漏也不重
@@ -192,7 +185,7 @@ pub async fn fs_read_in(
 
     // 边读边算版本：预览只留开头这一段，但 version 必须是**完整字节**的哈希——
     // 否则被截断的大文件打开后一保存就撞冲突
-    let mut hasher = wem_agent_core::agent::tools::file_tracker::VersionHasher::new();
+    let mut hasher = crate::agent::tools::shared::file_tracker::VersionHasher::new();
     let mut head = Vec::new();
     {
         let mut file = tokio::fs::File::open(&target)
@@ -374,7 +367,7 @@ pub async fn fs_write_in(
     let current = tokio::fs::read(&target).await.ok();
     let current_version = current
         .as_ref()
-        .map(|bytes| wem_agent_core::agent::tools::file_tracker::content_version(bytes));
+        .map(|bytes| crate::agent::tools::shared::file_tracker::content_version(bytes));
     let allowed = match (expected_version, &current_version) {
         // 只许新建：文件不在才放行
         (None, None) => true,
@@ -397,7 +390,7 @@ pub async fn fs_write_in(
     }
     atomic_write(&target, content.as_bytes())?;
     Ok(FileWriteOutcome {
-        version: Some(wem_agent_core::agent::tools::file_tracker::content_version(
+        version: Some(crate::agent::tools::shared::file_tracker::content_version(
             content.as_bytes(),
         )),
         conflict: None,
@@ -672,7 +665,7 @@ mod tests {
         assert!(view.content.len() < full.len(), "正文只给前面一段");
         assert_eq!(
             view.version,
-            wem_agent_core::agent::tools::file_tracker::content_version(full.as_bytes()),
+            crate::agent::tools::shared::file_tracker::content_version(full.as_bytes()),
             "version 必须是完整字节的哈希，不是截断后那段的"
         );
     }

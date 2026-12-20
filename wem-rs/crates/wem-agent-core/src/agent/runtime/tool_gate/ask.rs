@@ -218,23 +218,11 @@ impl crate::agent::tools::AskSink for LoopAskSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::context::{ContextPolicy, ContextProjector};
     use crate::agent::events::event_stream::AgentEventStream;
+    use crate::agent::permission::{PermissionEngine, RuleSet};
     use crate::agent::runtime::{AgentRuntime, ExecutionResources, RuntimeDeps};
+    use crate::agent::runtime::{ContextPolicy, ContextProjector};
     use crate::agent::tools::ToolRegistry;
-    use crate::agent::tools::tool_stats::AgentStats;
-    use crate::tests::NoCompaction;
-
-    struct NoHistory;
-
-    impl crate::agent::tools::HistoryQuerySource for NoHistory {
-        fn search(
-            &self,
-            _: crate::agent::tools::HistoryQuery,
-        ) -> Result<Vec<crate::agent::tools::HistorySearchHit>, String> {
-            Ok(Vec::new())
-        }
-    }
 
     async fn runtime() -> Arc<Mutex<AgentRuntime>> {
         let deps = RuntimeDeps {
@@ -247,30 +235,28 @@ mod tests {
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             tools: Arc::new(ToolRegistry::new()),
-            globals: Arc::new(crate::tests::TestGlobals::new()),
+            hooks: Arc::new(crate::agent::hook::HookEngine::new(Vec::new())),
             execution: Arc::new(ExecutionResources::new_for_test()),
             artifact_store: Arc::new(crate::tests::TestArtifactStore),
-            edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
-            stats: Arc::new(AgentStats::new()),
+            stats: Arc::new(crate::tests::NoopStats),
             sink: Arc::new(AgentEventStream::new("test-session", "main")),
             projector: Arc::new(ContextProjector),
-            transform: Arc::new(NoCompaction),
-            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
+            context_factory: Arc::new(crate::tests::TestContextFactory),
             surface: Arc::new(crate::tests::AllToolsSurface),
             prompt: Arc::new(crate::tests::TestPrompt::default()),
-            probe: Arc::new(crate::tests::TestProbe),
-            sensitive_files: Vec::new(),
-            persist_fn: Arc::new(|_| Ok(())),
-            input_persist_fn: Arc::new(|_| Ok(())),
-            history: Arc::new(NoHistory),
+            recorder: Arc::new(crate::tests::NoopRecorder),
         };
         Arc::new(Mutex::new(AgentRuntime::new(
             crate::agent::runtime::AgentRuntimeInit {
                 id: "main".to_string(),
                 context_policy: None,
                 window: None,
-                permission: None,
+                permission: Arc::new(Mutex::new(PermissionEngine::with_rules(
+                    RuleSet::default(),
+                    false,
+                ))),
                 global_policy: ContextPolicy::default(),
+                user_context: crate::agent::runtime::UserContext::default(),
                 initial_context: Vec::new(),
                 scope_cancel: tokio_util::sync::CancellationToken::new(),
                 deps,

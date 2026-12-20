@@ -40,7 +40,7 @@ impl ToolGate {
         clearance: Clearance,
         tool_set: &AgentToolSet,
     ) -> ToolContext {
-        let snap = self.context_manager.lock().await.snapshot();
+        let snap = self.context_manager.snapshot().await;
         let scope_cancel = self.runtime.lock().await.scope_cancel.clone();
         ToolContext {
             prompt: self.deps.prompt.clone(),
@@ -58,43 +58,16 @@ impl ToolGate {
             },
             resources: ToolResources {
                 sources: self.deps.tools.clone(),
-                history: self.deps.history.clone(),
                 visible_sources: std::sync::Arc::new(tool_set.discoverable_source_ids()),
                 active_sources: std::sync::Arc::new(tool_set.source_ids()),
                 deferred_sources: std::sync::Arc::new(
                     tool_set.deferred_source_ids().iter().cloned().collect(),
                 ),
-                file_tracker: self.deps.execution.file_tracker.clone(),
                 ask: std::sync::Arc::new(LoopAskSink {
                     runtime: self.runtime.clone(),
                     sink: self.deps.sink.clone(),
                     cancel: self.cancel.clone(),
                 }),
-                snapshot: {
-                    // 快照出口：本轮首次编辑时开点、同文件只存一次——存的是
-                    // 「本轮起点」的原文（撤销语义 = 退回本轮之前）。开不了点、
-                    // 存不进都静默放弃：快照是安全带，不能阻塞编辑本身
-                    let store = self.deps.edit_snapshots.clone();
-                    let state = self.snapshot_state.clone();
-                    std::sync::Arc::new(move |path: &std::path::Path| {
-                        let Ok(mut guard) = state.lock() else { return };
-                        if guard.is_none() {
-                            match store.open_point() {
-                                Some(point) => {
-                                    *guard = Some((point, std::collections::HashSet::new()))
-                                }
-                                None => return,
-                            }
-                        }
-                        let Some((point, seen)) = guard.as_mut() else {
-                            return;
-                        };
-                        if !seen.insert(path.to_path_buf()) {
-                            return;
-                        }
-                        store.save_file(point, path);
-                    })
-                },
             },
             capabilities: self.deps.execution.capabilities.clone(),
             artifacts: self.deps.artifact_store.clone(),

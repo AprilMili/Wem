@@ -6,13 +6,13 @@
 //! EndpointInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个内核
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
 
-use wem_agent::agent::context::ContextPolicy;
 use wem_agent::agent::endpoints::{EndpointInfo, ModelInfo};
 use wem_agent::agent::harness::{HarnessConfig, HarnessConfigTable};
 use wem_agent::agent::hook::{HookConfig, HookEvent};
 use wem_agent::agent::settings::{AgentSettings, ContextLimits};
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
+use wem_agent_core::agent::runtime::ContextPolicy;
 use wem_agent_core::model::ModelApiKind;
 use wem_agent_core::model::{ModelCapabilities, ModelCost, ModelInput};
 use wem_protocol::settings;

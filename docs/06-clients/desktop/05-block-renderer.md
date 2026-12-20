@@ -50,7 +50,7 @@ flowchart TB
 同一个事实只留一份，谁都用这些：
 
 - **块类型**：协议的 `BlockNode`（`wem-protocol/src/wire/knowledge/tree.rs` → 生成的 `api/generated/BlockNode.ts`）。渲染器只认它，不另造一套。
-- **Markdown → 块树**：`components/block/markdownToBlocks.ts`。mdast（CommonMark + GFM + `$$` 公式 + `==高亮==`），只做 mdast → BlockNode 的搬运：文本块的正文写回行内 Markdown，表格整张写回 GFM 源码，引用的段落都在子块里（后端不许引用块自己带正文），一段只有一张图时成图片块。解析的副产物留给对话用：每块在原文里的源码（复制）和它所属的顶层块（块级选中归到顶层块）。智能粘贴也走这一份：`isMultiBlockMarkdown` 判要不要拆块，块 ID 由编辑器另发（解析出来的偏移 ID 两次粘贴会撞）。
+- **Markdown → 块树**：`components/block/markdownToBlocks.ts`，只给对话区用。mdast（CommonMark + GFM + `$$` 公式 + `==高亮==`），只做 mdast → BlockNode 的搬运：文本块的正文写回行内 Markdown，表格整张写回 GFM 源码，引用的段落都在子块里（后端不许引用块自己带正文），一段只有一张图时成图片块。解析的副产物留给对话用：每块在原文里的源码（复制）和它所属的顶层块（块级选中归到顶层块）。编辑器的粘贴不走这里：剪贴板的文字发给内核切成块（`blocks.from_markdown`），复制也把块发给内核写成 Markdown（`blocks.to_markdown`），和导入导出共用内核那一份换算；对话里按原文偏移定的块 ID 编辑器不用，粘进文档的块都另发 ID。
 - **行内**：`editor/core/inlineMarkdown.ts` 定义行内节点与 HTML 写法，编辑器的 contentEditable 和只读块树都用它，行内样式因此是同一套；链接在编辑器里是带属性的 span，在只读处是 `a`。mdast 的行内节点到行内节点的搬运在 `components/block/inlineNodes.ts`，解析块树时顺手按正文记下每段的行内节点，渲染时同一串文字不再解析一遍。`==高亮==` 的语法用 mdast 生态里现成的 `micromark-extension-mark`，mdast 一侧的进出在 `components/block/markExtension.ts`，渲染成和编辑器同一个 `<mark>`。
 - **代码高亮**：静态实现用 `codeHighlight.ts`（highlight.js 常用语言集）；可编辑的代码块在 CodeMirror 里用自己的高亮（`codeblock/cm6-theme.ts`）。
 - **表格源码**：`editor/core/tableMarkdown.ts`。拆格子、读对齐、认分隔行只有这一份；粘贴、表格块、只读表格都从它取。

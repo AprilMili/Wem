@@ -1,11 +1,14 @@
 //! 正文：块树的文本形式——读成块树、写成规范形式、核对结构。
 //!
 //! 文件里属性平铺在块上，一个块才能只占一行；读的时候收进 props，写的时候摊开，都在这里。
+//! 根上带格式版本：{"id":…,"type":"doc","format":N,…}。它说这篇正文按哪一代的形状写，
+//! 块按类型升级是知识库的事（wem-knowledge 的 tree::migration），这里只认数字、不认含义。
 //!
 //! 读是宽容的。多余的空白、另一种键序、认不出的键都能读，认不出的键进属性，内容不丢。
-//! 写是严格的。同一棵树永远写出同一串字节：一个块占一行，键先写 id 和 type，其余按键名
-//! 排序，children 永远在最后。读进来时不合规范的空白和键序，写出来就是规范形式——这是
-//! 解析再保存时唯一会变的字节。
+//! 没写版本的正文是第一代：第一代的文件就是这么写的，它按写它时的那份代码理解。
+//! 写是严格的。同一棵树永远写出同一串字节：一个块占一行，键先写 id 和 type，根上再写
+//! format，其余按键名排序，children 永远在最后。读进来时不合规范的空白和键序，写出来就是
+//! 规范形式——这是解析再保存时唯一会变的字节。
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -14,6 +17,12 @@ use serde_json::{Map, Value};
 
 use crate::block::{Block, Blocks, ROOT_KIND};
 use crate::document::{Document, Unrecognized};
+
+/// 正文现在的格式版本。块在文件里的形状变了就加一，老版本在读的时候迁上来。
+pub(super) const FORMAT: u32 = 2;
+
+/// 第一代。文件里没写版本的正文按它读。
+const FIRST_FORMAT: u32 = 1;
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -31,6 +40,8 @@ pub enum BodyError {
     EmptyType { id: String },
     #[error("id {id} 在这篇文档里出现了两次")]
     DuplicateId { id: String },
+    #[error("正文的格式版本是 {found}，这里最高认 {supported}")]
+    UnsupportedFormat { found: u32, supported: u32 },
 }
 
 // ─── 读 ──────────────────────────────────────────────────────────
@@ -39,6 +50,8 @@ pub enum BodyError {
 pub(super) struct Body {
     pub(super) id: String,
     pub(super) title: String,
+    /// 这篇正文按哪一代格式写的。
+    pub(super) format: u32,
     pub(super) props: Map<String, Value>,
     pub(super) children: Vec<Block>,
 }
@@ -49,6 +62,9 @@ struct RawDocument {
     id: String,
     #[serde(default)]
     title: String,
+    /// 格式版本。第一代的文件不写它。
+    #[serde(default)]
+    format: Option<u32>,
     #[serde(flatten)]
     props: Map<String, Value>,
     #[serde(default)]
@@ -59,14 +75,16 @@ impl Document {
     /// 从正文读出一篇文档。包里只有正文时才用得上：资源和认不出的部分都空着。
     pub fn from_text(text: &str) -> Result<Document, BodyError> {
         let body = read(text)?;
-        Ok(Document::new(
+        let mut document = Document::new(
             body.id,
             body.title,
             body.props,
             body.children,
             BTreeMap::new(),
             Unrecognized::default(),
-        ))
+        );
+        document.format = body.format;
+        Ok(document)
     }
 
     /// 正文条目的内容，也就是规范形式的块树。
@@ -82,9 +100,17 @@ pub(super) fn read(text: &str) -> Result<Body, BodyError> {
     let root: RawDocument =
         serde_json::from_value(value).map_err(|error| BodyError::Json(error.to_string()))?;
     check_ids(&root)?;
+    let format = root.format.unwrap_or(FIRST_FORMAT);
+    if !(FIRST_FORMAT..=FORMAT).contains(&format) {
+        return Err(BodyError::UnsupportedFormat {
+            found: format,
+            supported: FORMAT,
+        });
+    }
     Ok(Body {
         id: root.id,
         title: root.title,
+        format,
         props: root.props,
         children: root.children,
     })
@@ -143,6 +169,7 @@ enum Field<'a> {
 /// 正文的规范形式：根一块，每个块占一行。
 fn text_of(document: &Document) -> String {
     let mut out = String::new();
+    let fixed = [("format", Field::Value(&Value::from(document.format)))];
     let mut fields: Vec<(&str, Field)> = vec![("title", Field::Text(document.title()))];
     fields.extend(
         document
@@ -150,26 +177,43 @@ fn text_of(document: &Document) -> String {
             .iter()
             .map(|(key, value)| (key.as_str(), Field::Value(value))),
     );
-    write_head(&mut out, document.id(), ROOT_KIND, fields);
+    write_head(&mut out, document.id(), ROOT_KIND, &fixed, fields);
     write_children(&mut out, document.blocks(), 0);
     out.push('\n');
     out
 }
 
-fn write_head(out: &mut String, id: &str, block_type: &str, mut fields: Vec<(&str, Field)>) {
+/// 一块的头：id、type，然后是 fixed 里根上才有的键（format），其余按键名排。
+fn write_head(
+    out: &mut String,
+    id: &str,
+    block_type: &str,
+    fixed: &[(&str, Field<'_>)],
+    mut fields: Vec<(&str, Field<'_>)>,
+) {
     out.push_str("{\"id\":");
     out.push_str(&json_string(id));
     out.push_str(",\"type\":");
     out.push_str(&json_string(block_type));
+    for (key, field) in fixed {
+        out.push(',');
+        out.push_str(&json_string(key));
+        out.push(':');
+        out.push_str(&field_text(field));
+    }
     fields.sort_by(|a, b| a.0.cmp(b.0));
     for (key, field) in fields {
         out.push(',');
         out.push_str(&json_string(key));
         out.push(':');
-        match field {
-            Field::Text(text) => out.push_str(&json_string(text)),
-            Field::Value(value) => out.push_str(&json_value(value)),
-        }
+        out.push_str(&field_text(&field));
+    }
+}
+
+fn field_text(field: &Field<'_>) -> String {
+    match field {
+        Field::Text(text) => json_string(text),
+        Field::Value(value) => json_value(value),
     }
 }
 
@@ -209,7 +253,7 @@ fn write_node(out: &mut String, node: &Block, depth: usize) {
             .iter()
             .map(|(key, value)| (key.as_str(), Field::Value(value))),
     );
-    write_head(out, &node.id, node.block_type.as_str(), fields);
+    write_head(out, &node.id, node.block_type.as_str(), &[], fields);
     write_children(out, &node.children, depth);
 }
 
@@ -226,11 +270,12 @@ fn json_value(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::BodyError;
     use crate::tests::document;
 
     /// 设计稿里的样例，本身就是规范形式
     const SAMPLE: &str = concat!(
-        "{\"id\":\"20261123120000-k3v9q2m\",\"type\":\"doc\",\"title\":\"工具系统笔记\",\"children\":[\n",
+        "{\"id\":\"20261123120000-k3v9q2m\",\"type\":\"doc\",\"format\":2,\"title\":\"工具系统笔记\",\"children\":[\n",
         "  {\"id\":\"20261123120001-a1b2c3d\",\"type\":\"heading\",\"content\":\"工具系统\",\"level\":1},\n",
         "  {\"id\":\"20261123120002-e4f5g6h\",\"type\":\"paragraph\",\"content\":\"工具来自内置和 MCP 两类，细节见 [存储篇](wem://doc/20261123090000-x7y8z9w)。\"},\n",
         "  {\"id\":\"20261123120003-7h8j9k0\",\"type\":\"render\",\"content\":\"{\\\"type\\\":\\\"bar\\\",\\\"data\\\":[1,2,3]}\",\"height\":300,\"renderer\":\"chart\"},\n",
@@ -238,7 +283,7 @@ mod tests {
         "    {\"id\":\"20261123120005-q4r5s6t\",\"type\":\"list_item\",\"content\":\"第一项\"},\n",
         "    {\"id\":\"20261123120006-u7v8w9x\",\"type\":\"list_item\",\"content\":\"第二项\"}\n",
         "  ]},\n",
-        "  {\"id\":\"20261123120008-c4d5e6f\",\"type\":\"image\",\"ref\":\"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3\",\"width\":480}\n",
+        "  {\"id\":\"20261123120008-c4d5e6f\",\"type\":\"image\",\"ref\":\"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3\"}\n",
         "]}\n",
     );
 
@@ -256,7 +301,28 @@ mod tests {
         let uneven = "{ \"type\":\"doc\", \"title\":\"T\", \"id\":\"d1\",\r\n  \"children\":[ {\"content\":\"x\",\"type\":\"paragraph\",\"id\":\"p1\",\"children\":[]}, {\"id\":\"p2\",\"type\":\"code_block\",\"content\":null} ] }";
         assert_eq!(
             document(uneven).text(),
-            "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"T\",\"children\":[\n  {\"id\":\"p1\",\"type\":\"paragraph\",\"content\":\"x\"},\n  {\"id\":\"p2\",\"type\":\"code_block\"}\n]}\n"
+            "{\"id\":\"d1\",\"type\":\"doc\",\"format\":1,\"title\":\"T\",\"children\":[\n  {\"id\":\"p1\",\"type\":\"paragraph\",\"content\":\"x\"},\n  {\"id\":\"p2\",\"type\":\"code_block\"}\n]}\n",
+            "没写版本的是第一代，写回去把版本写明"
+        );
+    }
+
+    #[test]
+    fn the_root_names_the_format_and_a_newer_one_is_refused() {
+        let newer = "{\"id\":\"d1\",\"type\":\"doc\",\"format\":3,\"title\":\"\"}";
+        assert!(matches!(
+            crate::Document::from_text(newer),
+            Err(BodyError::UnsupportedFormat {
+                found: 3,
+                supported: 2
+            })
+        ));
+        assert_eq!(
+            crate::Document::from_text(
+                "{\"id\":\"d1\",\"type\":\"doc\",\"format\":2,\"title\":\"\"}"
+            )
+            .expect("现在的版本读得出来")
+            .format(),
+            2
         );
     }
 
@@ -288,7 +354,7 @@ mod tests {
 
     #[test]
     fn a_nested_props_object_stays_one_property() {
-        let text = "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"props\":{\"x\":1},\"children\":[\n  {\"id\":\"h1\",\"type\":\"heading\",\"props\":{\"level\":2}}\n]}\n";
+        let text = "{\"id\":\"d1\",\"type\":\"doc\",\"format\":2,\"title\":\"\",\"props\":{\"x\":1},\"children\":[\n  {\"id\":\"h1\",\"type\":\"heading\",\"props\":{\"level\":2}}\n]}\n";
         let document = document(text);
         assert_eq!(
             document.props().get("props"),
@@ -305,7 +371,7 @@ mod tests {
         );
         assert_eq!(
             document.text(),
-            "{\"id\":\"d1\",\"type\":\"doc\",\"props\":{\"x\":1},\"title\":\"\",\"children\":[\n  {\"id\":\"h1\",\"type\":\"heading\",\"props\":{\"level\":2}}\n]}\n",
+            "{\"id\":\"d1\",\"type\":\"doc\",\"format\":2,\"props\":{\"x\":1},\"title\":\"\",\"children\":[\n  {\"id\":\"h1\",\"type\":\"heading\",\"props\":{\"level\":2}}\n]}\n",
             "嵌套的 props 原样写回去，只是一个普通属性"
         );
     }

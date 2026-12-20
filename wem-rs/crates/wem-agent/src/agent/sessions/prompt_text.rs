@@ -5,17 +5,159 @@
 
 use std::path::Path;
 
-use wem_agent_core::agent::context::EnvironmentSnapshot;
-use wem_agent_core::agent::ledger::MessageKind;
-use wem_agent_core::agent::prompt_text::{FoldDigest, PromptText, TaskLine};
+use wem_agent_core::agent::message::MessageKind;
+use wem_agent_core::agent::prompt_text::PromptText;
 
 pub struct DefaultPrompt;
+
+// ─── 装配上下文的话（业务侧 trait）────────────────────────────
+
+/// 装配上下文时业务说的话：身份段、规则、环境块、摘要包装、编辑守卫措辞。
+/// 这些不是循环私话（循环的 9 句在内核 PromptText）——它们随上下文装配走
+pub trait AssemblyPrompt: Send + Sync {
+    /// 主 agent 身份段（角色定义 + 工作目录）
+    fn main_identity(&self, working_dir: &Path) -> String;
+    /// 复制子 agent 的身份段
+    fn copy_identity(&self, origin: &str, task_summary: &str) -> String;
+    fn assistant_identity(&self, working_dir: &Path) -> String;
+    fn assistant_rules(&self) -> String;
+    fn rules(&self) -> String;
+    /// 身份被覆写时仍追加的行为底线：override 换的是角色，底线不随角色走
+    fn override_rules(&self) -> String;
+    /// 安全段（与角色定义分离：override 也不该失去安全底线）
+    fn safety(&self) -> String;
+    /// 工具指南段：本 Step 可用工具的使用说明（guides = 工具名 + 用法）
+    fn tools_section(&self, guides: &[(&str, &str)]) -> String;
+    /// 文件夹说明书整段（AGENTS.md 系列；truncated = 总量超限被截断）
+    fn folder_doc(&self, entries: &[(&Path, &str)], truncated: bool) -> String;
+    /// 环境块的初始段（首次组装进 system 静态尾部）
+    fn environment_block(&self, snapshot: &EnvironmentSnapshot) -> String;
+    /// 环境变化的注入段（进消息流）
+    fn environment_update(&self, snapshot: &EnvironmentSnapshot) -> String;
+    /// 压缩多次仍接近窗口上限的警告
+    fn compact_stalled(&self) -> String;
+    /// 编辑类工具的前置拒绝：这个文件本 agent 还没读过
+    fn file_not_read(&self) -> String;
+    /// 编辑类工具的前置拒绝：读之后文件变了（大小与上次记录不同）
+    fn file_modified_since_read(&self, recorded: u64, current: u64) -> String;
+    /// 机械折叠的摘要：丢了什么、留了什么（正文按来源标注）
+    fn fold_digest(&self, digest: &FoldDigest) -> String;
+    /// 重复工具结果的占位（指向上文那条原文）
+    fn repeat_result_stub(&self) -> String;
+    /// daemon 退休时对在跑任务的交代（None = 没有在跑的任务）
+    fn task_interruption(&self, running: &[TaskLine<'_>]) -> Option<String>;
+    /// 非 vision 模型的图片降级文案：模型收到的文字占位
+    fn no_vision_support(&self) -> String;
+    /// 子 agent 把结果交回主 agent 的通道名（工具名，也是提醒里点名的那个词）
+    fn report_channel_name(&self) -> &str;
+    /// 摘要指令（接在真实请求前缀后面的唯一新输入）
+    fn summary_request(&self) -> String;
+    /// 摘要产物写回历史时的包装
+    fn earlier_summary(&self, summary: &str) -> String;
+    /// 找不到对应调用的工具结果的占位
+    fn lost_result_placeholder(&self, tool_use_id: &str) -> String;
+}
+
+/// 环境快照（一次组装时刻的环境状态；变化检测的对比单元）。
+/// 采集动作（找仓库根、跑 git、IDE 上下文从哪来）是实现的事，这里只有
+/// PromptText 要渲染的事实
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnvironmentSnapshot {
+    pub working_dir: String,
+    /// git 分支（None = 非 git 目录）
+    pub git_branch: Option<String>,
+    /// git 未提交变更数
+    pub git_dirty_files: u32,
+    /// 权限模式（恒 bypass；高敏项——变化必须即时注入）
+    pub permission_mode: &'static str,
+    /// IDE 集成上下文（客户端经 update_context 传入）
+    pub ide_context: Option<String>,
+    /// 子 agent 占用摘要（如 3/10（2 hibernated、1 idle 12m））
+    pub agents: String,
+    /// 全局助手会话（桌面端 ✦ 入口）：界面概念，业务翻译成一条环境事实传进来
+    pub is_global_assistant: bool,
+}
+
+/// 机械折叠的数据面：丢了什么、留了哪些正文（业务算数，措辞归实现）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoldDigest {
+    pub dropped_results: usize,
+    pub dropped_bytes: usize,
+    pub dropped_errors: usize,
+    pub dropped_reasoning: usize,
+    /// 保留下来的对话正文：(来源种类, 正文)
+    pub kept: Vec<(MessageKind, String)>,
+}
+
+/// 退休交代里的一条在跑任务
+pub struct TaskLine<'a> {
+    pub summary: &'a str,
+    pub id: &'a str,
+}
 
 impl PromptText for DefaultPrompt {
     // ─── system 段 ──────────────────────────────────────────────
 
     /// 角色定义 + 工作目录。不放当前时间——秒级时间戳会让 system 每步都变、
     /// 前缀缓存永远命不中；时间由 current_time 工具自查
+
+    /// 复制子 agent 的身份段：上下文克隆自启动者当时的现场。与普通子 agent 的
+    /// 差别必须说清楚，否则它会照启动者的自我认知行事
+
+    /// 全局助手身份段（管家/陪伴定位，对话优先）
+
+    /// 主 agent 完整版规则
+
+    /// 子 agent 精简版：纪律随 override（子 agent 身份段）一起追加
+
+    /// 工具指南段。段首固定两条批量调用指示：独立调用同轮发；文件编辑合成一次
+    /// apply_patch（拆成多个调用等于把同一件事重复付几轮请求钱）
+
+    /// 变化更新段：全量重述（项少、变化低频，差量化收益小）
+
+    // ─── 注入提示 ────────────────────────────────────────────────
+
+    fn nudge_stalled(&self) -> String {
+        "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string()
+    }
+
+    fn tool_calls_incomplete(&self, errors: &str) -> String {
+        format!(
+            "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{errors}。请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。"
+        )
+    }
+
+    fn cancelled_tool_result(&self) -> String {
+        "已取消".to_string()
+    }
+
+    fn stop_hook_block(&self, reason: &str) -> String {
+        format!("[stop hook] {reason}")
+    }
+
+    fn budget_exceeded(&self, cap: u64) -> String {
+        format!(
+            "已到单次 Run token 预算上限（{cap}）。请立刻收尾：把手上的结论整理好，用 send_to_main 交回（没有这个工具就正常结束本轮），不要再开新动作"
+        )
+    }
+
+    fn background_progress(&self, elapsed: &str, tail: &str) -> String {
+        format!("已运行 {elapsed}：{tail}")
+    }
+
+    fn background_silent(&self, elapsed: &str, tail: &str) -> String {
+        format!(
+            "已运行 {elapsed}，仍无通知送达。最后几行输出：{tail}\n\
+             （任务还在跑，看一眼要不要停）"
+        )
+    }
+
+    fn background_timed_out(&self, summary: &str) -> String {
+        format!("Background task timed out: {summary}\n\n（超过时限，已按执行器的停法停下）")
+    }
+}
+
+impl AssemblyPrompt for DefaultPrompt {
     fn main_identity(&self, working_dir: &Path) -> String {
         format!(
             "You are Wem Agent, an AI assistant embedded in the Wem knowledge folder.\n\
@@ -26,8 +168,6 @@ impl PromptText for DefaultPrompt {
         )
     }
 
-    /// 复制子 agent 的身份段：上下文克隆自启动者当时的现场。与普通子 agent 的
-    /// 差别必须说清楚，否则它会照启动者的自我认知行事
     fn copy_identity(&self, origin: &str, task_summary: &str) -> String {
         format!(
             "You are a COPY of agent '{origin}': your context was cloned from it at the moment \
@@ -57,7 +197,6 @@ impl PromptText for DefaultPrompt {
         )
     }
 
-    /// 全局助手身份段（管家/陪伴定位，对话优先）
     fn assistant_identity(&self, working_dir: &Path) -> String {
         format!(
             "You are the Wem Assistant, the user's personal assistant embedded in the Wem folder.\n         Unlike folder-scoped coding agents, you are global: you converse with the user anytime,\n         manage the knowledge base, help organize notes and thoughts, and assist with any task\n         across folders. You understand intent first and act deliberately — talk before you tool.\n\n         ## Environment\n         - Default folder (for drafts and scratch output): {}\n         - You may read and edit files anywhere on this machine via absolute paths.\n         - The knowledge base (documents, notes) is global and shared across folders.",
@@ -71,7 +210,6 @@ impl PromptText for DefaultPrompt {
             .to_string()
     }
 
-    /// 主 agent 完整版规则
     fn rules(&self) -> String {
         "## Behavior Rules\n\
          \n\
@@ -98,7 +236,6 @@ impl PromptText for DefaultPrompt {
             .to_string()
     }
 
-    /// 子 agent 精简版：纪律随 override（子 agent 身份段）一起追加
     fn override_rules(&self) -> String {
         "## Behavior Rules\n\
          - Read before write — always read a file before editing it.\n\
@@ -125,8 +262,6 @@ impl PromptText for DefaultPrompt {
             .to_string()
     }
 
-    /// 工具指南段。段首固定两条批量调用指示：独立调用同轮发；文件编辑合成一次
-    /// apply_patch（拆成多个调用等于把同一件事重复付几轮请求钱）
     fn tools_section(&self, guides: &[(&str, &str)]) -> String {
         let mut section = "## Available Tools\n\n\
              - Independent calls: when several tool calls do not depend on each other, send them \
@@ -168,7 +303,7 @@ impl PromptText for DefaultPrompt {
             s.push_str(&format!("  git_branch: {branch}{dirty}\n"));
         }
         s.push_str(&format!(
-            "  permission: {}（缺省放行；deny 规则与危险路径会被拦截，ask 规则会打断询问）\n",
+            "  permission: {}（缺省放行；deny 规则会拒绝，ask 规则会打断询问）\n",
             snapshot.permission_mode
         ));
         if !snapshot.agents.is_empty() {
@@ -185,7 +320,6 @@ impl PromptText for DefaultPrompt {
         s
     }
 
-    /// 变化更新段：全量重述（项少、变化低频，差量化收益小）
     fn environment_update(&self, snapshot: &EnvironmentSnapshot) -> String {
         format!(
             "<environment-update>\n{}\n</environment-update>",
@@ -195,34 +329,8 @@ impl PromptText for DefaultPrompt {
         )
     }
 
-    // ─── 注入提示 ────────────────────────────────────────────────
-
-    fn nudge_stalled(&self) -> String {
-        "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string()
-    }
-
-    fn tool_calls_incomplete(&self, errors: &str) -> String {
-        format!(
-            "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{errors}。请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。"
-        )
-    }
-
-    fn cancelled_tool_result(&self) -> String {
-        "已取消".to_string()
-    }
-
-    fn stop_hook_block(&self, reason: &str) -> String {
-        format!("[stop hook] {reason}")
-    }
-
     fn compact_stalled(&self) -> String {
         "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话".to_string()
-    }
-
-    fn budget_exceeded(&self, cap: u64) -> String {
-        format!(
-            "已到单次 Run token 预算上限（{cap}）。请立刻收尾：把手上的结论整理好，用 send_to_main 交回（没有这个工具就正常结束本轮），不要再开新动作"
-        )
     }
 
     fn file_not_read(&self) -> String {
@@ -261,10 +369,6 @@ impl PromptText for DefaultPrompt {
         "（与上文同一工具、同一参数的结果完全一致——文件未变，原文见上文那一条）".to_string()
     }
 
-    fn lost_result_placeholder(&self, tool_use_id: &str) -> String {
-        format!("[工具结果已丢弃：找不到对应的调用 {tool_use_id}]")
-    }
-
     fn task_interruption(&self, running: &[TaskLine<'_>]) -> Option<String> {
         if running.is_empty() {
             return None;
@@ -280,34 +384,18 @@ impl PromptText for DefaultPrompt {
         ))
     }
 
-    fn background_progress(&self, elapsed: &str, tail: &str) -> String {
-        format!("已运行 {elapsed}：{tail}")
-    }
-
-    fn background_silent(&self, elapsed: &str, tail: &str) -> String {
-        format!(
-            "已运行 {elapsed}，仍无通知送达。最后几行输出：{tail}\n\
-             （任务还在跑，看一眼要不要停）"
-        )
-    }
-
-    fn background_timed_out(&self, summary: &str) -> String {
-        format!("Background task timed out: {summary}\n\n（超过时限，已按执行器的停法停下）")
-    }
-
     fn no_vision_support(&self) -> String {
         "[image omitted: this model has no vision support]".into()
     }
-
-    // ─── 名字 ────────────────────────────────────────────────────
 
     fn report_channel_name(&self) -> &str {
         "send_to_main"
     }
 
-    // ─── 摘要 ───────────────────────────────────────────────────
+    fn lost_result_placeholder(&self, tool_use_id: &str) -> String {
+        format!("[工具结果已丢弃：找不到对应的调用 {tool_use_id}]")
+    }
 
-    /// 接在真实请求前缀后面的唯一新输入
     fn summary_request(&self) -> String {
         format!(
             concat!(
@@ -404,37 +492,50 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use wem_agent_core::agent::context::{
-        ContextManager, ContextPolicy, ContextProject, PreviewRequest,
+    use wem_agent_core::agent::runtime::{
+        ContextManager, ContextManagerInit, ContextPolicy, ContextProject, ContextProjector,
+        PreviewRequest,
     };
     use wem_agent_core::agent::tools::ToolRegistry;
+
+    use crate::agent::context::ContextManagerDeps;
 
     /// 装配后的注册表（与 SessionRegistry::assemble 同一条路）
     fn assembled_registry() -> ToolRegistry {
         let registry = ToolRegistry::new();
-        crate::agent::tools::builtin::register(&registry);
+        crate::agent::tools::builtin::register(
+            &registry,
+            Arc::new(crate::tests::EmptyHistory),
+            Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new()),
+            Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+        );
         registry
     }
 
     /// 模型实际看到的 system：走真实装配链路（preview → pipeline → system::assemble），
     /// 守的是那一段，不是某个内部函数的输出
     fn assembled(registry: &Arc<ToolRegistry>) -> String {
-        let cm = ContextManager::with_max(
-            ContextPolicy {
+        let deps = ContextManagerDeps {
+            prompt: Arc::new(DefaultPrompt),
+            probe: Arc::new(crate::agent::folder::GitProbe),
+            persist: Arc::new(|_| Ok(())),
+            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
+        };
+        let cm = deps.born(ContextManagerInit {
+            policy: ContextPolicy {
                 include_environment: false,
                 ..Default::default()
             },
-            1_000_000,
-            Arc::new(DefaultPrompt),
-            Arc::new(crate::agent::folder::GitProbe),
-        );
-        let mut cm = cm;
+            context_budget_tokens: 1_000_000,
+            user_context: Default::default(),
+            initial_context: Vec::new(),
+            scope_cancel: tokio_util::sync::CancellationToken::new(),
+        });
         let preview = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio runtime")
             .block_on(cm.preview(PreviewRequest {
-                user_context: Default::default(),
                 working_dir: std::path::PathBuf::from("/tmp/wem-test"),
                 agent_id: String::new(),
                 system_prompt_override: None,
@@ -443,9 +544,7 @@ mod tests {
                 context_budget_tokens: 1_000_000,
             }))
             .expect("preview assembles");
-        wem_agent_core::agent::context::ContextProjector
-            .project(&preview.context)
-            .system
+        ContextProjector.project(&preview.context).system
     }
 
     /// 前缀缓存的前提：system 组装不随时间变化（时间戳已移出，时间走 current_time

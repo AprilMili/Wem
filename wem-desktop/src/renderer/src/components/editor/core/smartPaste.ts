@@ -1,13 +1,12 @@
 /**
- * 智能粘贴：把剪贴板里的 Markdown 解析成块，接在光标后面。
+ * 智能粘贴：把内核切好的块接在光标后面。
  *
  * 第一段是普通段落时并进当前块，其余的各成一块按顺序排在后面，光标后面没写完的文字
- * 挪到最后。界面先改，落盘排进编辑器的队列。切成块的那份解析在 components/block，
- * 与对话渲染同一份——粘贴看到什么形状，画出来就是什么形状。
+ * 挪到最后。界面先改，落盘排进编辑器的队列。Markdown 切成块在内核（blocks.from_markdown），
+ * 这里只管落位。
  */
 import type { BlockNodeView, BlockType } from '@/types/knowledge'
 import * as api from '@/api/knowledge'
-import { markdownToBlocks } from '@/components/block/markdownToBlocks'
 import type { CommandContext } from './Commands'
 import { findBlockById, insertAfter, parentOf, updateBlockInTree } from './BlockOperations'
 import { canHold, makeNode } from './node'
@@ -52,7 +51,8 @@ function hostFor(
 
 export interface SmartPasteParams {
   blockId: string
-  text: string
+  /** 内核切好的块，连子块。 */
+  blocks: BlockNodeView[]
 }
 
 /**
@@ -62,18 +62,15 @@ export interface SmartPasteParams {
 export function executeSmartPaste(ctx: CommandContext, params: SmartPasteParams): void {
   const editable = findEditable(params.blockId)
   const block = findBlockById(ctx.getTree(), params.blockId)
-  if (!editable || !block) return
-
-  const parsed = markdownToBlocks(params.text)
-  if (parsed.length === 0) return
+  if (!editable || !block || params.blocks.length === 0) return
 
   const { before, after } = splitContentAtCursor(editable)
   // 这一块的正文由这里写：待发的那份取走，后端有没有它就看取没取到
   const unsent = ctx.takePendingSave(params.blockId) !== null
 
-  const leading = parsed[0].type === 'paragraph' ? (parsed[0].content ?? '') : ''
+  const leading = params.blocks[0].type === 'paragraph' ? (params.blocks[0].content ?? '') : ''
   const content = before + leading
-  const rest = parsed[0].type === 'paragraph' ? parsed.slice(1) : parsed
+  const rest = params.blocks[0].type === 'paragraph' ? params.blocks.slice(1) : params.blocks
   const nodes = toNodes(rest)
   const tail = after.length > 0 ? makeNode('paragraph', { content: after }) : null
   // 新块都是段落这一类的，找一个装得下它们的位置

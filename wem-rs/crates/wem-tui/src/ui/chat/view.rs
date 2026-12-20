@@ -1197,6 +1197,102 @@ let a = 1;
         assert!(app.main.scroll.auto_follow, "滚回底部要恢复跟随");
     }
 
+    /// 选区手势（按下 / 拖动 / 抬起）不得改变滚动位置：实拍「拖选时视图突然跳回
+    /// 之前的内容」——选区是读的能力，按住鼠标不该动 offset / 跟随模式
+    #[tokio::test]
+    async fn selecting_text_never_moves_the_scroll_position() {
+        let mut app = test_app().await;
+        for i in 0..120 {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("行 {i}"),
+            });
+        }
+        let area = Rect::new(0, 0, 80, 20);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        // 滚到中间、停掉贴底跟随，记下这一刻的位置
+        app.main.scroll.scroll_up(30);
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        let (offset_before, follow_before) = (app.main.scroll.offset, app.main.scroll.auto_follow);
+        assert!(!follow_before, "前提：停在中途，不贴底");
+
+        // 按下 → 拖动 → 抬起，每一步后重画一帧（真实循环里每步都会出帧）
+        app.mouse_press(5, 10);
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        app.mouse_drag(40, 12);
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        app.mouse_release(40, 12);
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+
+        assert!(
+            app.main.scroll.selection.has_selection() || app.main.scroll.copied_text.is_some(),
+            "前提：这次手势真的选到了字"
+        );
+        assert_eq!(app.main.scroll.offset, offset_before, "选区不该移动 offset");
+        assert_eq!(
+            app.main.scroll.auto_follow, follow_before,
+            "选区不该改跟随模式"
+        );
+    }
+
+    /// 同一帧里连续两次前插历史（滚轮连按 / 拖选边缘都会触发加载）：锚点必须留在
+    /// 最早那次的水位，两次差额一起补回；覆盖成最新水位会少补一页，视图整体上跳
+    #[tokio::test]
+    async fn two_prepends_in_one_frame_keep_the_view_on_the_same_content() {
+        let mut app = test_app().await;
+        for i in 0..120 {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("行 {i}"),
+            });
+        }
+        let area = Rect::new(0, 0, 80, 20);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        // 视口顶端那一行的文本就是「用户正在看的内容」——比 offset 更本质：
+        // 懒建下新前插的块还没建出行数，offset 可以合法地不动
+        let top_line = |term: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
+            let buf = term.backend().buffer();
+            (0..20u16)
+                .map(|y| (0..80u16).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                .find(|row| !row.trim().is_empty())
+                .unwrap_or_default()
+        };
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        app.main.scroll.scroll_up(30);
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        let top_before = top_line(&mut term);
+        let older = |n: usize| {
+            (0..n)
+                .map(|i| ChatEntry::SystemInfo {
+                    text: format!("更早 {i}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        // 两页前插挤在同一帧（中间不出帧）
+        app.prepend_history(older(20));
+        app.prepend_history(older(20));
+        term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        assert!(!top_before.trim().is_empty(), "前提：视口顶端有内容");
+        assert_eq!(
+            top_line(&mut term),
+            top_before,
+            "两次前插后视口顶端仍是原来那一行——少补一页就会跳到更早的内容"
+        );
+        // 再一路滚到顶：更早的两页都在，滚动能到最开头
+        for _ in 0..200 {
+            app.main.scroll.scroll_up(5);
+            term.draw(|f| render_in_area(f, &mut app, area)).unwrap();
+        }
+        // 宽字符在 buffer 里占两格（第二格是空格占位），比文本前先去掉空白
+        let at_top: String = top_line(&mut term)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            at_top.contains("更早0"),
+            "滚到顶应看到最早前插的那一行: {at_top}"
+        );
+    }
+
     /// 纯打字不该让块缓存失效。
     /// 失效只由内容/展开态推进。
     /// 否则每个键都要为全部条目重算块键，输入延迟会与整段对话长度成正比

@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::tools::shared::file_tracker::{FingerprintStore, TrackedFile};
 use serde::{Deserialize, Serialize};
-use wem_agent_core::agent::tools::file_tracker::{FingerprintStore, TrackedFile};
 
 /// file_tracker.json 的文件名（数据根下）
 const FILE_NAME: &str = "file_tracker.json";
@@ -115,8 +115,8 @@ impl FingerprintEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::tools::shared::file_tracker::FileReadTracker;
     use std::sync::Arc;
-    use wem_agent_core::agent::tools::file_tracker::FileReadTracker;
 
     /// 文件形状（跨重启的承诺）：带算法标记 + 条目数组；标记不在就整份作废
     #[test]

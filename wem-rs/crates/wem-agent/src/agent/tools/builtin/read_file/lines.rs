@@ -1,4 +1,4 @@
-﻿//! read_file 的文本通道：落盘产物交给 artifact 续读，其余走行号视图
+//! read_file 的文本通道：落盘产物交给 artifact 续读，其余走行号视图
 //! （分页、超长行截断、续读提示），读完记指纹。
 
 use std::path::Path;
@@ -6,6 +6,7 @@ use std::path::Path;
 use wem_agent_core::model::vocabulary::ContentBlock;
 
 use crate::agent::tools::ToolContext;
+use crate::agent::tools::shared::file_tracker::ReadTracker;
 
 use super::artifact::read_artifact;
 use super::image::read_image;
@@ -19,6 +20,7 @@ pub(super) struct FileSection {
 
 /// 读一个文件：文本按行号视图分页，图片走多模态通道
 pub(super) async fn read_one(
+    tracker: &dyn ReadTracker,
     ctx: &ToolContext,
     path: &Path,
     offset: Option<usize>,
@@ -27,7 +29,7 @@ pub(super) async fn read_one(
     // 图片文件走多模态通道：不读文本（会 invalid utf-8 报错），返回摘要 + 图片块，
     // 多模态模型直接看图、纯文本模型至少拿到文件信息
     if ContentBlock::image_media_type(&path.to_string_lossy()).is_some() {
-        let result = read_image(ctx, path).await;
+        let result = read_image(tracker, ctx, path).await;
         if result.is_error() {
             return Err(result.content);
         }
@@ -39,7 +41,7 @@ pub(super) async fn read_one(
     // 落盘产物按字符范围读（见 artifact.rs）：它是工具结果里超长的那些，行号视图
     // 从第 1 行起一趟趟翻要很多次往返。图片先分派——二进制产物也存在同一个目录里
     if ctx.artifacts.is_artifact(path) {
-        return read_artifact(ctx, path, offset, limit).await;
+        return read_artifact(tracker, ctx, path, offset, limit).await;
     }
     let content = tokio::fs::read_to_string(path)
         .await
@@ -91,7 +93,7 @@ pub(super) async fn read_one(
     // 指纹用读到的真实内容算，不是格式化后的行号视图——续读页也算「读过此文件」，
     // 后续校验比对的是整份文件
     if let Ok(meta) = tokio::fs::metadata(path).await {
-        record_read(ctx, path, meta.len(), &content);
+        record_read(tracker, ctx, path, meta.len(), &content);
     }
     Ok(FileSection {
         text: out,
@@ -101,12 +103,18 @@ pub(super) async fn read_one(
 
 /// 读到的内容记入 file_tracker（mtime + 内容指纹），供 apply_patch 做修改检测。
 /// 落盘产物的续读也走这里：读过就算读过，判据是整份文件
-pub(super) fn record_read(ctx: &ToolContext, path: &Path, len: u64, content: &str) {
-    ctx.resources.file_tracker.touch(
+pub(super) fn record_read(
+    tracker: &dyn ReadTracker,
+    ctx: &ToolContext,
+    path: &Path,
+    len: u64,
+    content: &str,
+) {
+    tracker.touch(
         &ctx.ident.agent_id,
         path,
         &ctx.env.working_dir,
         len,
-        crate::agent::tools::file_tracker::content_hash(content.as_bytes()),
+        crate::agent::tools::shared::file_tracker::content_hash(content.as_bytes()),
     );
 }

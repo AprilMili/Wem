@@ -39,6 +39,21 @@ pub struct BackgroundRegistry {
     prompt: Arc<dyn PromptText>,
 }
 
+/// 终态行最短可读窗口：通知发出后读方可能隔一会儿才来取最终输出，这段时间内
+/// 不按条数淘汰。防的是「刚收到完成通知、慢一步来读却被告知任务不存在」——
+/// 实拍子 agent 就此每隔几秒重读同一个已删的 id，配上 timer 空转到无限
+const TERMINAL_READABLE_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// 这条终态行是否还在可读窗口内（落定时刻取 updated_at；解析不出就当已过期）
+fn still_readable(task: &BackgroundTask, now: chrono::DateTime<chrono::Utc>) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&task.updated_at)
+        .map(|settled| {
+            now.signed_duration_since(settled.with_timezone(&chrono::Utc))
+                < chrono::Duration::milliseconds(TERMINAL_READABLE_WINDOW_MS)
+        })
+        .unwrap_or(false)
+}
+
 impl BackgroundRegistry {
     pub fn new(
         on_change: Arc<dyn Fn() + Send + Sync>,
@@ -216,12 +231,15 @@ impl BackgroundRegistry {
     }
 
     /// 淘汰终态登记行：Running 全保留；终态行按 started_at 保留最近 keep 条。
+    /// 刚落定（窗口内）的终态行暂不淘汰：通知的读方还可能来取最终输出
     /// 返回被淘汰的行（调用方清理关联资源，如后台命令的输出文件）
     pub fn prune(&self, keep: usize) -> Vec<Arc<BackgroundTask>> {
         let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let now = chrono::Utc::now();
         let mut terminal: Vec<Arc<BackgroundTask>> = tasks
             .iter()
             .filter(|r| r.status.is_terminal())
+            .filter(|r| !still_readable(r, now))
             .cloned()
             .collect();
         if terminal.len() <= keep {
@@ -521,6 +539,24 @@ mod tests {
         assert!(reg.find("r").is_some());
         // 不超上限：原样返回空
         assert!(reg.prune(20).is_empty());
+    }
+
+    /// 刚落定的终态行有可读窗口：等读方来取最终输出，过窗才按条数淘汰
+    #[test]
+    fn a_recently_settled_task_stays_readable_until_the_grace_window_expires() {
+        let (reg, _sink) = test_registry();
+        let mut fresh = rec("t-fresh", "10:00", false);
+        fresh.updated_at = now_iso();
+        let mut stale = rec("t-stale", "09:00", false);
+        stale.updated_at = "2020-01-01T00:00:00+00:00".to_string();
+        reg.register(fresh);
+        reg.register(stale);
+
+        let removed = reg.prune(0);
+        assert_eq!(removed.len(), 1, "只淘汰过窗的那条");
+        assert_eq!(removed[0].id, "t-stale");
+        assert!(reg.find("t-fresh").is_some(), "窗口内的终态行仍读得到");
+        assert!(reg.find("t-stale").is_none());
     }
 
     /// 寻址只有 id 一条判据：摘要文字不是句柄

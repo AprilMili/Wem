@@ -1,4 +1,4 @@
-//! 接口上传的形状：工作空间、列文档、打开文档、搜索命中、取块、放资源。
+//! 接口上传的形状：工作空间、列文档、打开文档、搜索命中、取块、放资源、块与 Markdown 的换算。
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -120,4 +120,28 @@ pub struct AssetsPutResult {
     pub snapshot: DocumentSnapshot,
     /// 资源的 ID，32 个小写十六进制字符，图片块的 ref 填它。
     pub asset_id: String,
+}
+
+/// blocks.to_markdown 的参数：几个块，连子块。换算不碰文档，所以不带工作空间的句柄。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct BlocksToMarkdownParams {
+    pub blocks: Vec<BlockNodeView>,
+}
+
+/// blocks.to_markdown 的返回：一段 Markdown，块之间空一行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BlocksToMarkdownResult {
+    pub markdown: String,
+}
+
+/// blocks.from_markdown 的参数：一段 Markdown。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BlocksFromMarkdownParams {
+    pub markdown: String,
+}
+
+/// blocks.from_markdown 的返回：块序列，ID 都是新的。解析出来的树不合规时整个请求拒绝。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct BlocksFromMarkdownResult {
+    pub blocks: Vec<BlockNodeView>,
 }

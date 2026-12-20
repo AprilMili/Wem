@@ -1,29 +1,41 @@
 //! PermissionEngine — 权限引擎实现
 //!
 //! 判定链（check 方法，顺序是不变量）：
-//! 合并风险结论中的 Forbid → deny → 免打扰短路放行 → Session allow → ask → 危险路径 →
+//! 合并风险结论中的 Forbid → deny → 免打扰短路放行 → Session allow → ask →
 //! 合并风险结论中的 Confirm → 默认放行。
 //!
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::config::{
-    LoadedRule, PermissionConfig, PermissionConfigError, folder_config_path, global_config_path,
-};
-use super::danger::confirm_for;
 use super::decision::{ApprovalDecision, Clearance, DecisionReason, RuleUpdate};
 use super::rule::{Behavior, PermissionRule, RuleSource, RuleValue, command_matches, path_matches};
-use super::safety::check_path_safety;
 use super::verdict::ToolVerdict;
+
+/// 权限配置无法读取或解析。引擎保留错误并 fail-closed，不能把损坏文件
+/// 当成“没有规则”；否则 deny/ask 会静默消失。加载与解析在业务侧
+///（permissions.json 的形状与文件位置是业务的事），这里只收事实。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionConfigError {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+impl std::fmt::Display for PermissionConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.message)
+    }
+}
+
+impl std::error::Error for PermissionConfigError {}
 
 /// 权限快照（/permissions 展示）：规则 + 免打扰开关一并返回。
 /// bypass 是引擎级状态而非规则，放进同一份快照是为了让界面用一次请求
 /// 就能回答「为什么没问我权限」——分两次取会让两个事实在显示上打架
 #[derive(Debug, Clone)]
 pub struct PermissionSnapshot {
-    /// 免打扰：跳 Ask（ask 规则 / 危险路径 / 危险命令），deny 与 Forbid 仍生效
+    /// 免打扰：跳过 ask 规则的询问，deny 与 Forbid 仍生效
     pub bypass: bool,
     /// 规则快照（deny 组在前，组内 Session > Folder > Global）
     pub rules: Vec<PermissionRule>,
@@ -77,18 +89,6 @@ pub struct ToolFacts<'a> {
     pub provider_verdict: Option<ToolVerdict>,
 }
 
-/// 合并动态命令识别与来源提示。Forbid 是最保守结论；同档时动态命令
-/// 识别优先，因为它绑定本次调用的具体参数。
-fn combined_verdict(call: &ToolFacts<'_>) -> Option<ToolVerdict> {
-    let command_verdict = call.command.and_then(confirm_for);
-    let provider_verdict = call.provider_verdict.clone();
-    if matches!(provider_verdict, Some(ToolVerdict::Forbid { .. })) {
-        provider_verdict
-    } else {
-        command_verdict.or(provider_verdict)
-    }
-}
-
 // ─── RuleSet ───────────────────────────────────────────────────
 
 /// 规则匹配器（持有本次调用的 path/command，供 RuleSet 匹配判断）
@@ -138,7 +138,7 @@ impl<'a> RuleMatcher<'a> {
 
 /// 规则集 — deny / ask / allow 三组。
 /// allow 组豁免合并风险结论中的 Confirm 档（「以后都允许」落的规则），
-/// 不豁免 deny、ask 规则和危险路径。组内按 source 优先级降序（Session 在前）。
+/// 不豁免 deny 与 ask 规则。组内按 source 优先级降序（Session 在前）。
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RuleSet {
     deny: Vec<PermissionRule>,
@@ -148,15 +148,10 @@ pub struct RuleSet {
 
 impl RuleSet {
     /// 从已加载规则构造（按 source 优先级排序）
-    pub fn from_loaded(rules: Vec<LoadedRule>) -> Self {
+    pub fn from_rules(rules: Vec<PermissionRule>) -> Self {
         let mut set = Self::default();
-        for r in rules {
-            let rule = PermissionRule {
-                source: r.source,
-                behavior: r.behavior,
-                value: r.value,
-            };
-            match r.behavior {
+        for rule in rules {
+            match rule.behavior {
                 Behavior::Deny => set.deny.push(rule),
                 Behavior::Ask => set.ask.push(rule),
                 Behavior::Allow => set.allow.push(rule),
@@ -250,8 +245,8 @@ impl RuleSet {
 // ─── PermissionEngine ──────────────────────────────────────────
 
 /// 权限引擎 — 持有规则集与免打扰开关。模型是「缺省放行」：没命中任何
-/// 收紧项就放行；收紧项 = deny 规则 / ask 规则 / 危险路径 / 危险命令，
-/// 免打扰开关跳过其中所有 Ask（deny 与工具级 Forbid 不受影响）
+/// 收紧项就放行；收紧项 = deny 规则 / ask 规则 / 来源提示的 Confirm，
+/// 免打扰开关跳过其中 ask 规则的询问（deny 与工具级 Forbid 不受影响）
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PermissionEngine {
     rules: RuleSet,
@@ -261,84 +256,32 @@ pub struct PermissionEngine {
     /// 加载失败的配置。非空时引擎 fail-closed，拒绝所有工具调用。
     #[serde(default)]
     config_errors: Vec<PermissionConfigError>,
-    /// 免打扰：true 时跳过一切 Ask（ask 规则 / 危险路径 / 危险命令），
-    /// deny 与 Forbid 仍生效。Global/Folder 配置任一处为 true 即生效
+    /// 免打扰：true 时跳过 ask 规则的询问，deny 与 Forbid 仍生效。
+    /// Global/Folder 配置任一处为 true 即生效
     #[serde(default)]
     bypass: bool,
-    /// 产品自己的配置文件名（含密钥那类）：碰到就问，与通用危险名单同等对待。
-    /// 内核不认识配置文件叫什么，由装配时交给引擎
-    #[serde(default)]
-    sensitive_files: Vec<String>,
 }
 
 impl PermissionEngine {
-    /// 从工作目录加载 Global + Folder 配置构造；sensitive_files 是产品的配置文件名
-    pub fn new(working_dir: &Path, sensitive_files: Vec<String>) -> Self {
-        let mut config_errors = Vec::new();
-        let global = global_config_path()
-            .map(|path| match PermissionConfig::load(&path) {
-                Ok(config) => config,
-                Err(error) => {
-                    tracing::error!(error = %error, "全局权限配置加载失败");
-                    config_errors.push(error);
-                    PermissionConfig::default()
-                }
-            })
-            // 家目录解析不到 = 没有全局配置，用默认规则集（读取失败已单独记日志）
-            .unwrap_or_default();
-        let folder = match PermissionConfig::load(&folder_config_path(working_dir)) {
-            Ok(config) => config,
-            Err(error) => {
-                tracing::error!(error = %error, "文件夹权限配置加载失败");
-                config_errors.push(error);
-                PermissionConfig::default()
-            }
-        };
-
-        let mut loaded = Vec::new();
-        loaded.extend(global.to_rules(RuleSource::Global));
-        loaded.extend(folder.to_rules(RuleSource::Folder));
-
-        // 任一层写了 bypass 即免打扰（两层是「个人默认 + 文件夹覆盖」，bypass
-        // 只有开/关，文件夹想开就开——不存在「被全局关掉」的场景）。
-        // 注意这是宽松方向的合并：文件夹文件由仓库内容控制，克隆来的第三方
-        // 仓库也能替用户打开免打扰——所以开了要留一条警告痕迹
-        let bypass = global.bypass || folder.bypass;
-        if bypass {
-            tracing::warn!(
-                working_dir = %working_dir.display(),
-                "权限免打扰（bypass）已开启：ask 规则 / 危险路径 / 危险命令不再询问；deny 规则仍生效"
-            );
-        }
-        Self::from_parts(
-            RuleSet::from_loaded(loaded),
-            working_dir,
-            config_errors,
-            bypass,
-            sensitive_files,
-        )
-    }
-
-    /// 用显式规则集构造，只给测试：不带产品配置文件名（要验它就经 from_parts 给）。
-    /// 不给生产留「忘了交清单」的默认入口——那等于把文件名又写回内核
+    /// 用显式规则集构造，只给测试。
     #[cfg(test)]
     pub fn with_rules(rules: RuleSet, bypass: bool) -> Self {
-        Self::from_parts(rules, Path::new("."), Vec::new(), bypass, Vec::new())
+        Self::from_parts(rules, Path::new("."), Vec::new(), bypass)
     }
 
-    fn from_parts(
+    /// 全字段直构点：加载（业务侧）把规则、工作目录、加载失败事实与免打扰
+    /// 开关备齐后从这里进引擎
+    pub fn from_parts(
         rules: RuleSet,
         working_dir: &Path,
         config_errors: Vec<PermissionConfigError>,
         bypass: bool,
-        sensitive_files: Vec<String>,
     ) -> Self {
         Self {
             rules,
             working_dir: working_dir.to_path_buf(),
             config_errors,
             bypass,
-            sensitive_files,
         }
     }
 
@@ -363,7 +306,7 @@ impl PermissionEngine {
             command: call.command,
             working_dir: &self.working_dir,
         };
-        let verdict = combined_verdict(call);
+        let verdict = call.provider_verdict.clone();
 
         // 配置损坏时无法证明 deny/ask 名单完整，必须拒绝全部工具调用。
         // 错误留在引擎里供 /permissions 或启动日志展示，不静默降级为空规则。
@@ -396,7 +339,7 @@ impl PermissionEngine {
             };
         }
 
-        // 2.5 免打扰（bypass）：跳过 ask 规则 / 危险路径 / 危险命令，
+        // 2.5 免打扰（bypass）：跳过 ask 规则，
         // 直接放行。deny 与 Forbid 在上面已经生效——bypass 解决「被打扰」，
         // 不是「无约束」；放行原因单列 Bypass，日志里能与「没命中规则」区分
         if self.bypass {
@@ -406,7 +349,7 @@ impl PermissionEngine {
             };
         }
 
-        // 3. 运行时 allow 豁免：allow 压在 ask 与危险路径之前——只认
+        // 3. 运行时 allow 豁免：allow 压在 ask 之前——只认
         // 运行时层（Global/Folder 的 allow 加载时已丢弃：缺省放行模型下
         // 没有「常驻 allow」的意义）。用户对某命令/某路径「以后都允许」一次，
         // 本作用域内不再打扰
@@ -430,26 +373,8 @@ impl PermissionEngine {
             };
         }
 
-        // 5. 危险路径：任何一条路径命中即 Ask。免打扰开着时走不到这里
-        //（2.5 已放行）——它挡的是「没开免打扰的日常会话」。建议只豁免
-        // 命中的那条路径本身（精确到路径，不放宽整个工具）
-        for path in call.paths {
-            if let Some(reason) = check_path_safety(path, &self.sensitive_files) {
-                return Decision::Ask {
-                    message: format!("⚠ 危险路径，需手动确认：{}", reason),
-                    reason: DecisionReason::SafetyCheck {
-                        reason: reason.to_string(),
-                    },
-                    suggestions: vec![RuleUpdate::AddRules {
-                        destination: RuleSource::Session,
-                        rules: vec![RuleValue::with_content(call.name, path.to_string_lossy())],
-                        behavior: Behavior::Allow,
-                    }],
-                };
-            }
-        }
-
-        // 6-7. 工具 Confirm：allow 规则命中其豁免键则跳过，否则询问
+        // 5. 合并风险结论的 Confirm（来源提示）：allow 规则命中其豁免键则
+        // 跳过，否则询问
         if let Some(ToolVerdict::Confirm { reason, allow_key }) = &verdict {
             let allow_rule = PermissionRule {
                 source: RuleSource::Session, // 占位：匹配只看 value
@@ -468,7 +393,7 @@ impl PermissionEngine {
                 };
             }
             return Decision::Ask {
-                message: format!("⚠ 危险命令，需确认：{reason}"),
+                message: format!("⚠ 该操作需确认：{reason}"),
                 reason: DecisionReason::SafetyCheck {
                     reason: reason.clone(),
                 },
@@ -480,7 +405,7 @@ impl PermissionEngine {
             };
         }
 
-        // 8. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
+        // 6. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
         Decision::Allow {
             reason: DecisionReason::Default,
             clearance: Clearance::grant(),
@@ -546,13 +471,13 @@ mod tests {
     #[test]
     fn list_rules_order_deny_ask_allow() {
         // list 输出：deny、ask、allow 组依次；组内 Session > Folder > Global
-        let mut set = RuleSet::from_loaded(vec![
-            LoadedRule {
+        let mut set = RuleSet::from_rules(vec![
+            PermissionRule {
                 source: RuleSource::Global,
                 behavior: Behavior::Ask,
                 value: RuleValue::tool("shell_exec"),
             },
-            LoadedRule {
+            PermissionRule {
                 source: RuleSource::Folder,
                 behavior: Behavior::Deny,
                 value: RuleValue::tool("write_file"),
@@ -597,7 +522,7 @@ mod tests {
 
     fn confirm(key: &str) -> Option<ToolVerdict> {
         Some(ToolVerdict::Confirm {
-            reason: "危险命令".into(),
+            reason: "来源提示要确认".into(),
             allow_key: key.into(),
         })
     }
@@ -648,7 +573,6 @@ mod tests {
             Path::new("."),
             vec![error.clone()],
             false,
-            Vec::new(),
         );
         assert_eq!(engine.config_errors(), std::slice::from_ref(&error));
         assert!(matches!(
@@ -659,7 +583,7 @@ mod tests {
 
     #[test]
     fn bypass_skips_all_asks_but_keeps_deny() {
-        // ask 规则 + 危险命令 Confirm + 危险路径都该被 bypass 跳过；
+        // ask 规则与来源提示的 Confirm 都该被 bypass 跳过；
         // 显式 deny 与工具 Forbid 仍然生效（bypass 只管不打扰）
         let mut rules = RuleSet::default();
         rules.add_runtime(RuleValue::tool("shell_exec"), Behavior::Ask);
@@ -667,15 +591,14 @@ mod tests {
             RuleValue::with_content("shell_exec", "rm -rf:*"),
             Behavior::Deny,
         );
-        let mut eng =
-            PermissionEngine::from_parts(rules, Path::new("."), Vec::new(), true, Vec::new());
+        let mut eng = PermissionEngine::from_parts(rules, Path::new("."), Vec::new(), true);
 
         // ask 规则命中 → 放行（非 bypass 下会是 Ask）
         assert!(matches!(
             eng.check(&call_bash("cargo build", None)),
             Decision::Allow { .. }
         ));
-        // 危险命令 Confirm → 放行
+        // 来源提示的 Confirm → 放行
         assert!(matches!(
             eng.check(&call_bash("git push origin main", confirm("git push:*"))),
             Decision::Allow { .. }
@@ -742,41 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn command_danger_is_assessed_by_permission_engine() {
-        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
-        let decision = eng.check(&call_bash("git push --force origin main", None));
-        let Decision::Ask { suggestions, .. } = decision else {
-            panic!("危险命令应由引擎识别并询问: {decision:?}");
-        };
-        assert_eq!(suggestions.len(), 1);
-    }
-
-    /// 复合命令按段扫：危险命令藏在 && 后面照样询问，合法的复合命令放行
-    #[test]
-    fn compound_command_asks_when_any_segment_is_dangerous() {
-        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
-        let Decision::Ask { message, .. } = eng.check(&call_bash("echo hi && rm -rf /", None))
-        else {
-            panic!("藏在 && 后面的 rm -rf 应询问");
-        };
-        assert!(message.contains("危险命令"), "{message}");
-        assert!(matches!(
-            eng.check(&call_bash("echo hi && echo ok", None)),
-            Decision::Allow { .. }
-        ));
-    }
-
-    #[test]
-    fn provider_forbid_wins_over_command_confirm() {
-        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
-        let provider_verdict = Some(ToolVerdict::Forbid {
-            reason: "来源声明该操作禁止".into(),
-        });
-        let decision = eng.check(&call_bash("git push --force origin main", provider_verdict));
-        assert!(matches!(decision, Decision::Deny { .. }));
-    }
-
-    #[test]
     fn provider_confirm_asks_for_tool_without_command_fact() {
         let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         let facts = ToolFacts {
@@ -811,8 +699,8 @@ mod tests {
             eng.check(&call_bash("git push -f", confirm("git push --force:*"))),
             Decision::Ask { .. }
         ));
-        // 4. allow 豁免不碰 deny（红线在链首）；ask 与危险路径则被运行时
-        // allow 规则豁免定序（见下一个测试）
+        // 4. allow 豁免不碰 deny（红线在链首）；ask 则被运行时 allow 规则
+        // 豁免定序（见下一个测试）
         eng.apply_rule_update(&RuleUpdate::AddRules {
             destination: RuleSource::Session,
             rules: vec![RuleValue::with_content("shell_exec", "rm -rf:*")],
@@ -824,13 +712,13 @@ mod tests {
         ));
     }
 
-    /// 定序：运行时 allow 规则压在 ask 规则与危险路径之前——
-    /// 用户「以后都允许」一次，本作用域内同类调用不再弹窗；建议精确到
-    /// 本次调用的目标（命令整条 / 命中路径）
+    /// 定序：运行时 allow 规则压在 ask 规则之前——用户「以后都允许」一次，
+    /// 本作用域内同类调用不再弹窗；建议精确到本次调用的目标（命令整条 /
+    /// 命中路径）
     #[test]
-    fn runtime_allow_exempts_ask_and_dangerous_path() {
+    fn runtime_allow_exempts_ask_rules() {
         // ask 规则（文件夹层）命中且带建议
-        let mut rules = RuleSet::from_loaded(vec![LoadedRule {
+        let mut rules = RuleSet::from_rules(vec![PermissionRule {
             source: RuleSource::Folder,
             behavior: Behavior::Ask,
             value: RuleValue::with_content("shell_exec", "git push:*"),
@@ -851,68 +739,6 @@ mod tests {
         assert!(matches!(
             eng.check(&call_bash("git push origin main", None)),
             Decision::Allow { .. }
-        ));
-
-        // 危险路径：建议针对命中路径；allow 后同路径豁免、别处仍问
-        let wem_json = PathBuf::from("wem.json");
-        let mut eng2 = PermissionEngine::from_parts(
-            RuleSet::default(),
-            Path::new("."),
-            Vec::new(),
-            false,
-            vec!["wem.json".into()],
-        );
-        let d = eng2.check(&call_read(std::slice::from_ref(&wem_json)));
-        let Decision::Ask { suggestions, .. } = d else {
-            panic!("危险路径应询问: {d:?}");
-        };
-        assert_eq!(suggestions.len(), 1);
-        eng2.apply_approval(&ApprovalDecision::AllowAlways {
-            rule: RuleValue::with_content("read_file", wem_json.to_string_lossy()),
-        });
-        assert!(matches!(
-            eng2.check(&call_read(std::slice::from_ref(&wem_json))),
-            Decision::Allow { .. }
-        ));
-        assert!(matches!(
-            eng2.check(&call_read(&[PathBuf::from(".git/config")])),
-            Decision::Ask { .. }
-        ));
-    }
-
-    #[test]
-    fn dangerous_path_asks() {
-        // 产品的敏感名由装配方给：配置文件 wem.json 与配置目录 .wem（后者是目录段，
-        // 命中路径里任意一段即算敏感）
-        let mut eng = PermissionEngine::from_parts(
-            RuleSet::default(),
-            Path::new("."),
-            Vec::new(),
-            false,
-            vec![".wem".into(), "wem.json".into()],
-        );
-        // wem.json 即使 bypass 也 Ask
-        assert!(matches!(
-            eng.check(&call_read(&[PathBuf::from("wem.json")])),
-            Decision::Ask { .. }
-        ));
-        // .git/config 同理
-        assert!(matches!(
-            eng.check(&call_read(&[PathBuf::from(".git/config")])),
-            Decision::Ask { .. }
-        ));
-        // 多路径：任何一条命中即问
-        assert!(matches!(
-            eng.check(&call_read(&[
-                PathBuf::from("src/main.rs"),
-                PathBuf::from(".wem/permissions.json")
-            ])),
-            Decision::Ask { .. }
-        ));
-        // 目录段语义：.wem 出现在中间任何一级都算（不要求完整前缀）
-        assert!(matches!(
-            eng.check(&call_read(&[PathBuf::from("proj/sub/.wem/hooks/pre.sh")])),
-            Decision::Ask { .. }
         ));
     }
 

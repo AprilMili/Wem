@@ -20,6 +20,7 @@ const DEFAULT_ARTIFACT_CHARS: usize = SPILL_PREVIEW_CHARS;
 /// limit 是本次最多读多少字符（缺省 DEFAULT_ARTIFACT_CHARS）。返回值末尾写明
 /// 读了哪一段、共多少字符、接着读传什么 offset。
 pub(super) async fn read_artifact(
+    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
     ctx: &ToolContext,
     path: &Path,
     offset: Option<usize>,
@@ -28,7 +29,7 @@ pub(super) async fn read_artifact(
     let content = tokio::fs::read_to_string(path)
         .await
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-    record_read(ctx, path, content.len() as u64, &content);
+    record_read(tracker, ctx, path, content.len() as u64, &content);
     let total = content.chars().count();
     let start = offset.unwrap_or(1).max(1).saturating_sub(1); // 1-based → 0-based
     if start >= total {
@@ -108,14 +109,20 @@ mod tests {
         // 前 5 个字符单字节、后 5 个字符三字节：字节范围与字符范围在边界上必然不同
         let body = format!("{}{}", "a".repeat(5), "中".repeat(5));
         let (_work_dir, ctx, path) = artifact_file(&body);
+        let tracker =
+            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new());
 
-        let section = read_artifact(&ctx, &path, Some(4), Some(3)).await.unwrap();
+        let section = read_artifact(tracker.as_ref(), &ctx, &path, Some(4), Some(3))
+            .await
+            .unwrap();
 
         assert_eq!(
             section.text,
             "aa中\n(read chars 4-6 of 10; use offset=7 to continue)\n"
         );
-        let tail = read_artifact(&ctx, &path, Some(9), None).await.unwrap();
+        let tail = read_artifact(tracker.as_ref(), &ctx, &path, Some(9), None)
+            .await
+            .unwrap();
         assert_eq!(
             tail.text,
             "中中\n(read chars 9-10 of 10; end of artifact)\n"
@@ -128,10 +135,16 @@ mod tests {
     #[tokio::test]
     async fn out_of_range_offset_and_zero_limit_still_guide_the_model() {
         let (_work_dir, ctx, path) = artifact_file("0123456789");
+        let tracker =
+            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new());
 
-        let past_end = read_artifact(&ctx, &path, Some(11), None).await.unwrap();
+        let past_end = read_artifact(tracker.as_ref(), &ctx, &path, Some(11), None)
+            .await
+            .unwrap();
         assert_eq!(past_end.text, "(empty range: artifact has 10 chars)\n");
-        let zero_limit = read_artifact(&ctx, &path, Some(1), Some(0)).await.unwrap();
+        let zero_limit = read_artifact(tracker.as_ref(), &ctx, &path, Some(1), Some(0))
+            .await
+            .unwrap();
         assert_eq!(
             zero_limit.text,
             "0\n(read chars 1-1 of 10; use offset=2 to continue)\n"

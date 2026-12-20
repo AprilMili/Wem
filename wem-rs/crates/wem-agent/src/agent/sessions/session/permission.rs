@@ -3,9 +3,9 @@
 //! 变化的理由：人机协作的交互形态会变（审批、提问、环境上下文）。挂起者可能
 //! 是主 agent，也可能是任一子 agent——approval_id 是唯一路由键。
 
-use crate::agent::context::UserContext;
 use crate::agent::permission::ApprovalDecision;
 use crate::agent::runtime::AgentRunState;
+use crate::agent::runtime::UserContext;
 
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::sessions::types::{
@@ -110,9 +110,8 @@ impl Session {
             .lock()
             .await
             .context_manager
-            .lock()
-            .await
-            .set_user_context(ctx);
+            .set_user_context(ctx)
+            .await;
         Ok(())
     }
 }

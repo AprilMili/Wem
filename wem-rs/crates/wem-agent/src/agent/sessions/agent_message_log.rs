@@ -8,7 +8,8 @@ use wem_agent_core::model::vocabulary::ContentBlock;
 use crate::agent::events::event_stream::{
     ToolCallBodies, ToolCallLedger, ToolDeclaration, ToolResultBody,
 };
-use crate::agent::ledger::{AgentMessage, HistoryWrite, InputCommand};
+use crate::agent::history::{HistoryWrite, InputCommand};
+use crate::agent::message::AgentMessage;
 use crate::repo::Db;
 
 use crate::repo::session_repo::HistoryPage;
@@ -344,8 +345,8 @@ fn searchable_text(message: &AgentMessage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::ledger::MessageKind;
-    use crate::agent::ledger::MessageSender;
+    use crate::agent::message::MessageKind;
+    use crate::agent::message::MessageSender;
     use wem_agent_core::model::vocabulary::ContentBlock;
 
     #[test]

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archive::{self, ArchiveEntry, ArchiveError};
 use crate::document::Document;
-use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
+use crate::manifest::{MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -23,7 +23,6 @@ impl Document {
     /// 写成 wemd 的字节。
     pub fn to_bytes(&self) -> Result<Vec<u8>, WriteError> {
         let manifest = Manifest {
-            format: FORMAT,
             text: TEXT_ENTRY.to_string(),
             unknown: self.unrecognized().manifest_keys.clone(),
         };
@@ -100,7 +99,7 @@ mod tests {
         assert_eq!(compressed, vec![true, true]);
         assert_eq!(
             entries[0].bytes.as_slice(),
-            &b"{\"format\":1,\"text\":\"doc.json\"}"[..],
+            &b"{\"text\":\"doc.json\"}"[..],
             "清单是规范形式的一行"
         );
     }

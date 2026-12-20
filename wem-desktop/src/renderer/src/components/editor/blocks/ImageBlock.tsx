@@ -2,7 +2,7 @@
  * ImageBlock — 图片块
  *
  * 图片存在文档包里，block.ref 是资源的 ID，地址由文档和资源 ID 拼出来。
- * 说明文字和宽度是块的属性：caption 是一段文字，width 是占一行宽度的百分比。
+ * 说明文字是块的属性（caption）。宽度是在屏幕上拖出来的，是呈现态：只记在编辑器里，不进文件。
  * 旧格式的图片把地址写在正文里，这里显示不出来，要重新选一次文件。
  *
  * 换图要先把文件存进包里，那一步带着版本号排在编辑器的队列里，所以这里只报一个动作。
@@ -12,7 +12,7 @@ import { assetUrl } from '@/api/assets'
 import type { BlockNodeView } from '@/types/knowledge'
 import { resolveImageSource, type ImageBase } from '@/components/block/imageSource'
 import type { BlockAction } from '../core/types'
-import { useEditorSession } from '../core/session'
+import { setImageWidth, useEditorSession } from '../core/session'
 import { ImageIcon, UploadIcon } from 'lucide-react'
 
 interface ImageBlockProps {
@@ -21,26 +21,19 @@ interface ImageBlockProps {
   onAction: (action: BlockAction) => void
 }
 
-// 宽度是占一行的百分比，出了这个范围的都当没设
+// 宽度是占一行的百分比，拖把手时夹在这个范围里
 const MIN_WIDTH = 10
 const MAX_WIDTH = 100
-
-function widthPercent(block: BlockNodeView): number | undefined {
-  const value = Number(block.props.width)
-  return Number.isFinite(value) && value >= MIN_WIDTH && value <= MAX_WIDTH
-    ? Math.round(value)
-    : undefined
-}
 
 export function ImageBlock({ block, readonly, onAction }: ImageBlockProps) {
   const docId = useEditorSession((state) => state.docId)
   const workspace = useEditorSession((state) => state.workspace)
+  const widthPct = useEditorSession((state) => state.imageWidths[block.id])
   const caption = typeof block.props.caption === 'string' ? block.props.caption : ''
   // 笔记里的图片按文档包取资源；地址怎么解析和对话里的图片共用一份（imageSource）
   const base: ImageBase = { kind: 'note', assetUrl: (assetId) => (workspace && docId ? assetUrl(workspace, docId, assetId) : '') }
   const source = resolveImageSource(block.ref, base)
   const url = source.kind === 'url' ? source.src : ''
-  const widthPct = widthPercent(block)
   // 旧格式的图片把地址写在正文里
   const legacy = !block.ref && (block.content ?? '').startsWith('!')
 
@@ -137,13 +130,13 @@ export function ImageBlock({ block, readonly, onAction }: ImageBlockProps) {
         const percent = Math.round(
           Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (finalWidth / editorWidth) * 100)),
         )
-        onAction({ type: 'update-block', blockId: block.id, props: { width: percent } })
+        setImageWidth(block.id, percent)
       }
 
       document.addEventListener('mousemove', handleMove)
       document.addEventListener('mouseup', handleUp)
     },
-    [block.id, onAction],
+    [block.id],
   )
 
   // ─── 还没有图片 ──────────────────────────────────────────────

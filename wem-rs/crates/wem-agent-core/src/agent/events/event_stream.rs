@@ -1,4 +1,4 @@
-﻿//! 单个 Agent 的实时事件流。
+//! 单个 Agent 的实时事件流。
 //!
 //! 事件只在显式订阅者之间分发；每条更新携带流 epoch 和单调序号。对话事实
 //! 仍由 AgentMessageLog 持久化，实时流只负责在线过程——包括断线补发。补发环
@@ -422,7 +422,7 @@ impl std::fmt::Debug for AgentEventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::ledger::RunOutcome;
+    use crate::agent::runtime::RunOutcome;
     use crate::agent::tools::args::model_input;
     use serde_json::json;
 

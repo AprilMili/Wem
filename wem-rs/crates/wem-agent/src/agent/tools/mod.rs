@@ -8,18 +8,37 @@
 //! 名字仍从这里转出：wem_agent::agent::tools::X 对调用方不变（平台的项经
 //! 下面的 glob 从内核转出）。
 
+use std::sync::Arc;
+
 pub mod builtin;
 pub(crate) mod capabilities;
 pub mod mcp;
 pub(crate) mod shared;
 pub mod suggestion;
 
+pub(crate) use builtin::history_query_source::{
+    HistoryQuery, HistoryQuerySource, HistoryRecord, HistorySearchHit,
+};
 pub(crate) use capabilities::{ToolCapabilities, ToolContextCapabilities};
 pub(crate) use shared::{paths, source_disclosure};
 
+/// 装配一份完整的内置工具箱（daemon 校验配置里的工具名、文档列举等场合用）。
+/// 查询源与指纹追踪器用占位实现：这些场合只看名字与规格，不执行工具
+pub fn builtin_registry() -> ToolRegistry {
+    let registry = ToolRegistry::new();
+    builtin::register(
+        &registry,
+        Arc::new(super::sessions::session_deps::SessionHistoryQuery { db: None }),
+        Arc::new(shared::file_tracker::FileReadTracker::new()),
+        Arc::new(super::sessions::edit_snapshot::SharedSnapshots::default()),
+    );
+    registry
+}
+
 pub use wem_agent_core::agent::tools::*;
-// 工具域三件在新家：question（一问一答）、tool_source（来源身份）、tool_stats（调用统计）
-pub use wem_agent_core::agent::tools::{question, tool_source, tool_stats};
+// 工具域两件在新家：question（一问一答）、tool_source（来源身份）；
+// 调用统计（tool_stats）已改业务 agent::stats（只留接口 StatsSink 在内核）
+pub use wem_agent_core::agent::tools::{question, tool_source};
 
 // 外部来源挂在会话层：daemon 的 mcp_align 与配置校验按原路径从这里取
 pub use mcp::{McpRegistry, McpServerConfig};
@@ -30,7 +49,12 @@ mod tests {
 
     fn assembled_registry() -> ToolRegistry {
         let registry = ToolRegistry::new();
-        builtin::register(&registry);
+        builtin::register(
+            &registry,
+            std::sync::Arc::new(crate::tests::EmptyHistory),
+            std::sync::Arc::new(crate::agent::tools::shared::file_tracker::FileReadTracker::new()),
+            std::sync::Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+        );
         registry
     }
 
@@ -106,7 +130,7 @@ mod tests {
             &registry,
             &names,
             "",
-            crate::agent::context::ContextPolicy::default().tool_schema_budget_tokens,
+            crate::agent::runtime::ContextPolicy::default().tool_schema_budget_tokens,
         );
 
         assert!(set.contains("read_file"));

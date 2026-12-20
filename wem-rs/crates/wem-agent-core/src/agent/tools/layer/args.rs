@@ -112,7 +112,7 @@ pub(crate) fn parse(raw: &str) -> Result<ParsedArgs, String> {
 ///
 /// Anthropic 要求 tool_use.input 是对象；模型偶尔会给出截断或非对象的参数，
 /// 这时保留原文，但包成对象，保证失败调用也能在后续轮次原样重放。
-pub(crate) fn model_input(raw: &str) -> Value {
+pub fn model_input(raw: &str) -> Value {
     let value = parse(raw)
         .map(|parsed| parsed.value)
         .unwrap_or_else(|_| Value::String(raw.to_string()));

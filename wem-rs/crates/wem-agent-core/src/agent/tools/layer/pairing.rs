@@ -8,10 +8,10 @@
 //! tool_use↔tool_result 配对，并删除修复后变空的消息。模型请求和
 //! fork 上下文转交分别复用这两个清洗阶段。
 
-use crate::agent::ledger::MessageKind;
+use crate::agent::message::MessageKind;
 use crate::model::vocabulary::{ContentBlock, ToolArtifactRef};
 
-use crate::agent::ledger::AgentMessage;
+use crate::agent::message::AgentMessage;
 
 use crate::agent::tools::result::tool_message_budget;
 
@@ -147,24 +147,24 @@ fn truncation_note(original: usize, kept: usize, artifact: Option<&ToolArtifactR
 }
 
 /// 模型请求出口的统一清洗顺序：预算约束 → 工具配对 → 空消息清理。
-pub(crate) fn sanitize_model_messages(
+pub fn sanitize_model_messages(
     messages: &mut Vec<AgentMessage>,
     context_budget_tokens: u32,
-    prompt: &dyn crate::agent::prompt_text::PromptText,
+    lost_result_placeholder: &dyn Fn(&str) -> String,
 ) {
     constrain_tool_results(messages, context_budget_tokens);
     normalize_tool_inputs(messages);
-    ensure_tool_pairing(messages, prompt);
+    ensure_tool_pairing(messages, lost_result_placeholder);
     messages.retain(|message| !message.content().is_empty());
 }
 
 /// fork/deferred agent 的上下文转交只需结构安全；额度由目标 Agent 自己应用。
-pub(crate) fn sanitize_transferred_messages(
+pub fn sanitize_transferred_messages(
     messages: &mut Vec<AgentMessage>,
-    prompt: &dyn crate::agent::prompt_text::PromptText,
+    lost_result_placeholder: &dyn Fn(&str) -> String,
 ) {
     normalize_tool_inputs(messages);
-    ensure_tool_pairing(messages, prompt);
+    ensure_tool_pairing(messages, lost_result_placeholder);
     messages.retain(|message| !message.content().is_empty());
 }
 
@@ -197,7 +197,7 @@ fn normalize_tool_inputs(messages: &mut [AgentMessage]) {
 ///   文本备注（直接删会让模型少看见一次工具结果，保留又会 400；备注是折中）
 fn ensure_tool_pairing(
     messages: &mut [AgentMessage],
-    prompt: &dyn crate::agent::prompt_text::PromptText,
+    lost_result_placeholder: &dyn Fn(&str) -> String,
 ) {
     use std::collections::HashSet;
 
@@ -251,7 +251,7 @@ fn ensure_tool_pairing(
                 && !available.contains(tool_use_id)
             {
                 *block = ContentBlock::Text {
-                    text: prompt.lost_result_placeholder(tool_use_id),
+                    text: lost_result_placeholder(tool_use_id),
                 };
             }
         }
@@ -277,7 +277,10 @@ mod tests {
             AgentMessage::user("环境更新"),
             tool_result_msg(&["A"]),
         ];
-        ensure_tool_pairing(&mut messages, &crate::tests::TestPrompt::default());
+        ensure_tool_pairing(
+            &mut messages,
+            &crate::tests::TestPrompt::placeholder_factory(),
+        );
         assert!(
             !messages[0]
                 .content()
@@ -305,7 +308,10 @@ mod tests {
     #[test]
     fn pairing_keeps_intact_pairs() {
         let mut messages = vec![tool_use_msg(&["A", "B"]), tool_result_msg(&["A", "B"])];
-        ensure_tool_pairing(&mut messages, &crate::tests::TestPrompt::default());
+        ensure_tool_pairing(
+            &mut messages,
+            &crate::tests::TestPrompt::placeholder_factory(),
+        );
         let uses = messages[0].content().len();
         let results = messages[1].content().len();
         assert_eq!((uses, results), (2, 2), "完好的一对不能被拆");
@@ -313,8 +319,8 @@ mod tests {
 
     fn tool_use_msg(ids: &[&str]) -> AgentMessage {
         AgentMessage::assistant_blocks(
-            crate::agent::ledger::MessageSender::new(
-                crate::agent::ledger::MessageSender::ASSISTANT,
+            crate::agent::message::MessageSender::new(
+                crate::agent::message::MessageSender::ASSISTANT,
             ),
             ids.iter()
                 .map(|id| ContentBlock::ToolUse {
@@ -337,7 +343,7 @@ mod tests {
     /// 一条 ToolResult 消息：同一步的全部结果装在同一条里（并行批次）
     fn tool_result_message(blocks: Vec<ContentBlock>) -> AgentMessage {
         AgentMessage::tool_results(
-            crate::agent::ledger::MessageSender::new(crate::agent::ledger::MessageSender::TOOL),
+            crate::agent::message::MessageSender::new(crate::agent::message::MessageSender::TOOL),
             blocks,
         )
     }
@@ -367,7 +373,7 @@ mod tests {
     fn orphan_tool_use_removed() {
         // assistant 两个 tool_use，下一条 user 只回了一个 tool_result → 移除孤儿
         let mut msgs = vec![tool_use_msg(&["t1", "t2"]), tool_result_msg(&["t1"])];
-        ensure_tool_pairing(&mut msgs, &crate::tests::TestPrompt::default());
+        ensure_tool_pairing(&mut msgs, &crate::tests::TestPrompt::placeholder_factory());
         assert_eq!(tool_use_ids(&msgs[0]), vec!["t1"]);
     }
 
@@ -387,7 +393,11 @@ mod tests {
             *slot = input;
         }
 
-        sanitize_model_messages(&mut messages, 100_000, &crate::tests::TestPrompt::default());
+        sanitize_model_messages(
+            &mut messages,
+            100_000,
+            &crate::tests::TestPrompt::placeholder_factory(),
+        );
 
         let inputs: Vec<&serde_json::Value> = messages[0]
             .content()
@@ -542,7 +552,7 @@ mod tests {
         };
         assert_eq!(kept.as_ref(), Some(&artifact), "出口清洗不能丢全文引用");
 
-        let projected = crate::agent::context::projection::project(&messages[0]);
+        let projected = crate::agent::runtime::provider_input::project_message(&messages[0]);
         // 投影把全文路径插在该结果的子块最前面（模型先看到「全文在哪儿」）
         let ContentBlock::ToolResult { content, .. } = &projected.content[0] else {
             panic!("应仍是 ToolResult");
@@ -634,7 +644,10 @@ mod tests {
     fn transferred_context_drops_unpaired_assistant_messages() {
         let mut messages = vec![AgentMessage::user("keep"), tool_use_msg(&["orphan"])];
 
-        sanitize_transferred_messages(&mut messages, &crate::tests::TestPrompt::default());
+        sanitize_transferred_messages(
+            &mut messages,
+            &crate::tests::TestPrompt::placeholder_factory(),
+        );
 
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text_content(), Some("keep"));

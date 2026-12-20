@@ -26,7 +26,8 @@ use wem_protocol::wire::server_info::{DaemonActivityView, ServerInfo};
 use wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
 use wem_protocol::wire::knowledge::{
     AssetsPutParams, AssetsPutResult, BlockChange, BlockLookupView, BlockSearchView,
-    BlocksLookupParams, BlocksLookupResult, DocumentChangeNotification, DocumentList,
+    BlocksFromMarkdownParams, BlocksFromMarkdownResult, BlocksLookupParams, BlocksLookupResult,
+    BlocksToMarkdownParams, BlocksToMarkdownResult, DocumentChangeNotification, DocumentList,
     DocumentSnapshot, DocumentSummary, Position, SearchHitView, WorkspaceInfoView,
 };
 use wem_protocol::wire::rpc::{methods, notifications};
@@ -87,6 +88,11 @@ fn main() {
         export::<BlocksLookupResult>(&dir);
         export::<AssetsPutParams>(&dir);
         export::<AssetsPutResult>(&dir);
+        // 块 ↔ Markdown 的换算（复制粘贴、导入导出）
+        export::<BlocksToMarkdownParams>(&dir);
+        export::<BlocksToMarkdownResult>(&dir);
+        export::<BlocksFromMarkdownParams>(&dir);
+        export::<BlocksFromMarkdownResult>(&dir);
         export::<WorkspaceInfoView>(&dir);
         export::<McpServerConfig>(&dir);
         let method_entries = methods::ALL
@@ -172,8 +178,9 @@ fn trim_trailing_whitespace(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// 同一个生成目录里别的生成器产出的文件：清空时跳过，别把人家的删了。
-/// 机器约定（端口）归 wem-layout 的 gen-layout-ts，协议形状归这里，两趟写同一个目录
-const FOREIGN_GENERATED_FILES: &[&str] = &["layoutConstants.ts"];
+/// 机器约定（端口）归 wem-layout 的 gen-layout-ts，块类型的规则表归 wem-knowledge 的
+/// gen-block-rules-ts，协议形状归这里，三趟写同一个目录
+const FOREIGN_GENERATED_FILES: &[&str] = &["layoutConstants.ts", "blockRules.ts"];
 
 /// 删掉本程序产出的 .ts（含子目录），并把清空的子目录一并删掉；别的生成器的那几份不动。
 /// 这些文件全部由本程序产出，手改本就违反文件头「不要手动编辑」的约定。

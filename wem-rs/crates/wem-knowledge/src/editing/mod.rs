@@ -12,3 +12,4 @@ pub use change::BlockChange;
 pub use ops::{OpError, delete, insert, move_node, update};
 pub use position::Position;
 pub use rules::RuleError;
+pub(crate) use rules::check;

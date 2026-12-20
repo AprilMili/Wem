@@ -474,7 +474,7 @@ impl ToolRegistry {
         self.insert(None, ToolHandler::Plain(tool), ToolOrigin::Runtime, None);
     }
 
-    /// 文件系工具：必须实现 FsTool（交出要碰的路径，危险路径检查靠它）
+    /// 文件系工具：必须实现 FsTool（交出要碰的路径，路径规则匹配靠它）
     pub fn register_fs<T: FsTool + 'static>(&self, tool: T) {
         self.register_fs_in(ToolSource::builtin("filesystem"), tool);
     }

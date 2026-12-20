@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::agent::ledger::HistoryWrite;
+use crate::agent::history::HistoryWrite;
 use crate::agent::sessions::notice_bus::Notice;
 
 use super::state::Session;

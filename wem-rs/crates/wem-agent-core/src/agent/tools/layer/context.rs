@@ -8,13 +8,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::ledger::AgentMessage;
 use crate::agent::permission::Clearance;
 use crate::agent::tools::question::{Question, QuestionReply};
 
 use tokio_util::sync::CancellationToken;
 
-use super::{artifact::ArtifactStore, file_tracker::FileReadTracker, spec::SourceView};
+use super::{artifact::ArtifactStore, spec::SourceView};
 
 pub struct ToolIdent {
     /// 本次工具调用的 id（emit 挂工具卡片用）
@@ -58,49 +57,14 @@ pub trait EventSink: Send + Sync {
     async fn emit(&self, update: AgentUpdate);
 }
 
-/// 快照出口（编辑工具落盘前调用）：把目标文件原文存入本轮编辑快照点
-///（撤销的数据层）。同一轮内同一文件只存一次；
-/// 实现归 runtime（会话数据目录的 SnapshotStore）——工具域零存储知识
-pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
-
 /// 目录的只读来源。工具执行面只需要查询 SourceView，不需要完整 ToolRegistry。
 pub trait SourceViewSource: Send + Sync {
     fn source_views(&self) -> Vec<SourceView>;
 }
 
-#[derive(Debug, Clone)]
-pub struct HistoryRecord {
-    pub seq: i64,
-    /// 落库时刻（UTC Unix 毫秒）：检索结果按时间标注
-    pub created_at_ms: i64,
-    pub message: AgentMessage,
-}
-
-/// 一条命中及其相邻上下文。上下文按追加顺序取邻域，不参与查询匹配。
-#[derive(Debug, Clone)]
-pub struct HistorySearchHit {
-    pub hit: HistoryRecord,
-    pub before: Vec<HistoryRecord>,
-    pub after: Vec<HistoryRecord>,
-}
-
-pub struct HistoryQuery {
-    pub scope_id: String,
-    pub agent_id: String,
-    pub query: String,
-    pub limit: usize,
-    pub context: usize,
-}
-
-/// 历史查询边界。工具只提供 agent id 与查询参数，不接触上层对象或数据库。
-pub trait HistoryQuerySource: Send + Sync {
-    fn search(&self, query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String>;
-}
-
 pub struct ToolResources {
     /// 目录与状态来源（source_list / source_get 使用）
     pub sources: Arc<dyn SourceViewSource>,
-    pub history: Arc<dyn HistoryQuerySource>,
     /// 当前角色与工具白名单可发现的来源 id（目录查询不能泄露被策略隐藏的来源）。
     pub visible_sources: Arc<HashSet<String>>,
     /// 本 Step 实际进入工具声明面的来源 id。
@@ -108,10 +72,7 @@ pub struct ToolResources {
     /// 已启用但因 Tool schema 预算延迟暴露的来源 id。
     pub deferred_sources: Arc<HashSet<String>>,
 
-    /// 文件读取追踪（编辑类工具的「先读后改」内容指纹校验）
-    pub file_tracker: Arc<FileReadTracker>,
     pub ask: Arc<dyn AskSink>,
-    pub snapshot: SnapshotSink,
 }
 
 pub struct ToolContext {

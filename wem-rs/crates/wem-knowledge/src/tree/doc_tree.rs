@@ -43,6 +43,17 @@ impl DocTree {
         })
     }
 
+    /// 对树上的每一块做一件事，父块在子块前面。
+    pub fn for_each_block_mut(&mut self, mut visit: impl FnMut(&mut BlockNode)) {
+        fn walk(nodes: &mut [BlockNode], visit: &mut impl FnMut(&mut BlockNode)) {
+            for node in nodes {
+                visit(node);
+                walk(&mut node.children, visit);
+            }
+        }
+        walk(&mut self.children, &mut visit);
+    }
+
     /// 文档根不算块。
     pub fn get(&self, id: &str) -> Option<&BlockNode> {
         self.blocks().find(|node| node.id == id)

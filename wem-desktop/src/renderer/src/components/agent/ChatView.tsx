@@ -514,7 +514,7 @@ export function ChatView(props: ChatViewProps) {
             )}
             <span
               className="flex items-center gap-1 text-xs text-amber-500/90 bg-amber-500/10 rounded-md px-2 py-1 shrink-0"
-              title="Bypass 模式：工具默认放行，仅危险路径拦截"
+              title="Bypass 模式：跳过 ask 规则，deny 与 Forbid 仍生效"
             >
               <ShieldCheck className="h-3 w-3" />
               完全访问

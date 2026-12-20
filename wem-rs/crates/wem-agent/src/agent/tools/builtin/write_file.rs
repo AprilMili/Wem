@@ -2,20 +2,34 @@
 
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::agent::tools::paths::{extract_path, resolve_path};
+use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
+use crate::agent::tools::shared::file_tracker::ReadTrackerHandle;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
-    reg.register_fs(FileWrite);
+pub(crate) fn register(
+    reg: &crate::agent::tools::registry::ToolRegistry,
+    file_tracker: ReadTrackerHandle,
+    edit_snapshots: Arc<dyn EditSnapshotStore>,
+) {
+    reg.register_fs(FileWrite {
+        file_tracker,
+        edit_snapshots,
+    });
 }
 
 // ─── FileWrite ─────────────────────────────────────────────────
 
-pub(crate) struct FileWrite;
+pub(crate) struct FileWrite {
+    file_tracker: ReadTrackerHandle,
+    edit_snapshots: Arc<dyn EditSnapshotStore>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct FileWriteArgs {
@@ -67,11 +81,20 @@ impl Tool for FileWrite {
         let path = resolve_path(&args.path, &ctx.env.working_dir);
 
         // 编辑守卫（与 apply_patch 共用同一套）：既有文件须本会话读过且未被外部改动
-        if let Err(msg) = crate::agent::tools::edit_guard::verify_before_edit(ctx, &path).await {
+        if let Err(msg) = crate::agent::tools::shared::edit_guard::verify_before_edit(
+            self.file_tracker.as_ref(),
+            ctx,
+            &path,
+        )
+        .await
+        {
             return ToolResult::error(msg);
         }
         // 落盘前存快照（撤销的数据层；本轮首编辑开点、同文件一次）
-        (ctx.resources.snapshot)(&path);
+        let scope = ctx.ident.scope_id.as_str();
+        let agent = ctx.ident.agent_id.as_str();
+        let _ = self.edit_snapshots.open_point(scope, agent);
+        let _ = self.edit_snapshots.save_file(scope, agent, &path);
         // 原文读出供 diff 回显；读不到 = 新建文件，无 diff
         let original = tokio::fs::read_to_string(&path).await.ok();
 
@@ -83,14 +106,19 @@ impl Tool for FileWrite {
         // 与 fs.write 共用同一个原子写：临时文件 + rename，落盘不会出现半截文件
         match crate::agent::sessions::session::files::atomic_write(&path, args.content.as_bytes()) {
             Ok(()) => {
-                crate::agent::tools::edit_guard::touch_after_edit(ctx, &path).await;
+                crate::agent::tools::shared::edit_guard::touch_after_edit(
+                    self.file_tracker.as_ref(),
+                    ctx,
+                    &path,
+                )
+                .await;
                 // 覆盖写回带 diff（模型自查改了什么，与 apply_patch 同款回显）
                 let body = match &original {
                     Some(old) if old != &args.content => format!(
                         "Written {} bytes to {}:\n{}",
                         args.content.len(),
                         path.display(),
-                        crate::agent::tools::edit_guard::compute_diff(old, &args.content),
+                        crate::agent::tools::shared::edit_guard::compute_diff(old, &args.content),
                     ),
                     Some(_) => format!(
                         "Written {} bytes to {} (content unchanged)",
@@ -122,7 +150,7 @@ impl FsTool for FileWrite {
 mod tests {
     use super::*;
     // 文案从 PromptText 取：断言要比对它的输出，方法在 trait 上
-    use wem_agent_core::agent::prompt_text::PromptText as _;
+    use crate::agent::sessions::prompt_text::AssemblyPrompt as _;
 
     /// write_file 守卫：未读过的既有文件被拒；读过（touch）后放行且回带 diff；
     /// 新建文件直接放行
@@ -135,7 +163,15 @@ mod tests {
         let ctx = crate::tests::test_ctx(dir.path());
 
         // 未读过：拒绝，提示先读
-        let r = FileWrite
+        let tool = FileWrite {
+            file_tracker: std::sync::Arc::new(
+                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
+            ),
+            edit_snapshots: std::sync::Arc::new(
+                crate::agent::sessions::edit_snapshot::SharedSnapshots::default(),
+            ),
+        };
+        let r = tool
             .execute(
                 serde_json::json!({"path": "a.txt", "content": "new\n"}),
                 &ctx,
@@ -148,12 +184,12 @@ mod tests {
 
         // 标记读过 → 覆盖成功且回带 diff
         let meta = std::fs::metadata(&target).unwrap();
-        let hash =
-            crate::agent::tools::file_tracker::content_hash(&std::fs::read(&target).unwrap());
-        ctx.resources
-            .file_tracker
+        let hash = crate::agent::tools::shared::file_tracker::content_hash(
+            &std::fs::read(&target).unwrap(),
+        );
+        tool.file_tracker
             .touch("main", &target, &ctx.env.working_dir, meta.len(), hash);
-        let r = FileWrite
+        let r = tool
             .execute(
                 serde_json::json!({"path": "a.txt", "content": "new\n"}),
                 &ctx,
@@ -164,7 +200,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
 
         // 新建文件：无需先读，直接放行
-        let r = FileWrite
+        let r = tool
             .execute(serde_json::json!({"path": "b.txt", "content": "x"}), &ctx)
             .await;
         assert!(!r.is_error());

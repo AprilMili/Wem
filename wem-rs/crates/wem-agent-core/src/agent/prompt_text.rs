@@ -1,40 +1,12 @@
-//! 模型可见文案的出口：system 段、注入提示、摘要请求。
+//! 模型可见文案的出口——循环自己的话：催促、拒绝理由、占位、后台交代。
 //!
 //! 文案是可配置 harness 的一部分，不是内核里的字符串——措辞住在业务侧
 //!（wem-agent 的 DefaultPrompt），内核只管在正确的时机调正确的方法。
 //! 不给默认实现：一给默认值，那段文案就变成事实上的产品文案，又漏回内核。
-
-use std::path::Path;
-
-use crate::agent::context::EnvironmentSnapshot;
-use crate::agent::ledger::MessageKind;
+//! 装配上下文时说的话（身份段、规则、环境块、摘要）在业务的
+//! AssemblyPrompt，与这里的 8 句分属两侧。
 
 pub trait PromptText: Send + Sync {
-    // ─── system 段（每步发给模型的 system） ───────────────────────
-
-    /// 主 agent 身份段（角色定义 + 工作目录；不放时间——秒级时间戳会让前缀缓存失效）
-    fn main_identity(&self, working_dir: &Path) -> String;
-    /// 复制子 agent 的身份段：上下文克隆自启动者当时的现场
-    fn copy_identity(&self, origin: &str, task_summary: &str) -> String;
-    fn assistant_identity(&self, working_dir: &Path) -> String;
-    fn assistant_rules(&self) -> String;
-    fn rules(&self) -> String;
-    /// 身份被覆写时仍追加的行为底线：override 换的是角色，底线不随角色走，
-    /// 所以这条机制留在 core（靠机制不靠纪律）
-    fn override_rules(&self) -> String;
-    /// 安全段（与角色定义分离：override 也不该失去安全底线）
-    fn safety(&self) -> String;
-    /// 工具指南段：本 Step 可用工具的使用说明（guides = 工具名 + 用法）
-    fn tools_section(&self, guides: &[(&str, &str)]) -> String;
-    /// 文件夹说明书整段（AGENTS.md 系列；truncated = 总量超限被截断）
-    fn folder_doc(&self, entries: &[(&Path, &str)], truncated: bool) -> String;
-    /// 环境块的初始段（首次组装进 system 静态尾部）
-    fn environment_block(&self, snapshot: &EnvironmentSnapshot) -> String;
-    /// 环境变化的注入段（进消息流）
-    fn environment_update(&self, snapshot: &EnvironmentSnapshot) -> String;
-
-    // ─── 注入提示（框架塞进消息流的私话） ─────────────────────────
-
     /// 子 agent 想结束但没交报告时的催促
     fn nudge_stalled(&self) -> String;
     /// 一批工具调用结构坏掉、整批丢弃时给模型的说明（errors = 各条错误）
@@ -43,61 +15,13 @@ pub trait PromptText: Send + Sync {
     fn cancelled_tool_result(&self) -> String;
     /// stop hook 拒绝收尾时注入的理由
     fn stop_hook_block(&self, reason: &str) -> String;
-    /// 压缩多次仍接近窗口上限的警告
-    fn compact_stalled(&self) -> String;
     /// 单次 Run 的 token 预算用完之后给模型的收尾说明（cap = 预算上限）。
     /// 措辞里怎么指路（改哪个配置项、还是换会话）是产品的事
     fn budget_exceeded(&self, cap: u64) -> String;
-    /// 编辑类工具的前置拒绝：这个文件本 agent 还没读过
-    fn file_not_read(&self) -> String;
-    /// 编辑类工具的前置拒绝：读之后文件变了（大小与上次记录不同）
-    fn file_modified_since_read(&self, recorded: u64, current: u64) -> String;
-
-    /// 机械折叠的摘要：丢了什么、留了什么（正文按来源标注）
-    fn fold_digest(&self, digest: &FoldDigest) -> String;
-    /// 重复工具结果的占位（指向上文那条原文）
-    fn repeat_result_stub(&self) -> String;
-    /// 找不到对应调用的工具结果的占位
-    fn lost_result_placeholder(&self, tool_use_id: &str) -> String;
-    /// daemon 退休时对在跑任务的交代（None = 没有在跑的任务）
-    fn task_interruption(&self, running: &[TaskLine<'_>]) -> Option<String>;
     /// 后台任务的进度报告（elapsed = 已运行时长的可读写法）
     fn background_progress(&self, elapsed: &str, tail: &str) -> String;
     /// 后台任务长时间没动静的提醒
     fn background_silent(&self, elapsed: &str, tail: &str) -> String;
     /// 作业超过时限被框架停下时的完成通知（带任务摘要）
     fn background_timed_out(&self, summary: &str) -> String;
-
-    /// 非 vision 模型的图片降级文案：模型收到的文字占位（发图会被 400，
-    /// 宁可降级让它知道「这里原本有一张图」）
-    fn no_vision_support(&self) -> String;
-
-    // ─── 通道名（模型看得见的名字，措辞归业务） ─────────────────────
-
-    /// 子 agent 把结果交回主 agent 的通道名（工具名，也是提醒里点名的那个词）
-    fn report_channel_name(&self) -> &str;
-
-    // ─── 摘要（压缩时被调用的模型） ───────────────────────────────
-
-    /// 摘要指令（接在真实请求前缀后面的唯一新输入）
-    fn summary_request(&self) -> String;
-    /// 摘要产物写回历史时的包装
-    fn earlier_summary(&self, summary: &str) -> String;
-}
-
-/// 机械折叠的数据面：丢了什么、留了哪些正文（内核算数，措辞归实现）
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FoldDigest {
-    pub dropped_results: usize,
-    pub dropped_bytes: usize,
-    pub dropped_errors: usize,
-    pub dropped_reasoning: usize,
-    /// 保留下来的对话正文：(来源种类, 正文)
-    pub kept: Vec<(MessageKind, String)>,
-}
-
-/// 退休交代里的一条在跑任务
-pub struct TaskLine<'a> {
-    pub summary: &'a str,
-    pub id: &'a str,
 }

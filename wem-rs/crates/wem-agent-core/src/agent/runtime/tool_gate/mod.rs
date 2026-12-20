@@ -44,7 +44,6 @@ use tokio::sync::Mutex;
 
 use super::agent::RuntimeDeps;
 use super::tool_batch::PendingToolCall;
-use crate::agent::context::ContextManager;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::tools::{AgentToolSet, ToolResult};
 
@@ -199,9 +198,6 @@ pub(crate) trait ToolRunner: Send + Sync {
     ) -> Vec<ToolCallOutcome>;
 }
 
-/// 本轮编辑快照状态：(快照点 id, 已存文件集)；None = 本轮尚未发生编辑
-pub(crate) type SnapshotTurnState = Option<(String, HashSet<PathBuf>)>;
-
 /// 执行门：一批调用的唯一入口。轮级对象——取消令牌与编辑快照点一轮一份，
 /// 起循环的地方按轮构造
 pub(crate) struct ToolGate {
@@ -209,14 +205,12 @@ pub(crate) struct ToolGate {
     deps: RuntimeDeps,
     /// 运行时状态（工作目录、会话令牌、审批挂起槽）
     runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    /// 权限引擎（deny/ask 黑名单 + 危险路径保护；放行时签发 Clearance）
+    /// 权限引擎（deny/ask 规则表；放行时签发 Clearance）
     permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器：执行上下文里的窗口占用从它的快照取
-    context_manager: Arc<Mutex<ContextManager>>,
+    context_manager: crate::agent::runtime::ContextHandle,
     /// 本轮的取消令牌：并行池与审批等待据此收尾
     cancel: tokio_util::sync::CancellationToken,
-    /// 本轮编辑快照状态（见 SnapshotTurnState）
-    snapshot_state: Arc<std::sync::Mutex<SnapshotTurnState>>,
 }
 
 impl ToolGate {
@@ -224,7 +218,7 @@ impl ToolGate {
         deps: RuntimeDeps,
         runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
         permission: Arc<Mutex<PermissionEngine>>,
-        context_manager: Arc<Mutex<ContextManager>>,
+        context_manager: crate::agent::runtime::ContextHandle,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Self {
         Self {
@@ -233,7 +227,6 @@ impl ToolGate {
             permission,
             context_manager,
             cancel,
-            snapshot_state: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 }
@@ -299,8 +292,8 @@ impl ToolGate {
     /// 钩子集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
     /// 收尾的 Post 判定用同一份 hook 集合（中途 reload 不影响进行中的工具），
     /// 且 std RwLock guard 不能跨 await
-    fn hooks_snapshot(&self) -> crate::agent::hook::HookEngine {
-        self.deps.globals.hooks()
+    fn hooks_snapshot(&self) -> Arc<crate::agent::hook::HookEngine> {
+        self.deps.hooks.clone()
     }
 
     /// 这次执行属于哪个 agent（关联键为空的恒是会话主 agent）
@@ -321,18 +314,14 @@ mod tests {
     use super::*;
     use crate::agent::tools::ToolContext;
 
-    use crate::agent::context::{ContextPolicy, ContextProjector};
     use crate::agent::events::event_stream::AgentEventStream;
     use crate::agent::permission::engine::RuleSet;
     use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
     use crate::agent::runtime::{AgentRuntime, ExecutionResources, RuntimeDeps};
+    use crate::agent::runtime::{ContextPolicy, ContextProjector};
     use crate::agent::tools::registry::ToolHandler;
-    use crate::agent::tools::tool_stats::AgentStats;
-    use crate::agent::tools::{
-        FsTool, HistoryQuery, HistorySearchHit, Outcome, ShellTool, Tool, ToolRegistry,
-    };
 
-    use crate::tests::NoCompaction;
+    use crate::agent::tools::{FsTool, Outcome, ShellTool, Tool, ToolRegistry};
 
     // ─── 不变量：执行必须先过权限门 ───────────────────────────
 
@@ -402,14 +391,6 @@ mod tests {
         }
     }
 
-    struct NoHistory;
-
-    impl crate::agent::tools::HistoryQuerySource for NoHistory {
-        fn search(&self, _query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
-            Ok(Vec::new())
-        }
-    }
-
     fn pending(id: &str, name: &str) -> PendingToolCall {
         PendingToolCall {
             id: id.to_string(),
@@ -446,29 +427,27 @@ mod tests {
             allowed_tools: Vec::new(),
             system_prompt_override: None,
             tools: registry.clone(),
-            globals: Arc::new(crate::tests::TestGlobals::new()),
+            hooks: Arc::new(crate::agent::hook::HookEngine::new(Vec::new())),
             execution: Arc::new(ExecutionResources::new_for_test()),
             artifact_store: Arc::new(crate::tests::TestArtifactStore),
-            edit_snapshots: Arc::new(crate::tests::TestEditSnapshots),
-            stats: Arc::new(AgentStats::new()),
-            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
+            stats: Arc::new(crate::tests::NoopStats),
             sink: Arc::new(AgentEventStream::new(session.clone(), "main")),
             projector: Arc::new(ContextProjector),
-            transform: Arc::new(NoCompaction),
+            context_factory: Arc::new(crate::tests::TestContextFactory),
             surface: Arc::new(crate::tests::AllToolsSurface),
             prompt: Arc::new(crate::tests::TestPrompt::default()),
-            probe: Arc::new(crate::tests::TestProbe),
-            sensitive_files: Vec::new(),
-            persist_fn: Arc::new(|_| Ok(())),
-            input_persist_fn: Arc::new(|_| Ok(())),
-            history: Arc::new(NoHistory),
+            recorder: Arc::new(crate::tests::NoopRecorder),
         };
         let mut runtime = AgentRuntime::new(crate::agent::runtime::AgentRuntimeInit {
             id: "main".to_string(),
             context_policy: None,
             window: None,
-            permission: None,
+            permission: Arc::new(Mutex::new(PermissionEngine::with_rules(
+                RuleSet::default(),
+                false,
+            ))),
             global_policy: ContextPolicy::default(),
+            user_context: crate::agent::runtime::UserContext::default(),
             initial_context: Vec::new(),
             scope_cancel: tokio_util::sync::CancellationToken::new(),
             deps: deps.clone(),

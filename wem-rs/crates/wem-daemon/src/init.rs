@@ -116,7 +116,7 @@ fn build_runtime(
     tools: ToolRegistry,
 ) -> Arc<SessionRegistry> {
     let settings = crate::config::translate::agent_settings(&cfg.agent);
-    let hooks = HookEngine::new(settings.hooks.clone());
+    let hooks = HookEngine::new(settings.hooks.clone().into_iter().map(Into::into).collect());
     Arc::new(SessionRegistry::with_db(
         db,
         SessionRegistryConfig::from(&settings),

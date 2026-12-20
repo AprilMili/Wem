@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::agent::context::estimate_tool;
+use crate::agent::estimate::estimate_tool;
 use crate::agent::tools::tool_source::ToolSource;
 use crate::model::ToolDef;
 

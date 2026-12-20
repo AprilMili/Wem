@@ -1,15 +1,16 @@
 //! 正文：两种块树表示之间的换算，和一棵树合法不合法。
 //!
 //! 文件里的那份块树（JSON 文本、属性平铺、规范形式）由 wem-doc 负责，这里不解析第二遍。
-//! 只剩两件事：把文件里的块树换成知识库的 DocTree（以及反向），和在落盘之前量一棵树——
-//! wem-doc 读的时候也查 id，但树是知识库改出来的，写之前得用自己的尺子再查一遍。
+//! 这里做三件事：把文件里的块树换成知识库的 DocTree，换的时候按文件里的格式版本把块升到
+//! 现在；把知识库的树换回文件里的，写出去永远是最新的一代；在落盘之前量一棵树——wem-doc
+//! 读的时候也查 id，但树是知识库改出来的，写之前得用自己的尺子再查一遍。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use wem_doc::Unrecognized;
 
 use super::assets::{Asset, AssetId};
-use crate::tree::{BlockNode, BlockProps, DocTree};
+use crate::tree::{BlockNode, BlockProps, DocTree, upgrade};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -28,6 +29,8 @@ pub enum BodyError {
     MissingRootType,
     #[error("根块的类型是 {found}，应该是 doc")]
     RootType { found: String },
+    #[error("正文的格式版本是 {found}，这里最高认 {supported}")]
+    UnsupportedFormat { found: u32, supported: u32 },
     #[error("{what} {id} 把 {key} 写成了属性，它是正文字段")]
     ReservedKey {
         what: &'static str,
@@ -60,6 +63,9 @@ pub(super) fn read_error(error: wem_doc::BodyError) -> BodyError {
         wem_doc::BodyError::EmptyId => BodyError::EmptyId { id: String::new() },
         wem_doc::BodyError::EmptyType { id } => BodyError::EmptyType { id },
         wem_doc::BodyError::DuplicateId { id } => BodyError::DuplicateId { id },
+        wem_doc::BodyError::UnsupportedFormat { found, supported } => {
+            BodyError::UnsupportedFormat { found, supported }
+        }
     }
 }
 
@@ -67,12 +73,15 @@ pub(super) fn read_error(error: wem_doc::BodyError) -> BodyError {
 
 /// 文件里的块树换成知识库的。认不出的类型按名字带过来，认不出的属性一个不少。
 pub(super) fn tree_of(document: &wem_doc::Document) -> DocTree {
-    DocTree {
+    let mut tree = DocTree {
         id: document.id().to_string(),
         title: document.title().to_string(),
         props: document.props().clone(),
         children: document.blocks().iter().map(node_of).collect(),
-    }
+    };
+    // 文件里的版本说这块是哪一代代码写的；老版本在这里升上来，之后的代码只认一种形状
+    upgrade(&mut tree, document.format());
+    tree
 }
 
 fn node_of(block: &wem_doc::Block) -> BlockNode {
@@ -202,7 +211,7 @@ mod tests {
 
     /// 设计稿里的样例，本身就是规范形式
     const SAMPLE: &str = concat!(
-        "{\"id\":\"20261123120000-k3v9q2m\",\"type\":\"doc\",\"title\":\"工具系统笔记\",\"children\":[\n",
+        "{\"id\":\"20261123120000-k3v9q2m\",\"type\":\"doc\",\"format\":2,\"title\":\"工具系统笔记\",\"children\":[\n",
         "  {\"id\":\"20261123120001-a1b2c3d\",\"type\":\"heading\",\"content\":\"工具系统\",\"level\":1},\n",
         "  {\"id\":\"20261123120002-e4f5g6h\",\"type\":\"paragraph\",\"content\":\"工具来自内置和 MCP 两类，细节见 [存储篇](wem://doc/20261123090000-x7y8z9w)。\"},\n",
         "  {\"id\":\"20261123120003-7h8j9k0\",\"type\":\"render\",\"content\":\"{\\\"type\\\":\\\"bar\\\",\\\"data\\\":[1,2,3]}\",\"height\":300,\"renderer\":\"chart\"},\n",
@@ -210,7 +219,7 @@ mod tests {
         "    {\"id\":\"20261123120005-q4r5s6t\",\"type\":\"list_item\",\"content\":\"第一项\"},\n",
         "    {\"id\":\"20261123120006-u7v8w9x\",\"type\":\"list_item\",\"content\":\"第二项\"}\n",
         "  ]},\n",
-        "  {\"id\":\"20261123120008-c4d5e6f\",\"type\":\"image\",\"ref\":\"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3\",\"width\":480}\n",
+        "  {\"id\":\"20261123120008-c4d5e6f\",\"type\":\"image\",\"ref\":\"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3\"}\n",
         "]}\n",
     );
 
@@ -226,7 +235,8 @@ mod tests {
         let tree = parse(uneven).unwrap();
         assert_eq!(
             canonical(&tree).unwrap(),
-            "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"T\",\"children\":[\n  {\"id\":\"p1\",\"type\":\"paragraph\",\"content\":\"x\"},\n  {\"id\":\"p2\",\"type\":\"code_block\"}\n]}\n"
+            "{\"id\":\"d1\",\"type\":\"doc\",\"format\":2,\"title\":\"T\",\"children\":[\n  {\"id\":\"p1\",\"type\":\"paragraph\",\"content\":\"x\"},\n  {\"id\":\"p2\",\"type\":\"code_block\"}\n]}\n",
+            "第一代读进来，写出去是第二代"
         );
     }
 
@@ -285,7 +295,7 @@ mod tests {
 
     #[test]
     fn strings_escape_only_what_json_requires() {
-        let text = "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"children\":[\n  {\"id\":\"p1\",\"type\":\"paragraph\",\"content\":\"引号 \\\" 换行 \\n 中文 𝄞\"}\n]}\n";
+        let text = "{\"id\":\"d1\",\"type\":\"doc\",\"format\":2,\"title\":\"\",\"children\":[\n  {\"id\":\"p1\",\"type\":\"paragraph\",\"content\":\"引号 \\\" 换行 \\n 中文 𝄞\"}\n]}\n";
         let tree = parse(text).unwrap();
         let printed = canonical(&tree).unwrap();
         assert_eq!(printed, text);

@@ -17,7 +17,8 @@
 use wem_agent_core::model::vocabulary::ContentBlock;
 use wem_db::{Db, NewMessage, RepoError, Store};
 
-use crate::agent::ledger::{AgentMessage, HistoryAction, HistoryWrite, MessageKind};
+use crate::agent::history::{HistoryAction, HistoryWrite};
+use crate::agent::message::{AgentMessage, MessageKind};
 
 use super::projection::{exists, fold_entries, load_actions, load_messages};
 use super::recovery::materialize_in;

@@ -77,6 +77,10 @@ pub mod methods {
     pub const BLOCKS_DELETE: &str = "blocks.delete";
     pub const BLOCKS_SEARCH: &str = "blocks.search";
     pub const BLOCKS_LOOKUP: &str = "blocks.lookup";
+    /// 几个块写成 Markdown（复制、导出）和 Markdown 写成块序列（粘贴、导入）。换算只在
+    /// 内核一份，界面不自己解析 Markdown 成块。
+    pub const BLOCKS_TO_MARKDOWN: &str = "blocks.to_markdown";
+    pub const BLOCKS_FROM_MARKDOWN: &str = "blocks.from_markdown";
 
     pub const ASSETS_PUT: &str = "assets.put";
 
@@ -157,6 +161,8 @@ pub mod methods {
         BLOCKS_DELETE,
         BLOCKS_SEARCH,
         BLOCKS_LOOKUP,
+        BLOCKS_TO_MARKDOWN,
+        BLOCKS_FROM_MARKDOWN,
         ASSETS_PUT,
         SETTINGS_GET,
         SETTINGS_SET,

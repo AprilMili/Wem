@@ -5,7 +5,7 @@ use serde_json::Map;
 use crate::archive::{self, ArchiveEntry};
 use crate::block::{Block, BlockType};
 use crate::document::Document;
-use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
+use crate::manifest::{MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
 
 /// 一份嵌套的正文：一个列表套着两个列表项，其中一项还有更深的一层。
 pub(crate) const NESTED: &str = concat!(
@@ -24,7 +24,6 @@ pub(crate) const NESTED: &str = concat!(
 /// 清单条目。
 pub(crate) fn manifest_entry() -> ArchiveEntry {
     let manifest = Manifest {
-        format: FORMAT,
         text: TEXT_ENTRY.to_string(),
         unknown: Map::new(),
     };

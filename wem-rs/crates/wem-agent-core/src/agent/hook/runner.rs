@@ -2,22 +2,22 @@
 
 use std::collections::HashMap;
 
-use super::config::HookConfig;
 use super::decision::{HookDecision, HookOutcome, classify_output, failure_outcome};
 use super::event::HookEvent;
+use super::hook::Hook;
 
 /// 单个 hook 的超时（脚本挂死的防线）
 const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct HookEngine {
-    by_event: HashMap<HookEvent, Vec<HookConfig>>,
+    by_event: HashMap<HookEvent, Vec<Hook>>,
 }
 
 impl HookEngine {
-    pub fn new(configs: Vec<HookConfig>) -> Self {
-        let mut by_event: HashMap<HookEvent, Vec<HookConfig>> = HashMap::new();
-        for c in configs {
+    pub fn new(hooks: Vec<Hook>) -> Self {
+        let mut by_event: HashMap<HookEvent, Vec<Hook>> = HashMap::new();
+        for c in hooks {
             by_event.entry(c.event).or_default().push(c);
         }
         Self { by_event }
@@ -46,8 +46,10 @@ impl HookEngine {
         let mut contexts: Vec<String> = Vec::new();
         let mut ask: Option<String> = None;
         for h in hooks {
-            if !h.matches(tool_name) {
-                continue;
+            if let Some(applies) = &h.applies {
+                if !applies(tool_name) {
+                    continue;
+                }
             }
             match run_hook(&h.command, payload).await {
                 Ok(outcome) => {

@@ -25,6 +25,7 @@ pub mod maintenance;
 pub mod message_label;
 pub mod notice_bus;
 pub mod prompt_text;
+mod recorder;
 pub mod registry;
 pub mod runtime_config;
 pub mod session;
@@ -38,6 +39,7 @@ pub use edit_snapshot::{SnapshotManifest, SnapshotStore};
 pub use fingerprint_store::FileFingerprintStore;
 pub use inbound_source::InboundSource;
 pub use notice_bus::{Notice, NoticeBus, NoticeReceiver, interruption_notice};
+pub(crate) use recorder::SessionRecorder;
 pub use registry::{SessionRegistry, SessionRegistryConfig};
 pub use types::{
     DirectoryEntry, DirectoryListing, FileReadError, FileReadResult, FileWriteConflict,

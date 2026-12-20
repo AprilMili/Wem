@@ -1,9 +1,10 @@
 //! 落盘执行与定位：编辑守卫 → 快照 → 逐 hunk 匹配 → 写盘，逐文件原子。
 
 use crate::agent::tools::shared::paths::resolve_path;
-use crate::agent::tools::{ToolContext, edit_guard};
+use crate::agent::tools::{ToolContext, shared::edit_guard};
 
 use super::patch::{FileOp, Hunk};
+use crate::agent::tools::shared::edit_snapshot::EditSnapshotStore;
 
 // ─── 执行器（逐文件原子）──────────────────────────────────────
 
@@ -14,14 +15,23 @@ pub(super) struct FileResult {
 }
 
 /// 执行所有文件操作，逐文件原子提交。
-pub(super) async fn execute_patch(ops: &[FileOp], ctx: &ToolContext) -> Vec<FileResult> {
+pub(super) async fn execute_patch(
+    ops: &[FileOp],
+    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    snapshots: &dyn EditSnapshotStore,
+    ctx: &ToolContext,
+) -> Vec<FileResult> {
     let mut results = Vec::new();
 
     for op in ops {
         let result = match op {
-            FileOp::Update { path, hunks } => execute_update(path, hunks, ctx).await,
-            FileOp::Add { path, content } => execute_add(path, content, ctx).await,
-            FileOp::Delete { path } => execute_delete(path, ctx).await,
+            FileOp::Update { path, hunks } => {
+                execute_update(path, hunks, tracker, snapshots, ctx).await
+            }
+            FileOp::Add { path, content } => {
+                execute_add(path, content, tracker, snapshots, ctx).await
+            }
+            FileOp::Delete { path } => execute_delete(path, tracker, snapshots, ctx).await,
         };
         results.push(result);
     }
@@ -30,12 +40,18 @@ pub(super) async fn execute_patch(ops: &[FileOp], ctx: &ToolContext) -> Vec<File
 }
 
 /// 执行 Update：逐 hunk 查找替换，全部成功才写入（文件级原子）。
-async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileResult {
+async fn execute_update(
+    path: &str,
+    hunks: &[Hunk],
+    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    snapshots: &dyn EditSnapshotStore,
+    ctx: &ToolContext,
+) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
 
     // 「先读后写」：从未读过 → 拒绝；读过但内容变了（fmt 重写 / 别的 agent
     // 动过）→ 刷新指纹继续，由下面的逐 hunk 上下文匹配决定成败
-    let refreshed = match edit_guard::refresh_for_patch(ctx, &full_path).await {
+    let refreshed = match edit_guard::refresh_for_patch(tracker, ctx, &full_path).await {
         Ok(refreshed) => refreshed,
         Err(msg) => {
             return FileResult {
@@ -46,7 +62,8 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
         }
     };
     // 落盘前存快照（撤销的数据层；本轮首编辑开点、同文件一次）
-    (ctx.resources.snapshot)(&full_path);
+    let _ = snapshots.open_point(&ctx.ident.scope_id, &ctx.ident.agent_id);
+    let _ = snapshots.save_file(&ctx.ident.scope_id, &ctx.ident.agent_id, &full_path);
 
     let mut content = match tokio::fs::read_to_string(&full_path).await {
         Ok(c) => c,
@@ -135,7 +152,7 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 全部 hunk 成功 → 写入磁盘
     match tokio::fs::write(&full_path, &content).await {
         Ok(()) => {
-            edit_guard::touch_after_edit(ctx, &full_path).await;
+            edit_guard::touch_after_edit(tracker, ctx, &full_path).await;
             // 读后被外部改过（fmt / 别的 agent）：补丁仍按当前内容应用成功了，
             // 但要告诉模型一声——它手上的行号可能已经不对
             let note = if refreshed {
@@ -240,7 +257,13 @@ fn closest_hint(content: &str, old: &str) -> String {
     }
 }
 
-async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult {
+async fn execute_add(
+    path: &str,
+    content: &str,
+    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    snapshots: &dyn EditSnapshotStore,
+    ctx: &ToolContext,
+) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
     if let Some(parent) = full_path.parent()
         && let Err(e) = tokio::fs::create_dir_all(parent).await
@@ -259,9 +282,12 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
             message: "File already exists. Use Update File to modify it.".to_string(),
         };
     }
+    // 新建也存快照：恢复时要知道「这个文件在编辑前不存在」（was_present = false）
+    let _ = snapshots.open_point(&ctx.ident.scope_id, &ctx.ident.agent_id);
+    let _ = snapshots.save_file(&ctx.ident.scope_id, &ctx.ident.agent_id, &full_path);
     match tokio::fs::write(&full_path, content).await {
         Ok(()) => {
-            edit_guard::touch_after_edit(ctx, &full_path).await;
+            edit_guard::touch_after_edit(tracker, ctx, &full_path).await;
             FileResult {
                 path: path.to_string(),
                 success: true,
@@ -276,11 +302,16 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
     }
 }
 
-async fn execute_delete(path: &str, ctx: &ToolContext) -> FileResult {
+async fn execute_delete(
+    path: &str,
+    tracker: &dyn crate::agent::tools::shared::file_tracker::ReadTracker,
+    snapshots: &dyn EditSnapshotStore,
+    ctx: &ToolContext,
+) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
     // 删除与编辑同一纪律：未读过或被外部改过的文件不能盲删——
     // 守卫保证删的是 agent 看过的那份状态（快照只是撤销兜底）
-    if let Err(msg) = edit_guard::verify_before_edit(ctx, &full_path).await {
+    if let Err(msg) = edit_guard::verify_before_edit(tracker, ctx, &full_path).await {
         return FileResult {
             path: path.to_string(),
             success: false,
@@ -288,11 +319,12 @@ async fn execute_delete(path: &str, ctx: &ToolContext) -> FileResult {
         };
     }
     // 删除前存快照：恢复要能还原被删的文件
-    (ctx.resources.snapshot)(&full_path);
+    let _ = snapshots.open_point(&ctx.ident.scope_id, &ctx.ident.agent_id);
+    let _ = snapshots.save_file(&ctx.ident.scope_id, &ctx.ident.agent_id, &full_path);
     match tokio::fs::remove_file(&full_path).await {
         Ok(()) => {
             // 指纹描述的是已不存在的文件，清掉（外部重建同路径时按「未读过」处理）
-            edit_guard::forget_after_delete(ctx, &full_path);
+            edit_guard::forget_after_delete(tracker, ctx, &full_path);
             FileResult {
                 path: path.to_string(),
                 success: true,

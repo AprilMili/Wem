@@ -1,4 +1,4 @@
-﻿//! ConfigForm — /config 配置表单状态（列表 → provider / MCP server 编辑 → 选择）
+//! ConfigForm — /config 配置表单状态（列表 → provider / MCP server 编辑 → 选择）
 //!
 //! 对齐 Cherry Studio 的配置流：先配 provider（连接），再从服务商拉取模型
 //! 列表（拉取成功 = 地址和 key 都对，兼作连接测试），最后选定默认模型。
@@ -48,12 +48,63 @@ pub fn protocols() -> [&'static str; 3] {
 
 // ─── 表单数据 ──────────────────────────────────────────────────
 
+/// 一个模型的能力声明。协议里 capabilities 的六项都要写（缺一项要么 serde 报
+/// missing field，要么装配时按模型点名报错），所以每一项在表单里都得有地方编
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelForm {
     pub id: String,
-    pub vision: bool,
-    /// 上下文窗口（token 数）。None = 未声明，用全局默认
-    pub ctx: Option<u32>,
+    /// 上下文窗口（token）。0 = 还没填（保存前校验会点名）
+    pub context_window: u32,
+    pub max_output: u32,
+    /// input.image；input.text 恒真（Wem 的端点都是文本模型）
+    pub image: bool,
+    pub reasoning: bool,
+    /// 思考档位：逗号分隔，空 = 不开放档位
+    pub thinking_levels: String,
+    /// 每百万 token 的价格，文本形态（空 = 0）。浮点输入框不友好，保存时解析
+    pub cost_in: String,
+    pub cost_out: String,
+}
+
+impl ModelForm {
+    /// 新加一行：只有 id，能力全空——保存前校验会逐项点名，不留静默默认值
+    pub fn blank(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            context_window: 0,
+            max_output: 0,
+            image: false,
+            reasoning: false,
+            thinking_levels: String::new(),
+            cost_in: String::new(),
+            cost_out: String::new(),
+        }
+    }
+
+    fn levels(&self) -> Vec<String> {
+        self.thinking_levels
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 价格两项（每百万 token）。空 = 0；写了却解析不出来就退回并说清哪一项
+    fn cost(&self) -> Result<(f64, f64), String> {
+        let parse = |s: &str, which: &str| -> Result<f64, String> {
+            let t = s.trim();
+            if t.is_empty() {
+                return Ok(0.0);
+            }
+            t.parse::<f64>()
+                .map_err(|_| format!("模型 '{}' 的 {which} 不是数字：{t}", self.id))
+        };
+        Ok((
+            parse(&self.cost_in, "cost.input_per_million")?,
+            parse(&self.cost_out, "cost.output_per_million")?,
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,14 +134,34 @@ pub enum FieldRow {
     Protocol,
     BaseUrl,
     ApiKey,
-    /// 模型行：id 编辑 + 视觉开关
+    /// 模型行：id
     Model(usize),
-    /// 模型行附带的上下文窗口编辑（数字；每个模型占两个导航位）
+    /// 模型的六项能力各占一行（image / reasoning 是开关，其余文本）——
+    /// 协议里 capabilities 六项必填，缺哪项都要能就地补
     ModelCtx(usize),
+    ModelMaxOut(usize),
+    ModelImage(usize),
+    ModelReasoning(usize),
+    ModelLevels(usize),
+    ModelCost(usize),
     AddModel,
 }
 
 impl FieldRow {
+    /// 这一行编辑的是哪个模型（不是模型行就是 None）
+    fn model_index(&self) -> Option<usize> {
+        match self {
+            Self::Model(i)
+            | Self::ModelCtx(i)
+            | Self::ModelMaxOut(i)
+            | Self::ModelImage(i)
+            | Self::ModelReasoning(i)
+            | Self::ModelLevels(i)
+            | Self::ModelCost(i) => Some(*i),
+            _ => None,
+        }
+    }
+
     fn next(&self, model_count: usize) -> FieldRow {
         match self {
             Self::Id => Self::Name,
@@ -105,7 +176,12 @@ impl FieldRow {
                 }
             }
             Self::Model(i) => Self::ModelCtx(*i),
-            Self::ModelCtx(i) => {
+            Self::ModelCtx(i) => Self::ModelMaxOut(*i),
+            Self::ModelMaxOut(i) => Self::ModelImage(*i),
+            Self::ModelImage(i) => Self::ModelReasoning(*i),
+            Self::ModelReasoning(i) => Self::ModelLevels(*i),
+            Self::ModelLevels(i) => Self::ModelCost(*i),
+            Self::ModelCost(i) => {
                 if i + 1 < model_count {
                     Self::Model(i + 1)
                 } else {
@@ -127,19 +203,32 @@ impl FieldRow {
                 if *i == 0 {
                     Self::ApiKey
                 } else {
-                    Self::ModelCtx(i - 1)
+                    Self::ModelCost(i - 1)
                 }
             }
             Self::ModelCtx(i) => Self::Model(*i),
+            Self::ModelMaxOut(i) => Self::ModelCtx(*i),
+            Self::ModelImage(i) => Self::ModelMaxOut(*i),
+            Self::ModelReasoning(i) => Self::ModelImage(*i),
+            Self::ModelLevels(i) => Self::ModelReasoning(*i),
+            Self::ModelCost(i) => Self::ModelLevels(*i),
             Self::AddModel => {
                 if model_count > 0 {
-                    Self::ModelCtx(model_count - 1)
+                    Self::ModelCost(model_count - 1)
                 } else {
                     Self::ApiKey
                 }
             }
         }
     }
+}
+
+/// 校验失败落在哪一行：保存被拦时按它把光标跳过去，而不是只弹一句「缺关键字段」
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidationError {
+    pub message: String,
+    pub list_row: ListRow,
+    pub field: FieldRow,
 }
 
 /// 列表页的导航行。「默认模型」是列表第一项——选默认模型和配 provider
@@ -522,11 +611,18 @@ impl ConfigFormState {
         }
     }
 
-    /// 全部模型候选（默认模型选择层的范围）
+    /// 全部模型候选（默认模型选择层的范围）：写成协议要的选择串
+    /// `<端点>/<模型>`——裸模型名装配时认不出来（「不认识的路由/端点」）
     pub fn all_models(&self) -> Vec<String> {
         self.endpoints
             .iter()
-            .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
+            .filter(|p| !p.id.trim().is_empty())
+            .flat_map(|p| {
+                p.models
+                    .iter()
+                    .filter(|m| !m.id.trim().is_empty())
+                    .map(|m| format!("{}/{}", p.id.trim(), m.id.trim()))
+            })
             .collect()
     }
 
@@ -549,7 +645,7 @@ impl ConfigFormState {
 
     /// 保存前本地校验：返回 Some(人话错误) = 有必填字段没填好，不发请求
     /// （省得打到服务端再弹一个笼统的参数错误）
-    pub fn validate(&self) -> Option<String> {
+    pub fn validate(&self) -> Result<(), ValidationError> {
         for (i, p) in self.endpoints.iter().enumerate() {
             let which = if p.name.is_empty() {
                 format!("#{}", i + 1)
@@ -557,13 +653,75 @@ impl ConfigFormState {
                 format!("{}（#{}）", p.name, i + 1)
             };
             if p.id.trim().is_empty() {
-                return Some(format!("provider {which} 的标识（id）为空"));
+                return Err(ValidationError {
+                    message: format!("provider {which} 的标识（id）为空"),
+                    list_row: ListRow::Provider(i),
+                    field: FieldRow::Id,
+                });
             }
             if p.base_url.trim().is_empty() {
-                return Some(format!("provider {which} 的接口地址为空"));
+                return Err(ValidationError {
+                    message: format!("provider {which} 的接口地址为空"),
+                    list_row: ListRow::Provider(i),
+                    field: FieldRow::BaseUrl,
+                });
+            }
+            // 能力必填：装配时按模型点名报错（context_window / max_output 为 0
+            // 就是「没声明」）——这里提前拦，并把光标指到那一行
+            for (j, m) in p.models.iter().enumerate() {
+                if m.id.trim().is_empty() {
+                    return Err(ValidationError {
+                        message: format!("provider {which} 第 {} 个模型没写 id", j + 1),
+                        list_row: ListRow::Provider(i),
+                        field: FieldRow::Model(j),
+                    });
+                }
+                if m.context_window == 0 {
+                    return Err(ValidationError {
+                        message: format!(
+                            "模型 '{}'（端点 '{which}'）的能力声明缺项：context_window",
+                            m.id
+                        ),
+                        list_row: ListRow::Provider(i),
+                        field: FieldRow::ModelCtx(j),
+                    });
+                }
+                if m.max_output == 0 {
+                    return Err(ValidationError {
+                        message: format!(
+                            "模型 '{}'（端点 '{which}'）的能力声明缺项：max_output",
+                            m.id
+                        ),
+                        list_row: ListRow::Provider(i),
+                        field: FieldRow::ModelMaxOut(j),
+                    });
+                }
+                if let Err(e) = m.cost() {
+                    return Err(ValidationError {
+                        message: e,
+                        list_row: ListRow::Provider(i),
+                        field: FieldRow::ModelCost(j),
+                    });
+                }
             }
         }
-        None
+        // 默认模型是选择串 `<端点>/<模型>`：写了就必须指向一个存在的模型
+        if !self.model.trim().is_empty() && !self.all_models().iter().any(|m| m == &self.model) {
+            return Err(ValidationError {
+                message: format!(
+                    "默认模型 '{}' 不是有效的选择串（应为 <端点>/<模型>，可选：{}）",
+                    self.model,
+                    if self.all_models().is_empty() {
+                        "（还没有模型）".to_string()
+                    } else {
+                        self.all_models().join("、")
+                    }
+                ),
+                list_row: ListRow::DefaultModel,
+                field: FieldRow::Id,
+            });
+        }
+        Ok(())
     }
 
     /// 当前编辑的 provider（编辑页/拉取层必然停在某个 provider 行上）
@@ -592,7 +750,34 @@ impl ConfigFormState {
             FieldRow::ModelCtx(i) => p
                 .models
                 .get(i)
-                .map(|m| m.ctx.map(|c| c.to_string()).unwrap_or_default())
+                .map(|m| m.context_window.to_string())
+                .unwrap_or_default(),
+            FieldRow::ModelMaxOut(i) => p
+                .models
+                .get(i)
+                .map(|m| m.max_output.to_string())
+                .unwrap_or_default(),
+            FieldRow::ModelImage(i) | FieldRow::ModelReasoning(i) => p
+                .models
+                .get(i)
+                .map(|m| {
+                    let on = if matches!(self.field, FieldRow::ModelImage(_)) {
+                        m.image
+                    } else {
+                        m.reasoning
+                    };
+                    if on { "是" } else { "否" }.to_string()
+                })
+                .unwrap_or_default(),
+            FieldRow::ModelLevels(i) => p
+                .models
+                .get(i)
+                .map(|m| m.thinking_levels.clone())
+                .unwrap_or_default(),
+            FieldRow::ModelCost(i) => p
+                .models
+                .get(i)
+                .map(|m| format!("{},{}", m.cost_in, m.cost_out))
                 .unwrap_or_default(),
             _ => String::new(),
         }
@@ -680,12 +865,39 @@ impl ConfigFormState {
             }
             FieldRow::ModelCtx(i) => {
                 if let Some(m) = p.models.get_mut(i) {
-                    // 空串 = 未声明（用全局默认）；非数字 = 不动（留原值）
+                    // 空串 = 0（未填，校验会点名）；非数字 = 不动（留原值）
                     let trimmed = buf.trim();
                     if trimmed.is_empty() {
-                        m.ctx = None;
+                        m.context_window = 0;
                     } else if let Ok(n) = trimmed.parse::<u32>() {
-                        m.ctx = Some(n);
+                        m.context_window = n;
+                    }
+                }
+            }
+            FieldRow::ModelMaxOut(i) => {
+                if let Some(m) = p.models.get_mut(i) {
+                    let trimmed = buf.trim();
+                    if trimmed.is_empty() {
+                        m.max_output = 0;
+                    } else if let Ok(n) = trimmed.parse::<u32>() {
+                        m.max_output = n;
+                    }
+                }
+            }
+            FieldRow::ModelLevels(i) => {
+                if let Some(m) = p.models.get_mut(i) {
+                    m.thinking_levels = buf;
+                }
+            }
+            FieldRow::ModelCost(i) => {
+                // 形态「in,out」（每百万 token）；只写一个 = 输出那半留原值
+                if let Some(m) = p.models.get_mut(i) {
+                    let mut parts = buf.split(',');
+                    if let Some(a) = parts.next() {
+                        m.cost_in = a.trim().to_string();
+                    }
+                    if let Some(b) = parts.next() {
+                        m.cost_out = b.trim().to_string();
                     }
                 }
             }
@@ -822,23 +1034,60 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                 .map(|ms| {
                     ms.iter()
                         .map(|m| match m {
-                            Value::String(s) => ModelForm {
-                                id: s.clone(),
-                                vision: false,
-                                ctx: None,
-                            },
-                            obj => ModelForm {
-                                id: obj
-                                    .get("id")
-                                    .and_then(|i| i.as_str())
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                vision: obj
-                                    .get("vision")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false),
-                                ctx: obj.get("ctx").and_then(|v| v.as_u64()).map(|n| n as u32),
-                            },
+                            Value::String(s) => ModelForm::blank(s),
+                            obj => {
+                                let mut f = ModelForm::blank(
+                                    obj.get("id").and_then(|i| i.as_str()).unwrap_or_default(),
+                                );
+                                // 能力块（新形状）
+                                if let Some(c) = obj.get("capabilities") {
+                                    f.context_window = c
+                                        .get("context_window")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0)
+                                        as u32;
+                                    f.max_output =
+                                        c.get("max_output").and_then(|v| v.as_u64()).unwrap_or(0)
+                                            as u32;
+                                    f.image = c
+                                        .pointer("/input/image")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
+                                    f.reasoning = c
+                                        .get("reasoning")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
+                                    f.thinking_levels = c
+                                        .get("thinking_levels")
+                                        .and_then(|v| v.as_array())
+                                        .map(|a| {
+                                            a.iter()
+                                                .filter_map(|v| v.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join(",")
+                                        })
+                                        .unwrap_or_default();
+                                    f.cost_in = c
+                                        .pointer("/cost/input_per_million")
+                                        .and_then(|v| v.as_f64())
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_default();
+                                    f.cost_out = c
+                                        .pointer("/cost/output_per_million")
+                                        .and_then(|v| v.as_f64())
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_default();
+                                } else {
+                                    // 旧形状（vision / ctx）：读回能读的，其余留空由校验点名
+                                    f.image = obj
+                                        .get("vision")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
+                                    f.context_window =
+                                        obj.get("ctx").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                                }
+                                f
+                            }
                         })
                         .collect()
                 })
@@ -895,29 +1144,30 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
     let endpoints: Vec<Value> = form
         .endpoints
         .iter()
-        .map(|p| {
+        .map(|p| -> Result<Value, String> {
             let models: Vec<Value> = p
                 .models
                 .iter()
                 .map(|m| {
-                    // 无能力声明 = 纯字符串；有任一能力才用对象形态，且只写非默认
-                    // 字段（vision=false / ctx=None 不落盘，避免 wem.json 噪音）
-                    match (m.vision, m.ctx) {
-                        (false, None) => json!(m.id),
-                        (vision, ctx) => {
-                            let mut obj = serde_json::Map::new();
-                            obj.insert("id".into(), json!(m.id));
-                            if vision {
-                                obj.insert("vision".into(), json!(true));
-                            }
-                            if let Some(c) = ctx {
-                                obj.insert("ctx".into(), json!(c));
-                            }
-                            Value::Object(obj)
-                        }
-                    }
+                    // 能力六项一律写全：协议那边 serde 缺一项就报 missing field，
+                    // 整块不写则装配时报「缺能力声明」——两种都是保存不下去
+                    let (cost_in, cost_out) = m.cost()?;
+                    Ok(json!({
+                        "id": m.id,
+                        "capabilities": {
+                            "context_window": m.context_window,
+                            "max_output": m.max_output,
+                            "input": { "text": true, "image": m.image },
+                            "reasoning": m.reasoning,
+                            "thinking_levels": m.levels(),
+                            "cost": {
+                                "input_per_million": cost_in,
+                                "output_per_million": cost_out,
+                            },
+                        },
+                    }))
                 })
-                .collect();
+                .collect::<Result<Vec<Value>, String>>()?;
             // 从原始对象出发，只覆盖表单管的字段：未展示的字段原样保留
             //（直接 json!({...}) 重建，等于把没展示的字段全删了）
             let mut obj = match &p.raw {
@@ -931,9 +1181,9 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
             obj.insert("api_key".into(), json!(p.api_key));
             obj.insert("env_key".into(), json!(p.env_key));
             obj.insert("models".into(), json!(models));
-            Value::Object(obj)
+            Ok(Value::Object(obj))
         })
-        .collect();
+        .collect::<Result<Vec<Value>, String>>()?;
     let mcp_servers = form
         .mcp_servers
         .iter()
@@ -1227,7 +1477,7 @@ impl App {
                     // 协议不用文本编辑（←→ 切）；添加模型：新增空行并直接进编辑
                     if self.config_form.field == FieldRow::AddModel
                         && let Some(p) = self.config_form.endpoints.get_mut(pi) {
-                        p.models.push(ModelForm { id: String::new(), vision: false, ctx: None });
+                        p.models.push(ModelForm::blank(""));
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
                         self.config_form.editing = Some(String::new());
                         self.config_form.dirty = true;
@@ -1250,20 +1500,26 @@ impl App {
             },
             // 空格：模型行切换视觉开关
             KeyCode::Char(' ') => {
-                if let FieldRow::Model(i) = self.config_form.field
+                if let Some(i) = self.config_form.field.model_index()
                     && let Some(p) = self.config_form.endpoints.get_mut(pi)
                     && let Some(m) = p.models.get_mut(i) {
-                    m.vision = !m.vision;
-                    self.config_form.dirty = true;
+                    match self.config_form.field {
+                        FieldRow::ModelImage(_) => {
+                            m.image = !m.image;
+                            self.config_form.dirty = true;
+                        }
+                        FieldRow::ModelReasoning(_) => {
+                            m.reasoning = !m.reasoning;
+                            self.config_form.dirty = true;
+                        }
+                        // 文本行上空格是普通字符（进编辑态由 Enter 负责）
+                        _ => {}
+                    }
                 }
             }
             // d：删除模型行（id 行或上下文行都算「当前模型」，一并删除）
             KeyCode::Char('d')
-                if matches!(self.config_form.field, FieldRow::Model(_) | FieldRow::ModelCtx(_)) => {
-                let i = match self.config_form.field {
-                    FieldRow::Model(i) | FieldRow::ModelCtx(i) => i,
-                    _ => unreachable!(),
-                };
+                if let Some(i) = self.config_form.field.model_index() => {
                 if let Some(p) = self.config_form.endpoints.get_mut(pi) {
                     p.models.remove(i);
                     let n = p.models.len();
@@ -1393,11 +1649,7 @@ impl App {
                         && let Some(p) = self.config_form.endpoints.get_mut(pi)
                         && !p.models.iter().any(|m| m.id == id)
                     {
-                        p.models.push(ModelForm {
-                            id: id.clone(),
-                            vision: false,
-                            ctx: None,
-                        });
+                        p.models.push(ModelForm::blank(&id));
                         // 光标挪到刚加的行：回编辑页直接就能改视觉开关
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
                         self.config_form.dirty = true;
@@ -1462,8 +1714,16 @@ impl App {
     }
 
     pub(crate) fn request_config_save(&mut self) {
-        if let Some(e) = self.config_form.validate() {
-            self.config_form.message = Some(format!("✗ 保存失败：{e}"));
+        if let Err(e) = self.config_form.validate() {
+            // 指到那一行：列表页落到出问题的 provider / 默认模型，编辑页再落到
+            // 出问题的字段——不然「缺关键字段」四个字说完，用户不知道改哪
+            self.config_form.list_row = e.list_row;
+            self.config_form.field = e.field;
+            self.config_form.stage = match e.list_row {
+                ListRow::Provider(_) => ConfigStage::Edit,
+                _ => ConfigStage::List,
+            };
+            self.config_form.message = Some(format!("✗ 保存失败：{}", e.message));
             return;
         }
         // 表达不出来的输入（MCP 的 KEY=VALUE 行）在这里退回：一个字都不丢，
@@ -1686,18 +1946,37 @@ mod tests {
         // 表单管的字段仍按表单写回
         assert_eq!(p["id"], "p");
         assert_eq!(p["api_key"], "***1234");
-        assert_eq!(p["models"], serde_json::json!(["m"]));
+        // 模型一律写成带完整能力声明的对象（旧字符串形态读进来能力全空，保存
+        // 时不能还原成字符串——那样 daemon 会报「缺能力声明」）
+        assert_eq!(p["models"][0]["id"], "m");
+        assert_eq!(
+            p["models"][0]["capabilities"]["context_window"], 0,
+            "能力没填就如实写 0，由保存前校验点名"
+        );
     }
 
     fn sample() -> Value {
         json!({
-            "model": "m1",
+            "model": "deepseek/mv",
             "endpoints": [
                 {
                     "id": "deepseek", "name": "DeepSeek", "protocol": "responses",
                     "base_url": "https://api.deepseek.com", "api_key": "***3456",
                     "env_key": "DEEPSEEK_API_KEY",
-                    "models": ["m1", { "id": "mv", "vision": true, "ctx": 128000 }]
+                    "models": [
+                        { "id": "m1", "capabilities": {
+                            "context_window": 128000, "max_output": 8192,
+                            "input": { "text": true, "image": false },
+                            "reasoning": false, "thinking_levels": [],
+                            "cost": { "input_per_million": 0.0, "output_per_million": 0.0 }
+                        } },
+                        { "id": "mv", "capabilities": {
+                            "context_window": 128000, "max_output": 16384,
+                            "input": { "text": true, "image": true },
+                            "reasoning": true, "thinking_levels": ["low", "high"],
+                            "cost": { "input_per_million": 1.5, "output_per_million": 2.0 }
+                        } }
+                    ]
                 }
             ]
         })
@@ -1712,37 +1991,54 @@ mod tests {
         assert_eq!(p.protocol, "responses");
         assert_eq!(p.api_key, "***3456");
         assert_eq!(p.models.len(), 2);
-        assert!(p.models[1].vision);
-        assert_eq!(p.models[1].ctx, Some(128000));
-        assert_eq!(p.models[0].ctx, None);
+        assert_eq!(p.models[1].context_window, 128000);
+        assert_eq!(p.models[1].max_output, 16384);
+        assert!(p.models[1].image && p.models[1].reasoning);
+        assert_eq!(p.models[1].thinking_levels, "low,high");
+        assert_eq!(p.models[0].context_window, 128000);
 
-        // 回转：纯字符串无能力声明；有 vision/ctx 用对象形态；打码 key 原样传回
+        // 回转：能力六项写全（协议那边缺一项就 missing field）；打码 key 原样传回
         let out = to_json(&form).expect("表单里的输入都能表达");
         let ps = out["endpoints"].as_array().unwrap();
         assert_eq!(ps[0]["api_key"], json!("***3456"));
         let models = ps[0]["models"].as_array().unwrap();
-        assert_eq!(models[0], json!("m1"));
         assert_eq!(
             models[1],
-            json!({ "id": "mv", "vision": true, "ctx": 128000 })
+            json!({ "id": "mv", "capabilities": {
+                "context_window": 128000, "max_output": 16384,
+                "input": { "text": true, "image": true },
+                "reasoning": true, "thinking_levels": ["low", "high"],
+                "cost": { "input_per_million": 1.5, "output_per_million": 2.0 }
+            } })
         );
+        // 回转后再读回来，能力一项不丢
+        let again = from_json(&out);
+        assert_eq!(again.endpoints[0].models, form.endpoints[0].models);
     }
 
     #[test]
     fn field_row_navigation_covers_all_rows() {
-        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → ModelCtx(0) → …
+        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → 六项能力 → Model(1) → …
         assert_eq!(FieldRow::ApiKey.next(0), FieldRow::AddModel);
         assert_eq!(FieldRow::ApiKey.next(2), FieldRow::Model(0));
-        // 每个模型占两个导航位：Model(i) → ModelCtx(i) → Model(i+1)
+        // 每个模型占七个导航位：id + 六项能力，走完接下一个模型
         assert_eq!(FieldRow::Model(0).next(2), FieldRow::ModelCtx(0));
-        assert_eq!(FieldRow::ModelCtx(0).next(2), FieldRow::Model(1));
-        assert_eq!(FieldRow::Model(1).next(2), FieldRow::ModelCtx(1));
-        assert_eq!(FieldRow::ModelCtx(1).next(2), FieldRow::AddModel);
+        assert_eq!(FieldRow::ModelCtx(0).next(2), FieldRow::ModelMaxOut(0));
+        assert_eq!(FieldRow::ModelMaxOut(0).next(2), FieldRow::ModelImage(0));
+        assert_eq!(FieldRow::ModelImage(0).next(2), FieldRow::ModelReasoning(0));
+        assert_eq!(
+            FieldRow::ModelReasoning(0).next(2),
+            FieldRow::ModelLevels(0)
+        );
+        assert_eq!(FieldRow::ModelLevels(0).next(2), FieldRow::ModelCost(0));
+        assert_eq!(FieldRow::ModelCost(0).next(2), FieldRow::Model(1));
+        assert_eq!(FieldRow::ModelCost(1).next(2), FieldRow::AddModel);
         assert_eq!(FieldRow::Model(0).prev(2), FieldRow::ApiKey);
-        assert_eq!(FieldRow::Model(1).prev(2), FieldRow::ModelCtx(0));
+        assert_eq!(FieldRow::Model(1).prev(2), FieldRow::ModelCost(0));
         assert_eq!(FieldRow::ModelCtx(0).prev(2), FieldRow::Model(0));
+        assert_eq!(FieldRow::ModelCost(0).prev(2), FieldRow::ModelLevels(0));
         // AddModel 的上一行依赖模型数（无模型时回 ApiKey）
-        assert_eq!(FieldRow::AddModel.prev(2), FieldRow::ModelCtx(1));
+        assert_eq!(FieldRow::AddModel.prev(2), FieldRow::ModelCost(1));
         assert_eq!(FieldRow::AddModel.prev(0), FieldRow::ApiKey);
     }
 
@@ -1772,17 +2068,104 @@ mod tests {
     #[test]
     fn all_models_flattens_across_providers() {
         let form = from_json(&sample());
-        assert_eq!(form.all_models(), vec!["m1".to_string(), "mv".to_string()]);
+        // 选择串 `<端点>/<模型>`：裸模型名装配时认不出来
+        assert_eq!(
+            form.all_models(),
+            vec!["deepseek/m1".to_string(), "deepseek/mv".to_string()]
+        );
     }
 
     #[test]
     fn validate_reports_which_provider_is_incomplete() {
         let mut form = from_json(&sample());
-        assert!(form.validate().is_none());
+        assert!(form.validate().is_ok());
         form.endpoints[0].base_url = "  ".into();
-        let err = form.validate().unwrap();
-        assert!(err.contains("DeepSeek"), "错误里指名道姓: {err}");
-        assert!(err.contains("接口地址"));
+        let err = form.validate().expect_err("接口地址空必须拦下");
+        assert!(err.message.contains("DeepSeek"), "错误里指名道姓: {err:?}");
+        assert!(err.message.contains("接口地址"));
+        assert_eq!(err.field, FieldRow::BaseUrl, "报错要指到那一行");
+    }
+
+    /// 缺能力声明就地拦下并指到那一行（保存不再打到 daemon 才报「缺能力声明」）
+    #[test]
+    fn validate_names_the_missing_capability_and_points_at_its_row() {
+        let mut form = from_json(&sample());
+        form.endpoints[0].models[1].context_window = 0;
+        let err = form.validate().expect_err("context_window 为 0 必须拦下");
+        assert!(err.message.contains("context_window"), "{err:?}");
+        assert!(err.message.contains("mv"), "要点名哪个模型: {err:?}");
+        assert_eq!(err.list_row, ListRow::Provider(0));
+        assert_eq!(err.field, FieldRow::ModelCtx(1), "光标落在那一行");
+
+        form = from_json(&sample());
+        form.endpoints[0].models[0].max_output = 0;
+        let err = form.validate().expect_err("max_output 为 0 必须拦下");
+        assert_eq!(err.field, FieldRow::ModelMaxOut(0));
+    }
+
+    /// 默认模型必须是选择串 `<端点>/<模型>`：裸模型名会被装配拒掉
+    #[test]
+    fn validate_rejects_a_bare_default_model_name() {
+        let mut form = from_json(&sample());
+        form.model = "mv".into();
+        let err = form.validate().expect_err("裸模型名不是选择串");
+        assert_eq!(err.list_row, ListRow::DefaultModel);
+        assert!(err.message.contains("deepseek/mv"), "{err:?}");
+    }
+
+    /// 验收主路径：从空表单配出「端点 + 模型（含能力）」→ 校验通过 → 落盘形状
+    /// 能被协议类型原样反序列化（daemon 那一关过得去，不再报缺能力声明）
+    #[test]
+    fn blank_form_fills_endpoint_and_model_then_saves() {
+        let mut form = ConfigFormState::new();
+        form.endpoints.push(EndpointForm {
+            id: "glm".into(),
+            name: "GLM".into(),
+            protocol: "chat".into(),
+            base_url: "https://open.bigmodel.cn/api/paas/v4".into(),
+            api_key: String::new(),
+            env_key: String::new(),
+            models: vec![ModelForm::blank("glm-4")],
+            id_locked: false,
+            raw: Value::Null,
+        });
+        // 空白表单刚建出来时必须拦下，并指到 context_window 那一行
+        let err = form.validate().expect_err("能力没填不许保存");
+        assert_eq!(err.field, FieldRow::ModelCtx(0));
+        // 就地填完六项（image / reasoning 是开关，其余文本）
+        let p = &mut form.endpoints[0];
+        p.models[0].context_window = 200_000;
+        p.models[0].max_output = 8_192;
+        p.models[0].image = true;
+        p.models[0].reasoning = true;
+        p.models[0].thinking_levels = "low,high".into();
+        p.models[0].cost_in = "1.5".into();
+        p.models[0].cost_out = "2".into();
+        form.model = "glm/glm-4".into();
+        form.validate().expect("能力齐了、选择串合法就该过");
+
+        let out = to_json(&form).expect("表单里的输入都能表达");
+        // 协议类型原样吃得下：六项缺任何一项 serde 都会报 missing field
+        let endpoints: Vec<wem_protocol::settings::EndpointInfo> =
+            serde_json::from_value(out["endpoints"].clone()).expect("端点形状要合协议");
+        let caps = endpoints[0].models[0]
+            .capabilities
+            .as_ref()
+            .expect("能力声明必须写出来");
+        assert_eq!(
+            (
+                caps.context_window,
+                caps.max_output,
+                caps.input.image,
+                caps.reasoning
+            ),
+            (200_000, 8_192, true, true)
+        );
+        assert_eq!(
+            caps.thinking_levels,
+            vec!["low".to_string(), "high".to_string()]
+        );
+        assert_eq!(out["model"], json!("glm/glm-4"));
     }
 
     #[test]

@@ -7,10 +7,10 @@
 use std::collections::HashMap;
 
 use crate::agent::AgentKind;
-use crate::agent::context::ContextPolicy;
 use crate::agent::endpoints::EndpointInfo;
 use crate::agent::harness::HarnessConfigTable;
 use crate::agent::hook::HookConfig;
+use crate::agent::runtime::ContextPolicy;
 
 /// 一条具名路由：包住哪些端点、按什么顺序试（数组顺序就是试的顺序）
 #[derive(Debug, Clone, Default)]

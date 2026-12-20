@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::agent::tools::paths::resolve_path;
+use crate::agent::tools::shared::file_tracker::ReadTrackerHandle;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// read_file 缺省分页上限（不显式传 limit 时的最大行数）。4000 行让常见源文件
@@ -22,11 +23,16 @@ const MAX_FILES_PER_READ: usize = 10;
 
 use super::lines::read_one;
 
-pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
-    reg.register_fs(FileRead);
+pub(crate) fn register(
+    reg: &crate::agent::tools::registry::ToolRegistry,
+    file_tracker: ReadTrackerHandle,
+) {
+    reg.register_fs(FileRead { file_tracker });
 }
 
-pub(crate) struct FileRead;
+pub(crate) struct FileRead {
+    file_tracker: ReadTrackerHandle,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct FileReadArgs {
@@ -171,7 +177,15 @@ impl Tool for FileRead {
             if batch {
                 out.push_str(&format!("=== {} ===\n", entry.path));
             }
-            match read_one(ctx, &path, entry.offset, entry.limit).await {
+            match read_one(
+                self.file_tracker.as_ref(),
+                ctx,
+                &path,
+                entry.offset,
+                entry.limit,
+            )
+            .await
+            {
                 Ok(mut section) => {
                     out.push_str(&section.text);
                     images.append(&mut section.images);
@@ -199,7 +213,7 @@ impl Tool for FileRead {
 
 impl FsTool for FileRead {
     fn path_targets(&self, args: &serde_json::Value, working_dir: &Path) -> Vec<PathBuf> {
-        // 权限引擎要对整批路径做危险路径检查 + 规则匹配（一个都不能漏）
+        // 权限引擎要对整批路径做规则匹配（一个都不能漏）
         args.get("files")
             .and_then(|v| v.as_array())
             .map(|list| {
@@ -216,9 +230,17 @@ impl FsTool for FileRead {
 mod tests {
     use super::*;
 
+    fn tool() -> FileRead {
+        FileRead {
+            file_tracker: std::sync::Arc::new(
+                crate::agent::tools::shared::file_tracker::FileReadTracker::new(),
+            ),
+        }
+    }
+
     #[test]
     fn single_path_is_normalized_into_files() {
-        let tool = FileRead;
+        let tool = tool();
         let mut args = serde_json::json!({"path": "a.rs", "offset": 5});
         let note = tool.normalize_input(&mut args).expect("应搬移");
         assert!(note.contains("files[0]"));
@@ -250,9 +272,9 @@ mod tests {
                 .collect();
             serde_json::json!({ "files": files })
         };
-        let artifact_only = FileRead.execute(read(vec![&artifact_path]), &ctx).await;
-        let plain_only = FileRead.execute(read(vec!["plain.txt"]), &ctx).await;
-        let mixed = FileRead
+        let artifact_only = tool().execute(read(vec![&artifact_path]), &ctx).await;
+        let plain_only = tool().execute(read(vec!["plain.txt"]), &ctx).await;
+        let mixed = tool()
             .execute(read(vec![&artifact_path, "plain.txt"]), &ctx)
             .await;
 
@@ -283,7 +305,7 @@ mod tests {
         std::fs::write(dir.path().join("big.txt"), body).unwrap();
 
         let ctx = tests::test_ctx(dir.path());
-        let result = FileRead
+        let result = tool()
             .execute(serde_json::json!({"files": [{"path": "big.txt"}]}), &ctx)
             .await;
 
@@ -317,7 +339,7 @@ mod tests {
         let path = tools_dir.join("shot.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
 
-        let result = FileRead
+        let result = tool()
             .execute(
                 serde_json::json!({"files": [{"path": path.to_string_lossy()}]}),
                 &ctx,

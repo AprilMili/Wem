@@ -83,7 +83,7 @@ export function chatControls(host: ChatShardHost) {
           ? rules
               .map((r) => `${r.behavior} ${r.source} ${r.value.tool_name}${r.value.rule_content ? `(${r.value.rule_content})` : ''}`)
               .join('\n')
-          : '（无 deny/ask 规则 — bypass 默认放行 + 危险路径拦截）'
+          : '（无 deny/ask 规则 — bypass 下没有任何拦截）'
         host.patch(key, { ctx: { ...(host.shard(key)?.ctx ?? ctx), lastNotice: `Permission rules:\n${text}` } })
       } catch (e) {
         host.patch(key, { ctx: { ...(host.shard(key)?.ctx ?? ctx), lastNotice: `permissions 失败: ${e}` } })

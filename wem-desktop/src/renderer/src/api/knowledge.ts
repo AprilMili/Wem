@@ -11,6 +11,8 @@ import type { BlockLookupView } from './generated/BlockLookupView'
 import type { BlockSearchView } from './generated/BlockSearchView'
 import type { DocumentChangeNotification } from './generated/DocumentChangeNotification'
 import type { DocumentList } from './generated/DocumentList'
+import type { BlocksFromMarkdownResult } from './generated/BlocksFromMarkdownResult'
+import type { BlocksToMarkdownResult } from './generated/BlocksToMarkdownResult'
 import { rpcMethods, rpcNotifications } from './generated/rpcMethods'
 import { RpcError, wsClient } from './ws'
 import type {
@@ -156,6 +158,28 @@ export function searchBlocks(
   return wsClient
     .rpc<BlockSearchView>(rpcMethods.blocks_search, { workspace, query, doc_id: docId, limit })
     .then((result) => result.hits)
+}
+
+// ─── 块与 Markdown ───────────────────────────────────────────────
+
+/**
+ * 几个块写成 Markdown，连子块。复制、导出走这里：块和文字的换算只有内核一份。
+ * 不碰文档，所以不要句柄。
+ */
+export function blocksToMarkdown(blocks: BlockNodeView[]): Promise<string> {
+  return wsClient
+    .rpc<BlocksToMarkdownResult>(rpcMethods.blocks_to_markdown, { blocks })
+    .then((result) => result.markdown)
+}
+
+/**
+ * 一段 Markdown 写成块序列，连子块，块的 ID 都是新的。粘贴、导入走这里。
+ * 解析出来的树不合规时请求被拒绝，交回 -32602。
+ */
+export function blocksFromMarkdown(markdown: string): Promise<BlockNodeView[]> {
+  return wsClient
+    .rpc<BlocksFromMarkdownResult>(rpcMethods.blocks_from_markdown, { markdown })
+    .then((result) => result.blocks)
 }
 
 // ─── 通知 ────────────────────────────────────────────────────────

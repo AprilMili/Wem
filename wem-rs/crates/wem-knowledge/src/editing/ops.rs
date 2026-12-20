@@ -325,7 +325,7 @@ mod tests {
                 },
                 paragraph("n1", "")
             )),
-            OpError::Invalid(RuleError::ListHoldsItemsOnly { .. })
+            OpError::Invalid(RuleError::ChildNotAllowed { .. })
         ));
         // 叶子不能装子块
         let mut under_leaf = paragraph("n1", "");
@@ -456,7 +456,7 @@ mod tests {
                     after: None
                 }
             )),
-            OpError::Invalid(RuleError::ListHoldsItemsOnly { .. })
+            OpError::Invalid(RuleError::ChildNotAllowed { .. })
         ));
         update(
             &mut tree,

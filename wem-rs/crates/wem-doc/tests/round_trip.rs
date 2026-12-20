@@ -1,8 +1,8 @@
 //! 往返与真实样本：一个含多级标题、列表、代码块、图片、未知字段和未知块类型的包，
 //! 落盘、读、写回、再读，两次解析结果等价，条目一个字节都不差。
 //!
-//! 样本按现有 wemd 的落盘结构手工拼：清单一行、正文规范形式、资源在 assets/ 下按内容
-//! 哈希命名、别的工具的条目原样放在包里。
+//! 样本按现有 wemd 的落盘结构手工拼：清单一行、正文规范形式（根上带格式版本）、资源在
+//! assets/ 下按内容哈希命名、别的工具的条目原样放在包里。
 
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
@@ -17,8 +17,9 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00
 /// 图片在包里的 ID：内容是上面那份 PNG。
 const ASSET: &str = "9f2c7b04d1e6a3c85b0f7d2e4a69c1b3";
 
-/// 样本的正文，规范形式：一个块一行，键先 id 和 type，其余按键名排序，children 在最后。
-const BODY: &str = r#"{"id":"20261201090000-d0c0000","type":"doc","title":"工具系统笔记","x-tool":"kanban 0.3","children":[
+/// 样本的正文，规范形式：一个块一行，键先 id 和 type，根上再写 format，其余按键名排序，
+/// children 在最后。
+const BODY: &str = r#"{"id":"20261201090000-d0c0000","type":"doc","format":2,"title":"工具系统笔记","x-tool":"kanban 0.3","children":[
   {"id":"20261201090001-h100000","type":"heading","content":"工具系统","level":1},
   {"id":"20261201090002-p100000","type":"paragraph","content":"工具来自内置和 MCP 两类。"},
   {"id":"20261201090003-h200000","type":"heading","content":"内置工具","level":2},
@@ -28,7 +29,7 @@ const BODY: &str = r#"{"id":"20261201090000-d0c0000","type":"doc","title":"工�
     {"id":"20261201090007-i100001","type":"list_item","checked":true,"content":"第二项"}
   ]},
   {"id":"20261201090008-c100000","type":"code_block","content":"fn main() {\n    println!(\"你好\");\n}","language":"rust"},
-  {"id":"20261201090009-m100000","type":"image","ref":"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3","width":480},
+  {"id":"20261201090009-m100000","type":"image","ref":"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3"},
   {"id":"20261201090010-k100000","type":"kanban","columns":5,"content":"看板","x-owner":{"name":"小明"}}
 ]}
 "#;
@@ -51,13 +52,26 @@ fn pack(entries: &[(&str, &[u8])]) -> Vec<u8> {
 /// 样本包：清单、正文、一张图，外加别的工具写进来的一条。
 fn sample() -> Vec<u8> {
     pack(&[
+        ("manifest.json", br#"{"text":"doc.json"}"#.as_slice()),
+        ("doc.json", BODY.as_bytes()),
+        ("assets/9f2c7b04d1e6a3c85b0f7d2e4a69c1b3.png", PNG),
+        ("notes/readme.txt", "另一工具写的".as_bytes()),
+    ])
+}
+
+/// 第一代的样本：版本写在清单上，正文根上没有；图片块还带着呈现态的 width。
+/// 这是升到第二代之前，工具真正落盘的形状。
+fn first_format_sample() -> Vec<u8> {
+    let body = BODY.replace("\"format\":2,", "").replace(
+        r#""ref":"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3"}"#,
+        r#""ref":"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3","width":480}"#,
+    );
+    pack(&[
         (
             "manifest.json",
             br#"{"format":1,"text":"doc.json"}"#.as_slice(),
         ),
-        ("doc.json", BODY.as_bytes()),
-        ("assets/9f2c7b04d1e6a3c85b0f7d2e4a69c1b3.png", PNG),
-        ("notes/readme.txt", "另一工具写的".as_bytes()),
+        ("doc.json", body.as_bytes()),
     ])
 }
 
@@ -92,6 +106,31 @@ fn a_sample_note_reads_writes_and_reads_back_unchanged() {
         entries(&written),
         entries(&sample()),
         "写回时条目丢了或变了：清单、正文、资源、别的工具的条目都该原样带回去"
+    );
+}
+
+/// 第一代的包读得出来，版本按 1 算，清单上老位置的版本不带回去。升级块是知识库的事，
+/// 这里只看格式层：读得出来、说得清是哪一代、写回去版本落在正文根上。
+#[test]
+fn a_first_format_package_reads_as_the_first_format() {
+    let document = Document::from_bytes(&first_format_sample()).expect("第一代的包读得出来");
+    assert_eq!(document.format(), 1);
+    let image = document
+        .block("20261201090009-m100000")
+        .expect("图片块在文档里");
+    assert_eq!(
+        image.props.get("width").and_then(|value| value.as_u64()),
+        Some(480),
+        "格式层不认属性的含义，width 原样留着，迁移在知识库"
+    );
+    let written = document.to_bytes().expect("写到内存不会失败");
+    let entries = entries(&written);
+    assert_eq!(entries[0].1, b"{\"text\":\"doc.json\"}", "清单不再带版本");
+    assert!(
+        entries[1]
+            .1
+            .starts_with(b"{\"id\":\"20261201090000-d0c0000\",\"type\":\"doc\",\"format\":1,"),
+        "写回去时版本写在正文根上，还是 1：格式层自己不升级"
     );
 }
 
@@ -200,10 +239,7 @@ fn a_document_with_ten_thousand_blocks_round_trips() {
         blocks.join(",\n")
     );
     let bytes = pack(&[
-        (
-            "manifest.json",
-            br#"{"format":1,"text":"doc.json"}"#.as_slice(),
-        ),
+        ("manifest.json", br#"{"text":"doc.json"}"#.as_slice()),
         ("doc.json", body.as_bytes()),
     ]);
     let document = Document::from_bytes(&bytes).expect("长文读得出来");

@@ -360,47 +360,89 @@ fn render_edit(f: &mut Frame, app: &App) {
                 Style::default().fg(theme::text()),
             ),
         ];
-        // 视觉开关徽标（开启 = 绿底反差；空格切换）
-        if m.vision {
+        // 缺能力就地点名：模型 id 行尾标出还差哪几项，不让人滚到下面去找
+        let mut lacking: Vec<&str> = Vec::new();
+        if m.context_window == 0 {
+            lacking.push("context_window");
+        }
+        if m.max_output == 0 {
+            lacking.push("max_output");
+        }
+        if !lacking.is_empty() {
             parts.push(Span::styled(
-                "  ◉视觉",
-                Style::default()
-                    .fg(theme::select_fg())
-                    .bg(theme::success())
-                    .add_modifier(Modifier::BOLD),
+                format!("  ⚠ 缺 {}", lacking.join("/")),
+                Style::default().fg(theme::error()),
             ));
-        } else {
-            parts.push(Span::styled("  ○视觉", subtle));
         }
         lines.push(row_line(parts, selected, editing, inner.width as usize));
 
-        // 上下文窗口行（模型能力声明，第二个导航位）
-        let ctx_selected = app.config_form.field == FieldRow::ModelCtx(i);
-        let ctx_editing = ctx_selected && app.config_form.editing.is_some();
-        let ctx_display = if ctx_editing {
-            format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
-        } else {
-            m.ctx
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "默认".into())
+        // 能力六项各占一行（协议必填）：文本项 Enter 编辑，开关项空格切换
+        let mut cap = |row: FieldRow, label: &str, value: String, hint: &str| {
+            let sel = app.config_form.field == row;
+            let edit = sel && app.config_form.editing.is_some();
+            let shown = if edit {
+                format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
+            } else {
+                value
+            };
+            lines.push(row_line(
+                vec![
+                    Span::raw("    "),
+                    Span::styled(
+                        pad_to_width(label, label_w),
+                        Style::default().fg(theme::subtle()),
+                    ),
+                    Span::styled(
+                        truncate_width(&shown, value_w),
+                        Style::default().fg(theme::text()),
+                    ),
+                    Span::styled(format!("  {hint}"), subtle),
+                ],
+                sel,
+                edit,
+                inner.width as usize,
+            ));
         };
-        lines.push(row_line(
-            vec![
-                Span::raw("    "),
-                Span::styled(
-                    pad_to_width("上下文", label_w),
-                    Style::default().fg(theme::subtle()),
-                ),
-                Span::styled(
-                    truncate_width(&ctx_display, value_w),
-                    Style::default().fg(theme::text()),
-                ),
-                Span::styled("  Enter 输入 token 数，留空=默认", subtle),
-            ],
-            ctx_selected,
-            ctx_editing,
-            inner.width as usize,
-        ));
+        cap(
+            FieldRow::ModelCtx(i),
+            "上下文",
+            m.context_window.to_string(),
+            "Enter 输入 token 数（必填）",
+        );
+        cap(
+            FieldRow::ModelMaxOut(i),
+            "输出上限",
+            m.max_output.to_string(),
+            "Enter 输入 token 数（必填）",
+        );
+        cap(
+            FieldRow::ModelImage(i),
+            "图像输入",
+            if m.image { "是".into() } else { "否".into() },
+            "空格切换",
+        );
+        cap(
+            FieldRow::ModelReasoning(i),
+            "推理",
+            if m.reasoning {
+                "是".into()
+            } else {
+                "否".into()
+            },
+            "空格切换",
+        );
+        cap(
+            FieldRow::ModelLevels(i),
+            "思考档位",
+            m.thinking_levels.clone(),
+            "Enter 输入，逗号分隔；空=不开放",
+        );
+        cap(
+            FieldRow::ModelCost(i),
+            "价格",
+            format!("{},{}", m.cost_in, m.cost_out),
+            "Enter 输入「输入,输出」每百万 token",
+        );
     }
     let add_sel = app.config_form.field == FieldRow::AddModel;
     lines.push(row_line(

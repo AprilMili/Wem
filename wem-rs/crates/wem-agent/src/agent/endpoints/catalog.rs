@@ -355,7 +355,7 @@ impl Catalog {
     }
 
     /// 按 agent 配置解析实际使用的模型名与声明窗口：配置为空串即第一个已注册模型。
-    /// 「空串落默认」这一判据只此一家——runtime 出生、快照恢复、Turn 路由
+    /// 「空串落默认」这一判据只此一家——runtime 出生（fork 也是一次出生）、Turn 路由
     /// 共用，不许各自再写一遍 if is_empty
     pub fn resolve_window<'a>(&'a self, config_model: &'a str) -> (&'a str, Option<u32>) {
         let model = if config_model.is_empty() {

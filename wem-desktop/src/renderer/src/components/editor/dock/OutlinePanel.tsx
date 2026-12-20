@@ -3,6 +3,7 @@
  * 编号用的是编辑器正文里那套算法，也只在编辑器开了标题编号时才显示；高亮的是光标所在的那一节。
  */
 import { useMemo } from 'react'
+import { parseMarkdown, plainText } from '@/components/block/markdownToBlocks'
 import { EditorTocContent, type TocItem } from '@/components/editor/components/EditorToc'
 import { headingLevel } from '@/components/editor/core/node'
 import { goTo, useEditorSession } from '@/components/editor/core/session'
@@ -16,14 +17,11 @@ interface Outline {
   activeId: string | undefined
 }
 
-/** 标题的正文存的是行内 Markdown，大纲里只要文字。 */
-function plainText(markdown: string): string {
-  return markdown
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/==([^=]+)==/g, '$1')
-    .replace(/\+\+([^+]+)\+\+/g, '$1')
+/** 标题的正文存的是行内 Markdown，大纲里只要文字。剥记号的那份和对话渲染共用。 */
+function headingText(markdown: string): string {
+  return parseMarkdown(markdown)
+    .children.map((node) => plainText(node))
+    .join('')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -38,7 +36,7 @@ function collectOutline(blocks: BlockNodeView[], focusBlockId: string | null, nu
       const current = block.type === 'heading' ? block.id : section
       if (block.type === 'heading') {
         const number = numbers?.get(block.id)
-        const text = plainText(block.content ?? '') || '（空标题）'
+        const text = headingText(block.content ?? '') || '（空标题）'
         outline.items.push({ id: block.id, level: headingLevel(block), text: number ? `${number} ${text}` : text })
       }
       if (block.id === focusBlockId) outline.activeId = current

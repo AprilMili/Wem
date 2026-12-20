@@ -22,8 +22,8 @@ use dashmap::DashMap;
 use tokio::sync::Mutex;
 
 use crate::agent::config::AgentConfig;
-use crate::agent::context::ContextPolicy;
 use crate::agent::events::event_stream::AgentEventStream;
+use crate::agent::runtime::ContextPolicy;
 use crate::agent::settings::{AgentSettings, ContextLimits};
 use crate::repo::agent_repo::main_agent_key;
 
@@ -188,10 +188,14 @@ impl SessionRegistry {
         // 注册必须发生在 registry 被 Arc 共享之前
         let control: Arc<dyn super::agent_tools::AgentControl> =
             Arc::new(SessionControl(catalog.shared_map()));
-        // 具体工具由业务装配：平台不注册任何工具，这里把内置工具一次补齐
-        // （daemon 交来的空注册表在 Arc 共享之前长成完整工具箱）
-        super::super::tools::builtin::register(&tools);
-        super::agent_tools::register_agent_tools(&tools, control);
+        // 指纹追踪的持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对
+        // 「读过/写过哪些文件」的记忆不清零——接着打补丁不需要从头重读每个文件
+        let file_tracker: Arc<dyn crate::agent::tools::shared::file_tracker::ReadTracker> =
+            Arc::new(
+                crate::agent::tools::shared::file_tracker::FileReadTracker::persistent(Arc::new(
+                    crate::agent::sessions::fingerprint_store::FileFingerprintStore::at_data_root(),
+                )),
+            );
         let deps = SessionDeps {
             db,
             config: crate::agent::sessions::runtime_config::snapshot(
@@ -206,11 +210,21 @@ impl SessionRegistry {
                 },
             ),
             tools: Arc::new(tools),
-            stats: Arc::new(crate::agent::tools::tool_stats::AgentStats::new()),
+            stats: Arc::new(crate::agent::stats::AgentStats::new()),
             global_policy: config.global_policy,
             prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
             probe: Arc::new(crate::agent::folder::GitProbe),
         };
+        // 具体工具由业务装配：平台不注册任何工具，这里把内置工具一次补齐。
+        // 注册必须发生在 registry 被 Arc 共享之前；编辑工具持有的追踪器与
+        // history_search 持有的查询源在这里交进去
+        super::super::tools::builtin::register(
+            &deps.tools,
+            deps.history_query_source(),
+            file_tracker,
+            Arc::new(crate::agent::sessions::edit_snapshot::SharedSnapshots::default()),
+        );
+        super::agent_tools::register_agent_tools(&deps.tools, control);
         Self {
             catalog,
             session_gates: Arc::new(DashMap::new()),
@@ -292,7 +306,7 @@ impl SessionRegistry {
         id: String,
         config: AgentConfig,
         folder: Option<String>,
-        viewed: Vec<crate::agent::ledger::AgentMessage>,
+        viewed: Vec<crate::agent::message::AgentMessage>,
         channels: SessionChannels,
     ) -> SessionChannels {
         let session_cancel = tokio_util::sync::CancellationToken::new();
@@ -302,6 +316,7 @@ impl SessionRegistry {
         let services = self.deps.session_execution(id.clone(), metadata_tx.clone());
         let artifacts =
             Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&id));
+        // 会话绑定实例：RPC 侧的列表 / 恢复用它（工具侧的注册表实例在 assemble）
         let snapshots = Arc::new(crate::agent::sessions::SnapshotStore::new(&id));
         // 逐 agent 的活配置表：本轮先写入主 agent 的配置，路由器与会话共享同一份
         let configs = crate::agent::endpoints::AgentConfigTable::empty();
@@ -318,12 +333,11 @@ impl SessionRegistry {
                 .main_input_persist_fn(main_agent_id.clone(), id.clone()),
             services.resources.clone(),
             artifacts.clone(),
-            snapshots.clone(),
-            session_cancel.clone(),
             &configs,
             &main_agent_id,
             &config,
             crate::agent::sessions::MAIN_AGENT_ID,
+            &id,
             enabled_sources.clone(),
         );
         let window = {
@@ -334,9 +348,12 @@ impl SessionRegistry {
             id: crate::agent::sessions::MAIN_AGENT_ID.to_string(),
             context_policy: config.context_policy.clone(),
             window,
-            // 主 agent 出生：权限引擎由内核造并定归属
-            permission: None,
+            // 主 agent 出生：权限引擎由业务装配（全局 + 文件夹配置在这里加载）
+            permission: Arc::new(Mutex::new(crate::agent::permission::engine_for(
+                &config.working_dir,
+            ))),
             global_policy: self.deps.global_policy.clone(),
+            user_context: wem_agent_core::agent::runtime::UserContext::default(),
             initial_context: viewed,
             scope_cancel: session_cancel.clone(),
             deps,
@@ -848,7 +865,9 @@ impl SessionRegistry {
             provider_count: endpoints.provider_count(),
             max_tokens: cfg.max_tokens,
         };
-        let hooks = crate::agent::hook::HookEngine::new(cfg.hooks.clone());
+        let hooks = crate::agent::hook::HookEngine::new(
+            cfg.hooks.clone().into_iter().map(Into::into).collect(),
+        );
         // 压缩这一路的选择：与 models 同一批解析、同一批替换（解析失败即整份重载失败）
         let ids: Vec<String> = endpoints.provider_ids();
         let compaction_selection = cfg
@@ -899,7 +918,7 @@ impl SessionRegistry {
         }
     }
 
-    pub fn stats(&self) -> crate::agent::tools::tool_stats::StatsSnapshot {
+    pub fn stats(&self) -> crate::agent::stats::StatsSnapshot {
         self.deps.stats.snapshot()
     }
 }
@@ -1095,7 +1114,7 @@ mod tests {
 
         mgr.get_session(&a).unwrap().event_sender().send(
             crate::agent::events::AgentUpdate::RunSettled {
-                outcome: crate::agent::ledger::RunOutcome::Completed,
+                outcome: crate::agent::runtime::RunOutcome::Completed,
             },
         );
         mgr.get_session(&b)

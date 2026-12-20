@@ -7,7 +7,6 @@
 use std::sync::{Arc, RwLock};
 
 use wem_agent_core::agent::hook::HookEngine;
-use wem_agent_core::agent::runtime::RuntimeGlobals;
 
 use crate::agent::endpoints::{Catalog, ModelSelection};
 use crate::agent::harness::HarnessConfigTable;
@@ -40,15 +39,6 @@ pub fn load(snapshot: &ConfigSnapshot) -> Arc<RuntimeConfig> {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
-}
-
-/// 内核眼里的全局配置：读口落到同一份快照上
-pub struct SessionGlobals(pub ConfigSnapshot);
-
-impl RuntimeGlobals for SessionGlobals {
-    fn hooks(&self) -> HookEngine {
-        load(&self.0).hooks.clone()
-    }
 }
 
 #[cfg(test)]
