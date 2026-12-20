@@ -678,14 +678,11 @@ impl App {
         }
     }
 
-    /// /compact 走独立命令。single-flight 由总线保证，重复触发只提示。
+    /// /compact 走独立命令。RPC 只回接受或拒绝：接受后的「正在压缩」由结果处理
+    /// 推入，拒绝直接给原因。总线只防连击；压缩进行中 daemon 以 Running 拒绝第二次
     pub(crate) fn request_compact(&mut self) {
         let session_id = self.agent.session_id.clone();
-        if self.request_backend(BackendCommand::Compact { session_id }) {
-            self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "正在压缩上下文（LLM 摘要，可能耗时数十秒）…".into(),
-            });
-        } else {
+        if !self.request_backend(BackendCommand::Compact { session_id }) {
             self.main.chat.push_entry(ChatEntry::SystemInfo {
                 text: "压缩已在后台进行，请稍候".into(),
             });

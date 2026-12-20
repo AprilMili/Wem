@@ -1070,18 +1070,19 @@ let a = 1;
         assert_eq!(rows[user - 1], "", "工具卡与消息之间要空一行: {rows:?}");
     }
 
-    /// /compact 走后台总线，不阻塞主循环；single-flight 阻止重复任务。
+    /// /compact 走后台总线，不阻塞主循环；总线只防连击，重复触发只提示。
+    /// 接受之前不推「正在压缩」：被拒绝的请求不该留下一句进行中的提示
     #[tokio::test]
-    async fn compact_runs_in_background_and_reports_result() {
+    async fn compact_runs_in_background_and_an_accepted_request_announces_it() {
         let mut app = test_app().await;
 
         app.request_compact();
         assert!(
-            app.main.chat.entries.iter().any(|e| matches!(
+            !app.main.chat.entries.iter().any(|e| matches!(
                 e,
                 ChatEntry::SystemInfo { text } if text.contains("正在压缩")
             )),
-            "应入列压缩中提示"
+            "接受之前不该先说「正在压缩」"
         );
         let command = app
             .drain_backend_commands()
@@ -1099,7 +1100,7 @@ let a = 1;
         assert!(app.drain_backend_commands().is_empty());
 
         let mut bus = crate::app::async_ops::CommandBus::spawn(app.agent.client.clone());
-        bus.send(command).unwrap();
+        bus.send(command).expect("总线刚起跑，send 不会失败");
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), bus.result())
             .await
             .expect("compact 后台结果应在 5s 内到达")
@@ -1109,9 +1110,17 @@ let a = 1;
         assert!(
             app.main.chat.entries.iter().any(|e| matches!(
                 e,
-                ChatEntry::Error { text } if text.starts_with("compact 失败")
+                ChatEntry::SystemInfo { text } if text.contains("正在压缩上下文")
             )),
-            "压缩失败原因应展示（不再静默假成功）"
+            "接受后才推「正在压缩」"
+        );
+        assert!(
+            !app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::Error { .. })),
+            "接受不是失败"
         );
     }
 

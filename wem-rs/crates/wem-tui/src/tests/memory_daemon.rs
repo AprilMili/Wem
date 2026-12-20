@@ -289,8 +289,10 @@ impl DaemonApi for MemoryDaemon {
         ))
     }
 
+    /// 只回答「接受」：真压缩要模型，界面测试里的结果行由测试自己注入事件
     async fn compact(&self, session_id: &str) -> Result<(), String> {
-        self.runtime.force_compact(session_id).await
+        let _ = session_id;
+        Ok(())
     }
 
     async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {

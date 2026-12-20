@@ -296,10 +296,11 @@ impl App {
                 self.apply_permissions_result(result);
                 true
             }
-            CommandOutcome::CompactionFinished(result) => {
+            CommandOutcome::CompactionRequested(result) => {
                 match result {
+                    // 接受只说明压缩已经开始；成功与失败的结果行由事件送达
                     Ok(()) => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: "✓ 上下文已压缩：旧对话收进摘要，窗口已释放".into(),
+                        text: "正在压缩上下文（LLM 摘要，可能耗时数十秒）…".into(),
                     }),
                     Err(e) => self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("compact 失败: {e}"),
@@ -872,6 +873,75 @@ mod tests {
             app.async_state.pending_load.as_deref(),
             Some(session_id.as_str()),
             "加载结果按最后点开的会话归属"
+        );
+    }
+
+    /// 造一条与 enqueue 配对的 compact 信封，才能通过 AsyncState::finish 的代次校验
+    fn compact_envelope(app: &mut App) -> super::super::command::CommandEnvelope {
+        let session_id = app.agent.session_id.clone();
+        assert!(
+            app.async_state
+                .enqueue(BackendCommand::Compact { session_id })
+        );
+        app.async_state.outbox.pop().expect("compact 已入队")
+    }
+
+    /// 压缩被拒绝：原因直接给出来，之前不该先推「正在压缩」
+    #[tokio::test]
+    async fn compact_refusal_shows_the_reason_without_a_compressing_line() {
+        let mut app = crate::tests::test_app().await;
+        let envelope = compact_envelope(&mut app);
+
+        app.apply_backend_result(CommandResult {
+            request_id: envelope.request_id,
+            session_generation: envelope.session_generation,
+            key: envelope.key,
+            outcome: CommandOutcome::CompactionRequested(Err(
+                "会话正在运行或压缩中，或还有排队输入；空闲后再压缩".into(),
+            )),
+        });
+
+        assert!(
+            app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::Error { text } if text.starts_with("compact 失败: 会话正在运行或压缩中")
+            )),
+            "拒绝原因应展示"
+        );
+        assert!(
+            !app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::SystemInfo { text } if text.contains("正在压缩")
+            )),
+            "被拒绝的请求不该留下「正在压缩」"
+        );
+    }
+
+    /// 压缩被接受：RPC 结果只推「正在压缩」，成功那一行不在这里出
+    #[tokio::test]
+    async fn accepted_compaction_only_announces_that_it_started() {
+        let mut app = crate::tests::test_app().await;
+        let envelope = compact_envelope(&mut app);
+
+        app.apply_backend_result(CommandResult {
+            request_id: envelope.request_id,
+            session_generation: envelope.session_generation,
+            key: envelope.key,
+            outcome: CommandOutcome::CompactionRequested(Ok(())),
+        });
+
+        assert!(
+            app.main.chat.entries.iter().any(
+                |e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("正在压缩上下文"))
+            ),
+            "接受后才推「正在压缩」"
+        );
+        assert!(
+            !app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::SystemInfo { text } if text.contains("上下文已压缩")
+            )),
+            "成功行由 SystemNotice 事件带来，不由 RPC 结果出"
         );
     }
 }

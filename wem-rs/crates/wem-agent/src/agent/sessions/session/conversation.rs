@@ -252,28 +252,19 @@ impl Session {
     /// 与执行互斥：自动压缩在执行间隙执行，手动压缩必须避开进行中的
     /// 执行——检查与占位在同一把 runtime 锁内完成（start_chat 的检查+置
     /// Running 也在锁内），压缩期间新执行被 SessionBusy 拒绝
+    /// 答复只表示接受或拒绝：摘要交给 spawn 出去的任务，结果经事件流送达
+    /// （成功 SystemNotice，失败 Error）。RPC 处理函数在连接的读循环上顺序执行，
+    /// 在这里等模型会把这条连接后面的请求全部堵住；客户端断开还会取消这条
+    /// future，压缩做到一半停下、结果无人知晓
     pub async fn force_compact(&self) -> Result<(), String> {
-        let _lease = self
+        let lease = self
             .work_lease()
             .await
             .ok_or_else(|| "会话正在关闭，不能压缩".to_string())?;
-        let runtime = self.runtime();
-        let (generation, cm) = {
-            let mut rt = runtime.lock().await;
-            if rt.is_busy() || !rt.pending.is_empty() {
-                return Err("会话空闲且没有排队输入后才能压缩".to_string());
-            }
-            // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新执行
-            rt.set_state(AgentRunState::Running);
-            (rt.run_generation, rt.context_manager.clone())
-        };
-        // 占位必须由 RAII 收尾：这条 future 可能被取消（RPC 断开）或在压缩里
-        // panic，天真的「末尾复位」一旦走不到，会话就永久停在 Running，
-        // 之后用户消息只会静默入队、没有人起轮
-        let placeholder = RunPlaceholder::new(runtime.clone(), generation);
 
         // 路由：配置的压缩选择优先（接口成对换；对齐后台压缩的路由），
-        // 未配置或查不到回退会话当前模型
+        // 未配置或查不到回退会话当前模型。拒绝性的检查都放在占 Running 位
+        // 之前：被拒绝的请求不碰运行态
         let agent_config = self
             .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
             .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
@@ -291,15 +282,45 @@ impl Session {
                 }
             }
         };
-        let result = match route {
-            // 消息记录写回用管理器自己持有的 persist（与本轮 persist_fn 同一目标）
-            Ok((_model, provider)) => cm.compact(provider.as_ref()).await,
-            Err(e) => Err(e),
+        let (_model, provider) = route?;
+
+        let runtime = self.runtime();
+        let (generation, cm) = {
+            let mut rt = runtime.lock().await;
+            if rt.is_busy() || !rt.pending.is_empty() {
+                return Err("会话正在运行或压缩中，或还有排队输入；空闲后再压缩".to_string());
+            }
+            // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新执行
+            rt.set_state(AgentRunState::Running);
+            (rt.run_generation, rt.context_manager.clone())
         };
-        // 正常路径同步复位（调用方紧接着就能起新一轮），并撤掉兜底
-        runtime.lock().await.set_state(AgentRunState::Idle);
-        placeholder.disarm();
-        result
+        // 占位必须由 RAII 收尾：spawn 出去的任务可能在压缩里 panic，天真的
+        // 「末尾复位」一旦走不到，会话就永久停在 Running，之后用户消息只会
+        // 静默入队、没有人起轮
+        let placeholder = RunPlaceholder::new(runtime.clone(), generation);
+        let event_tx = self.main_agent.event_tx.clone();
+        tokio::spawn(async move {
+            // 租约随任务活着：压缩做完之前会话不会被冷卸载或销毁
+            let _lease = lease;
+            // 消息记录写回用管理器自己持有的 persist（与本轮 persist_fn 同一目标）
+            let result = cm.compact(provider.as_ref()).await;
+            // 正常路径同步复位（调用方紧接着就能起新一轮），并撤掉兜底
+            runtime.lock().await.set_state(AgentRunState::Idle);
+            placeholder.disarm();
+            match result {
+                Ok(()) => {
+                    event_tx.send(AgentUpdate::SystemNotice {
+                        text: "上下文已压缩：旧对话收进摘要，窗口已释放".to_string(),
+                    });
+                }
+                Err(reason) => {
+                    event_tx.send(AgentUpdate::Error {
+                        message: format!("压缩未完成：{reason}（上下文与记录未改动）"),
+                    });
+                }
+            }
+        });
+        Ok(())
     }
 
     /// 清空对话（/clear）：先往流里写清空边界（持久事实），再清内存上下文。

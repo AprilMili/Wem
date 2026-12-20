@@ -159,7 +159,8 @@ pub(crate) async fn clear(params: &Value, state: &WsState) -> Result<Value, AppE
     to_value(Ack::DONE)
 }
 
-/// session.compact：手动压缩（与自动压缩同一条管线）
+/// session.compact：手动压缩（与自动压缩同一条管线）。答复只表示接受或拒绝，
+/// 结果经 agent.event 送达（成功 system_notice，失败 error）
 pub(crate) async fn compact(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
     state

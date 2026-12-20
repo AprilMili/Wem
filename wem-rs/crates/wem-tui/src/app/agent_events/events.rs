@@ -664,6 +664,49 @@ mod tests {
             "系统提示应直接显示"
         );
     }
+
+    /// 手动压缩的成功经 SystemNotice 到达：对话流出现「上下文已压缩」提示行
+    #[tokio::test]
+    async fn compaction_success_notice_renders_as_a_system_info_line() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::SystemNotice {
+            text: "上下文已压缩：旧对话收进摘要，窗口已释放".into(),
+        });
+        assert!(
+            app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::SystemInfo { text } if text == "ℹ 上下文已压缩：旧对话收进摘要，窗口已释放"
+            )),
+            "压缩成功提示应显示"
+        );
+    }
+
+    /// 手动压缩的失败经 Error 到达时没有运行在进行：只多一行错误，
+    /// 阶段、取消态与计时起点都不动
+    #[tokio::test]
+    async fn error_outside_a_run_only_adds_the_error_line() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::Error {
+            message: "压缩未完成：摘要生成失败（上下文与记录未改动）".into(),
+        });
+        assert!(
+            app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::Error { text } if text.starts_with("压缩未完成")
+            )),
+            "错误行应显示"
+        );
+        assert_eq!(app.phase, AppPhase::Idle, "非运行状态收到 Error 不改阶段");
+        assert!(
+            app.agent.cancel_started.is_none(),
+            "非运行状态收到 Error 不动取消态"
+        );
+        assert!(
+            app.run_started.is_none(),
+            "非运行状态收到 Error 不动计时起点"
+        );
+    }
+
     /// 排队消息被消费时，先落定上一轮的助手回复。
     /// 否则这条用户消息（entry）会压在仍在流式缓冲里的上一轮回复（缓冲渲染在所有 entries 之后）上方
     #[tokio::test]

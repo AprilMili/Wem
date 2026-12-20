@@ -325,6 +325,8 @@ impl SessionRegistry {
         Ok(session.list_permissions().await)
     }
 
+    /// 手动压缩。Ok 只表示已接受：摘要在后台任务里做，结果经 agent 事件流送达
+    /// （成功 SystemNotice，失败 Error）；拒绝的原因在 Err 里
     pub async fn force_compact(&self, id: &str) -> Result<(), String> {
         let session = self
             .commands()

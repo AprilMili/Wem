@@ -168,7 +168,7 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             CommandOutcome::PermissionsLoaded(client.list_permissions(&session_id).await)
         }
         BackendCommand::Compact { session_id } => {
-            CommandOutcome::CompactionFinished(client.compact(&session_id).await)
+            CommandOutcome::CompactionRequested(client.compact(&session_id).await)
         }
         BackendCommand::Diff { working_dir } => {
             let out = tokio::task::spawn_blocking(move || {

@@ -74,6 +74,10 @@ struct MockProtocol {
     steps: Mutex<VecDeque<Step>>,
     /// 每次 stream 调用收到的消息数（断言重发次数与重发时的上下文变化）
     call_log: Mutex<Vec<usize>>,
+    /// 压缩摘要的闸门：设了就把 complete_generation 卡到测试放行
+    compact_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// 设了就让 complete_generation 直接失败，带这个原因
+    compact_error: Option<String>,
 }
 
 impl MockProtocol {
@@ -81,8 +85,29 @@ impl MockProtocol {
         Self {
             steps: Mutex::new(steps.into()),
             call_log: Mutex::new(Vec::new()),
+            compact_gate: None,
+            compact_error: None,
         }
     }
+
+    /// 摘要卡到放行：用来证明调用方没在等摘要
+    fn holding_compact(mut self) -> Self {
+        self.compact_gate = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+        self
+    }
+
+    fn release_compact(&self) {
+        self.compact_gate
+            .as_ref()
+            .expect("没设闸门的 mock 调了 release_compact")
+            .add_permits(1);
+    }
+
+    fn failing_compact(mut self, reason: &str) -> Self {
+        self.compact_error = Some(reason.to_string());
+        self
+    }
+
     fn call_count(&self) -> usize {
         self.call_log.lock().unwrap().len()
     }
@@ -162,6 +187,13 @@ impl ModelApi for MockProtocol {
         _messages: &[wem_agent_core::model::vocabulary::ModelMessage],
         _tools: &[wem_agent_core::model::ToolDef],
     ) -> Result<String, ModelApiError> {
+        if let Some(reason) = &self.compact_error {
+            return Err(ModelApiError::Network(reason.clone()));
+        }
+        if let Some(gate) = &self.compact_gate {
+            // 闸门没有人会关：拿到许可才往下走
+            gate.acquire().await.expect("测试闸门不会被关闭").forget();
+        }
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())
     }
@@ -1039,6 +1071,30 @@ fn session_events(
         .subscribe()
 }
 
+/// 等手动压缩的结果事件：成功是 SystemNotice，失败是 Error（带原因）。
+/// 接受的答复里没有结果，结果只在这条流上
+async fn await_compaction_result(
+    events: &mut tokio::sync::broadcast::Receiver<
+        wem_agent::agent::events::event_stream::SequencedUpdate,
+    >,
+) -> Result<(), String> {
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(15), events.recv())
+            .await
+            .expect("压缩结果事件应在 15s 内到达")
+            .expect("广播通道关闭");
+        match ev.update {
+            wem_agent::agent::events::AgentUpdate::SystemNotice { text }
+                if text.starts_with("上下文已压缩") =>
+            {
+                return Ok(());
+            }
+            wem_agent::agent::events::AgentUpdate::Error { message } => return Err(message),
+            _ => {}
+        }
+    }
+}
+
 // ─── 场景 ─────────────────────────────────────────────────────
 
 /// 首次进入会话时，MessageView 必须已经使用模型声明的预算，而不是等到
@@ -1183,6 +1239,10 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
     }
     let session = hub.get_session(&id).unwrap();
     session.force_compact().await.unwrap();
+    // 答复只是接受：压缩结果在事件流上等到之后，视图才是压缩后的
+    await_compaction_result(&mut events)
+        .await
+        .expect("压缩成功");
 
     // 模型视角的对话条目。环境注入随会话是否已有环境基线而变，不参与比较
     let conversation = |view: &ContextView| -> Vec<String> {
@@ -1236,6 +1296,138 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
         texts.iter().any(|text| text == "问题0"),
         "压缩只影响模型视图，不影响界面历史: {texts:?}"
     );
+
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
+}
+
+/// 手动压缩的答复只表示接受：摘要还卡在模型那边时 force_compact 已经返回，
+/// 压缩期间再来一次被拒绝；放行之后成功通知才经事件流到达，运行位随之复位
+#[tokio::test]
+async fn force_compact_returns_before_the_summary_completes() {
+    use wem_agent::agent::context::ContextView;
+    use wem_agent::agent::message::MessageKind;
+    use wem_agent_core::agent::runtime::ContextEntry;
+
+    let (_dir, dir) = work_dir();
+    let provider = Arc::new(
+        MockProtocol::new(vec![
+            Step::Text("第一轮答复".into()),
+            Step::Text("第二轮答复".into()),
+            Step::Text("第三轮答复".into()),
+        ])
+        .holding_compact(),
+    );
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = session_events(&hub, &id);
+    for i in 0..3 {
+        hub.start_chat_stream(&id, format!("问题{i}"), None, None, Vec::new())
+            .await
+            .unwrap();
+        let (_, _, error) = drain_until_settled(&mut events, 15).await;
+        assert!(error.is_none(), "不应有错误: {error:?}");
+    }
+    let session = hub.get_session(&id).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), session.force_compact())
+        .await
+        .expect("摘要卡着不放行，force_compact 也必须立刻返回")
+        .expect("空闲会话的压缩请求应被接受");
+    let refused = session
+        .force_compact()
+        .await
+        .expect_err("压缩进行中再次请求应被拒绝");
+    assert!(
+        refused.contains("正在运行或压缩中"),
+        "拒绝原因要说清是忙: {refused}"
+    );
+
+    provider.release_compact();
+    await_compaction_result(&mut events)
+        .await
+        .expect("压缩成功通知");
+    assert!(
+        !session.runtime().lock().await.is_busy(),
+        "压缩结束后运行位要复位"
+    );
+    let view: ContextView = session.context_view("main").await.unwrap();
+    assert!(
+        view.context.entries.iter().any(|entry| match entry {
+            ContextEntry::Message(message) if message.kind() == &MessageKind::Compact => true,
+            _ => false,
+        }),
+        "视图里应有压缩摘要"
+    );
+
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
+}
+
+/// 摘要失败：Error 事件带原因到达，运行位已复位、上下文原样，之后照常起新一轮
+#[tokio::test]
+async fn a_failed_summary_reports_an_error_and_releases_the_run_slot() {
+    let (_dir, dir) = work_dir();
+    let provider = Arc::new(
+        MockProtocol::new(vec![
+            Step::Text("第一轮答复".into()),
+            Step::Text("第二轮答复".into()),
+            Step::Text("第三轮答复".into()),
+            Step::Text("第四轮答复".into()),
+        ])
+        .failing_compact("连接被重置"),
+    );
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = session_events(&hub, &id);
+    for i in 0..3 {
+        hub.start_chat_stream(&id, format!("问题{i}"), None, None, Vec::new())
+            .await
+            .unwrap();
+        let (_, _, error) = drain_until_settled(&mut events, 15).await;
+        assert!(error.is_none(), "不应有错误: {error:?}");
+    }
+    let session = hub.get_session(&id).unwrap();
+    let before = session
+        .context_view("main")
+        .await
+        .unwrap()
+        .context
+        .entries
+        .len();
+
+    session.force_compact().await.expect("接受压缩");
+    let message = await_compaction_result(&mut events)
+        .await
+        .expect_err("摘要失败应报 Error");
+    assert!(
+        message.starts_with("压缩未完成：")
+            && message.contains("连接被重置")
+            && message.contains("未改动"),
+        "错误要说清原因与状态: {message}"
+    );
+    assert!(
+        !session.runtime().lock().await.is_busy(),
+        "失败也要复位运行位"
+    );
+    assert_eq!(
+        session
+            .context_view("main")
+            .await
+            .unwrap()
+            .context
+            .entries
+            .len(),
+        before,
+        "失败不改上下文"
+    );
+
+    hub.start_chat_stream(&id, "第四问".to_string(), None, None, Vec::new())
+        .await
+        .expect("运行位已复位，新一轮能起跑");
+    let (_, text, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "不应有错误: {error:?}");
+    assert!(text.contains("第四轮答复"), "新一轮照常答复: {text:?}");
 
     std::fs::remove_dir_all(dir).ok();
     std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();

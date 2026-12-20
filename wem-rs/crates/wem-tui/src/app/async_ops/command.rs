@@ -419,7 +419,9 @@ pub(crate) enum CommandOutcome {
     PermissionsLoaded(
         Result<wem_protocol::wire::agent::permission::PermissionSnapshotView, String>,
     ),
-    CompactionFinished(Result<(), String>),
+    /// Ok = daemon 已接受压缩。成功与失败的结果行不在这里出：它们经
+    /// SystemNotice / Error 事件到达
+    CompactionRequested(Result<(), String>),
     DiffFinished(Option<String>),
     AgentConfigLoaded(Result<serde_json::Value, String>),
     /// agent.mcp.status：没连上的 MCP server → 原因
