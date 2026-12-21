@@ -103,9 +103,13 @@ const QUEUE_MAX: usize = 200;
 /// 重连后重新订阅，等答复最多等多久
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 等一条请求的答复最多等多久：daemon 侧某个 handler 卡住时不能把调用方永久
-/// 挂起。TUI 后台总线据此把慢请求收敛为一条迟到错误，UI 线程照常响应
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 等一条请求的答复最多等多久。到点撤掉登记、报一条迟到错误：防的是 daemon 侧
+/// handler 卡死时把调用方永久挂起，UI 线程照常响应。
+/// 这个上限盖的是整条连接的积压，不只是本请求：daemon 在一条连接上按先后顺序
+/// 处理请求，答复要排在它前面所有请求之后。TUI 会发的请求里最慢的是
+/// agent.endpoint.models（每个候选地址 15 秒，Anthropic 协议两个候选共 30 秒）；
+/// 没有量到哪条合法请求需要两分钟，120 秒是按用户要求留的余量
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// 连接共享态（跨重连存活：事件 broadcast 不断流重建，App 的 rx 不失效）
 struct ConnState {
@@ -1461,6 +1465,36 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .is_empty(),
             "回到启动页：焦点会话的订阅一并退掉"
+        );
+    }
+
+    /// 等不到答复：到点报带上限秒数的 Timeout，并撤掉登记（迟到的答复才不会被
+    /// 当成没人要的）。上限给零：发送端还挂在登记表里，接收端只会 pending
+    #[tokio::test]
+    async fn await_reply_gives_up_at_the_limit_and_drops_the_registration() {
+        let state = ConnState::new(String::new(), None);
+        let (tx, rx) = oneshot::channel();
+        state.pending.lock().await.insert(1, tx);
+
+        let failure = await_reply(&state, 1, rx, "session.compact", Duration::ZERO)
+            .await
+            .expect_err("没人答复，只能是超时");
+
+        assert!(
+            matches!(failure, RpcFailure::Timeout { ref method, seconds } if method == "session.compact" && seconds == 0),
+            "应是带上限秒数的 Timeout：{failure}"
+        );
+        assert!(state.pending.lock().await.is_empty(), "登记要撤掉");
+    }
+
+    /// 答复上限至少两分钟：daemon 一条连接顺序答复，这个数盖的是整条连接的积压
+    /// （见 RESPONSE_TIMEOUT 注释），是产品决定，不许悄悄调回几十秒
+    #[test]
+    fn response_timeout_is_at_least_two_minutes() {
+        assert!(
+            RESPONSE_TIMEOUT >= Duration::from_secs(120),
+            "答复上限 {:?} 低于两分钟",
+            RESPONSE_TIMEOUT
         );
     }
 }
