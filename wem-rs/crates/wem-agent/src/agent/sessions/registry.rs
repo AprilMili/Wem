@@ -339,7 +339,7 @@ impl SessionRegistry {
                 configs.clone(),
                 main_agent_id.clone(),
             )),
-            self.deps.context_factory(recorder.clone(), &config),
+            self.deps.context_factory(recorder.clone()),
             self.deps.prompt.clone(),
         );
         components.tools = self.deps.tools.clone();

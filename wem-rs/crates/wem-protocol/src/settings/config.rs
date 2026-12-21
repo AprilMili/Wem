@@ -55,18 +55,6 @@ pub struct HarnessConfig {
     /// 压缩线：占上下文窗口的比例，越线起后台摘要
     #[serde(default)]
     pub compact_threshold: Option<f32>,
-    /// 压缩策略名（缺省 = core 的阈值策略；今天只有 "threshold"）
-    #[serde(default, rename = "compaction")]
-    pub compaction_strategy: Option<String>,
-    /// 热区下限（token）：压缩后保留的最近窗口不小于它
-    #[serde(default)]
-    pub hot_window_floor_tokens: Option<u32>,
-    /// 一批工具调用的并发上限
-    #[serde(default)]
-    pub max_tool_concurrency: Option<usize>,
-    /// 子 agent 并发上限
-    #[serde(default)]
-    pub sub_agent_concurrency: Option<usize>,
 }
 
 /// harness 配置表：配置名 → 一套配置。重名在反序列化时就报错——serde 的 map

@@ -213,7 +213,6 @@ mod tests {
                     wem_agent_core::agent::runtime::InMemoryRecorder::default(),
                 ),
                 catalog: crate::agent::catalog::snapshot::handle(Default::default()),
-                compaction: std::sync::Arc::new(super::super::ThresholdStrategy),
             },
         );
         cm.set_messages(vec![

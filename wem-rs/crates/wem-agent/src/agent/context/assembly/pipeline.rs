@@ -67,7 +67,6 @@ async fn build_head(
             input.working_dir,
             input.user_context,
             cm.agent_roster(),
-            cm.is_global_assistant(),
         )
         .await;
         let delta = if commit_environment {
@@ -132,7 +131,6 @@ async fn assemble_system(
         working_dir,
         system_prompt_override,
         &folder_doc,
-        cm.is_global_assistant(),
         cm.prompt().as_ref(),
     )
 }
@@ -269,7 +267,6 @@ pub(crate) async fn assemble(
             summary_gate: cm.summary_gate(),
             has_api: api.is_some(),
             prompt: cm.prompt().as_ref(),
-            strategy: cm.compaction(),
         });
         match step {
             CompactStep::Stop(reason) => {
@@ -515,14 +512,13 @@ mod tests {
         }
     }
 
-    /// 测试依赖：文案 / 探针 / 内存记录器 / 默认配置快照 / 策略（默认阈值策略）
+    /// 测试依赖：文案 / 探针 / 内存记录器 / 默认配置快照
     fn test_deps() -> ContextManagerDeps {
         ContextManagerDeps {
             prompt: Arc::new(crate::agent::prompt::DefaultPrompt),
             probe: Arc::new(crate::tests::TestProbe),
             recorder: Arc::new(InMemoryRecorder::default()),
             catalog: crate::agent::catalog::snapshot::handle(Default::default()),
-            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
         }
     }
 
@@ -595,59 +591,6 @@ mod tests {
         .expect("组装必须收敛：压缩循环没有进展就得停，否则这一步永远不会返回");
         assembled.expect("组装应成功");
         cm.take_summary_request().is_some()
-    }
-
-    /// 永远说 Keep 的策略：可拔插的入口真被用到——它说不压，就一次都不压
-    struct KeepStrategy;
-
-    impl crate::agent::context::compaction::CompactionStrategy for KeepStrategy {
-        fn decide(
-            &self,
-            _input: &crate::agent::context::compaction::CompactionInput,
-        ) -> crate::agent::context::compaction::CompactionDecision {
-            crate::agent::context::compaction::CompactionDecision::Keep
-        }
-    }
-
-    /// 自定义策略被调用：一个总说 Keep 的策略 → 越过压缩线也不压
-    #[tokio::test]
-    async fn a_custom_keep_strategy_compresses_nothing() {
-        let (deps, compacts) = counted_deps();
-        let deps = ContextManagerDeps {
-            compaction: Arc::new(KeepStrategy),
-            ..deps
-        };
-        let mut cm = state_with_deps(policy(), deps);
-        cm.set_messages(prose_total(COMPACT_LINE + 5_000));
-        assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
-
-        let summary_requested = assemble_step(&mut cm, None).await;
-
-        assert_eq!(count(&compacts), 0, "策略说 Keep：不机械折也不摘要");
-        assert!(!summary_requested, "策略说 Keep：不挂摘要请求");
-    }
-
-    /// 硬上限兜底是机制不是策略：策略说 Keep，但窗口已经装不下 → 仍然要压
-    #[tokio::test]
-    async fn a_keep_strategy_cannot_stop_the_hard_cap() {
-        let (deps, _compacts) = counted_deps();
-        let deps = ContextManagerDeps {
-            compaction: Arc::new(KeepStrategy),
-            ..deps
-        };
-        let mut cm = state_with_deps(policy(), deps);
-        cm.set_messages(prose_total(BUDGET + 10_000));
-        assert!(
-            cm.snapshot().used > cm.context_budget_tokens(),
-            "前提：窗口装不下"
-        );
-
-        let summary_requested = assemble_step(&mut cm, None).await;
-
-        assert!(
-            summary_requested,
-            "策略 Keep 也挡不住硬上限：这里必须仍然挂上摘要/压缩"
-        );
     }
 
     /// 不变式：同一步的机械压缩至多是「折一次」，而且折到窗口一半以下就收工。
@@ -801,7 +744,6 @@ mod tests {
             summary_gate: SummaryGate::Allowed,
             has_api: false,
             prompt: &prompt,
-            strategy: &crate::agent::context::compaction::strategy::ThresholdStrategy,
         });
         match step {
             CompactStep::Summary {

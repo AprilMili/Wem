@@ -232,11 +232,6 @@ fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
         prompt,
         budget_tokens,
         compact_threshold,
-        compaction_strategy,
-        // 这三样还没有旋钮（并发上限、热区下限在内核是常量）：先只做形状与校验
-        hot_window_floor_tokens: _,
-        max_tool_concurrency: _,
-        sub_agent_concurrency: _,
     } = config;
     HarnessConfig {
         model: model.clone(),
@@ -244,7 +239,6 @@ fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
         prompt: prompt.clone(),
         budget_tokens: *budget_tokens,
         compact_threshold: *compact_threshold,
-        compaction_strategy: compaction_strategy.clone(),
     }
 }
 
@@ -253,7 +247,6 @@ fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
         compact_threshold,
         compact_keep_tail,
         compact_max_retries,
-        memory_auto_retrieve,
         include_environment,
         tool_schema_budget_tokens,
     } = policy;
@@ -261,7 +254,6 @@ fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
         compact_threshold: *compact_threshold,
         compact_keep_tail: *compact_keep_tail,
         compact_max_retries: *compact_max_retries,
-        memory_auto_retrieve: *memory_auto_retrieve,
         include_environment: *include_environment,
         tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }

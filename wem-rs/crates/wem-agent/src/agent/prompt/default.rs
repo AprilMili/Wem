@@ -111,20 +111,6 @@ impl AssemblyPrompt for DefaultPrompt {
         )
     }
 
-    /// 全局助手身份段（管家/陪伴定位，对话优先）
-    fn assistant_identity(&self, working_dir: &Path) -> String {
-        format!(
-            "You are the Wem Assistant, the user's personal assistant embedded in the Wem folder.\n         Unlike folder-scoped coding agents, you are global: you converse with the user anytime,\n         manage the knowledge base, help organize notes and thoughts, and assist with any task\n         across folders. You understand intent first and act deliberately — talk before you tool.\n\n         ## Environment\n         - Default folder (for drafts and scratch output): {}\n         - You may read and edit files anywhere on this machine via absolute paths.\n         - The knowledge base (documents, notes) is global and shared across folders.",
-            working_dir.display(),
-        )
-    }
-
-    fn assistant_rules(&self) -> String {
-        "## Behavior Rules\n\
-         1. **Converse first** — you are a companion, not a task runner. Clarify and discuss before executing heavy actions.\n     2. **Cross-folder view** — you are not tied to any folder. When the user mentions files, use absolute paths.\n     3. **Knowledge base is yours** — proactively use document tools to store and retrieve the user's notes and decisions.\n     4. **Free but careful editing** — absolute paths reach anywhere; explain what you are about to change when editing outside the default folder.\n     5. **Concise responses** — be direct and warm. No filler."
-            .to_string()
-    }
-
     /// 主 agent 完整版规则
     fn rules(&self) -> String {
         "## Behavior Rules\n\
@@ -443,7 +429,6 @@ mod tests {
             probe: Arc::new(crate::agent::context::probe::FixedProbe::none()),
             recorder: Arc::new(wem_agent_core::agent::runtime::InMemoryRecorder::default()),
             catalog: crate::agent::catalog::snapshot::handle(Default::default()),
-            compaction: Arc::new(crate::agent::context::compaction::ThresholdStrategy),
         };
         let cm = deps.born(ContextManagerInit {
             initial_context: Vec::new(),
@@ -503,7 +488,6 @@ mod tests {
             permission_mode: "bypass",
             ide_context: Some("<wem_context source=\"ide\">active_file: a.rs</wem_context>".into()),
             agents: "1/10（1 idle 2m）".into(),
-            is_global_assistant: false,
         };
         let block = DefaultPrompt.environment_block(&snapshot);
         assert!(
@@ -547,9 +531,6 @@ mod tests {
         assert!(copy.contains("COPY of agent 'main'"), "{copy}");
         assert!(copy.contains("审查依赖"), "{copy}");
         assert!(copy.contains("send_to_main"), "{copy}");
-        let assistant = DefaultPrompt.assistant_identity(std::path::Path::new("/wem"));
-        assert!(assistant.contains("Wem Assistant"), "{assistant}");
-        assert!(assistant.contains("/wem"), "{assistant}");
     }
 
     /// 占位与说明书的格式：重复结果指回上文、丢失结果点名调用 id、

@@ -374,7 +374,7 @@ impl Session {
         initial_context: Vec<AgentMessage>,
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
     ) -> wem_agent_core::agent::runtime::Agent {
-        let components = self.sub_components(&agent_id, sink, &config).await;
+        let components = self.sub_components(&agent_id, sink).await;
         // 活的逐 agent 配置表：唤醒重建同样登记，路由与投影按 id 读得到
         self.configs
             .write()
@@ -405,7 +405,6 @@ impl Session {
         &self,
         agent_id: &str,
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
-        config: &AgentConfig,
     ) -> wem_agent_core::agent::runtime::ComponentSet {
         let permission = self.runtime().lock().await.permission();
         let recorder = Arc::new(crate::agent::storage::SessionRecorder::new(
@@ -421,7 +420,7 @@ impl Session {
                 self.configs.clone(),
                 crate::repo::agent_repo::main_agent_key(&self.id),
             )),
-            self.deps.context_factory(recorder.clone(), config),
+            self.deps.context_factory(recorder.clone()),
             self.deps.prompt.clone(),
         );
         components.permission = permission;
@@ -472,7 +471,7 @@ impl Session {
         };
         let mut initial_context = context;
         initial_context.extend(trailing);
-        let components = self.sub_components(&agent_id, sink, &config).await;
+        let components = self.sub_components(&agent_id, sink).await;
         let settings = crate::agent::sessions::settings::load(&self.deps.settings);
         crate::agent::assembly::create_agent(
             &config,

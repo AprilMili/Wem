@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use crate::agent::catalog::snapshot::CatalogHandle;
 
-use crate::agent::config::AgentConfig;
 use crate::agent::context::ContextManagerDeps;
 use crate::agent::process::ShellBackend;
 use crate::agent::prompt::AssemblyPrompt;
@@ -87,19 +86,17 @@ pub(crate) struct SessionServices {
 }
 
 impl SessionDeps {
-    /// 产品的上下文管理器工厂：文案、探针、目录快照是会话级共享的，记录器与压缩策略按
-    /// 本 agent 给。记录器必须与组件集里的那一个相同——消息记录只有这一条写路径
+    /// 产品的上下文管理器工厂：文案、探针、目录快照是会话级共享的，记录器按本 agent 给。
+    /// 记录器必须与组件集里的那一个相同——消息记录只有这一条写路径
     pub(crate) fn context_factory(
         &self,
         recorder: Arc<dyn RunRecorder>,
-        config: &AgentConfig,
     ) -> Arc<ContextManagerDeps> {
         Arc::new(ContextManagerDeps {
             prompt: self.prompt.clone(),
             probe: self.probe.clone(),
             recorder,
             catalog: self.catalog.clone(),
-            compaction: crate::agent::assembly::create_agent::compaction_strategy_of(config),
         })
     }
 

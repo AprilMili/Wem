@@ -129,26 +129,6 @@ pub(crate) fn validate_harness_configs(
                 "harness 配置「{name}」的 compact_threshold={threshold} 越界：允许 0.5–0.95"
             ));
         }
-        for (field, value) in [
-            ("max_tool_concurrency", config.max_tool_concurrency),
-            ("sub_agent_concurrency", config.sub_agent_concurrency),
-        ] {
-            if let Some(value) = value
-                && !(1..=32).contains(&value)
-            {
-                return Err(format!(
-                    "harness 配置「{name}」的 {field}={value} 越界：允许 1–32"
-                ));
-            }
-        }
-        // 0 会让热区归零、压缩退化成每步都压：「没有」不该写成 0，所以 0 必拒
-        if let Some(floor) = config.hot_window_floor_tokens
-            && !(1_000..=100_000).contains(&floor)
-        {
-            return Err(format!(
-                "harness 配置「{name}」的 hot_window_floor_tokens={floor} 越界：允许 1000–100000（0 会让热区归零、压缩退化成每步都压）"
-            ));
-        }
         if let Some(tools) = &config.tools {
             for tool in tools {
                 if registry.canonicalize_names(&[tool.clone()]).is_empty() {
@@ -170,15 +150,6 @@ pub(crate) fn validate_harness_configs(
         {
             return Err(format!(
                 "harness 配置「{name}」的 prompt 是空的：不要角色说明就别写这个字段"
-            ));
-        }
-        if let Some(strategy) = &config.compaction_strategy
-            && !wem_agent::agent::context::compaction::COMPACTION_STRATEGIES
-                .contains(&strategy.as_str())
-        {
-            return Err(format!(
-                "harness 配置「{name}」的压缩策略「{strategy}」不认识：允许 {}",
-                wem_agent::agent::context::compaction::COMPACTION_STRATEGIES.join("、")
             ));
         }
     }
@@ -312,7 +283,7 @@ mod tests {
     fn out_of_range_harness_config_fields_are_rejected_by_name() {
         let registry = tool_registry();
         let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
-            "lax": { "compact_threshold": 0.99, "max_tool_concurrency": 0, "sub_agent_concurrency": 64 }
+            "lax": { "compact_threshold": 0.99 }
         }))
         .expect("parse harness configs");
         let error = validate_harness_configs(&table, &registry).expect_err("越界必须拒");
@@ -342,37 +313,6 @@ mod tests {
         let error = serde_json::from_str::<HarnessConfigTable>(r#"{"a": {}, "a": {}}"#)
             .expect_err("重名必须拒");
         assert!(error.to_string().contains("a"), "{error}");
-    }
-
-    /// 热区下限为 0 必须拒：热区归零 = 压缩退化成每步都压（「没有」不该写成 0）
-    #[test]
-    fn zero_hot_window_floor_is_rejected() {
-        let registry = tool_registry();
-        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
-            "tight": { "hot_window_floor_tokens": 0 }
-        }))
-        .expect("parse harness configs");
-        let error = validate_harness_configs(&table, &registry).expect_err("0 必须拒");
-        assert!(error.contains("tight"), "{error}");
-        assert!(error.contains("hot_window_floor_tokens"), "{error}");
-        assert!(error.contains("1000–100000"), "{error}");
-    }
-
-    /// 压缩策略名必须是认识的那几个：写错当场点名，并列出允许的
-    #[test]
-    fn unknown_compaction_strategy_is_rejected_by_name() {
-        let registry = tool_registry();
-        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
-            "cheap": { "compaction": "magic" }
-        }))
-        .expect("parse harness configs");
-        let error = validate_harness_configs(&table, &registry).expect_err("未知名必须拒");
-        assert!(error.contains("cheap"), "{error}");
-        assert!(error.contains("magic"), "{error}");
-        assert!(
-            error.contains(wem_agent::agent::context::compaction::THRESHOLD_STRATEGY),
-            "要点名允许的策略：{error}"
-        );
     }
 
     /// 「没有」不写成 0 或空：预算是 0、角色说明是空串都是笔误，删掉字段才是「不加」
@@ -406,8 +346,7 @@ mod tests {
                 "tools": ["read_file", "grep"],
                 "prompt": "只读评审：只看，不改。",
                 "budget_tokens": 40000,
-                "compact_threshold": 0.6,
-                "compaction": "threshold"
+                "compact_threshold": 0.6
             }
         }))
         .expect("parse harness configs");

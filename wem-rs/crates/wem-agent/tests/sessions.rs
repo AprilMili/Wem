@@ -182,7 +182,6 @@ fn reviewer_harness() -> wem_agent::agent::sessions::harness::HarnessConfigTable
             prompt: Some("只读评审：只看，不改。".to_string()),
             budget_tokens: Some(40_000),
             compact_threshold: Some(0.6),
-            compaction_strategy: Some("threshold".to_string()),
         },
     )
 }
@@ -320,7 +319,6 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
                 prompt: None,
                 budget_tokens,
                 compact_threshold: None,
-                compaction_strategy: None,
             },
         )
     };
@@ -677,7 +675,6 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
             prompt: None,
             budget_tokens: None,
             compact_threshold: None,
-            compaction_strategy: None,
         },
     );
     let data_root = data_root();

@@ -2,16 +2,14 @@
 //!
 //! 形状住在 wem-protocol 的 settings（wem.json 的 agent.harness 段，前端照它渲染
 //! 表单），daemon 在 config/translate 里翻成这一份。装配时 spawn_agent 的 harness
-//! 参数按名字读到它，翻成子 agent 的配置与压缩策略——harness 配置是组件集
-//! 的命名预设，组件集才是装配结果。压缩策略的名字与实现在
-//! context::compaction 的注册表，这里只按名核对
+//! 参数按名字读到它，翻成子 agent 的配置——harness 配置是组件集的命名预设，
+//! 组件集才是装配结果
 
 use std::collections::BTreeMap;
 
 use wem_agent_core::agent::runtime::ContextPolicy;
 
 use crate::agent::config::AgentConfig;
-use crate::agent::context::compaction::{COMPACTION_STRATEGIES, compaction_strategy};
 
 /// 一套具名的 harness 配置：这次装配要什么。字段全可缺省，缺省 = 沿用主 agent 那份
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +24,6 @@ pub struct HarnessConfig {
     pub budget_tokens: Option<u64>,
     /// 压缩线；None = 用主 agent 的策略
     pub compact_threshold: Option<f32>,
-    /// 压缩策略名；None = 默认的阈值策略
-    pub compaction_strategy: Option<String>,
 }
 
 /// 配置名 → 一套配置。名字就是 spawn_agent 的 harness 参数写的那个词
@@ -112,14 +108,6 @@ pub(crate) fn apply_to(
             "harness 配置「{name}」的预算 {budget} 超过主 agent 的 {main_budget}：预算只能更紧，不能更宽"
         ));
     }
-    if let Some(strategy) = harness.compaction_strategy.as_deref()
-        && compaction_strategy(strategy).is_none()
-    {
-        return Err(format!(
-            "harness 配置「{name}」的压缩策略「{strategy}」不认识；可用的有：{}",
-            COMPACTION_STRATEGIES.join("、")
-        ));
-    }
     // ─── 全部通过，落进配置 ────────────────────────────────────
     if let Some(model) = harness.model.as_deref() {
         config.model = model.to_string();
@@ -140,9 +128,6 @@ pub(crate) fn apply_to(
             ..base
         });
     }
-    if let Some(strategy) = harness.compaction_strategy.as_deref() {
-        config.compaction_strategy = Some(strategy.to_string());
-    }
     Ok(())
 }
 
@@ -157,7 +142,6 @@ fn list_or_none(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::context::compaction::THRESHOLD_STRATEGY;
 
     fn names(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_string()).collect()
@@ -179,11 +163,10 @@ mod tests {
             prompt: Some("只读评审".to_string()),
             budget_tokens: Some(40_000),
             compact_threshold: Some(0.6),
-            compaction_strategy: Some(THRESHOLD_STRATEGY.to_string()),
         }
     }
 
-    /// 模型、工具、预算、压缩线、压缩策略都从配置来
+    /// 模型、工具、预算、压缩线都从配置来
     #[test]
     fn apply_to_installs_model_tools_budget_and_compaction() {
         let mut config = main_config();
@@ -209,10 +192,6 @@ mod tests {
                 .map(|policy| policy.compact_threshold),
             Some(0.6)
         );
-        assert_eq!(
-            config.compaction_strategy.as_deref(),
-            Some(THRESHOLD_STRATEGY)
-        );
     }
 
     /// 缺省字段沿用主 agent 那份：写了的才改
@@ -229,7 +208,6 @@ mod tests {
                 prompt: None,
                 budget_tokens: None,
                 compact_threshold: None,
-                compaction_strategy: None,
             },
             None,
             &names(&["read_file", "grep", "shell_exec"]),
@@ -297,9 +275,9 @@ mod tests {
         }
     }
 
-    /// 模型与压缩策略的名字写错时点名并列出可用的
+    /// 模型的名字写错时点名并列出可用的
     #[test]
-    fn apply_to_names_the_available_models_and_compaction_strategies() {
+    fn apply_to_names_the_available_models() {
         let mut config = main_config();
         let error = apply_to(
             &mut config,
@@ -317,26 +295,5 @@ mod tests {
         .expect_err("未注册的模型必须拒");
         assert!(error.contains("nope-model"), "{error}");
         assert!(error.contains("cheap-model"), "要点名列可用的模型：{error}");
-
-        let mut config = main_config();
-        let error = apply_to(
-            &mut config,
-            "reviewer",
-            &HarnessConfig {
-                compaction_strategy: Some("magic".to_string()),
-                ..reviewer()
-            },
-            Some(&names(&["read_file"])),
-            &names(&["read_file"]),
-            &names(&["read_file"]),
-            &names(&["main-model", "cheap-model"]),
-            &ContextPolicy::default(),
-        )
-        .expect_err("不认识的压缩策略必须拒");
-        assert!(error.contains("magic"), "{error}");
-        assert!(
-            error.contains(THRESHOLD_STRATEGY),
-            "要点名可用的策略：{error}"
-        );
     }
 }

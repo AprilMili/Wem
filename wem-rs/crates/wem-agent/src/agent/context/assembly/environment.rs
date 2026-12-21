@@ -15,7 +15,6 @@ pub(crate) async fn collect_environment(
     working_dir: &std::path::Path,
     user_context: &UserContext,
     agents: String,
-    is_global_assistant: bool,
 ) -> EnvironmentSnapshot {
     // 采集与缓存策略都在探针实现里（业务）；这里只做异步包装
     //（探针可能跑子进程，不占 runtime 线程）
@@ -32,7 +31,6 @@ pub(crate) async fn collect_environment(
 
         ide_context: user_context.ide_context.clone(),
         agents,
-        is_global_assistant,
     }
 }
 

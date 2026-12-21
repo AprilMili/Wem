@@ -5,10 +5,8 @@
 //! 填会话级的几项与本 agent 的记录器 / 事件流 / 工具面）；这里把配置与出生事实翻成
 //! 内核的出生档案，调 Agent::assemble。这一层不认识产品：会话依赖（SessionDeps）
 //! 只在 sessions 里出现，上下文管理器工厂因此住在 SessionDeps 上
-//! （SessionDeps::context_factory），它按名字从这里取压缩策略；压缩模型接口不在这里
-//! 定格——上下文管理器每次触发时从目录快照读
-
-use std::sync::Arc;
+//! （SessionDeps::context_factory）；压缩模型接口不在这里定格——上下文管理器每次
+//! 触发时从目录快照读
 
 use tokio_util::sync::CancellationToken;
 use wem_agent_core::agent::message::AgentMessage;
@@ -17,7 +15,6 @@ use wem_agent_core::agent::runtime::{
 };
 
 use crate::agent::config::AgentConfig;
-use crate::agent::context::compaction::{CompactionStrategy, ThresholdStrategy};
 
 /// 出生事实里不属于配置的那部分：这个 agent 是谁、从哪来、带着什么起步，
 /// 外加装配时算好的几个数（内核只收算好的数，不认识额度档位与目录）
@@ -39,8 +36,7 @@ pub struct AgentIdentity {
 }
 
 /// 装配一个 agent：配置与出生事实翻成出生档案，交给内核的 Agent::assemble。
-/// 没有失败路径：到这里的配置已经定稿，取名（压缩策略）失败只可能是库里被手改，
-/// 退回默认并留痕（compaction_strategy_of）
+/// 没有失败路径：到这里的配置已经定稿
 pub fn create_agent(
     config: &AgentConfig,
     identity: AgentIdentity,
@@ -63,16 +59,4 @@ pub fn create_agent(
             scope_cancel: identity.scope_cancel,
         },
     )
-}
-
-/// 压缩策略按 agent 自己那份配置选：harness 配置在装配时把名字落在这里，
-/// 没配就是阈值策略。名字认不出来只可能是手改了库里的行，退回默认并留痕
-pub(crate) fn compaction_strategy_of(agent_config: &AgentConfig) -> Arc<dyn CompactionStrategy> {
-    let Some(name) = agent_config.compaction_strategy.as_deref() else {
-        return Arc::new(ThresholdStrategy::default());
-    };
-    crate::agent::context::compaction::compaction_strategy(name).unwrap_or_else(|| {
-        tracing::warn!(strategy = name, "不认识的压缩策略名，退回阈值策略");
-        Arc::new(ThresholdStrategy::default())
-    })
 }

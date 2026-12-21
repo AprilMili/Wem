@@ -28,7 +28,7 @@ use wem_agent_core::model::vocabulary::Usage;
 use super::assembly::{folder_doc, pipeline};
 use super::compaction::compact::{self, SummaryRequest};
 use super::compaction::decide;
-use super::compaction::strategy::CompactionStrategy;
+
 use super::fold::{MessageFold, MessageView};
 use super::metering::usage::ContextUsage;
 use super::probe::EnvironmentProbe;
@@ -47,8 +47,6 @@ pub(crate) struct ContextManagerDeps {
     pub(crate) recorder: Arc<dyn RunRecorder>,
     /// 全局配置快照：压缩用哪个模型接口用时读，热重载即生效
     pub(crate) catalog: CatalogHandle,
-    /// 压缩策略（装配时按 agent 类型选好）：要不要压、压哪一段由它答
-    pub(crate) compaction: Arc<dyn CompactionStrategy>,
 }
 
 impl ContextManagerDeps {
@@ -87,8 +85,6 @@ pub(crate) struct DefaultContextManager {
 /// MessageView 是历史重放出的有效消息；环境更新、system 和工具声明在组装
 /// ModelContext 时现场合成
 pub(super) struct ContextState {
-    /// 全局助手会话这条环境事实（由装配方把界面概念翻译进来；身份文案在 AssemblyPrompt）
-    is_global_assistant: bool,
     /// 最近一次组装请求带来的四样输入：生效策略、额度、用户上下文、名册。
     /// 管理器不保管它们，只是组装链路与压缩判据要读，读完留在手里到下一次请求
     policy: ContextPolicy,
@@ -129,8 +125,6 @@ pub(super) struct ContextState {
     recorder: Arc<dyn RunRecorder>,
     /// 作用域级取消令牌（构造时从 deps 克隆）：后台摘要任务挂它
     scope_cancel: CancellationToken,
-    /// 压缩策略（构造时从 deps 克隆）
-    compaction: Arc<dyn CompactionStrategy>,
 }
 
 /// 后台压缩的状态（后台预备 + Step 边界替换；全部内存态，不持久化——
@@ -183,7 +177,6 @@ impl ContextState {
     /// 出生（生产路径走 ContextManagerDeps::born；直接构造用于测试）
     pub(crate) fn new(init: ContextManagerInit, deps: ContextManagerDeps) -> Self {
         let mut state = Self {
-            is_global_assistant: false,
             // 第一次组装请求之前没有输入；读它们的只有组装链路与压缩判据，
             // 都在请求之后
             policy: ContextPolicy::default(),
@@ -204,7 +197,6 @@ impl ContextState {
             probe: deps.probe,
             recorder: deps.recorder,
             scope_cancel: init.scope_cancel,
-            compaction: deps.compaction,
         };
         state.set_messages(init.initial_context);
         state
@@ -216,10 +208,6 @@ impl ContextState {
 
     pub(super) fn probe(&self) -> &Arc<dyn EnvironmentProbe> {
         &self.probe
-    }
-
-    pub(super) fn compaction(&self) -> &dyn CompactionStrategy {
-        self.compaction.as_ref()
     }
 
     /// 文件夹说明书（首个 step 加载一次并缓存；无文件时为空串）。
@@ -587,14 +575,6 @@ impl ContextState {
         }
         self.environment_delta(next)
     }
-
-    /// 这个 agent 的策略：会话覆盖（None = 用全局默认）
-
-    /// 全局助手会话这条事实（界面概念，由装配方翻译进来）：system 的身份段
-    /// 据此选角色，具体说什么话仍由 AssemblyPrompt 决定
-    pub(super) fn is_global_assistant(&self) -> bool {
-        self.is_global_assistant
-    }
 }
 
 impl DefaultContextManager {
@@ -768,7 +748,6 @@ mod tests {
             probe: Arc::new(crate::tests::TestProbe),
             recorder: Arc::new(InMemoryRecorder::default()),
             catalog: crate::agent::catalog::snapshot::handle(Default::default()),
-            compaction: Arc::new(super::super::compaction::ThresholdStrategy),
         }
     }
 
@@ -799,7 +778,6 @@ mod tests {
                 permission_mode: "bypass",
                 ide_context: Some("active_file=session.rs".into()),
                 agents: String::new(),
-                is_global_assistant: false,
             }
         }
         let mut cm = cm_with(ContextPolicy::default());

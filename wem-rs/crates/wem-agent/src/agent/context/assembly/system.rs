@@ -16,20 +16,15 @@ pub(crate) fn assemble(
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
     folder_doc: &str,
-    is_global_assistant: bool,
     prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> String {
     let tool_guides = tools.prompts();
 
-    // 角色定义（身份 + 规则）三选一：客户端 override 接管 / 全局助手 / 文件夹 agent。
+    // 角色定义（身份 + 规则）二选一：客户端 override 接管 / 文件夹 agent。
     // 纪律随角色走：override 换的是角色，行为底线（先读后写/最小改动/验证）
     // 仍由系统追加精简版——子 agent 与自定义身份都适用
     let (identity, rules) = match system_prompt_override.filter(|s| !s.trim().is_empty()) {
         Some(ov) => (ov.trim().to_string(), prompt.override_rules()),
-        None if is_global_assistant => (
-            prompt.assistant_identity(working_dir),
-            prompt.assistant_rules(),
-        ),
         None => (prompt.main_identity(working_dir), prompt.rules()),
     };
     let mut parts = vec![identity];
@@ -68,14 +63,7 @@ mod tests {
         let tool_set = empty_tool_set();
         let wd = std::path::Path::new("/tmp/wem-test");
         let prompt = crate::agent::prompt::DefaultPrompt;
-        let out = assemble(
-            &tool_set,
-            wd,
-            Some("  自定义角色定义  "),
-            "",
-            false,
-            &prompt,
-        );
+        let out = assemble(&tool_set, wd, Some("  自定义角色定义  "), "", &prompt);
         assert!(
             out.starts_with("自定义角色定义"),
             "override 顶掉身份段，且去掉首尾空白: {out:?}"

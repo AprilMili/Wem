@@ -536,7 +536,6 @@ fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentCon
 
         budget_tokens,
         enabled_sources,
-        compaction_strategy: _,
     } = config;
     AgentConfig {
         model: model.clone(),
@@ -558,7 +557,6 @@ fn context_policy_view(policy: &wem_agent_core::agent::runtime::ContextPolicy) -
         compact_threshold,
         compact_keep_tail,
         compact_max_retries,
-        memory_auto_retrieve,
         include_environment,
         tool_schema_budget_tokens,
     } = policy;
@@ -566,7 +564,6 @@ fn context_policy_view(policy: &wem_agent_core::agent::runtime::ContextPolicy) -
         compact_threshold: *compact_threshold,
         compact_keep_tail: *compact_keep_tail,
         compact_max_retries: *compact_max_retries,
-        memory_auto_retrieve: *memory_auto_retrieve,
         include_environment: *include_environment,
         tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }

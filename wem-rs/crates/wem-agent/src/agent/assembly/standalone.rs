@@ -15,7 +15,6 @@ use wem_agent_core::agent::runtime::{ComponentSet, InMemoryRecorder};
 use crate::agent::catalog::snapshot::handle as catalog_handle;
 use crate::agent::catalog::{ByNameSelector, CatalogSnapshot, EndpointInfo, ModelSettings};
 use crate::agent::config::AgentConfig;
-use crate::agent::context::compaction::ThresholdStrategy;
 use crate::agent::context::{ContextManagerDeps, FixedProbe};
 use crate::agent::prompt::{AssemblyPrompt, DefaultPrompt};
 use crate::agent::tools::ToolRegistry;
@@ -59,7 +58,6 @@ pub fn standalone(
             // 与组件集的 recorder 是同一个实例：消息记录只有这一条写路径
             recorder: recorder.clone(),
             catalog,
-            compaction: Arc::new(ThresholdStrategy::default()),
         }),
         prompt,
     );

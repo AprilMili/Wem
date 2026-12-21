@@ -4,13 +4,14 @@
 //! 一份（MessageView）。阈值（压缩线、热区、窗口一半）与全部判据都收在这里，
 //! 组装管线只按返回值执行——判断散在管线里，同一段代码就会对同一个量给出
 //! 两个答案（一边读估算、一边读校准后的占用），压完的结论也就各说各话。
+//!
+//! 判据只有这一套：过线才压；压的范围是热区之外的那段；这段里还有可丢的
+//! 过程份额（工具结果正文、推理草稿）就先机械折，折不到窗口一半以下再交摘要。
 
 use crate::agent::message::AgentMessage;
 use crate::agent::runtime::ContextPolicy;
-use wem_agent_core::agent::estimate::estimate_text_tokens;
 
 use super::masking::{self, FoldPlan};
-use super::strategy::{CompactUnitFacts, CompactionDecision, CompactionInput, CompactionStrategy};
 use super::unit::{self, compact_line_tokens, hot_window_tokens, summary_target_tokens};
 use crate::agent::context::metering::usage::estimate_tokens;
 
@@ -42,8 +43,6 @@ pub(crate) struct View<'a> {
     /// 有没有模型接口：没有就只能挂后台，不能同步等
     pub(crate) has_api: bool,
     pub(crate) prompt: &'a dyn crate::agent::prompt::AssemblyPrompt,
-    /// 可拔插的压缩策略：要不要压、压哪一段由它说，机制（够不够小、闸门、provider）留在这里
-    pub(crate) strategy: &'a dyn CompactionStrategy,
 }
 
 pub(crate) enum CompactStep {
@@ -87,84 +86,58 @@ impl StopReason {
 pub(crate) fn decide(view: View<'_>) -> CompactStep {
     let line = compact_line_tokens(view.budget, view.policy.compact_threshold);
     let hot = hot_window_tokens(view.budget, view.policy.compact_threshold);
+    let target = summary_target_tokens(view.budget);
     // 占用 = 固定项（system + 工具声明 + 环境/runtime）+ 消息。固定项不在压缩范围
     // 里，是「压到窗口一半」的地板——先把三个分量记下来，别在没数据时加阈值
     let messages_tokens = estimate_tokens(view.messages);
     let fixed = view.used.saturating_sub(messages_tokens);
-    let entries: Vec<CompactUnitFacts> = view
-        .messages
-        .iter()
-        .map(|message| CompactUnitFacts {
-            kind: message.kind().clone(),
-            tokens: estimate_tokens(std::slice::from_ref(message)),
-            folded: false,
-            maskable_tokens: maskable_tokens(message),
-        })
-        .collect();
-    let decision = view.strategy.decide(&CompactionInput {
-        used: view.used,
-        budget: view.budget,
-        compact_threshold: view.policy.compact_threshold,
-        entries,
-        already_folded: view.progress.folded,
-    });
+    // 压缩范围只有一处定义（unit::hot_boundary）：机械折叠与摘要压的是同一段
     let cutoff = unit::hot_boundary(view.messages, hot);
     let tail_tokens = cutoff.map_or(messages_tokens, |cutoff| {
         estimate_tokens(&view.messages[cutoff..])
     });
     let head_tokens = messages_tokens.saturating_sub(tail_tokens);
-    // 硬上限兜底：策略说 Keep，但窗口已经装不下——不能就这么停。
-    // 这是机制不是策略：策略可以不知道怎么压，但装不下这件事必须有人管
-    let decision = match decision {
-        CompactionDecision::Keep if view.used > view.budget => match cutoff {
-            Some(upto) => {
-                tracing::warn!(
-                    used = view.used,
-                    budget = view.budget,
-                    "策略说 Keep 但占用超过窗口：硬上限兜底改为压缩"
-                );
-                CompactionDecision::Summarize { upto }
-            }
-            None => CompactionDecision::Keep,
-        },
-        other => other,
-    };
-    if matches!(decision, CompactionDecision::Keep) {
+
+    // 收工：低于压缩线。刚折过一次还要看是否落到窗口一半以下——折完仍占
+    // 大半个窗口就继续压（正文占大头，机械折叠帮不上）
+    if view.used <= line && !(view.progress.folded && view.used > target) {
         tracing::debug!(
             used = view.used,
             budget = view.budget,
             fixed,
             tail = tail_tokens,
             summary = head_tokens,
-            "压缩收工：策略说 Keep（分量 fixed / tail / summary）"
+            "压缩收工：低于压缩线（分量 fixed / tail / summary）"
         );
         return CompactStep::Stop(StopReason::BelowLine);
     }
-    let target = summary_target_tokens(view.budget);
-    let upto = match decision {
-        CompactionDecision::Keep => unreachable!("Keep 已在上面的分支返回"),
-        CompactionDecision::Mask { upto } => {
-            // 策略说「宁可机械折」只是偏好：够不够小由 core 拿真实计划实测，
-            // 折不动或折完仍在窗口一半以上就升级成摘要
-            if let Some(plan) = masking::plan(view.messages, upto, view.prompt)
-                && fixed + plan.after_tokens <= target
-            {
-                tracing::debug!(
-                    used = view.used,
-                    budget = view.budget,
-                    fixed,
-                    tail = tail_tokens,
-                    summary = head_tokens,
-                    after_fold = plan.after_tokens,
-                    "机械折叠：折完能落到窗口一半以下"
-                );
-                return CompactStep::Mechanical(plan);
-            }
-            upto
-        }
-        CompactionDecision::Summarize { upto } => upto,
+    // 整段历史都在热区里，或只剩一条可压：没有可压的范围
+    let Some(upto) = cutoff else {
+        tracing::debug!(
+            used = view.used,
+            budget = view.budget,
+            "越过压缩线但没有可压的范围：整段历史都在热区里"
+        );
+        return CompactStep::Stop(StopReason::BelowLine);
     };
-    let _ = (line, cutoff);
+    // 这段里还有可丢的过程份额、且本步还没折过：先机械折（瞬时、不花模型）。
+    // 偏好不等于够小：折完能落到窗口一半以下才收工，否则同一段交摘要
+    if !view.progress.folded && view.messages[..upto].iter().any(|m| maskable_tokens(m) > 0) {
+        if let Some(plan) = masking::plan(view.messages, upto, view.prompt)
+            && fixed + plan.after_tokens <= target
+        {
+            tracing::debug!(
+                used = view.used,
+                budget = view.budget,
+                fixed,
+                tail = tail_tokens,
+                summary = head_tokens,
+                after_fold = plan.after_tokens,
+                "机械折叠：折完能落到窗口一半以下"
+            );
+            return CompactStep::Mechanical(plan);
+        }
+    }
     let keep_tail_messages = view.messages.len().saturating_sub(upto);
     match view.summary_gate {
         SummaryGate::Allowed => {}
@@ -186,9 +159,10 @@ pub(crate) fn decide(view: View<'_>) -> CompactStep {
     }
 }
 
-/// 这条消息里可丢的过程份额（ToolResult 正文 / 推理草稿）：策略只拿它判
+/// 这条消息里可丢的过程份额（ToolResult 正文 / 推理草稿）：判据只拿它判
 /// 「这段里有没有东西可折」，不用它是多少
 fn maskable_tokens(message: &AgentMessage) -> u32 {
+    use wem_agent_core::agent::estimate::estimate_text_tokens;
     use wem_agent_core::model::vocabulary::ContentBlock;
     message
         .content()

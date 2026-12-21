@@ -644,8 +644,6 @@ pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) 
 
         budget_tokens,
         enabled_sources,
-        // 压缩策略是装配期的事，不是能力面：线上配置没有这一格
-        compaction_strategy: _,
     } = config;
     AgentConfig {
         model: model.clone(),
@@ -670,7 +668,6 @@ pub(crate) fn context_policy_view(
         compact_threshold,
         compact_keep_tail,
         compact_max_retries,
-        memory_auto_retrieve,
         include_environment,
         tool_schema_budget_tokens,
     } = policy;
@@ -678,7 +675,6 @@ pub(crate) fn context_policy_view(
         compact_threshold: *compact_threshold,
         compact_keep_tail: *compact_keep_tail,
         compact_max_retries: *compact_max_retries,
-        memory_auto_retrieve: *memory_auto_retrieve,
         include_environment: *include_environment,
         tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }

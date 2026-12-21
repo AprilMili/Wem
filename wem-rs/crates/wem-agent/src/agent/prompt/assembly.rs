@@ -14,8 +14,6 @@ pub trait AssemblyPrompt: PromptText {
     fn main_identity(&self, working_dir: &Path) -> String;
     /// 复制子 agent 的身份段
     fn copy_identity(&self, origin: &str, task_summary: &str) -> String;
-    fn assistant_identity(&self, working_dir: &Path) -> String;
-    fn assistant_rules(&self) -> String;
     fn rules(&self) -> String;
     /// 身份被覆写时仍追加的行为底线：override 换的是角色，底线不随角色走
     fn override_rules(&self) -> String;
@@ -69,8 +67,6 @@ pub struct EnvironmentSnapshot {
     pub ide_context: Option<String>,
     /// 子 agent 占用摘要（如 3/10（2 hibernated、1 idle 12m））
     pub agents: String,
-    /// 全局助手会话（桌面端 ✦ 入口）：界面概念，业务翻译成一条环境事实传进来
-    pub is_global_assistant: bool,
 }
 
 /// 机械折叠的数据面：丢了什么、留了哪些正文（业务算数，措辞归实现）

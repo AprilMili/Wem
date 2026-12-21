@@ -19,10 +19,6 @@ compact_keep_tail: number,
  */
 compact_max_retries: number,
 /**
- * 记忆自动检索条数（0 = 关闭；未来功能，组装器记忆层预留位）
- */
-memory_auto_retrieve: number,
-/**
  * 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
  */
 include_environment: boolean,

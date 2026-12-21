@@ -89,7 +89,6 @@ Arc::new(ContextManagerDeps {
     // 与组件集的 recorder 是同一个实例：消息记录只有这一条写路径
     recorder,
     catalog: deps.catalog.clone(),
-    compaction: compaction_strategy_of(config),
 })
 ```
 

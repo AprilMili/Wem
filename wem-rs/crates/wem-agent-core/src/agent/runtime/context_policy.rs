@@ -18,8 +18,7 @@ pub struct ContextPolicy {
     pub compact_keep_tail: usize,
     /// 压不动上限：连续 N 次压缩后用量仍超压缩线 → 警告并停止自动压缩
     pub compact_max_retries: usize,
-    /// 记忆自动检索条数（0 = 关闭；未来功能，组装器记忆层预留位）
-    pub memory_auto_retrieve: usize,
+
     /// 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
     pub include_environment: bool,
     /// Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露
@@ -38,7 +37,7 @@ impl Default for ContextPolicy {
 
             compact_keep_tail: 4,
             compact_max_retries: 2,
-            memory_auto_retrieve: 0,
+
             include_environment: true,
             tool_schema_budget_tokens: default_tool_schema_budget_tokens(),
         }
