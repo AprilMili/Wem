@@ -77,4 +77,9 @@ impl SessionRegistry {
     pub fn stats(&self) -> crate::agent::stats::StatsSnapshot {
         self.deps.stats.snapshot()
     }
+
+    /// 新建会话的默认 Run 预算：从当前设置快照读，热重载后新建的会话即用新值
+    pub fn default_budget_tokens(&self) -> Option<u64> {
+        load_settings(&self.deps.settings).budget_tokens
+    }
 }

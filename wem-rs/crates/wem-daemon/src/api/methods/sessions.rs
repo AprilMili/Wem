@@ -48,16 +48,9 @@ struct ListSessionsParams {
 pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let r: CreateSessionRequest = decode(params)?;
     let mut config = inbound::agent_config(r);
-    // 会话默认值（wem.json [agent] 启动快照；会话级未显式指定时填）
-    {
-        let defaults = state
-            .daemon
-            .agent_defaults
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        if config.budget_tokens.is_none() {
-            config.budget_tokens = defaults.budget_tokens;
-        }
+    // 会话级未显式指定预算时用 [agent].budget_tokens（当前设置快照，热重载即生效）
+    if config.budget_tokens.is_none() {
+        config.budget_tokens = state.daemon.session_manager.default_budget_tokens();
     }
     let id = state
         .daemon

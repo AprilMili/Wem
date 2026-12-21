@@ -99,7 +99,7 @@ pub(crate) fn session_settings(s: &settings::AgentSettings) -> SessionSettings {
         context_policy,
         temperature: _,
         shell,
-        budget_tokens: _,
+        budget_tokens,
         mcp_servers: _,
         harness,
     } = s;
@@ -111,6 +111,7 @@ pub(crate) fn session_settings(s: &settings::AgentSettings) -> SessionSettings {
         context_policy: context_policy_view(context_policy),
         harness: harness_configs(harness),
         shell: shell.clone(),
+        budget_tokens: *budget_tokens,
     }
 }
 

@@ -49,9 +49,9 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `shell` | shell 可执行文件（支持 powershell / pwsh / cmd / bash / sh） | 无（Windows 用 powershell、Unix 用 sh） | **要重启** |
 | `mcp_servers` | MCP 服务器列表（stdio：`name` + `command`/`args`/`env`；HTTP：`name` + `url` + `headers`，逐字段见下） | 空 | 热重载，但连接在后台对齐（新加的连上，删掉的断开，配置变了的按新配置重连）；保存不等连接完成 |
 
-| `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口 | 无（不限） | 需要重启 |
+| `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口。新建会话的默认值，会话创建时显式给的优先 | 无（不限） | 热重载，新建的会话即用新值 |
 | `context_limits` | 主/子 Agent 各自可用的上下文额度；装配时业务按角色取其中一个数交给内核，内核再与模型窗口取较小值 | 无（跟随模型窗口） | 热重载，新装配的 agent 生效（已在内存的沿用装配时那一个数） |
-| `context_policy` | 上下文策略的全局默认（压缩阈值、保留尾部等；会话可覆盖） | 代码默认 | **要重启** |
+| `context_policy` | 上下文策略的全局默认（压缩阈值、保留尾部等；会话可覆盖）。每个 agent 出生时记下生效的那一份 | 代码默认 | 热重载，新建的 agent 即用新值 |
 | `harness` | harness 配置表（名字 → 一套装配预设，见下） | 空 | 热重载（下次按名读它时用新表） |
 
 

@@ -125,8 +125,8 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::{Arc, RwLock};
 
     use dashmap::DashMap;
     use serde_json::json;
@@ -140,7 +140,6 @@ mod tests {
     use super::*;
     use crate::config::settings::SettingsState;
     use crate::knowledge::Knowledge;
-    use crate::state::AgentDefaults;
     use wire::stream::ConnectionSubscriptions;
 
     /// 空内核 + 空知识库 + 临时数据目录：只为把路由跑通，用例不看处理结果
@@ -152,7 +151,6 @@ mod tests {
                     Arc::new(McpRegistry::new()),
                     Arc::new(ToolRegistry::new()),
                 ),
-                agent_defaults: Arc::new(RwLock::new(AgentDefaults::default())),
             }),
             knowledge: Knowledge::load(&home.join("workspaces.json")),
             connections: Arc::new(DashMap::new()),

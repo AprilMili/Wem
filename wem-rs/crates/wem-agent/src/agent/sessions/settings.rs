@@ -31,6 +31,8 @@ pub struct SessionSettings {
     /// shell_exec 起命令用的解释器（[agent].shell）；None = 平台默认。
     /// 每个会话装配执行器时按它解析一次，工具说明按启动时那一份写
     pub shell: Option<String>,
+    /// 新建会话的默认 Run 预算（[agent].budget_tokens）；None = 不限。会话创建时显式给的优先
+    pub budget_tokens: Option<u64>,
 }
 
 impl Default for SessionSettings {
@@ -43,6 +45,7 @@ impl Default for SessionSettings {
             context_policy: ContextPolicy::default(),
             harness: HarnessConfigTable::default(),
             shell: None,
+            budget_tokens: None,
         }
     }
 }

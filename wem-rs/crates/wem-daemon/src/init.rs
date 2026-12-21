@@ -57,7 +57,7 @@ pub(crate) async fn init() -> DaemonContext {
     let mcp_align = crate::mcp_align::McpAligner::spawn(mcp, hub.tool_registry());
     // 闲置回收循环（子 agent 空闲休眠 + 会话闲置卸载）
     wem_agent::agent::sessions::maintenance::MaintenanceScheduler::new(hub.clone()).spawn();
-    let daemon_state = build_daemon_state(hub, &cfg, mcp_align);
+    let daemon_state = build_daemon_state(hub, mcp_align);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);
     let knowledge = open_knowledge(&asset_data_root);
@@ -108,15 +108,11 @@ fn build_runtime(cfg: &Config, db: Db, tools: ToolRegistry) -> Arc<SessionRegist
 
 fn build_daemon_state(
     session_manager: Arc<SessionRegistry>,
-    cfg: &Config,
     mcp_align: crate::mcp_align::McpAligner,
 ) -> Arc<DaemonState> {
     Arc::new(DaemonState {
         session_manager,
         mcp_align,
-        agent_defaults: std::sync::Arc::new(std::sync::RwLock::new(crate::state::AgentDefaults {
-            budget_tokens: cfg.agent.budget_tokens,
-        })),
     })
 }
 
