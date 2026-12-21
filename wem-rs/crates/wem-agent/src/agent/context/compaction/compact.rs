@@ -11,7 +11,6 @@ use tokio::time::{Duration, timeout};
 use crate::agent::message::AgentMessage;
 use wem_agent_core::model::vocabulary::ModelMessage;
 
-use super::super::manager::ContextState;
 use super::unit::select_compact_split;
 use crate::agent::context::fold::MessageFold;
 use crate::agent::runtime::provider_input::project_message;
@@ -83,37 +82,6 @@ pub(crate) async fn summarize(
         messages.len() - retained_tail.len(),
         messages.len(),
     ))
-}
-
-/// 压缩入口：摘要 → 落账（Compact 消息 + 取代边界）→ 折叠管理器自己的内存上下文。
-/// 失败返回 Err（上下文与消息记录保持原样）：自动压缩调用方忽略（下轮再试），
-/// 手动压缩（/compact）把原因展示给用户。
-pub(crate) async fn compact(
-    cm: &mut ContextState,
-    api: &dyn ModelApi,
-    prefix: Option<&SummaryRequest>,
-) -> Result<(), String> {
-    // 手动/同步压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
-    cm.invalidate_compact();
-    let messages: Vec<AgentMessage> = cm.messages().to_vec();
-    // 自动压缩的范围由热区定（随请求带过来）；手动 /compact 没有范围，退回策略值
-    let keep_tail_messages = prefix
-        .map(|prefix| prefix.keep_tail_messages)
-        .unwrap_or_else(|| cm.policy().compact_keep_tail);
-    let fold = summarize(
-        &messages,
-        prefix,
-        api,
-        keep_tail_messages,
-        cm.prompt().as_ref(),
-    )
-    .await?;
-    // 摘要期间 cm 被独占借用，视图长度不可能变化：过期（判据在 apply_compact
-    // 一处判）在这里必然不成立，故不设分支——过期就该在写消息记录之前被拦下，
-    // 而不是写完再报错
-    let applied = cm.apply_compact(fold).await?;
-    debug_assert!(applied, "同步压缩独占 ContextManager，摘要期间视图不会变短");
-    Ok(())
 }
 
 // ─── 摘要产物自检 ──────────────────────────────────────────────
@@ -237,16 +205,23 @@ mod tests {
             ),
             AgentMessage::user("TAIL-MARK 尾部不进摘要"),
         ]);
-        cm.compact(
-            &api,
+        let fold = summarize(
+            cm.messages(),
             Some(&SummaryRequest {
                 system: "SYS".into(),
                 tools: Vec::new(),
                 keep_tail_messages: 1,
             }),
+            &api,
+            1,
+            cm.prompt().as_ref(),
         )
         .await
         .expect("摘要成功");
+        assert!(
+            cm.apply_compact(fold).await.expect("落账成功"),
+            "没有并发写入时快照不过期"
+        );
 
         let seen = api.0.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(seen.len(), 1, "一次压缩一次摘要调用");

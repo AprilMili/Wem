@@ -16,7 +16,7 @@ use crate::agent::runtime::{
 };
 use wem_agent_core::agent::tools::{AgentToolSet, ToolRegistry};
 
-use super::super::compaction::compact::SummaryRequest;
+use super::super::compaction::compact::{self, SummaryRequest};
 use super::super::compaction::decide::{self, CompactStep, SummaryMode};
 use super::super::manager::{ContextState, EnvironmentDelta};
 use super::composer::{self, CompositionInput};
@@ -309,11 +309,36 @@ pub(crate) async fn assemble(
                     break composition;
                 };
                 let request = summary_request(&system, keep_tail_messages);
-                if let Err(error) = cm.compact(api.as_ref(), Some(&request)).await {
-                    // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则
-                    // 反复失败时上游只报「超窗」，看不出压缩一直没成功
-                    tracing::warn!(%error, "上下文压缩失败，本次组装放弃压缩");
-                    break composition;
+                // 组装本来就持有管理器的锁：快照、摘要、提交在同一段里，不存在过期
+                cm.invalidate_compact();
+                let fold = match compact::summarize(
+                    cm.messages(),
+                    Some(&request),
+                    api.as_ref(),
+                    request.keep_tail_messages,
+                    cm.prompt().as_ref(),
+                )
+                .await
+                {
+                    Ok(fold) => fold,
+                    Err(error) => {
+                        // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则
+                        // 反复失败时上游只报「超窗」，看不出压缩一直没成功
+                        tracing::warn!(%error, "上下文压缩失败，本次组装放弃压缩");
+                        break composition;
+                    }
+                };
+                // 这一段里没有并发写入，提交不会被过期检查拦下；拦下了就是记账的 bug
+                match cm.apply_compact(fold).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::warn!("同步压缩的快照过期，本次组装放弃压缩");
+                        break composition;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "上下文压缩落账失败，本次组装放弃压缩");
+                        break composition;
+                    }
                 }
                 compacted = true;
                 progress.previous_used = Some(used);

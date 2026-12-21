@@ -535,15 +535,6 @@ impl ContextState {
                 .is_some_and(|at| at.elapsed() >= ENV_REBASELINE_AFTER)
     }
 
-    /// 压缩（compact 模块入口）：追加 boundary（消息记录）+ 折叠内存上下文
-    pub(super) async fn compact(
-        &mut self,
-        api: &dyn ModelApi,
-        prefix: Option<&SummaryRequest>,
-    ) -> Result<(), String> {
-        compact::compact(self, api, prefix).await
-    }
-
     pub(super) fn preview_usage(
         &self,
         context: &ModelContext,
@@ -671,13 +662,7 @@ impl ContextManager for DefaultContextManager {
                 self.trigger_background_compaction(run_api).await;
                 Ok(false)
             }
-            CompactMode::Immediate => self
-                .state
-                .lock()
-                .await
-                .compact(run_api.as_ref(), None)
-                .await
-                .map(|()| true),
+            CompactMode::Immediate => self.compact_in_place(run_api.as_ref()).await.map(|()| true),
             CompactMode::Recover => Ok(self.recover_overflow(run_api.as_ref()).await),
         }
     }
@@ -716,14 +701,41 @@ impl DefaultContextManager {
         ));
     }
 
-    /// 超窗恢复：填账 → 就地压缩
-    async fn recover_overflow(&self, api: &dyn ModelApi) -> bool {
+    /// 同步压缩（手动 /compact 与超窗恢复共用），与后台压缩同一条路：
+    /// 锁内快照 → 锁外摘要（最长 120 秒的模型调用，期间 usage / messages 照常可读）→
+    /// 锁内带过期检查的提交。快照后视图变长（新消息进来）就不应用，报错不动记录
+    async fn compact_in_place(&self, api: &dyn ModelApi) -> Result<(), String> {
+        let (messages, keep_tail_messages, prompt) = {
+            let mut state = self.state.lock().await;
+            // 同步压缩也会改写视图：先推进代际，迟到的后台结果不得再落地
+            state.invalidate_compact();
+            let keep_tail_messages = state.policy().compact_keep_tail;
+            (
+                state.messages().to_vec(),
+                keep_tail_messages,
+                state.prompt().clone(),
+            )
+        };
+        let fold =
+            compact::summarize(&messages, None, api, keep_tail_messages, prompt.as_ref()).await?;
         let mut state = self.state.lock().await;
-        // 填账：模型接口报告超长说明真实用量已到边际，把账填满到窗口上限——
-        // 重新组装时的触线判据（占用 = max(估算, 已用)）跟着顶到线上：这次压缩
-        // 压得不够的话，下一次组装会再触线，而不是盲目重发
-        state.usage_fill_to_max();
-        match state.compact(api, None).await {
+        if state.apply_compact(fold).await? {
+            Ok(())
+        } else {
+            Err("摘要期间上下文有新消息，这次的摘要未应用；可重试".to_string())
+        }
+    }
+
+    /// 超窗恢复：填账 → 就地压缩。账先填：摘要失败也不回滚，下次组装照样触线
+    async fn recover_overflow(&self, api: &dyn ModelApi) -> bool {
+        {
+            let mut state = self.state.lock().await;
+            // 模型接口报告超长说明真实用量已到边际，把账填满到窗口上限——
+            // 重新组装时的触线判据（占用 = max(估算, 已用)）跟着顶到线上：这次压缩
+            // 压得不够的话，下一次组装会再触线，而不是盲目重发
+            state.usage_fill_to_max();
+        }
+        match self.compact_in_place(api).await {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!(error = %e, "超窗恢复的压缩失败，放弃重发");
@@ -1175,6 +1187,72 @@ mod tests {
         let messages = cm.messages().await;
         assert_eq!(messages.len(), 5, "摘要 + 保留的尾部 4 条");
         assert_eq!(messages[0].kind(), &MessageKind::Compact);
+    }
+
+    /// 手动压缩期间模型调用不持锁：摘要卡着时 usage 照常立刻返回
+    #[tokio::test]
+    async fn manual_compaction_keeps_reads_available_while_the_summary_is_pending() {
+        /// 摘要卡在闸门上：进了模型调用先报一声，再等测试放行
+        struct Gated {
+            entered: Arc<tokio::sync::Notify>,
+            gate: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl ModelApi for Gated {
+            async fn stream_generation(
+                &self,
+                _system: &str,
+                _messages: &[wem_agent_core::model::vocabulary::ModelMessage],
+                _tools: &[wem_agent_core::model::ToolDef],
+            ) -> Result<wem_agent_core::model::GenerationStream, wem_agent_core::model::ModelApiError>
+            {
+                unreachable!("压缩不走流式生成");
+            }
+
+            async fn complete_generation(
+                &self,
+                _system: &str,
+                _messages: &[wem_agent_core::model::vocabulary::ModelMessage],
+                _tools: &[wem_agent_core::model::ToolDef],
+            ) -> Result<String, wem_agent_core::model::ModelApiError> {
+                self.entered.notify_one();
+                self.gate.notified().await;
+                Ok("摘要".into())
+            }
+        }
+
+        let (cm, _) = manager_with_ledger(1_000).await;
+        cm.replace_all(
+            (0..6)
+                .map(|_| AgentMessage::user("字".repeat(200)))
+                .collect(),
+        )
+        .await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let api: Arc<dyn ModelApi> = Arc::new(Gated {
+            entered: entered.clone(),
+            gate: gate.clone(),
+        });
+        let compaction = {
+            let cm = cm.clone();
+            let api = api.clone();
+            tokio::spawn(
+                async move { cm.compact(CompactMode::Immediate, api).await.expect("压成") },
+            )
+        };
+        // 等摘要真的进了模型调用：之前读得到只说明还没开始
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .expect("摘要应进入模型调用");
+        assert!(!compaction.is_finished(), "闸门没放行，压缩不会结束");
+        tokio::time::timeout(std::time::Duration::from_secs(2), cm.usage())
+            .await
+            .expect("摘要期间 usage 仍可读");
+        gate.notify_one();
+        compaction.await.expect("任务不 panic");
+        assert_eq!(cm.messages().await.len(), 5, "摘要 + 保留的尾部 4 条");
     }
 
     /// 压不动的警告只交接一次：循环取走即清，不重复广播

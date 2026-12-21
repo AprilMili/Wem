@@ -25,8 +25,8 @@ use crate::agent::runtime::model_context::{
 use crate::model::ModelApi;
 use crate::model::vocabulary::Usage;
 
-/// 上下文管理器的共享句柄。锁在实现内部：组装（含 provider 长 await）期间
-/// 其余调用照常排队，审批 / 去重等运行时操作不被阻塞
+/// 上下文管理器的共享句柄。锁在实现内部：组装期间其余调用排队，审批 / 去重等
+/// 运行时操作走运行时自己的锁，不被阻塞；压缩的模型调用不在锁里（实现保证）
 pub type ContextHandle = Arc<dyn ContextManager>;
 
 /// 压缩的三种调用
