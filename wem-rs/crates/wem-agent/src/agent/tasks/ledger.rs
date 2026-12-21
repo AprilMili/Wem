@@ -94,7 +94,6 @@ mod tests {
         let registry = Arc::new(BackgroundRegistry::new(
             Arc::new(|| {}),
             Arc::new(NoticeBus::new(session.clone())),
-            Arc::new(crate::agent::prompt::DefaultPrompt),
         ));
         let db = wem_db::init_memory_db();
         let ledger = Arc::new(TaskLedger::new(

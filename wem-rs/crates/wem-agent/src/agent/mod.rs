@@ -29,5 +29,5 @@ pub use kind::AgentKind;
 // 客户端走 wem-protocol）
 pub use sessions::SessionRegistry;
 pub use wem_agent_core::agent::{
-    AgentRuntime, PendingInteraction, background, events, inbox, prompt_text, runtime,
+    AgentRuntime, PendingInteraction, background, events, inbox, loop_prompt, runtime,
 };

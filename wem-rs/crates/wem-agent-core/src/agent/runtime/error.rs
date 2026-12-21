@@ -26,6 +26,11 @@ pub enum AgentError {
     #[error("Context too long: {0}")]
     ContextTooLong(String),
 
+    /// 单次 Run 的 token 预算用完（我们停的，不是服务商失败）：通知过模型收尾后
+    /// 用量仍超上限一半，这一轮到此为止
+    #[error("Run budget exceeded: {cap} tokens")]
+    BudgetExceeded { cap: u64 },
+
     /// 流中断且已有产出（断流保全的出口）：partial 内容由 run 层落盘，
     /// 轮次以可恢复错误收尾（不自动重放——内容会重复）
     #[error("Stream interrupted with partial output")]

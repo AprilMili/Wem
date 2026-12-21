@@ -13,12 +13,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::agent::background::BackgroundWork;
-use crate::agent::prompt_text::PromptText;
+
 use crate::agent::time::now_iso;
 
 use super::task::{
-    BackgroundGuard, BackgroundNotice, BackgroundNoticeKind, BackgroundSpawn, BackgroundStatus,
-    BackgroundTask, replace_record,
+    BackgroundGuard, BackgroundNotice, BackgroundSpawn, BackgroundStatus, BackgroundTask,
+    replace_record,
 };
 
 /// 通知出口：框架只产出「哪个作业到了哪种状态」的事实，业务决定投给谁、
@@ -34,9 +34,6 @@ pub struct BackgroundRegistry {
     /// 客户端——执行单元条的数据源。只管「集合与状态变了」，不携带内容
     on_change: Arc<dyn Fn() + Send + Sync>,
     notify: Arc<dyn BackgroundNotify>,
-    /// 模型可见文案的出口：与组件集的 prompt 同一份 Arc；时限到点的
-    /// 通知从这里取措辞——不另找来源
-    prompt: Arc<dyn PromptText>,
 }
 
 /// 终态行最短可读窗口：通知发出后读方可能隔一会儿才来取最终输出，这段时间内
@@ -55,21 +52,12 @@ fn still_readable(task: &BackgroundTask, now: chrono::DateTime<chrono::Utc>) -> 
 }
 
 impl BackgroundRegistry {
-    pub fn new(
-        on_change: Arc<dyn Fn() + Send + Sync>,
-        notify: Arc<dyn BackgroundNotify>,
-        prompt: Arc<dyn PromptText>,
-    ) -> Self {
+    pub fn new(on_change: Arc<dyn Fn() + Send + Sync>, notify: Arc<dyn BackgroundNotify>) -> Self {
         Self {
             tasks: Mutex::new(Vec::new()),
             on_change,
             notify,
-            prompt,
         }
-    }
-
-    pub(crate) fn prompt(&self) -> &Arc<dyn PromptText> {
-        &self.prompt
     }
 
     /// 名册变化（各变更方法内部调）
@@ -122,11 +110,10 @@ impl BackgroundRegistry {
                 // 任务可能已自行结束：停不下来就是它已经停了
                 let _ = stop.stop().await;
             }
-            self.notify(BackgroundNotice {
+            self.notify(BackgroundNotice::TimedOut {
                 owner: task.agent_id.clone(),
                 task_id: id,
-                kind: BackgroundNoticeKind::Finished,
-                text: self.prompt.background_timed_out(&task.summary),
+                summary: task.summary.clone(),
             });
         });
     }
@@ -301,7 +288,7 @@ impl BackgroundWork for BackgroundRegistry {
 mod tests {
     use super::*;
     use crate::agent::background::task::{BackgroundFailureReason, BackgroundKind};
-    use crate::tests::{RecordingNotify, TestPrompt};
+    use crate::tests::RecordingNotify;
 
     /// 测试登记表 + 它的通知出口（用例断言框架交出了什么事实）
     fn test_registry() -> (Arc<BackgroundRegistry>, RecordingNotify) {
@@ -309,7 +296,6 @@ mod tests {
         let reg = Arc::new(BackgroundRegistry::new(
             Arc::new(|| {}),
             Arc::new(sink.clone()),
-            Arc::new(TestPrompt::default()),
         ));
         (reg, sink)
     }
@@ -418,10 +404,9 @@ mod tests {
         let notices = sink.notices();
         assert_eq!(
             notices,
-            vec![BackgroundNotice {
+            vec![BackgroundNotice::Finished {
                 owner: "main".into(),
                 task_id: guard_id.clone(),
-                kind: BackgroundNoticeKind::Finished,
                 text: "build ok".into(),
             }]
         );
@@ -519,8 +504,11 @@ mod tests {
         );
         let notices = sink.notices();
         assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].kind, BackgroundNoticeKind::Finished);
-        assert_eq!(notices[0].text, "<background-timed-out:slow build>");
+        assert!(
+            matches!(&notices[0], BackgroundNotice::TimedOut { summary, .. } if summary == "slow build"),
+            "超时交出的是事实（作业摘要），不是措辞：{:?}",
+            notices[0]
+        );
     }
 
     #[test]
@@ -581,7 +569,6 @@ mod tests {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }),
             Arc::new(RecordingNotify::default()),
-            Arc::new(TestPrompt::default()),
         );
         reg.register(rec("a", "10:00", true));
         assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 1);

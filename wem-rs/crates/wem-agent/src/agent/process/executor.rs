@@ -716,7 +716,6 @@ mod tests {
         let registry = Arc::new(wem_agent_core::agent::background::BackgroundRegistry::new(
             Arc::new(|| {}),
             bus.clone(),
-            Arc::new(crate::agent::prompt::DefaultPrompt),
         ));
         let executor = Arc::new(ProcessExecutor::new(
             scope.clone(),

@@ -258,7 +258,7 @@ wem-rs/crates/wem-agent-core/src/
 │   ├── tools/        工具平台：Tool trait、参数、调用环境、结果、登记表、规格、
 │   │                 可见性、编辑守卫、编辑快照、产物存储、结果配对
 │   ├── hook/         框架钩子：event、hook（机制形状）、decision、runner（配置形状在业务）
-│   ├── prompt_text.rs  循环那几句的文案接口（实现在业务侧 prompt/）
+│   ├── loop_prompt.rs  循环那几句的文案接口（实现在业务侧 prompt/）
 │   ├── background/   后台作业：登记、落定、输出、通知、交接（执行器在业务侧）
 │   └── …             事件流、来源标识、问询、收件箱、工具统计各一个文件
 └── …                 文件夹采集走注入的探针，不在这里

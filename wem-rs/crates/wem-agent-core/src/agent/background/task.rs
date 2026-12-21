@@ -222,34 +222,49 @@ impl BackgroundGuard {
     /// 不该产生幽灵通知
     pub fn finish(self, status: BackgroundStatus, notice: String) {
         if self.settle(status) {
-            self.registry.notify(BackgroundNotice {
+            self.registry.notify(BackgroundNotice::Finished {
                 owner: self.agent_id.clone(),
                 task_id: self.id.clone(),
-                kind: BackgroundNoticeKind::Finished,
                 text: notice,
             });
         }
     }
 }
 
-/// 作业的终态 / 进度事实：框架交给业务的通知出口，业务决定投给谁、怎么唤醒
+/// 作业的终态 / 进度事实：框架交给业务的通知出口。只有事实，没有措辞——
+/// 投给谁、是否唤醒、怎么说都归业务（完成那一条的正文是收尾方交进来的，
+/// 它知道命令与退出码）
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackgroundNotice {
-    /// 发起该作业的 agent（路由依据；主 agent 的任务由业务折成「投主 agent」）
-    pub owner: String,
-    pub task_id: String,
-    pub kind: BackgroundNoticeKind,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackgroundNoticeKind {
-    /// 完成 / 失败 / 取消 / 超时：回给发起者，唤醒
-    Finished,
-    /// 周期进度：不唤醒，留到下一个本来就要动起来的边界
-    Progress,
-    /// 静默保底提醒：按进度来源记录，但唤醒
-    Attention,
+pub enum BackgroundNotice {
+    /// 完成 / 失败 / 取消：正文由收尾的那一方交进来
+    Finished {
+        /// 发起该作业的 agent（路由依据；主 agent 的任务由业务折成「投主 agent」）
+        owner: String,
+        task_id: String,
+        text: String,
+    },
+    /// 周期进度：有新输出落到磁盘才报
+    Progress {
+        owner: String,
+        task_id: String,
+        /// 已运行时长的可读写法
+        elapsed: String,
+        /// 输出尾部
+        tail: String,
+    },
+    /// 静默保底提醒：很久没有通知送达
+    Attention {
+        owner: String,
+        task_id: String,
+        elapsed: String,
+        tail: String,
+    },
+    /// 超过时限被框架停下
+    TimedOut {
+        owner: String,
+        task_id: String,
+        summary: String,
+    },
 }
 
 /// 复制登记行并替换控制面可变字段。Arc 行可能正被快照共享，因此所有

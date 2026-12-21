@@ -457,7 +457,7 @@ mod tests {
         assert_eq!(
             notice.text_content(),
             Some("<tools-changed:+grep:-read_file>"),
-            "文案经 PromptText::tools_changed，增减各点名"
+            "文案经 LoopPrompt::tools_changed，增减各点名"
         );
     }
 

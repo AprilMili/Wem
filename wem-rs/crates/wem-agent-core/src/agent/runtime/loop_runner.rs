@@ -1109,8 +1109,12 @@ impl AgentLoop {
             state.failure.stop_denials += 1;
             if state.failure.stop_denials <= MAX_STOP_DENIALS {
                 let text = components.prompt.stop_hook_block(&reason);
-                self.record_notice(components, AgentMessage::user(text))
-                    .await?;
+                // 它是循环对模型的私话，不是人说的：与催报告、工具面变化同一种消息
+                self.record_notice(
+                    components,
+                    AgentMessage::notice(MessageSender::new("runtime-nudge"), text),
+                )
+                .await?;
                 return Ok(true);
             }
             components
@@ -1245,9 +1249,7 @@ impl AgentLoop {
                     })
                     .await;
             } else if state.budget.used > cap.saturating_mul(3) / 2 {
-                return Err(AgentError::ModelApiError(
-                    components.prompt.budget_exceeded(cap),
-                ));
+                return Err(AgentError::BudgetExceeded { cap });
             }
         }
         self.broadcast_usage(components, input, reported, output.endpoint.clone())

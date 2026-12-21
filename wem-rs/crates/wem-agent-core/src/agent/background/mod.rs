@@ -35,6 +35,6 @@ pub use settle::{
 pub use settle::{BackgroundLedger, PersistedIdentity, PersistedOutcome};
 pub use task::{
     BackgroundDomain, BackgroundFailureReason, BackgroundGuard, BackgroundKind, BackgroundNotice,
-    BackgroundNoticeKind, BackgroundOutputSource, BackgroundSpawn, BackgroundStatus,
-    BackgroundStop, BackgroundTask, OutputSourceFor,
+    BackgroundOutputSource, BackgroundSpawn, BackgroundStatus, BackgroundStop, BackgroundTask,
+    OutputSourceFor,
 };

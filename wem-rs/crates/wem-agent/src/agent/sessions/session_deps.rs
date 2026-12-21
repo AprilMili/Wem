@@ -118,7 +118,6 @@ impl SessionDeps {
         let tasks = Arc::new(wem_agent_core::agent::background::BackgroundRegistry::new(
             on_change,
             inbox.clone(),
-            self.prompt.clone(),
         ));
         // 持久登记：有库才落（测试态内存自足）
         let ledger: Option<Arc<dyn wem_agent_core::agent::background::BackgroundLedger>> =

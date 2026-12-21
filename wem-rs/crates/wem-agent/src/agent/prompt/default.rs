@@ -1,16 +1,16 @@
-//! 产品默认措辞：AssemblyPrompt 的那 22 句与内核 PromptText 的那几句都在这里。
+//! 产品默认措辞：AssemblyPrompt 的那 22 句与内核 LoopPrompt 的那几句都在这里。
 //! 改措辞只在这里改，trait 的方法名说明每一段在什么时机说。
 
 use std::path::Path;
 
+use wem_agent_core::agent::loop_prompt::LoopPrompt;
 use wem_agent_core::agent::message::MessageKind;
-use wem_agent_core::agent::prompt_text::PromptText;
 
 use super::assembly::{AssemblyPrompt, EnvironmentSnapshot, FoldDigest, TaskLine};
 
 pub struct DefaultPrompt;
 
-impl PromptText for DefaultPrompt {
+impl LoopPrompt for DefaultPrompt {
     // ─── 注入提示 ────────────────────────────────────────────────
 
     fn nudge_stalled(&self) -> String {
@@ -35,21 +35,6 @@ impl PromptText for DefaultPrompt {
         format!(
             "已到单次 Run token 预算上限（{cap}）。请立刻收尾：把手上的结论整理好，用 send_to_main 交回（没有这个工具就正常结束本轮），不要再开新动作"
         )
-    }
-
-    fn background_progress(&self, elapsed: &str, tail: &str) -> String {
-        format!("已运行 {elapsed}：{tail}")
-    }
-
-    fn background_silent(&self, elapsed: &str, tail: &str) -> String {
-        format!(
-            "已运行 {elapsed}，仍无通知送达。最后几行输出：{tail}\n\
-             （任务还在跑，看一眼要不要停）"
-        )
-    }
-
-    fn background_timed_out(&self, summary: &str) -> String {
-        format!("Background task timed out: {summary}\n\n（超过时限，已按执行器的停法停下）")
     }
 
     fn tools_changed(&self, added: &[String], removed: &[String]) -> String {
@@ -633,14 +618,5 @@ mod tests {
         let text = DefaultPrompt.task_interruption(&running).unwrap();
         assert!(text.starts_with("[system] daemon 退休"), "{text}");
         assert!(text.contains("- cargo test（main）"), "{text}");
-        assert_eq!(
-            DefaultPrompt.background_progress("12s", "ok"),
-            "已运行 12s：ok"
-        );
-        assert!(
-            DefaultPrompt
-                .background_silent("1m5s", "")
-                .contains("仍无通知送达")
-        );
     }
 }

@@ -178,7 +178,7 @@ pub trait RunRecorder: Send + Sync {
     ) -> Result<Vec<AgentMessage>, RecorderError>;
 
     /// 核心生成的通知（预算到线、催收报告、hook 拒绝理由、畸形调用提醒）。
-    /// 措辞归 PromptText（内核构造），业务只落记录——落盘成功后内核 append
+    /// 措辞归 LoopPrompt（内核构造），业务只落记录——落盘成功后内核 append
     /// 自己构造的那条，对象不必绕一圈交回
     async fn notice(&self, message: AgentMessage) -> Result<(), RecorderError>;
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::output::OutputChannel;
 use super::registry::BackgroundRegistry;
-use super::task::{BackgroundNotice, BackgroundNoticeKind};
+use super::task::BackgroundNotice;
 
 /// 保底提醒间隔：作业连续这么久没有任何通知送达 agent，就唤醒它一次。
 ///
@@ -88,13 +88,11 @@ impl BackgroundNotifier {
                         .progress_if_new(&mut reported_len, PROGRESS_TAIL_CHARS)
                         .await;
                     if let Some(tail) = tail {
-                        registry.notify(BackgroundNotice {
+                        registry.notify(BackgroundNotice::Progress {
                             owner: owner.clone(),
                             task_id: task_id.clone(),
-                            kind: BackgroundNoticeKind::Progress,
-                            text: registry
-                                .prompt()
-                                .background_progress(&human_elapsed(clock.elapsed()), &tail),
+                            elapsed: human_elapsed(clock.elapsed()),
+                            tail,
                         });
                         // 送达才重置静默计时（空拍不算说过话）
                         next_reminder = now + silence;
@@ -103,13 +101,11 @@ impl BackgroundNotifier {
                 }
                 if now >= next_reminder {
                     let tail = output.tail_text(PROGRESS_TAIL_CHARS).await;
-                    registry.notify(BackgroundNotice {
+                    registry.notify(BackgroundNotice::Attention {
                         owner: owner.clone(),
                         task_id: task_id.clone(),
-                        kind: BackgroundNoticeKind::Attention,
-                        text: registry
-                            .prompt()
-                            .background_silent(&human_elapsed(clock.elapsed()), &tail),
+                        elapsed: human_elapsed(clock.elapsed()),
+                        tail,
                     });
                     next_reminder = now + silence;
                 }
@@ -130,7 +126,7 @@ fn human_elapsed(elapsed: std::time::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{RecordingNotify, TestPrompt};
+    use crate::tests::RecordingNotify;
 
     #[tokio::test]
     async fn silence_reminder_fires_on_threshold_and_repeats() {
@@ -138,7 +134,6 @@ mod tests {
         let registry = Arc::new(BackgroundRegistry::new(
             Arc::new(|| {}),
             Arc::new(sink.clone()),
-            Arc::new(TestPrompt::default()),
         ));
         // 落盘出口只是让通道能报进度：这里不关心字节去哪
         struct NullStore;
@@ -180,12 +175,10 @@ mod tests {
         .await
         .expect("保底提醒应到达");
         let first = sink.notices()[0].clone();
-        assert_eq!(
-            first.kind,
-            BackgroundNoticeKind::Attention,
-            "静默保底提醒必须唤醒 agent"
+        assert!(
+            matches!(first, BackgroundNotice::Attention { ref task_id, .. } if task_id == "task-1"),
+            "静默保底提醒必须唤醒 agent：{first:?}"
         );
-        assert_eq!(first.task_id, "task-1");
         assert!(
             started.elapsed() >= silence,
             "不该在静默阈值之前提醒：{:?}",
@@ -199,6 +192,9 @@ mod tests {
         })
         .await
         .expect("继续静默应在下一个阈值再提醒");
-        assert_eq!(sink.notices()[1].kind, BackgroundNoticeKind::Attention);
+        assert!(matches!(
+            sink.notices()[1],
+            BackgroundNotice::Attention { .. }
+        ));
     }
 }

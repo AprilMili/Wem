@@ -1,15 +1,15 @@
 //! 装配上下文时业务说的话：身份段、规则、环境块、摘要包装、编辑守卫措辞。
 //!
-//! 这些不是循环私话（循环的那几句在内核 PromptText）——它们随上下文装配走。
-//! AssemblyPrompt 以 PromptText 为超 trait：一个实现同时提供两种视图，
-//! `Arc<dyn AssemblyPrompt>` 可以直接当成 `Arc<dyn PromptText>` 交给内核
+//! 这些不是循环私话（循环的那几句在内核 LoopPrompt）——它们随上下文装配走。
+//! AssemblyPrompt 以 LoopPrompt 为超 trait：一个实现同时提供两种视图，
+//! `Arc<dyn AssemblyPrompt>` 可以直接当成 `Arc<dyn LoopPrompt>` 交给内核
 
 use std::path::Path;
 
+use wem_agent_core::agent::loop_prompt::LoopPrompt;
 use wem_agent_core::agent::message::MessageKind;
-use wem_agent_core::agent::prompt_text::PromptText;
 
-pub trait AssemblyPrompt: PromptText {
+pub trait AssemblyPrompt: LoopPrompt {
     /// 主 agent 身份段（角色定义 + 工作目录）
     fn main_identity(&self, working_dir: &Path) -> String;
     /// 复制子 agent 的身份段

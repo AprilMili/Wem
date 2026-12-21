@@ -32,11 +32,11 @@ core 跑一轮要做的事不少：调模型、执行工具、拼上下文、报
 pub fn new(
     model: Arc<dyn ModelSelector>,                 // 这一轮用哪个模型
     context: Arc<dyn ContextManagerFactory>,      // 上下文管理器怎么造
-    prompt: Arc<dyn PromptText>,                   // 循环自己说的话
+    prompt: Arc<dyn LoopPrompt>,                   // 循环自己说的话
 ) -> Self
 ```
 
-只收这三样，是因为内核按自己的边界给不了它们的默认值。用哪个模型是产品的配置，内核不读配置文件。上下文怎么拼装、怎么压缩、怎么计量是产品的实现：环境块写什么、说明书从哪来、压缩策略选哪种，内核只知道在固定的点要问哪几类问题。循环自己说的那 9 句话（催报告、坏调用说明、取消占位、工具面变化这些）是产品文案，内核不带字符串。
+只收这三样，是因为内核按自己的边界给不了它们的默认值。用哪个模型是产品的配置，内核不读配置文件。上下文怎么拼装、怎么压缩、怎么计量是产品的实现：环境块写什么、说明书从哪来、压缩策略选哪种，内核只知道在固定的点要问哪几类问题。循环自己说的那 6 句话（催报告、坏调用说明、取消占位、Stop 钩子拒绝理由、预算用完、工具面变化）是产品文案，内核不带字符串。
 
 其余字段全由内核自己的空实现填。下面是 `new` 的函数体，每一行就是一个默认值（`wem-agent-core/src/agent/runtime/component_set.rs`）：
 
@@ -65,7 +65,7 @@ Self {
 pub struct ComponentSet {
     pub model: Arc<dyn ModelSelector>,
     pub context: Arc<dyn ContextManagerFactory>,
-    pub prompt: Arc<dyn PromptText>,
+    pub prompt: Arc<dyn LoopPrompt>,
     pub recorder: Arc<dyn RunRecorder>,
     pub stats: Arc<dyn StatsSink>,
     pub tools: Arc<ToolRegistry>,
@@ -196,7 +196,7 @@ impl ContextManagerFactory for ContextManagerDeps {
 
 `ContextManager` 本身有二十来个方法，全在业务的 `DefaultContextManager` 上实现；core 只在固定的点调它们。
 
-**循环自己说的话。** 催报告、坏调用说明、取消占位、工具面变化这类话，core 只定什么时候说，措辞全在业务（`wem-agent-core/src/agent/prompt_text.rs`，九个方法）。比如子 agent 想结束却没交报告时，core 调 `nudge_stalled`，业务给的话是（`wem-agent/src/agent/prompt/default.rs`）：
+**循环自己说的话。** 催报告、坏调用说明、取消占位、预算用完、工具面变化这类话，core 只定什么时候说，措辞全在业务（`wem-agent-core/src/agent/loop_prompt.rs`，六个方法）。比如子 agent 想结束却没交报告时，core 调 `nudge_stalled`，业务给的话是（`wem-agent/src/agent/prompt/default.rs`）：
 
 ```rust
 fn nudge_stalled(&self) -> String {

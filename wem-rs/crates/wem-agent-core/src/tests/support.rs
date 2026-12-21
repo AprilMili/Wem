@@ -496,7 +496,7 @@ impl TestPrompt {
     }
 }
 
-impl crate::agent::prompt_text::PromptText for TestPrompt {
+impl crate::agent::loop_prompt::LoopPrompt for TestPrompt {
     fn nudge_stalled(&self) -> String {
         "<nudge-stalled>".into()
     }
@@ -515,18 +515,6 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
 
     fn budget_exceeded(&self, cap: u64) -> String {
         format!("<budget-exceeded:{cap}>")
-    }
-
-    fn background_progress(&self, _: &str, _: &str) -> String {
-        "<background-progress>".into()
-    }
-
-    fn background_silent(&self, _: &str, _: &str) -> String {
-        "<background-silent>".into()
-    }
-
-    fn background_timed_out(&self, summary: &str) -> String {
-        format!("<background-timed-out:{summary}>")
     }
 
     fn tools_changed(&self, added: &[String], removed: &[String]) -> String {

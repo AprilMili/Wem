@@ -38,7 +38,7 @@ pub struct EndpointConfig {
     /// 思考回传用空签名形态（对齐 Pi 的 compat.allowEmptySignature）：
     /// false（默认）时无签名思考块投影成普通文本；true 时按 signature:"" 保留
     pub allow_empty_signature: bool,
-    /// 非 vision 模型的图片降级文案：业务装配时从 PromptText 取（模型可见的话
+    /// 非 vision 模型的图片降级文案：业务装配时从 LoopPrompt 取（模型可见的话
     /// 不由内核定）。None 只在不需要图片投影的测试配置里出现
     pub no_vision_text: Option<String>,
     /// 前缀缓存的路由 key（Chat 与 Responses 的 prompt_cache_key）。

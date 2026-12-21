@@ -12,9 +12,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use wem_agent_core::agent::background::{
-    BackgroundNotice, BackgroundNoticeKind, BackgroundNotify, BackgroundTask,
-};
+use wem_agent_core::agent::background::{BackgroundNotice, BackgroundNotify, BackgroundTask};
 use wem_agent_core::agent::message::AgentMessage;
 
 use crate::agent::tools::capabilities::WakeupSink;
@@ -75,10 +73,10 @@ impl Notice {
     /// 作业周期进度：同样回给发起该作业的 agent（主 agent 记 None）。
     /// 与完成通知的区别只在 source——它不唤醒空闲 agent（见 Notice::wakes），
     /// 所以内容会留在队列里，等下一次本来就要动起来时在边界被看到
-    pub fn task_progress(owner: &str, task_id: &str, text: String) -> Self {
+    pub fn task_progress(owner: &str, task_id: &str, elapsed: &str, tail: &str) -> Self {
         Self {
             target_agent_id: (owner != MAIN_AGENT_ID).then(|| owner.to_string()),
-            text,
+            text: format!("已运行 {elapsed}：{tail}"),
             source: InboundSource::TaskProgress {
                 id: task_id.to_string(),
             },
@@ -89,15 +87,27 @@ impl Notice {
     /// 作业长时间没有进度到达：仍按进度消息记录，但主动唤醒 agent。
     /// 周期进度若也唤醒，会把任务通知变成自激循环；静默保底提醒每次只隔
     /// 30 分钟，目的正是让模型发现“任务还活着但可能卡住了”。
-    pub fn task_attention(owner: &str, task_id: &str, text: String) -> Self {
+    pub fn task_attention(owner: &str, task_id: &str, elapsed: &str, tail: &str) -> Self {
         Self {
             target_agent_id: (owner != MAIN_AGENT_ID).then(|| owner.to_string()),
-            text,
+            text: format!(
+                "已运行 {elapsed}，仍无通知送达。最后几行输出：{tail}\n\
+                 （任务还在跑，看一眼要不要停）"
+            ),
             source: InboundSource::TaskProgress {
                 id: task_id.to_string(),
             },
             wakes: true,
         }
+    }
+
+    /// 作业超过时限被框架停下：回给发起者并唤醒。停法是执行器给的，这里只说结果
+    pub fn task_timed_out(owner: &str, task_id: &str, summary: &str) -> Self {
+        Self::task(
+            owner,
+            task_id,
+            format!("Background task timed out: {summary}\n\n（超过时限，已按执行器的停法停下）"),
+        )
     }
 
     pub fn timer(target_agent_id: Option<String>, text: String) -> Self {
@@ -213,20 +223,33 @@ impl NoticeBus {
     }
 }
 
-/// 框架的通知事实 → 收件箱：主 agent 的作业折成「投主 agent」（None），
-/// 三种状态各走各的来源（完成唤醒、进度不唤醒、静默提醒唤醒）
+/// 框架的通知事实 → 收件箱：措辞在这里，主 agent 的作业折成「投主 agent」（None），
+/// 四种事实各走各的来源（完成与超时唤醒、进度不唤醒、静默提醒唤醒）
 impl BackgroundNotify for NoticeBus {
     fn notify(&self, notice: BackgroundNotice) {
-        let notice = match notice.kind {
-            BackgroundNoticeKind::Finished => {
-                Notice::task(&notice.owner, &notice.task_id, notice.text)
-            }
-            BackgroundNoticeKind::Progress => {
-                Notice::task_progress(&notice.owner, &notice.task_id, notice.text)
-            }
-            BackgroundNoticeKind::Attention => {
-                Notice::task_attention(&notice.owner, &notice.task_id, notice.text)
-            }
+        let notice = match notice {
+            BackgroundNotice::Finished {
+                owner,
+                task_id,
+                text,
+            } => Notice::task(&owner, &task_id, text),
+            BackgroundNotice::Progress {
+                owner,
+                task_id,
+                elapsed,
+                tail,
+            } => Notice::task_progress(&owner, &task_id, &elapsed, &tail),
+            BackgroundNotice::Attention {
+                owner,
+                task_id,
+                elapsed,
+                tail,
+            } => Notice::task_attention(&owner, &task_id, &elapsed, &tail),
+            BackgroundNotice::TimedOut {
+                owner,
+                task_id,
+                summary,
+            } => Notice::task_timed_out(&owner, &task_id, &summary),
         };
         NoticeBus::notify(self, notice);
     }
@@ -335,11 +358,7 @@ mod tests {
 
     fn test_bus() -> (Arc<BackgroundRegistry>, Arc<NoticeBus>) {
         let bus = Arc::new(NoticeBus::new(String::new()));
-        let registry = Arc::new(BackgroundRegistry::new(
-            Arc::new(|| {}),
-            bus.clone(),
-            Arc::new(crate::agent::prompt::DefaultPrompt),
-        ));
+        let registry = Arc::new(BackgroundRegistry::new(Arc::new(|| {}), bus.clone()));
         (registry, bus)
     }
 
@@ -383,24 +402,29 @@ mod tests {
         let mut rx = bus.take_receiver().await.unwrap();
         BackgroundNotify::notify(
             bus.as_ref(),
-            BackgroundNotice {
+            BackgroundNotice::Progress {
                 owner: "main".into(),
                 task_id: "t".into(),
-                kind: BackgroundNoticeKind::Progress,
-                text: "一半了".into(),
+                elapsed: "12s".into(),
+                tail: "一半了".into(),
             },
         );
         BackgroundNotify::notify(
             bus.as_ref(),
-            BackgroundNotice {
+            BackgroundNotice::Attention {
                 owner: "main".into(),
                 task_id: "t".into(),
-                kind: BackgroundNoticeKind::Attention,
-                text: "还活着".into(),
+                elapsed: "30m".into(),
+                tail: "还活着".into(),
             },
         );
         let progress = rx.recv().await.unwrap();
         assert!(!progress.wakes(), "周期进度不唤醒空闲 agent");
+        assert!(
+            progress.text.contains("已运行 12s：一半了"),
+            "{}",
+            progress.text
+        );
         assert!(matches!(
             progress.source,
             InboundSource::TaskProgress { .. }

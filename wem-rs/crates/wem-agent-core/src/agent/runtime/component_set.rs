@@ -15,8 +15,8 @@ use tokio::sync::Mutex;
 
 use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::hook::{HookEngine, SharedHooks};
+use crate::agent::loop_prompt::LoopPrompt;
 use crate::agent::permission::{PermissionEngine, RuleSet};
-use crate::agent::prompt_text::PromptText;
 use crate::agent::tools::{
     AllTools, ArtifactStore, MemoryArtifactStore, ToolRegistry, ToolSurface,
 };
@@ -37,7 +37,7 @@ pub struct ComponentSet {
     pub context: Arc<dyn ContextManagerFactory>,
     /// 模型可见文案的出口——内核里唯一的家：换文案只改这一处，一个 agent 只有一套文案。
     /// 作业域的 BackgroundRegistry 拿这一份 Arc 的克隆，不另找来源
-    pub prompt: Arc<dyn PromptText>,
+    pub prompt: Arc<dyn LoopPrompt>,
     /// 记录出口：循环只交事实（模型输出 / 工具结果 / 取走的排队输入 / 终态 / 通知），
     /// 业务落记录并交回要进上下文的消息
     pub recorder: Arc<dyn RunRecorder>,
@@ -66,7 +66,7 @@ impl ComponentSet {
     pub fn new(
         model: Arc<dyn ModelSelector>,
         context: Arc<dyn ContextManagerFactory>,
-        prompt: Arc<dyn PromptText>,
+        prompt: Arc<dyn LoopPrompt>,
     ) -> Self {
         Self {
             model,

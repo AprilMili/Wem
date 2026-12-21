@@ -165,11 +165,7 @@ pub(crate) fn test_ctx_with_inbox(
     );
     // 能力包与生产同构（任务登记 / 后台进程 / 收件箱），只是不出内核
     let inbox = Arc::new(NoticeBus::new(session_id.clone()));
-    let tasks = Arc::new(BackgroundRegistry::new(
-        Arc::new(|| {}),
-        inbox.clone(),
-        Arc::new(crate::agent::prompt::DefaultPrompt),
-    ));
+    let tasks = Arc::new(BackgroundRegistry::new(Arc::new(|| {}), inbox.clone()));
     let capabilities = Arc::new(ToolCapabilities {
         background: Arc::new(ProcessExecutor::new(
             session_id.clone(),
