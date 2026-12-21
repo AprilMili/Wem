@@ -129,7 +129,7 @@ let main_runtime = main_agent.runtime().clone();
 
 子 agent 走同一条路，代码在 `agent/sessions/session/subagents/spawn.rs`。组件集由 `sub_components` 填：与主 agent 共享工具箱、执行资源、统计、文案、钩子、产物存储与权限引擎，只换记录器、事件流、工具面与模型路由；额度按子 agent 的档算。复制出来的子 agent（fork）把父 agent 此刻的消息账（修复配对后）、生效策略与用户上下文放进出生档案，一次出生就带上全部上下文。
 
-装好的 agent 在运行中可以换组件（`Agent::replace_components_with`、`set_model`、`replace_context`）：每个 Turn 开始拍一张组件集快照，模型、工具箱、工具面、文案、钩子在下一个 Turn 生效；记录器、事件流、统计绑定 agent 的身份与账本，只能在空闲时换；上下文管理器整轮持有，`replace_context` 只在空闲时做。没有产品的调用方用 `standalone(模型名, 端点)` 取一份默认组件集，改字段后再 `create_agent`（见 `wem-agent/src/agent/assembly/standalone.rs`）。
+装好的 agent 在运行中可以换组件（`Agent::replace_components_with`，`set_model` 是它的糖）：每个 Turn 开始拍一张组件集快照，模型、工具箱、工具面、文案、钩子在下一个 Turn 生效；记录器、事件流、统计绑定 agent 的身份与账本，上下文管理器整轮持有，这四样只能在空闲时换——换上下文工厂时旧管理器的有效消息原样带到新管理器。没有产品的调用方用 `standalone(模型名, 端点)` 取一份默认组件集，改字段后再 `create_agent`（见 `wem-agent/src/agent/assembly/standalone.rs`）。
 
 ## core 回头问业务的几件事
 

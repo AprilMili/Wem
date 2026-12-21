@@ -1,4 +1,6 @@
-//! ComponentSet — 一个 agent 的组件集：每个字段是一个协议的实现。
+//! ComponentSet — 一个 agent 的组件集：core 向外面要的全部东西。
+//! 八个字段是协议的实现（core 问、业务答）；四个是 core 自己的机器（工具箱、权限引擎、
+//! 执行资源、事件流），业务只提供实例——比如让主 agent 与子 agent 共享同一个权限引擎。
 //!
 //! 装配的方法由 core 提供（只有它认识自己的骨架与协议），组件由应用层按协议写出来
 //!（wem-agent 的 catalog / context / prompt / storage / tools 与产品的 sessions）。
@@ -27,16 +29,15 @@ use super::recorder::{InMemoryRecorder, RunRecorder};
 use super::resources::ExecutionResources;
 use super::stats_sink::{MemoryStats, StatsSink};
 
-/// 一个 agent 的组件集：十二个字段，每个是骨架回头问外面的一个协议的实现。
+/// 一个 agent 的组件集：十二个字段，八个协议的实现加四个 core 机器的实例。
 /// 字段全部公开：装配方按协议造好组件填进来，运行中经 Agent::replace_components_with 整套换
 #[derive(Clone)]
 pub struct ComponentSet {
     /// 模型路由：每个 Turn 开头问一次「这一轮用哪个模型」
     pub model: Arc<dyn ModelSelector>,
-    /// 上下文管理器的出生工厂：出生与 replace_context 都经它造新的，内核不认识实现类型
+    /// 上下文管理器的出生工厂：出生与换组件集都经它造新的，内核不认识实现类型
     pub context: Arc<dyn ContextManagerFactory>,
     /// 模型可见文案的出口——内核里唯一的家：换文案只改这一处，一个 agent 只有一套文案。
-    /// 作业域的 BackgroundRegistry 拿这一份 Arc 的克隆，不另找来源
     pub prompt: Arc<dyn LoopPrompt>,
     /// 记录出口：循环只交事实（模型输出 / 工具结果 / 取走的排队输入 / 终态 / 通知），
     /// 业务落记录并交回要进上下文的消息
@@ -52,7 +53,7 @@ pub struct ComponentSet {
     /// 钩子集合（Stop / PostToolUse 这些闸门）的共享句柄：用时读当前那一份，
     /// 业务热重载时换内容——改 /hooks 不必重开会话
     pub hooks: SharedHooks,
-    /// 权限引擎：会话内主 agent 与子 agent 共享同一份，审批沉淀落在同一处
+    /// 权限引擎：会话内主 agent 与 子 agent 共享同一份，审批沉淀落在同一处
     pub permission: Arc<Mutex<PermissionEngine>>,
     /// 执行资源：后台作业登记与产品能力包
     pub execution: Arc<ExecutionResources>,

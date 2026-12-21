@@ -4,7 +4,7 @@
 //! 运行时（锁住）与组件集的共享句柄。换组件什么时候生效由结构定：每个 Turn 开始拍
 //! 一张组件集快照，Turn 内稳定，Turn 间可换。两档规则在这里执行——模型、工具箱、
 //! 工具面、文案、钩子在下一个 Turn 生效；记录器、事件流、统计绑定 agent 的身份与
-//! 这本账，只能在空闲时换；上下文管理器整轮持有，replace_context 只在空闲时做。
+//! 这本账，只能在空闲时换；上下文管理器整轮持有，换它的工厂同样只在空闲时做，`n//! 换时旧管理器的有效消息带到新管理器。
 //!
 //! cancel、replace_components_with、set_model 是 async 而不是同步：忙闲判据与轮级取消
 //! 令牌都在运行时的锁后面，同步拿锁要么假失败（try_lock 撞上步边界的持锁）、要么丢
@@ -23,7 +23,7 @@ use crate::model::Model;
 
 use super::agent::{AgentRuntime, Delivered, Delivery};
 use super::component_set::{ComponentHandle, ComponentSet, handle, load, replace};
-use super::context_manager::{ContextManagerFactory, ContextManagerInit};
+use super::context_manager::ContextManagerInit;
 use super::model_selector::FixedModel;
 use super::profile::AgentProfile;
 
@@ -126,18 +126,30 @@ impl Agent {
     // ─── 运行中换组件 ────────────────────────────────────────────────────
 
     /// 从当前组件集派生一份新的，整套换：下一个 Turn 开始生效。
-    /// 运行中调用时，记录器 / 事件流 / 统计三个 Arc 任一不同就拒——它们绑定 agent 的
-    /// 身份与这本账，换了两处，同一轮的事实会落在两处；其余字段运行中可换
+    /// 运行中调用时，记录器 / 事件流 / 统计 / 上下文工厂任一不同就拒——前三个绑定
+    /// agent 的身份与这本账，换了两处同一轮的事实会落在两处；上下文管理器整轮持有。
+    /// 空闲时换上下文工厂，旧管理器里的有效消息原样带到新管理器（配对先修复）；
+    /// 策略、额度、用户上下文不用带——它们每步随组装请求进来，归运行时
     pub async fn replace_components_with(
         &self,
         f: impl FnOnce(ComponentSet) -> ComponentSet,
     ) -> Result<(), String> {
         let current = load(&self.components);
         let next = Arc::new(f((*current).clone()));
-        if self.runtime.lock().await.is_busy() && ledger_bound_change(&current, &next) {
+        let (busy, generation, scope_cancel) = {
+            let rt = self.runtime.lock().await;
+            (rt.is_busy(), rt.run_generation, rt.scope_cancel.clone())
+        };
+        let context_changed = !Arc::ptr_eq(&current.context, &next.context);
+        if busy && (ledger_bound_change(&current, &next) || context_changed) {
             return Err(
-                "记录器 / 事件流 / 统计只能在空闲时换：运行中换会让同一轮的事实落在两处".into(),
+                "记录器 / 事件流 / 统计 / 上下文管理器只能在空闲时换：运行中换会让同一轮的事实落在两处或丢失".into(),
             );
+        }
+        // 先换管理器再换组件集：换管理器可能因期间起了新一轮而失败，失败时组件集不动
+        if context_changed {
+            self.rebuild_context(&next, generation, scope_cancel)
+                .await?;
         }
         replace(&self.components, next);
         Ok(())
@@ -153,49 +165,32 @@ impl Agent {
         .await
     }
 
-    /// 换上下文管理器：有效消息带到新管理器，再换句柄。策略、额度、用户上下文
-    /// 不用带——它们每步随组装请求进来，归运行时。只能在空闲时做：上下文管理器
-    /// 整轮持有。换过之后组件集里的出生工厂一并换成这一个：组件集始终等于这个
-    /// agent 当前的选择
-    pub async fn replace_context(
+    /// 用新的出生工厂造一个管理器，带上旧管理器的有效消息，换掉运行时里的句柄
+    async fn rebuild_context(
         &self,
-        factory: Arc<dyn ContextManagerFactory>,
+        next: &ComponentSet,
+        generation: u64,
+        scope_cancel: tokio_util::sync::CancellationToken,
     ) -> Result<(), String> {
-        let (old, generation, scope_cancel) = {
-            let rt = self.runtime.lock().await;
-            if rt.is_busy() {
-                return Err("上下文管理器整轮持有，只能在空闲时换".into());
-            }
-            (
-                rt.context_handle(),
-                rt.run_generation,
-                rt.scope_cancel.clone(),
-            )
-        };
+        let old = self.runtime.lock().await.context_handle();
         // 旧管理器是在工具执行中被换掉时，账里可能有没拿到结果的 tool_use：
         // 转交前修复配对
         let mut messages = old.messages().await;
-        let prompt = self.components().prompt.clone();
+        let prompt = next.prompt.clone();
         crate::agent::tools::sanitize_transferred_messages(&mut messages, &|_| {
             prompt.cancelled_tool_result()
         });
-        let manager = factory.create(ContextManagerInit {
+        let manager = next.context.create(ContextManagerInit {
             initial_context: messages,
             scope_cancel,
         });
-        {
-            let mut rt = self.runtime.lock().await;
-            // 读旧管理器期间若起过一轮（代数变了），带走的消息已不是全部：不动，按严的来
-            if rt.is_busy() || rt.run_generation != generation {
-                return Err("换上下文管理器期间 agent 起了一轮，空闲后再换".into());
-            }
-            rt.context_manager = manager;
+        let mut rt = self.runtime.lock().await;
+        // 读旧管理器期间若起过一轮（代数变了），带走的消息已不是全部：不动，按严的来
+        if rt.is_busy() || rt.run_generation != generation {
+            return Err("换上下文管理器期间 agent 起了一轮，空闲后再换".into());
         }
-        self.replace_components_with(|mut components| {
-            components.context = factory;
-            components
-        })
-        .await
+        rt.context_manager = manager;
+        Ok(())
     }
 
     /// 底层运行时。要底层能力才用（审批槽、运行位占用、两段式起轮、上下文句柄）；
@@ -385,9 +380,9 @@ mod tests {
             .expect("空闲时换记录器");
     }
 
-    /// 换上下文管理器：旧管理器里的有效消息原样带到新管理器
+    /// 换上下文工厂：旧管理器里的有效消息原样带到新管理器；运行位被占着时同一换法必须拒
     #[tokio::test]
-    async fn replace_context_carries_the_effective_messages() {
+    async fn replacing_the_context_factory_carries_the_effective_messages() {
         let agent = agent(ComponentSet::new(
             Arc::new(NamedSelector("model-a")),
             Arc::new(TestContextFactory),
@@ -403,10 +398,26 @@ mod tests {
             .replace_all(carried.to_vec())
             .await;
 
-        agent
-            .replace_context(Arc::new(TestContextFactory))
+        let occupancy = AgentRuntime::occupy(agent.runtime())
             .await
-            .expect("空闲时换管理器");
+            .expect("空闲会话应占住");
+        let refused = agent
+            .replace_components_with(|mut components| {
+                components.context = Arc::new(TestContextFactory);
+                components
+            })
+            .await
+            .expect_err("运行中换上下文管理器必须拒");
+        assert!(refused.contains("只能在空闲时换"), "{refused}");
+        occupancy.release().await;
+
+        agent
+            .replace_components_with(|mut components| {
+                components.context = Arc::new(TestContextFactory);
+                components
+            })
+            .await
+            .expect("空闲时换上下文工厂");
         assert_eq!(
             outlines(&context_handle(&agent).await.messages().await),
             outlines(&carried)

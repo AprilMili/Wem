@@ -83,7 +83,7 @@
 54. **方法与构造器按标准库约定**：as_ 借用转引用、to_ 生成新值（有代价）、into_ 消费自身、take_ 取走并置空、set_、with_（闭包访问）、replace_；构造器 new 唯一，多个用 new_with_，返回 Result 的用 try_new_；值转换优先 from_ 配 From 实现。clippy 的 wrong_self_convention、new_without_default 已在盯。
 55. **测试名断言行为，用完整句子**：settle_follows_process_exit_even_when_grandchild_holds_the_pipe 是合格样本，test_parse、works 不合格。
 56. **常量用 UPPER_SNAKE 且名字带量纲**：PIPE_DRAIN_TIMEOUT_MS 而不是 PIPE_DRAIN_TIMEOUT；阈值配一句防什么、不满足会怎样（第 27 条）。
-57. **命名债记在清单里，一次改清，不顺手改**：当前一条——`DecisionReason::SafetyCheck`（协议里的死词，core 已不构造；删它要动 protocol / TS / 投影）。已清：RequestUsage→UsageReport、Usage.request→report、UsageSnapshot→UsageSamples 三条。再出现同类问题记在这里，等下一次协议变更一起改，因为要动前端生成产物与 import。
+57. **命名债记在清单里，一次改清，不顺手改**：当前两条——"DecisionReason::SafetyCheck（协议里的死词，core 已不构造；删它要动 protocol / TS / 投影）；"ToolSurface（名字里的「面」是比喻，说的是「哪些工具给哪个 agent」，该叫 "ToolPolicy 之类；改名要动 core / 业务 / 文档十几处）。已清：RequestUsage→UsageReport、Usage.request→report、UsageSnapshot→UsageSamples 三条。再出现同类问题记在这里，等下一次协议变更一起改，因为要动前端生成产物与 import。
 58. **集合类类型用单数名词加角色后缀，不用裸复数**：SessionRegistry、McpRegistry、BackgroundExecutor、SessionSet；裸复数只用于字段与局部变量（sessions、messages）。
 
 ## 代码规范：测试的临时文件
