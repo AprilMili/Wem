@@ -1,24 +1,22 @@
-//! 运行统计：全局跨 session 累计 agent 的关键指标（步数、token、工具调用、
+//! 运行统计：全局跨 session 统计 agent 的关键指标（步数、token、工具调用、
 //! 完成/出错/取消）。
 //!
-//! AgentLoop 在固定的点通过内核的 StatsSink 记账（原子操作 + 短临界区），
-//! 通过 AgentStats::snapshot 查询（供 /stats 命令 / daemon HTTP 展示）。
-//! 出线的 StatsSnapshot 在 wem-protocol，由 daemon 投影。
-
+//! 总量那几个计数器直接用内核的 MemoryStats（同一组事实不记两份），这里只多一张
+//! 按工具名分的表；AgentStats::snapshot 把两者合成一份快照（供 /stats 命令 /
+//! daemon HTTP 展示）。出线的 StatsSnapshot 在 wem-protocol，由 daemon 投影。
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use wem_agent_core::agent::runtime::StatsSink;
+use wem_agent_core::agent::runtime::{MemoryStats, StatsSink};
 
-/// 单个工具的调用统计（累计器与快照共用这一份，不摊成元组）
+/// 单个工具的调用统计（累计器与快照共用这一份，不拆成两组）
 #[derive(Debug, Clone, Default)]
 pub struct ToolStat {
     pub calls: u64,
     pub errors: u64,
 }
 
-/// 统计快照（一次性拷出，供展示/序列化）
+/// 统计快照（一次性搬出后，供展示 / 序列化）
 #[derive(Debug, Clone)]
 pub struct StatsSnapshot {
     pub total_steps: u64,
@@ -32,24 +30,14 @@ pub struct StatsSnapshot {
 }
 
 pub struct AgentStats {
-    total_steps: AtomicU64,
-    total_tokens_in: AtomicU64,
-    total_tokens_out: AtomicU64,
-    completed: AtomicU64,
-    errors: AtomicU64,
-    cancelled: AtomicU64,
+    totals: MemoryStats,
     tool_stats: Mutex<HashMap<String, ToolStat>>,
 }
 
 impl AgentStats {
     pub fn new() -> Self {
         Self {
-            total_steps: AtomicU64::new(0),
-            total_tokens_in: AtomicU64::new(0),
-            total_tokens_out: AtomicU64::new(0),
-            completed: AtomicU64::new(0),
-            errors: AtomicU64::new(0),
-            cancelled: AtomicU64::new(0),
+            totals: MemoryStats::default(),
             tool_stats: Mutex::new(HashMap::new()),
         }
     }
@@ -61,13 +49,15 @@ impl AgentStats {
             .map(|(name, stat)| (name.clone(), stat.clone()))
             .collect();
         tools.sort_by_key(|(_, stat)| std::cmp::Reverse(stat.calls));
+        let (tokens_in, tokens_out) = self.totals.tokens();
+        let (completed, errors, cancelled) = self.totals.runs();
         StatsSnapshot {
-            total_steps: self.total_steps.load(Ordering::Relaxed),
-            total_tokens_in: self.total_tokens_in.load(Ordering::Relaxed),
-            total_tokens_out: self.total_tokens_out.load(Ordering::Relaxed),
-            completed: self.completed.load(Ordering::Relaxed),
-            errors: self.errors.load(Ordering::Relaxed),
-            cancelled: self.cancelled.load(Ordering::Relaxed),
+            total_steps: self.totals.steps(),
+            total_tokens_in: tokens_in,
+            total_tokens_out: tokens_out,
+            completed,
+            errors,
+            cancelled,
             tools,
         }
     }
@@ -81,15 +71,15 @@ impl Default for AgentStats {
 
 impl StatsSink for AgentStats {
     fn record_step(&self) {
-        self.total_steps.fetch_add(1, Ordering::Relaxed);
+        self.totals.record_step();
     }
 
     fn record_tokens(&self, in_tokens: u64, out_tokens: u64) {
-        self.total_tokens_in.fetch_add(in_tokens, Ordering::Relaxed);
-        self.total_tokens_out
-            .fetch_add(out_tokens, Ordering::Relaxed);
+        self.totals.record_tokens(in_tokens, out_tokens);
     }
 
+    /// 按工具名分账；总量那一组聚合计数（不分名的调用数 / 错误数）这里用不上，
+    /// 所以不记，快照里也没有它们
     fn record_tools(&self, tools: &[(&str, bool)]) {
         let mut map = self.tool_stats.lock().unwrap_or_else(|e| e.into_inner());
         for (name, is_error) in tools {
@@ -102,15 +92,15 @@ impl StatsSink for AgentStats {
     }
 
     fn record_completed(&self) {
-        self.completed.fetch_add(1, Ordering::Relaxed);
+        self.totals.record_completed();
     }
 
     fn record_error(&self) {
-        self.errors.fetch_add(1, Ordering::Relaxed);
+        self.totals.record_error();
     }
 
     fn record_cancelled(&self) {
-        self.cancelled.fetch_add(1, Ordering::Relaxed);
+        self.totals.record_cancelled();
     }
 }
 
