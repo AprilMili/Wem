@@ -107,6 +107,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         max_tokens: 1000,
         http_headers: HashMap::new(),
         temperature: None,
+        default_temperature: None,
         reasoning_effort: None,
         thinking_enabled: None,
         thinking_budget: None,

@@ -31,7 +31,10 @@ pub struct AgentConfigSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct AgentConfigView {
     pub model: String,
-    pub temperature: f32,
+    /// 会话创建时显式给的采样温度；null = 没给
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub temperature: Option<f32>,
     /// 工具白名单：运行时配置，不落盘。
     ///
     /// 一旦持久化，会话就会携带创建当时的工具集快照，工具改名后旧名在集合
@@ -70,7 +73,7 @@ impl Default for AgentConfigView {
     fn default() -> Self {
         Self {
             model: String::new(),
-            temperature: 0.3,
+            temperature: None,
             allowed_tools: vec![],
             system_prompt_override: None,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),

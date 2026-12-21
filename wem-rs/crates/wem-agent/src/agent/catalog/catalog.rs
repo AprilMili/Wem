@@ -159,7 +159,7 @@ impl Catalog {
     pub fn resolve_route(
         &self,
         model: &str,
-        temperature: f32,
+        temperature: Option<f32>,
         thinking: Option<&str>,
     ) -> Result<(String, Arc<dyn ModelApi>), String> {
         let requested = if model.is_empty() {
@@ -193,7 +193,7 @@ impl Catalog {
     pub fn resolve_turn(
         &self,
         model: &str,
-        temperature: f32,
+        temperature: Option<f32>,
         thinking: Option<&str>,
         prompt_cache_key: Option<&str>,
     ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
@@ -214,7 +214,7 @@ impl Catalog {
     fn resolve_by_model(
         &self,
         model: &str,
-        temperature: f32,
+        temperature: Option<f32>,
         thinking: Option<&str>,
         prompt_cache_key: Option<&str>,
     ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
@@ -246,7 +246,7 @@ impl Catalog {
     pub(crate) fn resolve_selection(
         &self,
         selection: &ModelSelection,
-        temperature: f32,
+        temperature: Option<f32>,
         thinking: Option<&str>,
         prompt_cache_key: Option<&str>,
     ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
@@ -485,7 +485,7 @@ mod tests {
         )])
         .expect("registry");
         let (model, _) = registry
-            .resolve_route("deepseek-v4", 0.3, None)
+            .resolve_route("deepseek-v4", None, None)
             .expect("route");
         assert_eq!(model, "deepseek-v4[1M]");
         assert_eq!(
@@ -625,7 +625,7 @@ mod tests {
                 path: ModelSelectionPath::Route("auto".to_string()),
                 model: "m-a".to_string(),
             }));
-        let (endpoint, model, api) = routed.resolve_turn("", 0.3, None, None).expect("路由选择");
+        let (endpoint, model, api) = routed.resolve_turn("", None, None, None).expect("路由选择");
         assert_eq!((endpoint.as_str(), model.as_str()), ("auto", "m-a"));
         // 第一家（broken-one）失败，按配置顺序换第二家（healthy-one）；
         // 交回的 endpoint 是路由名，真正服务的那一家由流自己带
@@ -699,7 +699,7 @@ mod tests {
             path: ModelSelectionPath::Endpoint("gateway".to_string()),
             model: "gw-model".to_string(),
         }));
-        let (endpoint, model, _api) = pinned.resolve_turn("", 0.3, None, None).expect("端点选择");
+        let (endpoint, model, _api) = pinned.resolve_turn("", None, None, None).expect("端点选择");
         assert_eq!((endpoint.as_str(), model.as_str()), ("gateway", "gw-model"));
     }
 }

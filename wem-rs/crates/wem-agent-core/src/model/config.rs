@@ -20,8 +20,11 @@ pub struct EndpointConfig {
     pub max_tokens: u32,
     /// 额外 HTTP headers（env 解析后；含 Authorization = 用户接管鉴权）
     pub http_headers: std::collections::HashMap<String, String>,
-    /// 采样温度；端点模板未指定时，由 Turn 开始时写入会话温度
+    /// 端点写死的采样温度。三层取第一个有值的：端点写死的、会话创建时显式给的
+    ///（Turn 开始时经 for_turn 带入）、全局默认 default_temperature
     pub temperature: Option<f32>,
+    /// 全局默认的采样温度（[agent].temperature）：端点与 会话都没给时用它
+    pub default_temperature: Option<f32>,
     /// 思考强度（Chat → reasoning_effort；Responses → reasoning.effort；
     /// Anthropic → output_config.effort）
     pub reasoning_effort: Option<String>,
@@ -53,6 +56,7 @@ impl Default for EndpointConfig {
             max_tokens: 16_384,
             http_headers: Default::default(),
             temperature: None,
+            default_temperature: None,
             reasoning_effort: None,
             thinking_enabled: None,
             thinking_budget: None,
@@ -71,12 +75,19 @@ impl EndpointConfig {
         self
     }
 
-    /// 会话未设置 thinking 时沿用端点默认。
-    pub fn for_turn(mut self, model: String, temperature: f32, thinking: Option<&str>) -> Self {
+    /// 每轮开始：写入本轮模型名；温度按「端点写死 → 会话显式给 → 全局默认」取第一个
+    /// 有值的；会话未设置 thinking 时沿用端点默认
+    pub fn for_turn(
+        mut self,
+        model: String,
+        temperature: Option<f32>,
+        thinking: Option<&str>,
+    ) -> Self {
         self.model = model;
-        if self.temperature.is_none() {
-            self.temperature = Some(temperature);
-        }
+        self.temperature = self
+            .temperature
+            .or(temperature)
+            .or(self.default_temperature);
         match thinking {
             Some("off") => {
                 self.thinking_enabled = Some(false);
@@ -113,14 +124,16 @@ mod tests {
             ..EndpointConfig::default()
         };
 
-        let off = config.clone().for_turn("glm-5".into(), 0.7, Some("off"));
+        let off = config
+            .clone()
+            .for_turn("glm-5".into(), Some(0.7), Some("off"));
         assert_eq!(off.model, "glm-5");
         assert_eq!(off.temperature, Some(0.7));
         assert_eq!(off.thinking_enabled, Some(false));
         assert_eq!(off.reasoning_effort, None);
         assert_eq!(off.thinking_budget, Some(4096));
 
-        let high = config.for_turn("glm-5".into(), 0.2, Some("high"));
+        let high = config.for_turn("glm-5".into(), Some(0.2), Some("high"));
         assert_eq!(high.thinking_enabled, Some(true));
         assert_eq!(high.reasoning_effort.as_deref(), Some("high"));
 
@@ -128,7 +141,17 @@ mod tests {
             temperature: Some(0.4),
             ..EndpointConfig::default()
         }
-        .for_turn("glm-5".into(), 0.8, None);
+        .for_turn("glm-5".into(), Some(0.8), None);
         assert_eq!(endpoint_fixed.temperature, Some(0.4));
+
+        // 会话没显式给：用全局默认；全局也没有：不设（API 默认值）
+        let global = EndpointConfig {
+            default_temperature: Some(0.5),
+            ..EndpointConfig::default()
+        }
+        .for_turn("glm-5".into(), None, None);
+        assert_eq!(global.temperature, Some(0.5));
+        let unset = EndpointConfig::default().for_turn("glm-5".into(), None, None);
+        assert_eq!(unset.temperature, None);
     }
 }

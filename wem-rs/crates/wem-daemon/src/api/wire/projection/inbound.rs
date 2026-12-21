@@ -32,7 +32,7 @@ pub(crate) fn agent_config(request: CreateSessionRequest) -> AgentConfig {
         config.model = model;
     }
     if let Some(temperature) = temperature {
-        config.temperature = temperature;
+        config.temperature = Some(temperature);
     }
     if let Some(prompt) = system_prompt {
         config.system_prompt_override = if prompt.is_empty() {

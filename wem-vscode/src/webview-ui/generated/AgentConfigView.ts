@@ -4,7 +4,11 @@ import type { ContextPolicy } from "./ContextPolicy";
 /**
  * Agent 配置的线上形状：AgentSnapshot.config
  */
-export type AgentConfigView = { model: string, temperature: number, system_prompt_override: string | null, working_dir: string,
+export type AgentConfigView = { model: string,
+/**
+ * 会话创建时显式给的采样温度；null = 没给
+ */
+temperature: number | null, system_prompt_override: string | null, working_dir: string,
 /**
  * 上下文策略（None = 用全局默认）
  */

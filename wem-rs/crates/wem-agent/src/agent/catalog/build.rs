@@ -119,6 +119,7 @@ fn build_endpoints(settings: &ModelSettings) -> Result<Vec<EndpointRoute>, Strin
             max_tokens: info.max_tokens.unwrap_or(settings.max_tokens),
             http_headers: headers,
             temperature: None,
+            default_temperature: None,
             reasoning_effort: None,
             thinking_enabled: None,
             thinking_budget: None,
@@ -169,6 +170,7 @@ fn apply_generation_defaults(
     endpoint.thinking_enabled = info.thinking_enabled.or(settings.thinking_enabled);
     endpoint.thinking_budget = info.thinking_budget.or(settings.thinking_budget);
     endpoint.temperature = info.temperature;
+    endpoint.default_temperature = Some(settings.temperature);
 }
 
 #[cfg(test)]

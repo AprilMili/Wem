@@ -33,6 +33,8 @@ pub struct ModelSettings {
     pub compaction: CompactionConfig,
     /// 最大输出 token（全局默认；端点可用 max_tokens 覆盖）
     pub max_tokens: u32,
+    /// 采样温度的全局默认：端点写死的、会话创建时显式给的都比它优先
+    pub temperature: f32,
     pub reasoning_effort: Option<String>,
     pub thinking_enabled: Option<bool>,
     pub thinking_budget: Option<u32>,
@@ -52,6 +54,7 @@ impl Default for ModelSettings {
             routes: std::collections::BTreeMap::new(),
             compaction: CompactionConfig::default(),
             max_tokens: 16_384,
+            temperature: 0.3,
             reasoning_effort: None,
             thinking_enabled: None,
             thinking_budget: None,

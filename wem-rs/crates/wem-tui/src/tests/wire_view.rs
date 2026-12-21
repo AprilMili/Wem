@@ -752,7 +752,7 @@ pub(crate) fn agent_config_from_request(
         config.model = model;
     }
     if let Some(temperature) = temperature {
-        config.temperature = temperature;
+        config.temperature = Some(temperature);
     }
     if let Some(prompt) = system_prompt {
         config.system_prompt_override = (!prompt.is_empty()).then_some(prompt);
