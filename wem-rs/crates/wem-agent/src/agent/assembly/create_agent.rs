@@ -52,8 +52,11 @@ pub fn create_agent(
             context_max_tokens: identity.context_max_tokens,
             allowed_tools: config.allowed_tools.clone(),
             system_prompt_override: config.system_prompt_override.clone(),
-            context_policy: config.context_policy.clone(),
-            global_policy: identity.global_policy,
+            // 会话覆盖优先，没有就用全局默认：档案只收生效的那一份，内核不再合流
+            context_policy: config
+                .context_policy
+                .clone()
+                .unwrap_or(identity.global_policy),
             user_context: identity.user_context,
             initial_context: identity.initial_context,
             scope_cancel: identity.scope_cancel,

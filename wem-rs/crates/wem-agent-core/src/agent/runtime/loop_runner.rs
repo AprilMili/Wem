@@ -644,7 +644,7 @@ impl AgentLoop {
                 system_prompt_override: rt.system_prompt_override.clone(),
                 // 这个 agent 的四样输入每步随请求交给管理器：策略、额度（Turn 换了
                 // 模型就跟着换）、用户上下文、名册
-                context_policy: rt.effective_context_policy(),
+                context_policy: rt.context_policy.clone(),
                 context_budget_tokens: turn.model.context_budget_tokens,
                 user_context: rt.user_context.clone(),
                 roster_summary: rt.roster_summary.clone(),

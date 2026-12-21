@@ -358,11 +358,7 @@ impl Session {
             wem_agent_core::agent::tools::sanitize_transferred_messages(&mut messages, &|id| {
                 self.deps.prompt.lost_result_placeholder(id)
             });
-            (
-                messages,
-                rt.effective_context_policy(),
-                rt.user_context.clone(),
-            )
+            (messages, rt.context_policy.clone(), rt.user_context.clone())
         };
         let mut initial_context = context;
         initial_context.extend(trailing);

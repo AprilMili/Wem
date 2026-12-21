@@ -371,11 +371,9 @@ pub struct AgentRuntime {
     pub allowed_tools: Vec<String>,
     /// 角色定义的客户端覆盖（None = 用默认身份段）
     pub system_prompt_override: Option<String>,
-    /// 会话级上下文策略覆盖（None = 用全局默认）。策略是内核对外的唯一一面，
+    /// 生效的上下文策略（出生时由装配方合流好）。策略是内核对外的唯一一面，
     /// 模型路由、采样这些产品配置在组件集或业务侧
-    pub context_policy: Option<ContextPolicy>,
-    /// 上下文策略的全局默认（context_policy 为空时用它）：每步组装请求的生效策略从这里算
-    pub(crate) global_policy: ContextPolicy,
+    pub context_policy: ContextPolicy,
     /// 用户上下文（打开的文档 / IDE 集成）：会话经 update_context 改，每步随组装请求
     /// 交给管理器——管理器不保管它
     pub user_context: UserContext,
@@ -424,7 +422,6 @@ impl AgentRuntime {
             allowed_tools,
             system_prompt_override,
             context_policy,
-            global_policy,
             user_context,
             initial_context,
             scope_cancel,
@@ -446,7 +443,6 @@ impl AgentRuntime {
             allowed_tools,
             system_prompt_override,
             context_policy,
-            global_policy,
             user_context,
             roster_summary: String::new(),
             context_manager,
@@ -466,13 +462,6 @@ impl AgentRuntime {
     /// 上下文管理器的共享句柄：业务要读这个 agent 此刻的消息账（fork 带走消息）时经它取
     pub fn context_handle(&self) -> ContextHandle {
         self.context_manager.clone()
-    }
-
-    /// 本步生效的上下文策略：会话覆盖，没有就用全局默认
-    pub fn effective_context_policy(&self) -> ContextPolicy {
-        self.context_policy
-            .clone()
-            .unwrap_or_else(|| self.global_policy.clone())
     }
 
     /// 会话内共享的权限引擎：子 agent 出生时从主 agent 这里取同一份

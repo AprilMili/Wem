@@ -30,10 +30,8 @@ pub struct AgentProfile {
     pub allowed_tools: Vec<String>,
     /// 角色定义的客户端覆盖（None = 用默认身份段）
     pub system_prompt_override: Option<String>,
-    /// 会话级上下文策略覆盖（None = 用全局默认）。策略是内核对外的唯一一面
-    pub context_policy: Option<ContextPolicy>,
-    /// 上下文策略的全局默认（context_policy 为空时用它）
-    pub global_policy: ContextPolicy,
+    /// 生效的上下文策略（会话覆盖与全局默认已由装配方合流）。策略是内核对外的唯一一面
+    pub context_policy: ContextPolicy,
     /// 出生时的用户上下文：fork 从被克隆方带来，新建给默认值
     pub user_context: UserContext,
     /// 出生时的初始消息：重放产物、派发任务书或 fork 带来的上下文

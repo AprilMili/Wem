@@ -273,8 +273,7 @@ mod tests {
 
                 allowed_tools: Vec::new(),
                 system_prompt_override: None,
-                context_policy: None,
-                global_policy: ContextPolicy::default(),
+                context_policy: ContextPolicy::default(),
                 user_context: UserContext::default(),
                 initial_context: Vec::new(),
                 scope_cancel: tokio_util::sync::CancellationToken::new(),

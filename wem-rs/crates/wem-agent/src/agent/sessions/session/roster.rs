@@ -364,7 +364,7 @@ impl Session {
             (
                 self.config_of(agent_id).unwrap_or_default(),
                 runtime.context_manager.clone(),
-                runtime.effective_context_policy(),
+                runtime.context_policy.clone(),
                 runtime.user_context.clone(),
                 runtime.roster_summary.clone(),
             )
