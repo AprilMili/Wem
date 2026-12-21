@@ -92,7 +92,7 @@ Arc::new(ContextManagerDeps {
 })
 ```
 
-组件集的其余字段，产品按会话填：数据库记录器、会话的事件流、读盘装好的权限引擎、产品的工具面、会话依赖里的工具箱 / 执行资源 / 统计 / 钩子 / 产物存储。主 agent 的出生（`agent/sessions/registry.rs`）：
+组件集的其余字段，产品按会话填：数据库记录器、会话的事件流、读盘装好的权限引擎、产品的工具面、会话依赖里的工具箱 / 执行资源 / 统计 / 钩子 / 产物存储。主 agent 的出生（`agent/sessions/registry/birth.rs`）：
 
 ```rust
 let mut components = ComponentSet::new(
@@ -127,7 +127,7 @@ let main_runtime = main_agent.runtime().clone();
 
 `Agent::assemble` 拿到这些东西后只做两件事：调 `context.create` 造出上下文管理器，从 `scope_cancel` 派一个子令牌给这一轮用。新 runtime 的状态是 `Idle`，队列为空。业务把运行时放进自己的 `Session`；`Session` 是业务类型，core 里没有它。
 
-子 agent 走同一条路，代码在 `agent/sessions/session/subagents.rs`。组件集由 `sub_components` 填：与主 agent 共享工具箱、执行资源、统计、文案、钩子、产物存储与权限引擎，只换记录器、事件流、工具面与模型路由；额度按子 agent 的档算。复制出来的子 agent（fork）把父 agent 此刻的 `transferable_messages()`、生效策略与用户上下文放进出生档案，一次出生就带上全部上下文。
+子 agent 走同一条路，代码在 `agent/sessions/session/subagents/spawn.rs`。组件集由 `sub_components` 填：与主 agent 共享工具箱、执行资源、统计、文案、钩子、产物存储与权限引擎，只换记录器、事件流、工具面与模型路由；额度按子 agent 的档算。复制出来的子 agent（fork）把父 agent 此刻的消息账（修复配对后）、生效策略与用户上下文放进出生档案，一次出生就带上全部上下文。
 
 装好的 agent 在运行中可以换组件（`Agent::replace_components_with`、`set_model`、`replace_context`）：每个 Turn 开始拍一张组件集快照，模型、工具箱、工具面、文案、钩子在下一个 Turn 生效；记录器、事件流、统计绑定 agent 的身份与账本，只能在空闲时换；上下文管理器整轮持有，`replace_context` 只在空闲时做。没有产品的调用方用 `standalone(模型名, 端点)` 取一份默认组件集，改字段后再 `create_agent`（见 `wem-agent/src/agent/assembly/standalone.rs`）。
 
@@ -416,9 +416,9 @@ let cm = runtime.lock().await.context_handle();
 // …spawn 出去的任务里：cm.compact(provider.as_ref()).await，然后 occupancy.release().await
 ```
 
-同一个句柄在别的操作里的用法：fork 调 `transferable_messages`，回退和 `/clear` 调 `set_messages` 与 `clear_conversation`。
+同一个句柄在别的操作里的用法：fork 调 `messages` 取账、自己修复配对；回退和 `/clear` 调 `replace_all` 与 `clear`。
 
-**派子 agent。** 起一轮分两步：`prepare_run` 准备好但不起跑，业务写完持久记录后调 `commit`：它置 `Running`、起跑（等令牌）、调登记闭包、放行；登记失败则令牌被丢、任务不起跑、运行位复位（`wem-agent/src/agent/sessions/session/subagents.rs`）：
+**派子 agent。** 起一轮分两步：`prepare_run` 准备好但不起跑，业务写完持久记录后调 `commit`：它置 `Running`、起跑（等令牌）、调登记闭包、放行；登记失败则令牌被丢、任务不起跑、运行位复位（`wem-agent/src/agent/sessions/session/subagents/spawn.rs`）：
 
 ```rust
 let prepared_run = AgentRuntime::prepare_run(

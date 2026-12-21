@@ -407,7 +407,7 @@ flowchart LR
 
 | 概念       | 代码符号                                 | 职责                                                                                | 源文件                                                                                                            |
 | ---------- | ---------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| 会话管理   | `SessionRegistry`                      | 创建、装载、列出、卸载和销毁 Session                                                | `wem-rs/crates/wem-agent/src/agent/sessions/registry.rs`                                                         |
+| 会话管理   | `SessionRegistry`                      | 创建、装载、列出、卸载和销毁 Session                                                | `wem-rs/crates/wem-agent/src/agent/sessions/registry/`（`birth.rs` 出生、`lifecycle.rs` 装卸销毁、`query.rs` 查询） |
 | 会话       | `Session`                              | 保存会话身份、成员表、关闭门和执行资源                                              | `wem-rs/crates/wem-agent/src/agent/sessions/session/state.rs`                                                    |
 | 成员       | `AgentEntry`                        | 保存主/子 Agent 的身份、事件流、Runtime 和 Run 句柄；协议状态按 Runtime 投影        | `wem-rs/crates/wem-agent/src/agent/sessions/session/state.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/event.rs`  |
 | 执行现场   | `AgentRuntime`、`AgentRunState`      | 保存上下文、输入队列、取消令牌和当前 Run 状态（内核类型，不认识「主/子」）          | `wem-rs/crates/wem-agent-core/src/agent/runtime/agent.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/event.rs`       |
