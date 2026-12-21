@@ -1,24 +1,27 @@
 //! ConfigForm 渲染 — /config 配置表单（列表 / provider 编辑 / MCP 编辑 / 选择）
 //!
 //! 状态机在 app/overlay/config_form.rs（按键与数据），本文件只画。
-//! 选中行整行反色铺满（与命令补全浮层同一视觉语言）；编辑态行尾光标块。
+//! 选中行整行反色铺满（与命令补全浮层同一视觉语言）；编辑态把真实终端光标落在
+//! 光标所在格（输入法候选窗口的锚点），值比字段宽时以光标为准开窗。
 
 use ratatui::{
     Frame,
+    layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, Borders, Clear},
 };
 
 use crate::app::App;
+use crate::app::input::EditBuffer;
 use crate::app::overlay::config_form::{
     ConfigStage, FieldRow, ListRow, McpField, McpList, mcp_fields, mcp_list_label,
 };
-use crate::ui::base::text::{fill_bg, pad_to_width, truncate_width};
+use crate::ui::base::text::{fill_bg, pad_to_width, truncate_width, window_around_cursor};
 use crate::ui::base::theme;
 
 /// 渲染入口（/config 浮层）
-pub fn render(f: &mut Frame, app: &App) {
+pub fn render(f: &mut Frame, app: &mut App) {
     // 整页视图（与上下文页同一待遇）：先清全屏，四层视图内切换
     f.render_widget(Clear, f.area());
     match app.config_form.stage {
@@ -39,27 +42,19 @@ fn sel_pair() -> (ratatui::style::Color, ratatui::style::Color) {
 }
 
 /// 组一行：selected 时全部 span 换成选中配色并补尾留白铺满
-fn row_line(
-    parts: Vec<Span<'static>>,
-    selected: bool,
-    editing: bool,
-    width: usize,
-) -> Line<'static> {
+fn row_line(parts: Vec<Span<'static>>, selected: bool, width: usize) -> Line<'static> {
     if !selected {
         return Line::from(parts);
     }
     let (fg, bg) = sel_pair();
     let style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
-    let mut spans: Vec<Span> = parts
+    let spans: Vec<Span> = parts
         .into_iter()
         .map(|mut s| {
             s.style = style.patch(s.style);
             s
         })
         .collect();
-    if editing {
-        spans.push(Span::styled("▏", style));
-    }
     let mut line = Line::from(spans);
     // 铺满到内容宽（与用户消息块 / 工具卡同一套 fill_bg）：只补一个空格的话
     // 行尾没铺到边框，同一个「选中行」概念在两处长得不一样
@@ -67,9 +62,48 @@ fn row_line(
     line
 }
 
+/// 字段值的显示：导航态按可用宽截断；编辑态以光标为准开窗（长值左右滚动，正在
+/// 编辑的位置不出视野），并给出光标在值内的显示列
+fn value_display(
+    editing: Option<&EditBuffer>,
+    stored: &str,
+    width: usize,
+) -> (Span<'static>, Option<usize>) {
+    let style = Style::default().fg(theme::text());
+    match editing {
+        None => (Span::styled(truncate_width(stored, width), style), None),
+        Some(buf) => {
+            let (shown, caret_col) = window_around_cursor(&buf.text, buf.cursor_col(), width);
+            // 值区零宽：没有格子可落光标
+            let caret_col = (width > 0).then_some(caret_col);
+            (Span::styled(shown, style), caret_col)
+        }
+    }
+}
+
+/// 一行字段值进 lines：值前面 span 的总宽就是值的起始列。编辑态返回光标所在的
+/// 屏幕格——真实终端光标落在那一格（输入法候选窗口的锚点）
+fn push_value_row(
+    lines: &mut Vec<Line<'static>>,
+    inner: Rect,
+    selected: bool,
+    before: Vec<Span<'static>>,
+    value: Span<'static>,
+    caret_col: Option<usize>,
+    after: Vec<Span<'static>>,
+) -> Option<(u16, u16)> {
+    let value_x = inner.x as usize + before.iter().map(Span::width).sum::<usize>();
+    let mut parts = before;
+    parts.push(value);
+    parts.extend(after);
+    let y = inner.y + lines.len() as u16;
+    lines.push(row_line(parts, selected, inner.width as usize));
+    caret_col.map(|col| ((value_x + col) as u16, y))
+}
+
 // ─── 列表页 ───────────────────────────────────────────────────
 
-fn render_list(f: &mut Frame, app: &App) {
+fn render_list(f: &mut Frame, app: &mut App) {
     let area = f.area();
     f.render_widget(Clear, area);
     let block = Block::default()
@@ -117,7 +151,6 @@ fn render_list(f: &mut Frame, app: &App) {
             Span::styled("   Enter 选择", subtle),
         ],
         app.config_form.list_row == ListRow::DefaultModel,
-        false,
         inner.width as usize,
     ));
     lines.push(separator(inner.width));
@@ -156,7 +189,7 @@ fn render_list(f: &mut Frame, app: &App) {
                 Style::default().fg(theme::subtle()),
             ));
         }
-        lines.push(row_line(parts, selected, false, inner.width as usize));
+        lines.push(row_line(parts, selected, inner.width as usize));
     }
 
     lines.push(separator(inner.width));
@@ -186,7 +219,7 @@ fn render_list(f: &mut Frame, app: &App) {
                 Style::default().fg(theme::subtle()),
             ));
         }
-        lines.push(row_line(parts, selected, false, inner.width as usize));
+        lines.push(row_line(parts, selected, inner.width as usize));
         // 失败原因只对没连上的 server 占位（agent.mcp.status 只列它们）
         if let Some(reason) = app.config_form.mcp_failures.get(&server.name) {
             lines.push(Line::from(vec![
@@ -202,7 +235,6 @@ fn render_list(f: &mut Frame, app: &App) {
     lines.push(row_line(
         vec![Span::raw("  "), Span::styled("＋ 新增 MCP server", subtle)],
         app.config_form.list_row == ListRow::AddMcp,
-        false,
         inner.width as usize,
     ));
 
@@ -211,12 +243,12 @@ fn render_list(f: &mut Frame, app: &App) {
         crate::ui::shell::hints::overlay(app),
         app.config_form.dirty,
     ));
-    f.render_widget(Paragraph::new(lines), inner);
+    app.page.show(f, area, inner, 0, lines);
 }
 
 // ─── 编辑页 ───────────────────────────────────────────────────
 
-fn render_edit(f: &mut Frame, app: &App) {
+fn render_edit(f: &mut Frame, app: &mut App) {
     // 高度吃满；宽度封顶 120 列居中——超宽屏上 300 列的输入行没法看
     let mut area = f.area();
     if area.width > 120 {
@@ -260,73 +292,95 @@ fn render_edit(f: &mut Frame, app: &App) {
     // 饱和减法：窄终端下（卡片 70% 宽）原写法 usize 下溢，debug 直接 panic
     let value_w = (inner.width as usize).saturating_sub(label_w + 4);
     let mut lines: Vec<Line> = Vec::new();
+    // 编辑态的真实终端光标落点：一页同时只有一个编辑位，谁在编辑谁写
+    let mut cursor: Option<(u16, u16)> = None;
 
     // ── 字段区（标签固定显示宽度，值左对齐；选中整行高亮）──
-    // 编辑态显示编辑缓冲（打字即时可见），导航态显示存储值。
-    // 标签补空格按显示宽度算（中文一字两列，按字符数补会参差不齐）
-    let field =
-        |row: FieldRow, label: &str, value: &str, note: Option<&str>, lines: &mut Vec<Line>| {
-            let selected = app.config_form.field == row;
-            let editing = selected && app.config_form.editing.is_some();
-            let display = if editing {
-                format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
-            } else {
-                value.to_string()
-            };
-            let pad = label_w.saturating_sub(unicode_width::UnicodeWidthStr::width(label));
-            let mut parts = vec![
-                Span::raw(" "),
-                Span::styled(
-                    format!("{label}{}", " ".repeat(pad)),
-                    Style::default().fg(theme::subtle()),
-                ),
-                Span::styled(
-                    truncate_width(&display, value_w),
-                    Style::default().fg(theme::text()),
-                ),
-            ];
-            if let Some(n) = note {
-                parts.push(Span::styled(format!("  {n}"), subtle));
-            }
-            lines.push(row_line(parts, selected, editing, inner.width as usize));
-        };
+    // 编辑态显示编辑缓冲（打字即时可见），导航态显示存储值。标签补空格按显示
+    // 宽度算（中文一字两列，按字符数补会参差不齐）
+    let form = &app.config_form;
+    // 值后面的一句备注（弱色，前空两格）
+    let noted = |text: &str| vec![Span::styled(format!("  {text}"), subtle)];
+    // 一行字段值：缩进 + 可选标签 + 值 + 备注。模型 id 行没有标签、备注是缺能力
+    // 的警示，字段行有标签——两种行都走它，编辑态的光标落点只在这里写。
+    // lines 与 cursor 按参数传（不捕获）：调用之间还能直接往 lines 推分隔线
+    let labeled = |lines: &mut Vec<Line<'static>>,
+                   cursor: &mut Option<(u16, u16)>,
+                   indent: usize,
+                   label: Option<&str>,
+                   row: FieldRow,
+                   stored: &str,
+                   after: Vec<Span<'static>>| {
+        let selected = form.field == row;
+        let editing = selected.then(|| form.editing.as_ref()).flatten();
+        let (value, caret) = value_display(editing, stored, value_w);
+        let mut before = vec![Span::raw(" ".repeat(indent))];
+        if let Some(label) = label {
+            before.push(Span::styled(pad_to_width(label, label_w), subtle));
+        }
+        if let Some(pos) = push_value_row(lines, inner, selected, before, value, caret, after) {
+            *cursor = Some(pos);
+        }
+    };
 
-    field(
+    labeled(
+        &mut lines,
+        &mut cursor,
+        1,
+        Some("标识"),
         FieldRow::Id,
-        "标识",
         &p.id,
         if p.id_locked {
-            Some("已锁定")
+            noted("已锁定")
         } else {
-            Some("必填")
+            noted("必填")
         },
-        &mut lines,
     );
-    field(FieldRow::Name, "显示名", &p.name, None, &mut lines);
-    field(
+    labeled(
+        &mut lines,
+        &mut cursor,
+        1,
+        Some("显示名"),
+        FieldRow::Name,
+        &p.name,
+        Vec::new(),
+    );
+    labeled(
+        &mut lines,
+        &mut cursor,
+        1,
+        Some("协议"),
         FieldRow::Protocol,
-        "协议",
         &p.protocol,
-        Some("←→ 切换"),
-        &mut lines,
+        noted("←→ 切换"),
     );
-    field(FieldRow::BaseUrl, "接口地址", &p.base_url, None, &mut lines);
+    labeled(
+        &mut lines,
+        &mut cursor,
+        1,
+        Some("接口地址"),
+        FieldRow::BaseUrl,
+        &p.base_url,
+        Vec::new(),
+    );
     let key_note = if p
         .api_key
         .starts_with(wem_protocol::settings::MASKED_KEY_PREFIX)
     {
-        Some("已保存（Enter 输入新值）")
+        noted("已保存（Enter 输入新值）")
     } else if p.api_key.is_empty() {
-        Some("未设置（清空=用环境变量）")
+        noted("未设置（清空=用环境变量）")
     } else {
-        Some("新值")
+        noted("新值")
     };
-    field(
+    labeled(
+        &mut lines,
+        &mut cursor,
+        1,
+        Some("API key"),
         FieldRow::ApiKey,
-        "API key",
         &p.api_key,
         key_note,
-        &mut lines,
     );
 
     // ── 模型区 ──
@@ -345,21 +399,7 @@ fn render_edit(f: &mut Frame, app: &App) {
         )));
     }
     for (i, m) in p.models.iter().enumerate() {
-        let selected = app.config_form.field == FieldRow::Model(i);
-        let editing = selected && app.config_form.editing.is_some();
-        // 编辑态显示编辑缓冲（打字即时可见），导航态显示存储值
-        let display = if editing {
-            format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
-        } else {
-            m.id.clone()
-        };
-        let mut parts = vec![
-            Span::raw("  "),
-            Span::styled(
-                truncate_width(&display, value_w),
-                Style::default().fg(theme::text()),
-            ),
-        ];
+        let row = FieldRow::Model(i);
         // 缺能力就地点名：模型 id 行尾标出还差哪几项，不让人滚到下面去找
         let mut lacking: Vec<&str> = Vec::new();
         if m.context_window == 0 {
@@ -368,87 +408,75 @@ fn render_edit(f: &mut Frame, app: &App) {
         if m.max_output == 0 {
             lacking.push("max_output");
         }
-        if !lacking.is_empty() {
-            parts.push(Span::styled(
+        let after = if lacking.is_empty() {
+            Vec::new()
+        } else {
+            vec![Span::styled(
                 format!("  ⚠ 缺 {}", lacking.join("/")),
                 Style::default().fg(theme::error()),
-            ));
-        }
-        lines.push(row_line(parts, selected, editing, inner.width as usize));
+            )]
+        };
+        labeled(&mut lines, &mut cursor, 2, None, row, &m.id, after);
 
         // 能力六项各占一行（协议必填）：文本项 Enter 编辑，开关项空格切换
-        let mut cap = |row: FieldRow, label: &str, value: String, hint: &str| {
-            let sel = app.config_form.field == row;
-            let edit = sel && app.config_form.editing.is_some();
-            let shown = if edit {
-                format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
-            } else {
-                value
-            };
-            lines.push(row_line(
-                vec![
-                    Span::raw("    "),
-                    Span::styled(
-                        pad_to_width(label, label_w),
-                        Style::default().fg(theme::subtle()),
-                    ),
-                    Span::styled(
-                        truncate_width(&shown, value_w),
-                        Style::default().fg(theme::text()),
-                    ),
-                    Span::styled(format!("  {hint}"), subtle),
-                ],
-                sel,
-                edit,
-                inner.width as usize,
-            ));
-        };
-        cap(
+        labeled(
+            &mut lines,
+            &mut cursor,
+            4,
+            Some("上下文"),
             FieldRow::ModelCtx(i),
-            "上下文",
-            m.context_window.to_string(),
-            "Enter 输入 token 数（必填）",
+            &m.context_window.to_string(),
+            noted("Enter 输入 token 数（必填）"),
         );
-        cap(
+        labeled(
+            &mut lines,
+            &mut cursor,
+            4,
+            Some("输出上限"),
             FieldRow::ModelMaxOut(i),
-            "输出上限",
-            m.max_output.to_string(),
-            "Enter 输入 token 数（必填）",
+            &m.max_output.to_string(),
+            noted("Enter 输入 token 数（必填）"),
         );
-        cap(
+        labeled(
+            &mut lines,
+            &mut cursor,
+            4,
+            Some("图像输入"),
             FieldRow::ModelImage(i),
-            "图像输入",
-            if m.image { "是".into() } else { "否".into() },
-            "空格切换",
+            if m.image { "是" } else { "否" },
+            noted("空格切换"),
         );
-        cap(
+        labeled(
+            &mut lines,
+            &mut cursor,
+            4,
+            Some("推理"),
             FieldRow::ModelReasoning(i),
-            "推理",
-            if m.reasoning {
-                "是".into()
-            } else {
-                "否".into()
-            },
-            "空格切换",
+            if m.reasoning { "是" } else { "否" },
+            noted("空格切换"),
         );
-        cap(
+        labeled(
+            &mut lines,
+            &mut cursor,
+            4,
+            Some("思考档位"),
             FieldRow::ModelLevels(i),
-            "思考档位",
-            m.thinking_levels.clone(),
-            "Enter 输入，逗号分隔；空=不开放",
+            &m.thinking_levels,
+            noted("Enter 输入，逗号分隔；空=不开放"),
         );
-        cap(
+        labeled(
+            &mut lines,
+            &mut cursor,
+            4,
+            Some("价格"),
             FieldRow::ModelCost(i),
-            "价格",
-            format!("{},{}", m.cost_in, m.cost_out),
-            "Enter 输入「输入,输出」每百万 token",
+            &format!("{},{}", m.cost_in, m.cost_out),
+            noted("Enter 输入「输入,输出」每百万 token"),
         );
     }
-    let add_sel = app.config_form.field == FieldRow::AddModel;
     lines.push(row_line(
         vec![Span::raw("  "), Span::styled("＋ 添加模型", subtle)],
-        add_sel,
-        false,
+        form.field == FieldRow::AddModel,
         inner.width as usize,
     ));
 
@@ -459,12 +487,13 @@ fn render_edit(f: &mut Frame, app: &App) {
         crate::ui::shell::hints::overlay(app),
         app.config_form.dirty,
     ));
-    f.render_widget(Paragraph::new(lines), inner);
+    app.cursor_pos = cursor;
+    app.page.show(f, area, inner, 0, lines);
 }
 
 // ─── MCP server 编辑页 ────────────────────────────────────────
 
-fn render_mcp_edit(f: &mut Frame, app: &App) {
+fn render_mcp_edit(f: &mut Frame, app: &mut App) {
     let mut area = f.area();
     if area.width > 120 {
         let excess = area.width - 120;
@@ -506,11 +535,12 @@ fn render_mcp_edit(f: &mut Frame, app: &App) {
     let label_w = 10;
     let value_w = (inner.width as usize).saturating_sub(label_w + 4);
     let mut lines: Vec<Line> = Vec::new();
+    let mut cursor: Option<(u16, u16)> = None;
+    let form = &app.config_form;
 
     // 字段顺序与按键导航同源（mcp_fields）：同一个列表在两处各排一遍必漂移
     for field in mcp_fields(server) {
-        let selected = app.config_form.mcp_field == field;
-        let editing = selected && app.config_form.editing.is_some();
+        let selected = form.mcp_field == field;
         let (label, note) = match field {
             // 「＋ 添加」行不是文本位：一个 ＋ 加「添加什么」就够
             McpField::Add(which) => {
@@ -520,7 +550,6 @@ fn render_mcp_edit(f: &mut Frame, app: &App) {
                         Span::styled(format!("＋ 添加{}", mcp_list_label(which)), subtle),
                     ],
                     selected,
-                    false,
                     inner.width as usize,
                 ));
                 continue;
@@ -539,25 +568,24 @@ fn render_mcp_edit(f: &mut Frame, app: &App) {
                 },
             ),
         };
-        let mut display = app.config_form.mcp_value();
-        if editing {
-            display.push('▏');
-        }
-        let mut parts = vec![
+        // 导航态显示存储值；编辑态缓冲就是当前值（mcp_value 两种情况都给）
+        let stored = form.mcp_value();
+        let (value, caret) = value_display(
+            selected.then(|| form.editing.as_ref()).flatten(),
+            &stored,
+            value_w,
+        );
+        let before = vec![
             Span::raw(" "),
-            Span::styled(
-                pad_to_width(label, label_w),
-                Style::default().fg(theme::subtle()),
-            ),
-            Span::styled(
-                truncate_width(&display, value_w),
-                Style::default().fg(theme::text()),
-            ),
+            Span::styled(pad_to_width(label, label_w), subtle),
         ];
-        if let Some(note) = note {
-            parts.push(Span::styled(format!("  {note}"), subtle));
+        let after = note
+            .map(|n| vec![Span::styled(format!("  {n}"), subtle)])
+            .unwrap_or_default();
+        if let Some(pos) = push_value_row(&mut lines, inner, selected, before, value, caret, after)
+        {
+            cursor = Some(pos);
         }
-        lines.push(row_line(parts, selected, editing, inner.width as usize));
     }
 
     lines.extend(footer(app, inner.width));
@@ -568,12 +596,13 @@ fn render_mcp_edit(f: &mut Frame, app: &App) {
         app.config_form.dirty,
         app.config_form.mcp_field_masked(),
     ));
-    f.render_widget(Paragraph::new(lines), inner);
+    app.cursor_pos = cursor;
+    app.page.show(f, area, inner, 0, lines);
 }
 
 // ─── 选择层（拉取结果 / 形态 / 默认模型）──────────────────────
 
-fn render_pick(f: &mut Frame, app: &App, title: &str) {
+fn render_pick(f: &mut Frame, app: &mut App, title: &str) {
     let area = crate::ui::base::layout::centered_rect(58, 58, f.area());
     f.render_widget(Clear, area);
     let is_pick_model = app.config_form.stage == ConfigStage::PickModel;
@@ -679,7 +708,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
                 Style::default().fg(theme::success()),
             ));
         }
-        lines.push(row_line(parts, selected, false, inner.width as usize));
+        lines.push(row_line(parts, selected, inner.width as usize));
     }
 
     lines.push(separator(inner.width));
@@ -687,7 +716,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
     lines.push(crate::ui::shell::hints::line(
         crate::ui::shell::hints::overlay(app),
     ));
-    f.render_widget(Paragraph::new(lines), inner);
+    app.page.show(f, area, inner, 0, lines);
 }
 
 // ─── 共享 ─────────────────────────────────────────────────────
@@ -743,7 +772,7 @@ mod tests {
     use crate::app::overlay::config_form::{
         ListRow, McpField, McpList, McpServerForm, McpShape, from_json,
     };
-    use crate::tests::{key, test_app};
+    use crate::tests::{CursorRecorder, key, screen_row, test_app};
 
     /// 画一帧整屏，把内容按行拼起来（与其它浮层的渲染断言同一套办法）
     fn draw(app: &mut App, width: u16, height: u16) -> String {
@@ -922,5 +951,73 @@ mod tests {
         app.config_form.mcp_field = McpField::Row(McpList::Headers, 1);
         let plain = flat(&draw(&mut app, 200, 30));
         assert!(!plain.contains("值已打码"), "非密文行不画这句: {plain}");
+    }
+
+    /// 停在 provider 编辑页、光标落在给定字段上的 App（显示名是 "DeepSeek"）
+    async fn edit_page_on(field: FieldRow) -> App {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({
+            "endpoints": [{
+                "id": "deepseek", "name": "DeepSeek", "protocol": "chat",
+                "base_url": "https://api.deepseek.com", "api_key": "", "env_key": "",
+                "models": []
+            }]
+        }));
+        app.config_form.list_row = ListRow::Provider(0);
+        app.config_form.stage = ConfigStage::Edit;
+        app.config_form.field = field;
+        app
+    }
+
+    /// 编辑态把真实终端光标落在光标所在格（输入法候选窗口的锚点）：← 走进文本
+    /// 中间后光标列跟着左移，而不是钉在行尾；退出编辑态收掉光标
+    #[tokio::test]
+    async fn editing_field_shows_the_terminal_caret_at_the_edit_position() {
+        let mut app = edit_page_on(FieldRow::Name).await;
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(100, 30)).unwrap();
+        app.handle_key(key(KeyCode::Enter));
+        terminal.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        // 值从「左边框 1 + 行首空格 1 + 标签 10」列起；显示名是第 2 行（标识之后）
+        let value_x = 1 + 1 + 10;
+        assert_eq!(app.cursor_pos, Some((value_x + 8, 2)), "编辑态光标在值尾");
+        app.handle_key(key(KeyCode::Left));
+        app.handle_key(key(KeyCode::Left));
+        terminal.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        assert_eq!(
+            app.cursor_pos,
+            Some((value_x + 6, 2)),
+            "← 之后光标列跟着左移"
+        );
+        app.handle_key(key(KeyCode::Esc));
+        terminal.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        assert_eq!(app.cursor_pos, None, "退出编辑态收掉光标");
+    }
+
+    /// 长值开窗：光标在末尾时窗口滚到尾部，画面上画的是值的尾段，光标仍落在
+    /// 字段里（不是被截断在看不见的地方）
+    #[tokio::test]
+    async fn long_value_windows_around_the_caret_so_it_stays_on_screen() {
+        let mut app = edit_page_on(FieldRow::BaseUrl).await;
+        let url = format!("https://example.com/{}", "x".repeat(80));
+        app.config_form.endpoints[0].base_url = url.clone();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
+        app.handle_key(key(KeyCode::Enter));
+        terminal.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        // 60 列：内宽 58，值宽 58 − 14 = 44，值从第 12 列起；100 列的值、光标在
+        // 末尾 → 窗口起点 57，画出来 43 个字符，光标贴在值区最右一格
+        let value_x = 12usize;
+        let caret = app.cursor_pos.expect("编辑态要给光标");
+        assert_eq!(caret.0 as usize, value_x + 43, "光标贴在值区最右一格");
+        let buffer = terminal.backend().buffer();
+        let row = screen_row(buffer, 4);
+        // 行里有汉字，按字符数（= 格子列号）取，不按字节
+        let shown: String = row.chars().skip(value_x).take(43).collect();
+        assert!(
+            shown.chars().all(|c| c == 'x'),
+            "画出来的是值的尾段: {row:?}"
+        );
+        assert!(url.ends_with(&shown), "尾段与值的末尾对上");
     }
 }

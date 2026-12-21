@@ -10,7 +10,8 @@
 //!   server」一路 ↑↓ 导航；Enter 按行类型分发（默认模型行 → 选模型层，
 //!   provider 行 / MCP 行 → 各自的编辑页，新增行 → 选形态层）；a 新增（按
 //!   光标所在节）、d 删整段（不可撤销，按两下才真删）、s 或 Ctrl+S 保存
-//! - 编辑页：↑↓ 选字段；文本字段 Enter 进编辑态（字符输入 / Backspace /
+//! - 编辑页：↑↓ 选字段；文本字段 Enter 进编辑态（←→ Home End 移动光标、字符
+//!   插在光标处、Backspace / Delete 删两侧、Ctrl+U 清空，都按字符走、中文不劈半；
 //!   Enter 确认 / Esc 取消）；协议用 ←→ 切换；模型行 Enter 改名、空格切
 //!   视觉开关、d 删除；r 从服务商拉取模型（进拉取结果层）；Esc 回列表
 //! - MCP 编辑页（McpEdit）：字段顺序由 mcp_fields 按形态展开，文本字段同
@@ -32,6 +33,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::app::input::EditBuffer;
 
 /// 选项（←→ 切换）：名字从 ModelApiKind 派生——手抄一份的下场是
 /// 加了新协议没人提醒，表单里永远切不到
@@ -571,8 +573,9 @@ pub struct ConfigFormState {
     pub field: FieldRow,
     /// MCP 编辑页当前字段（与 field 按 stage 二者其一有效）
     pub mcp_field: McpField,
-    /// 行内编辑缓冲（Some = 编辑态；None = 字段导航态）
-    pub editing: Option<String>,
+    /// 行内编辑位（Some = 编辑态；None = 字段导航态）：光标在缓冲里，←→ Home End
+    /// 能走进文本中间，Backspace / Delete 删光标两侧的字符
+    pub editing: Option<EditBuffer>,
     /// 选择层（PickModel/PickDefault）的候选与选中索引
     pub pick_items: Vec<String>,
     pub pick_selected: usize,
@@ -738,7 +741,7 @@ impl ConfigFormState {
             return String::new();
         };
         if let Some(buf) = &self.editing {
-            return buf.clone();
+            return buf.text.clone();
         }
         match self.field {
             FieldRow::Id => p.id.clone(),
@@ -787,7 +790,7 @@ impl ConfigFormState {
     /// 形态与「＋ 添加」不是文本位，显示空
     pub fn mcp_value(&self) -> String {
         if let Some(buf) = &self.editing {
-            return buf.clone();
+            return buf.text.clone();
         }
         let Some(server) = self.mcp_form() else {
             return String::new();
@@ -833,7 +836,7 @@ impl ConfigFormState {
     fn commit_or_cancel_edit(&mut self) {
         if self.stage == ConfigStage::Edit
             && self.field == FieldRow::ApiKey
-            && self.editing.as_deref().is_some_and(str::is_empty)
+            && self.editing.as_ref().is_some_and(|buf| buf.text.is_empty())
         {
             self.editing = None;
             return;
@@ -848,9 +851,10 @@ impl ConfigFormState {
             return;
         };
         if self.stage == ConfigStage::McpEdit {
-            self.commit_mcp_edit(buf);
+            self.commit_mcp_edit(buf.text);
             return;
         }
+        let buf = buf.text;
         let field = self.field;
         let Some(p) = self.current_mut() else { return };
         match field {
@@ -983,7 +987,7 @@ impl ConfigFormState {
         list.push(String::new());
         let index = list.len() - 1;
         self.mcp_field = McpField::Row(which, index);
-        self.editing = Some(String::new());
+        self.editing = Some(EditBuffer::default());
         self.dirty = true;
     }
 
@@ -1202,8 +1206,10 @@ impl App {
     pub(crate) fn handle_config_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        // 编辑态优先：Esc 取消、Enter 确认（都不借缓冲），其余进缓冲编辑
+        // 编辑态优先：Esc 取消、Enter 确认、Ctrl+S 保存（都不动缓冲），其余都是
+        // 文本编辑动作，落在缓冲的光标上
         if self.config_form.editing.is_some() {
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             match key.code {
                 KeyCode::Esc => self.config_form.editing = None,
                 // 确认（api_key 空缓冲 = 取消，见 commit_or_cancel_edit）
@@ -1219,7 +1225,7 @@ impl App {
                     if self.config_form.stage == ConfigStage::Edit
                         && self.config_form.field == FieldRow::ApiKey
                     {
-                        self.config_form.editing = Some(String::new());
+                        self.config_form.editing = Some(EditBuffer::default());
                         self.config_form.commit_edit();
                     }
                 }
@@ -1234,14 +1240,23 @@ impl App {
                     let Some(buf) = self.config_form.editing.as_mut() else {
                         return;
                     };
+                    let alt = key.modifiers.contains(KeyModifiers::ALT);
                     match key.code {
-                        KeyCode::Backspace => {
-                            buf.pop();
-                        }
-                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        KeyCode::Backspace => buf.backspace(),
+                        KeyCode::Delete => buf.delete(),
+                        KeyCode::Left => buf.move_left(),
+                        KeyCode::Right => buf.move_right(),
+                        KeyCode::Home => buf.move_home(),
+                        KeyCode::End => buf.move_end(),
+                        // Ctrl+A / Ctrl+E：行首 / 行尾（与主输入框同一套习惯）
+                        KeyCode::Char('a') if ctrl => buf.move_home(),
+                        KeyCode::Char('e') if ctrl => buf.move_end(),
+                        KeyCode::Char('u') if ctrl => {
                             buf.clear();
                         }
-                        KeyCode::Char(c) => buf.push(c),
+                        // 带 Ctrl / Alt 的字符不是文本：终端把未绑定的组合键送成
+                        // 「字符 + 修饰键」，插进字段就是一个莫名的字母
+                        KeyCode::Char(c) if !c.is_control() && !ctrl && !alt => buf.insert_char(c),
                         _ => {}
                     }
                 }
@@ -1335,7 +1350,7 @@ impl App {
                         ListRow::Provider(self.config_form.endpoints.len() - 1);
                     self.config_form.stage = ConfigStage::Edit;
                     self.config_form.field = FieldRow::Id;
-                    self.config_form.editing = Some(String::new());
+                    self.config_form.editing = Some(EditBuffer::default());
                     self.config_form.dirty = true;
                 }
             },
@@ -1479,7 +1494,7 @@ impl App {
                         && let Some(p) = self.config_form.endpoints.get_mut(pi) {
                         p.models.push(ModelForm::blank(""));
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
-                        self.config_form.editing = Some(String::new());
+                        self.config_form.editing = Some(EditBuffer::default());
                         self.config_form.dirty = true;
                     }
                 }
@@ -1495,7 +1510,7 @@ impl App {
                         self.config_form.message =
                             Some("留空 Enter=不改 · Ctrl+K=清除".into());
                     }
-                    self.config_form.editing = Some(initial);
+                    self.config_form.editing = Some(initial.into());
                 }
             },
             // 空格：模型行切换视觉开关
@@ -1583,7 +1598,7 @@ impl App {
             }
             KeyCode::Enter => match field {
                 McpField::Name | McpField::Command | McpField::Url | McpField::Row(..) => {
-                    self.config_form.editing = Some(self.config_form.mcp_edit_seed());
+                    self.config_form.editing = Some(self.config_form.mcp_edit_seed().into());
                 }
                 // ＋ 添加：新增一行并直接进编辑（参数 / 环境变量 / 请求头同一个动作）
                 McpField::Add(which) => self.config_form.add_mcp_row(which),
@@ -1681,7 +1696,7 @@ impl App {
                         self.config_form.list_row = ListRow::Mcp(i);
                         self.config_form.mcp_field = McpField::Name;
                         self.config_form.stage = ConfigStage::McpEdit;
-                        self.config_form.editing = Some(String::new());
+                        self.config_form.editing = Some(EditBuffer::default());
                         self.config_form.dirty = true;
                     }
                 }
@@ -1855,14 +1870,13 @@ impl App {
             self.config_form.field = field;
             self.config_form.mcp_field = mcp_field;
         }
-        if let Some(models) = models
-            && !models.is_empty()
-        {
-            self.agent.models = models;
+        // 保存后回读的清单与打开 /model 的刷新走同一条路（self.agent.models 只在那里写）
+        if let Some(models) = models {
+            self.apply_model_list(Ok(models));
         }
         match switched {
             Some((model, Ok(()))) => {
-                self.env.model = model.clone();
+                self.env.model = wem_protocol::wire::agent::model::model_part(&model).to_string();
                 self.config_form.message = Some(format!("✓ 已保存，模型已切换 → {model}"));
             }
             Some((_, Err(e))) => {
@@ -1905,7 +1919,7 @@ mod tests {
 
     use super::*;
     use crate::app::OverlayKind;
-    use crate::tests::{key, test_app};
+    use crate::tests::{ctrl, key, test_app};
 
     /// 保存不能抹掉表单没展示的字段：打开一次 /config 按 s，wem.json 里手配的
     /// reasoning_effort / thinking_* / max_tokens / temperature / http_headers
@@ -1922,7 +1936,7 @@ mod tests {
                 "thinking_budget": 2048,
                 "max_tokens": 8192,
                 "temperature": 0.3,
-                "http_headers": {"X-A": "1"},
+                "http_headers": {"X-A": "1", "X-Session": "${session_id}"},
                 "env_http_headers": {"X-B": "ENV"}
             }]
         });
@@ -2175,12 +2189,12 @@ mod tests {
         form.list_row = ListRow::Provider(0);
         // 空缓冲 Enter = 取消：key 保持打码值，不算有改动
         form.field = FieldRow::ApiKey;
-        form.editing = Some(String::new());
+        form.editing = Some(EditBuffer::default());
         form.commit_or_cancel_edit();
         assert_eq!(form.endpoints[0].api_key, "***3456");
         assert!(!form.dirty);
         // 有输入 = 正常提交（dirty 置位）
-        form.editing = Some("sk-new".into());
+        form.editing = Some("sk-new".to_string().into());
         form.commit_or_cancel_edit();
         assert_eq!(form.endpoints[0].api_key, "sk-new");
         assert!(form.dirty);
@@ -2672,7 +2686,13 @@ mod tests {
         app.config_form.mcp_field = McpField::Command;
         app.handle_key(key(KeyCode::Char('a')));
         assert_eq!(app.config_form.mcp_field, McpField::Row(McpList::Args, 0));
-        assert_eq!(app.config_form.editing.as_deref(), Some(""));
+        assert_eq!(
+            app.config_form
+                .editing
+                .as_ref()
+                .map(|buf| buf.text.as_str()),
+            Some("")
+        );
         type_text(&mut app, "-y");
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(app.config_form.mcp_servers[0].args, vec!["-y"]);
@@ -2697,7 +2717,6 @@ mod tests {
     #[tokio::test]
     async fn ctrl_s_saves_from_the_edit_page_and_commits_the_buffer() {
         use crate::app::async_ops::BackendCommand;
-        use crate::tests::ctrl;
 
         let mut app = mcp_app().await;
         app.config_form.mcp_servers = vec![stdio_server("s")];
@@ -2731,6 +2750,132 @@ mod tests {
                 BackendCommand::WriteAgentConfig { .. }
             )),
             "s 也要发保存请求"
+        );
+    }
+
+    // ─── 字段编辑的光标 ─────────────────────────────────────
+
+    /// 编辑态的光标能走进文本中间：←→ Home End 移动、字符插在光标处、Backspace /
+    /// Delete 各删一侧，确认后写回的是改过的值
+    #[tokio::test]
+    async fn field_edit_moves_the_caret_into_the_text_and_edits_there() {
+        let mut app = mcp_app().await;
+        app.config_form.list_row = ListRow::Provider(0);
+        app.config_form.stage = ConfigStage::Edit;
+        app.config_form.field = FieldRow::Name;
+        // Enter 进编辑态：缓冲带着当前值「DeepSeek」，光标在尾
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            app.config_form.editing.as_ref().map(|buf| buf.cursor),
+            Some("DeepSeek".len())
+        );
+        // ← 三次停在 S 之后，插入 X
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Left));
+        }
+        app.handle_key(key(KeyCode::Char('X')));
+        assert_eq!(
+            app.config_form
+                .editing
+                .as_ref()
+                .map(|buf| buf.text.as_str()),
+            Some("DeepSXeek")
+        );
+        // Home 到行首，Delete 删掉 D
+        app.handle_key(key(KeyCode::Home));
+        app.handle_key(key(KeyCode::Delete));
+        // End 到行尾，Backspace 删掉 k
+        app.handle_key(key(KeyCode::End));
+        app.handle_key(key(KeyCode::Backspace));
+        // Enter 确认：写回显示名
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.endpoints[0].name, "eepSXee");
+        assert!(app.config_form.dirty);
+        assert!(app.config_form.editing.is_none(), "确认后退出编辑态");
+    }
+
+    /// 中文按字移动：← 退一个汉字（不是半个字节），退格删整个字，光标始终落在
+    /// 字符边界上
+    #[tokio::test]
+    async fn field_edit_moves_by_character_for_chinese_text() {
+        let mut app = mcp_app().await;
+        app.config_form.list_row = ListRow::Provider(0);
+        app.config_form.stage = ConfigStage::Edit;
+        app.config_form.field = FieldRow::Name;
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(ctrl('u')); // 清空
+        type_text(&mut app, "模型配置");
+        app.handle_key(key(KeyCode::Left));
+        app.handle_key(key(KeyCode::Left));
+        {
+            let buf = app.config_form.editing.as_ref().expect("仍在编辑态");
+            assert_eq!(buf.cursor, "模型".len(), "光标停在「配」之前");
+            assert!(buf.text.is_char_boundary(buf.cursor));
+        }
+        app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(
+            app.config_form
+                .editing
+                .as_ref()
+                .map(|buf| buf.text.as_str()),
+            Some("模配置"),
+            "退格删掉整个「型」"
+        );
+    }
+
+    /// Ctrl+A / Ctrl+E 是行首 / 行尾（与主输入框同一套习惯）；带修饰键的字符不进
+    /// 文本（否则 Ctrl+D 会在字段里多出一个 d）
+    #[tokio::test]
+    async fn field_edit_jumps_to_ends_with_ctrl_a_and_e_and_ignores_modified_chars() {
+        let mut app = mcp_app().await;
+        app.config_form.list_row = ListRow::Provider(0);
+        app.config_form.stage = ConfigStage::Edit;
+        app.config_form.field = FieldRow::Name;
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(ctrl('a'));
+        assert_eq!(
+            app.config_form.editing.as_ref().map(|buf| buf.cursor),
+            Some(0),
+            "Ctrl+A 到行首"
+        );
+        app.handle_key(ctrl('e'));
+        assert_eq!(
+            app.config_form.editing.as_ref().map(|buf| buf.cursor),
+            Some("DeepSeek".len()),
+            "Ctrl+E 到行尾"
+        );
+        app.handle_key(ctrl('d'));
+        assert_eq!(
+            app.config_form
+                .editing
+                .as_ref()
+                .map(|buf| buf.text.as_str()),
+            Some("DeepSeek"),
+            "Ctrl+D 不是文本"
+        );
+    }
+
+    /// 粘贴落在光标处（不是追加到末尾），换行压成空格
+    #[tokio::test]
+    async fn paste_lands_at_the_caret_inside_the_field() {
+        let mut app = mcp_app().await;
+        app.config_form.list_row = ListRow::Provider(0);
+        app.config_form.stage = ConfigStage::Edit;
+        app.config_form.field = FieldRow::Name;
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Home));
+        app.handle_paste("新名字\n第二行");
+        assert_eq!(
+            app.config_form
+                .editing
+                .as_ref()
+                .map(|buf| buf.text.as_str()),
+            Some("新名字 第二行DeepSeek")
+        );
+        assert_eq!(
+            app.config_form.editing.as_ref().map(|buf| buf.cursor),
+            Some("新名字 第二行".len()),
+            "光标停在贴进来的内容之后"
         );
     }
 }

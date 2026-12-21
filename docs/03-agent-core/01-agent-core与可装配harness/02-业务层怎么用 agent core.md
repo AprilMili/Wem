@@ -228,7 +228,6 @@ let outcome = AgentRuntime::deliver(
     Delivery {
         input: crate::agent::sessions::inbound_source::InboundSource::User.queued(message, mode),
         request_id: normalized_request_id,
-        on_done: None,
         run_lease: Some(run_lease),
         wake: true,
     },
@@ -243,11 +242,12 @@ let outcome = AgentRuntime::deliver(
 pub struct Delivery {
     pub input: crate::agent::inbox::QueuedInput,   // 消息 + 优先级 + 生效时机 + 来源
     pub request_id: Option<String>,                // 用户请求的幂等键，只有用户消息带
-    pub on_done: Option<DoneCallback>,             // 这一轮结束的回调，子 agent 回待机时用
     pub run_lease: Option<WorkLease>,              // 真正起轮时交给执行任务持有
     pub wake: bool,                                // false = 只入队不起轮，任务进度报告用
 }
 ```
+
+这里没有「跑完之后的回调」。一轮结束只有 `RunSettled` 一个出口，在事件流上；要在一轮结束后做事的业务订阅事件流。`wem-agent` 的子 agent 收尾就是这么做的（`agent/sessions/session/subagents/observe.rs`）。
 
 `deliver` 在一把锁里按顺序做四件事（`AgentRuntime::deliver`）：先查幂等，再写入队账、入队、发「已入队」事件，最后看闲不闲。闲就起一轮，忙就只入队。关键的几行：
 

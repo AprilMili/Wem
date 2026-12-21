@@ -54,7 +54,11 @@ impl OpenaiCompletions {
     /// - api_key 为空（ollama/vLLM 这类本地服务商不需要 key，发空 Bearer 会被严格网关 401）
     /// - http_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = crate::model::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::model::http::apply_headers(
+            req,
+            &self.config.http_headers,
+            self.config.prompt_cache_key.as_deref(),
+        );
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
@@ -758,5 +762,80 @@ mod tests {
         assert_eq!(out[2]["tool_call_id"], "call_b");
         assert_eq!(out[3]["role"], "user");
         assert_eq!(out[3]["content"][0]["type"], "image_url");
+    }
+
+    /// 会话头占位在协议层真被换掉：假服务端接住请求，头里带的是 prompt_cache_key 的值
+    #[tokio::test]
+    async fn session_placeholder_header_carries_the_prompt_cache_key() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("测试用的本机端口可绑定");
+        let addr = listener.local_addr().expect("已绑定的端口有地址");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("模型客户端会连上来");
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request_is_complete(&request) {
+                let n = sock.read(&mut buf).await.expect("读取请求");
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(response.as_bytes()).await.expect("写回响应");
+            String::from_utf8_lossy(&request).into_owned()
+        });
+
+        let config = EndpointConfig {
+            base_url: format!("http://{addr}/v1"),
+            model: "test-model".into(),
+            api_key: "test-key".into(),
+            http_headers: std::collections::HashMap::from([(
+                "x-opencode-session".to_string(),
+                "${session_id}".to_string(),
+            )]),
+            no_vision_text: Some("<no-vision>".into()),
+            prompt_cache_key: Some("main-session-1".into()),
+            ..EndpointConfig::default()
+        };
+        let api = OpenaiCompletions::new(config);
+        let text = api
+            .complete_generation("sys", &[], &[])
+            .await
+            .expect("假服务端回了 200 与一句话");
+        assert_eq!(text, "ok");
+
+        let received = server.await.expect("假服务端任务正常收尾");
+        assert!(
+            received
+                .to_ascii_lowercase()
+                .contains("x-opencode-session: main-session-1"),
+            "{received}"
+        );
+    }
+
+    /// 请求读全了：头部收尾的空行在，且正文长度达到 Content-Length 声明值
+    fn request_is_complete(raw: &[u8]) -> bool {
+        let Some(split) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&raw[..split]);
+        let declared = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if !name.eq_ignore_ascii_case("content-length") {
+                return None;
+            }
+            value.trim().parse::<usize>().ok()
+        });
+        raw.len() - split - 4 >= declared.unwrap_or(0)
     }
 }

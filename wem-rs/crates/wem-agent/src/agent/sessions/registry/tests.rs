@@ -2,6 +2,55 @@
 
 use super::*;
 
+/// 建会话的 model 认清单里的选择串（<端点>/<模型>），落到配置里的是裸模型名
+///（roster 与发给 API 的名字都读它）；裸名与空串原样不动
+#[tokio::test]
+async fn create_session_stores_the_bare_model_name_for_a_prefixed_selection() {
+    use crate::agent::catalog::build_catalog;
+    use crate::agent::catalog::declaration::{EndpointInfo, test_model};
+    use crate::agent::catalog::model_settings::ModelSettings;
+    use crate::agent::catalog::snapshot::CatalogSnapshot;
+    use wem_agent_core::model::ModelApiKind;
+
+    let data_root = tempfile::tempdir().unwrap();
+    let mut settings = ModelSettings::default();
+    settings.endpoints = vec![EndpointInfo {
+        id: "GLM".into(),
+        name: "GLM".into(),
+        base_url: "https://open.bigmodel.cn/api/anthropic".into(),
+        protocol: ModelApiKind::AnthropicMessages,
+        models: vec![test_model("glm-5.3", None)],
+        ..EndpointInfo::blank("GLM")
+    }];
+    let mgr = SessionRegistry::with_db(
+        crate::repo::init_memory_db(),
+        CatalogSnapshot {
+            catalog: build_catalog(&settings).expect("装配测试用的模型目录"),
+            ..CatalogSnapshot::default()
+        },
+        SessionSettings::default(),
+        crate::agent::tools::ToolRegistry::new(),
+        data_root.path(),
+        &data_root.path().join("assistant"),
+    );
+
+    for (given, stored) in [("GLM/glm-5.3", "glm-5.3"), ("glm-5.3", "glm-5.3"), ("", "")] {
+        let id = mgr
+            .create_session(AgentConfig {
+                model: given.into(),
+                working_dir: data_root.path().to_path_buf(),
+                ..Default::default()
+            })
+            .expect("create session");
+        let config = mgr
+            .get_session(&id)
+            .unwrap()
+            .config_of(&crate::repo::agent_repo::main_agent_key(&id))
+            .expect("主 agent 配置在表里");
+        assert_eq!(config.model, stored, "建会话传入 {given:?}");
+    }
+}
+
 /// 全局助手创建分流：folder 归 NULL、锚点强制 ~/.wem/workspace（目录落盘）；
 /// 文件夹会话维持 folder 派生不变
 #[tokio::test]

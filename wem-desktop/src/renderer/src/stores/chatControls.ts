@@ -7,7 +7,7 @@
  * 动作只读写自己那块，不会碰到别的会话。两个 store 把「读一块 / 改一块」交进来就能用。
  */
 
-import { compactSession, listPermissions, resolvePermission, resolveQuestions, setSessionModel } from '@/api/agent'
+import { compactSession, listPermissions, modelPart, resolvePermission, resolveQuestions, setSessionModel } from '@/api/agent'
 import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
 import type { ChatShard } from '@/stores/chatShard'
 import { type ThinkingLevel, hasThinking, thinkingToRpc } from '@/stores/chat-kit'
@@ -45,11 +45,12 @@ export function chatControls(host: ChatShardHost) {
       )
     },
 
-    async setModel(key: string, model: string): Promise<void> {
-      host.patch(key, { model })
+    async setModel(key: string, selection: string): Promise<void> {
+      // 本地留裸模型名（会话配置、芯片显示都是它）；发回 daemon 的是清单串
+      host.patch(key, { model: modelPart(selection) })
       const sessionId = host.shard(key)?.ctx.sessionId
       if (sessionId) {
-        await setSessionModel(sessionId, { model }).catch((e) => console.error('[chat] set model', e))
+        await setSessionModel(sessionId, { model: selection }).catch((e) => console.error('[chat] set model', e))
       }
     },
 

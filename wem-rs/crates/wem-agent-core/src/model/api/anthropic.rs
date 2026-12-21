@@ -80,8 +80,11 @@ impl AnthropicMessages {
         url: &str,
         body: &MessagesRequest,
     ) -> Result<reqwest::Response, ModelApiError> {
-        let request =
-            crate::model::http::apply_headers(self.client.post(url), &self.config.http_headers);
+        let request = crate::model::http::apply_headers(
+            self.client.post(url),
+            &self.config.http_headers,
+            self.config.prompt_cache_key.as_deref(),
+        );
         request
             .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", "2023-06-01")

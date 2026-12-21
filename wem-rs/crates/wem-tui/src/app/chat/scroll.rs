@@ -1,6 +1,6 @@
 use ratatui::layout::Rect;
 
-use crate::ui::base::selection::SelectionState;
+use crate::ui::base::selection::{SelectionState, cell_pos};
 
 pub struct ScrollState {
     pub offset: usize,
@@ -67,12 +67,7 @@ impl ScrollState {
 
     /// 终端 cell → (绝对视觉行, 列相对聊天区)
     pub fn selection_pos(&self, col: u16, row: u16) -> Option<(usize, u16)> {
-        let ca = self.chat_area;
-        if row < ca.y || row >= ca.y + ca.height {
-            return None;
-        }
-        let abs = self.offset + (row - ca.y) as usize;
-        Some((abs, col.saturating_sub(ca.x)))
+        cell_pos(self.chat_area, self.offset, col, row)
     }
 
     pub fn selection_start(&mut self, col: u16, row: u16) {

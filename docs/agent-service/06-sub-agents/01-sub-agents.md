@@ -162,6 +162,23 @@ Idle：派发并启动
 Hibernated：从事件流重建 Runtime，再派发
 ```
 
+### 状态变化通知
+
+子 Agent 的状态变化走一条通道：会话的通知总线（`NoticeBus`，`agent/sessions/notice_bus.rs`）。会话把每一种变化做成一条 `Notice::sub_agent_state`，投给主 Agent；主 Agent 在下一个决策边界读到它，和读 `send_to_main` 交回的报告是同一条路。
+
+四种变化，叫醒规则只有两种。措辞和规则都写在 `SubAgentState` 里，只有这一份：
+
+```text
+Standby     一轮跑完回待机              只记录，不叫醒
+Failed      一轮失败，结果没有交回        叫醒
+Interrupted 当前这一轮被主 Agent 打断    叫醒
+Released    被主 Agent 释放              叫醒
+```
+
+回待机不叫醒，因为结果已经经 `send_to_main` 到达，再叫一次就是两次。另外三种要叫醒：失败没交回结果、被打断、被释放，这三种情况下主 Agent 等的那个回报不会来，它得知道。
+
+一轮结束由谁收尾，按结局分。取消的那一轮归取消方：打断、释放、销毁各自落状态。完成和失败归成员的观察任务（`agent/sessions/session/subagents/observe.rs`）。观察任务订阅成员自己的事件流，收到 `RunSettled` 就把运行时置回待机、把状态和摘要写进 `agents` 表，再发上表里的通知。内核在这里不回调业务，它只发事件。队列续跑的那一轮也发 `RunSettled`，所以观察任务同样盖住它。
+
 ## 六、上下文与历史
 
 子 Agent 有自己的消息窗口和事件流。主对话只看到通过 `send_to_main` 交回的完整报告，不直接展开子 Agent 的完整执行过程。

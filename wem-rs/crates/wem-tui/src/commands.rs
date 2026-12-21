@@ -4,6 +4,7 @@
 
 use crate::app::root::agent_comm::Outgoing;
 use crate::app::{App, ChatEntry};
+use wem_protocol::wire::agent::model::model_part;
 
 /// 一条内置命令：名称 + 一行描述。命令的「执行」归各客户端（/sessions 是界面行为、
 /// /compact 是一次 RPC），这份表只供补全与帮助用。它不再出线：终端是唯一读它的地方，
@@ -269,8 +270,14 @@ impl App {
                             models.join(", ")
                         ),
                     });
-                } else if self.agent.models.iter().any(|m| m == &name) {
-                    self.request_session_model(name);
+                } else if let Some(entry) = self
+                    .agent
+                    .models
+                    .iter()
+                    .find(|entry| *entry == &name || model_part(entry) == name)
+                    .cloned()
+                {
+                    self.request_session_model(entry);
                 } else {
                     self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("模型 '{name}' 未注册（/model 查看可用）"),
@@ -684,9 +691,9 @@ mod tests {
         assert!(
             matches!(
                 app.drain_backend_commands().pop().map(|command| command.command),
-                Some(BackendCommand::SetModel { model, .. }) if model == "test"
+                Some(BackendCommand::SetModel { model, .. }) if model == "test/test"
             ),
-            "切会话应提交会话模型命令"
+            "裸模型名也认，发回匹配到的清单条目"
         );
 
         app.handle_slash_command("/model default");

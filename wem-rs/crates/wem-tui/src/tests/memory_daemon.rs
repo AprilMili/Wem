@@ -24,11 +24,23 @@ use crate::daemon_api::{DaemonApi, SessionLoadError, StartChatRequest};
 /// DaemonApi 的内存实现（AgentRuntime + 内存库）
 pub(crate) struct MemoryDaemon {
     runtime: Arc<SessionRegistry>,
+    /// agent.model.list 的返回值：建时取注册表目录的一份，测试可改它模拟 daemon
+    /// 热重载后清单变了（注册表的目录在测试里换不了）
+    models: std::sync::Mutex<Vec<String>>,
 }
 
 impl MemoryDaemon {
     pub(crate) fn new(runtime: Arc<SessionRegistry>) -> Self {
-        Self { runtime }
+        let models = runtime.list_models();
+        Self {
+            runtime,
+            models: std::sync::Mutex::new(models),
+        }
+    }
+
+    /// 模拟 daemon 热重载后的清单变化：下一次 agent.model.list 返回它
+    pub(crate) fn set_models(&self, models: Vec<String>) {
+        *self.models.lock().unwrap_or_else(|e| e.into_inner()) = models;
     }
 }
 
@@ -198,7 +210,11 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
-        Ok(self.runtime.list_models())
+        Ok(self
+            .models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 
     async fn list_session_summaries(

@@ -24,6 +24,7 @@ use crate::agent::tools::{
 };
 
 use super::context_manager::ContextManagerFactory;
+use super::context_policy::effective_context_budget_tokens;
 use super::model_selector::ModelSelector;
 use super::recorder::{InMemoryRecorder, RunRecorder};
 use super::resources::ExecutionResources;
@@ -89,6 +90,56 @@ impl ComponentSet {
             execution: Arc::new(ExecutionResources::without_capabilities()),
             // 身份占位：产品按 scope / agent 换成会话的事件流
             sink: Arc::new(AgentEventStream::new("standalone", "main")),
+        }
+    }
+}
+
+// ─── 按路由解析 ────────────────────────────────────────────────────────
+
+/// 当前路由解析出的模型与上下文预算。Turn 开始时解析一次、Turn 内不变；
+/// 模型切换落地后也解析一次，用来立刻广播新预算
+#[derive(Clone)]
+pub struct ResolvedModel {
+    pub model: String,
+    /// 协议适配器；None = 模型未注册
+    pub api: Option<Arc<dyn crate::model::ModelApi>>,
+    pub context_budget_tokens: u32,
+}
+
+impl ComponentSet {
+    /// 按关联键问选择器要模型，窗口取模型声明、配置上限只能往小收。
+    /// 路由失败时预算按失败回报里带的窗口算（没有就按默认），下游照常报「模型未注册」
+    pub fn resolve_model(&self, agent_key: &str, context_max_tokens: Option<u32>) -> ResolvedModel {
+        let (model, api, model_window) = match self.model.resolve(agent_key) {
+            Ok(route) => (
+                route.name,
+                Some(route.api),
+                Some(route.capabilities.context_window),
+            ),
+            Err(failure) => {
+                // 路由失败的原因要留痕：模型未注册或没有对应端点，
+                // 下游 generate_model_output 只报「模型未注册」，因只在日志里
+                tracing::warn!(
+                    model = %failure.requested,
+                    %failure.message,
+                    "模型路由失败"
+                );
+                (
+                    failure.requested,
+                    None,
+                    failure
+                        .capabilities
+                        .map(|capabilities| capabilities.context_window),
+                )
+            }
+        };
+        ResolvedModel {
+            model,
+            api,
+            context_budget_tokens: effective_context_budget_tokens(
+                model_window,
+                context_max_tokens,
+            ),
         }
     }
 }

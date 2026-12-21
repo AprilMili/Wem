@@ -70,6 +70,19 @@ impl Notice {
         }
     }
 
+    /// 子 agent 的一次状态变化：正文与叫醒规则都在 SubAgentState 里，这里只路由
+    pub fn sub_agent_state(agent_id: &str, name: String, state: SubAgentState) -> Self {
+        Self {
+            target_agent_id: Some(MAIN_AGENT_ID.to_string()),
+            text: state.text(),
+            source: InboundSource::SubAgent {
+                id: agent_id.to_string(),
+                name,
+            },
+            wakes: state.wakes(),
+        }
+    }
+
     /// 作业周期进度：同样回给发起该作业的 agent（主 agent 记 None）。
     /// 与完成通知的区别只在 source——它不唤醒空闲 agent（见 Notice::wakes），
     /// 所以内容会留在队列里，等下一次本来就要动起来时在边界被看到
@@ -144,6 +157,50 @@ impl Notice {
             format!("{label} {}", self.text)
         };
         self.source.message(text)
+    }
+}
+
+/// 子 agent 的一次状态变化（发给主 agent）。措辞与叫醒规则只在这里写一份。
+/// 回待机是常态，只记录不叫醒：结果本身经 send_to_main 到达，再叫一次就是两次；
+/// 失败没交回结果、被打断、被释放都得叫醒——不叫，主 agent 就一直等一个不会来的回报
+#[derive(Debug, Clone)]
+pub enum SubAgentState {
+    /// 一轮跑完回待机，结果已交回（或本就没有要交的）
+    Standby { summary: String },
+    /// 一轮失败，结果没有交回
+    Failed { reason: String, summary: String },
+    /// 当前这一轮被主 agent 打断
+    Interrupted,
+    /// 被主 agent 释放，不再是本会话的成员
+    Released,
+}
+
+impl SubAgentState {
+    fn text(&self) -> String {
+        match self {
+            Self::Standby { summary } => format!("这一轮跑完，已回待机：{summary}"),
+            Self::Failed { reason, summary } => format!(
+                "子 agent run 失败，任务未完成：{reason}\n最后的输出：{summary}\n\
+                 它已回待机；需要的话用 send_to_sub_agent 唤醒它继续，或 release_agent 释放。"
+            ),
+            Self::Interrupted => {
+                "当前这一轮已被主 agent 打断（未回报结果）。它已回待机、上下文保留：\
+                 要它继续就再派活（send_to_sub_agent），不要了就 release_agent 释放。"
+                    .to_string()
+            }
+            Self::Released => {
+                "已被主 agent 释放，不再是本会话的成员：上下文与它名下的后台任务一并收走，\
+                 之后不能再给它派活。"
+                    .to_string()
+            }
+        }
+    }
+
+    fn wakes(&self) -> bool {
+        match self {
+            Self::Standby { .. } => false,
+            Self::Failed { .. } | Self::Interrupted | Self::Released => true,
+        }
     }
 }
 
@@ -435,6 +492,53 @@ mod tests {
             attention.source,
             InboundSource::TaskProgress { .. }
         ));
+    }
+
+    /// 子 agent 的四种状态变化各走各的叫醒规则：回待机只记录，失败 / 打断 / 释放叫醒；
+    /// 来源都是 SubAgent（带它的 id 与名字），目标都是主 agent
+    #[test]
+    fn sub_agent_states_map_to_sources_and_wake_rules() {
+        let states = [
+            (
+                SubAgentState::Standby {
+                    summary: "干完了".into(),
+                },
+                false,
+                "已回待机：干完了",
+            ),
+            (
+                SubAgentState::Failed {
+                    reason: "provider 400".into(),
+                    summary: "干了一半".into(),
+                },
+                true,
+                "run 失败，任务未完成：provider 400",
+            ),
+            (SubAgentState::Interrupted, true, "已被主 agent 打断"),
+            (SubAgentState::Released, true, "已被主 agent 释放"),
+        ];
+        for (state, wakes, expected) in states {
+            let notice = Notice::sub_agent_state("sub-1", "worker".into(), state);
+            assert_eq!(
+                notice.target_agent_id.as_deref(),
+                Some(MAIN_AGENT_ID),
+                "状态变化都发给主 agent"
+            );
+            assert!(
+                matches!(
+                    &notice.source,
+                    InboundSource::SubAgent { id, name } if id == "sub-1" && name == "worker"
+                ),
+                "来源带成员的 id 与名字：{:?}",
+                notice.source
+            );
+            assert_eq!(notice.wakes(), wakes, "叫醒规则：{expected}");
+            assert!(
+                notice.text.contains(expected),
+                "正文应含「{expected}」：{}",
+                notice.text
+            );
+        }
     }
 
     /// 退休中断说明：指明是哪个任务、并说明为什么没有结果

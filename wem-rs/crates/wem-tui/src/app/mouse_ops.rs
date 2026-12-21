@@ -80,7 +80,10 @@ impl App {
         if self.landing {
             return;
         }
-        if matches!(self.modal(), Some(Modal::Context)) {
+        // 整块页面（浮层 / 上下文页）盖住了对话区、输入框与单元条：手势归页面的
+        // 选区。落到背后的视图上的话，拖选复制出来的是看不见的对话文字
+        if self.page_open() {
+            self.page.press(col, row);
             return;
         }
         if self.units.hit_test(col, row).is_some() {
@@ -120,6 +123,10 @@ impl App {
         if self.landing {
             return;
         }
+        if self.page_open() {
+            self.page.drag(col, row);
+            return;
+        }
         // 输入框内拖选：锚点不动，光标跟着走（选区 = 锚点到光标）
         if self.input_drag {
             self.input.cursor = self.input.byte_at_screen(self.input_area, col, row);
@@ -135,6 +142,13 @@ impl App {
     pub fn mouse_release(&mut self, col: u16, row: u16) -> bool {
         if self.landing {
             self.mouse_down = None;
+            return false;
+        }
+        // 页面上的手势到页面为止：不复制背后的对话，也不把抬键当成对单元条 /
+        // 折叠行的点击（它们都在页面背后，看不见）
+        if self.page_open() {
+            self.mouse_down = None;
+            self.page.release(col, row);
             return false;
         }
         // 输入框里的这次手势到此结束：拖出了选区就复制（与对话区同一手感）。
@@ -249,7 +263,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use crate::tests::test_app;
+    use crate::app::OverlayKind;
+    use crate::tests::{find_text_cell, roster_with, test_app};
 
     /// 拖选回归：真实整屏渲染后在对话区按下并拖动 → 应产生选区（抬键即复制）。
     /// 实拍「鼠标选不了内容」的判据就落在这里：任一闸（模态 / 可编辑性 /
@@ -600,5 +615,75 @@ mod tests {
         assert_eq!(app.input.cursor, 2, "光标应落在点击处");
         assert!(app.input.selection().is_none(), "单击不建立选区");
         assert!(app.input_focused, "点输入框要拿到焦点");
+    }
+
+    // ─── 整块页面上的选区 ─────────────────────────────────────
+
+    /// 整块页面上的拖选复制的是页面上看到的文字：手势若落到背后的对话选区上，
+    /// 复制出来的是看不见的对话内容（或什么都没有）——「/config 里复制不了」的根因
+    #[tokio::test]
+    async fn dragging_over_the_config_page_copies_the_page_not_the_chat_behind_it() {
+        use crate::app::overlay::config_form::from_json;
+
+        let mut app = test_app().await;
+        app.main.chat.push_entry(crate::app::ChatEntry::SystemInfo {
+            text: "背后的对话文字".into(),
+        });
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({
+            "endpoints": [{
+                "id": "alpha", "name": "Alpha", "protocol": "chat",
+                "base_url": "https://alpha.example", "api_key": "", "env_key": "",
+                "models": []
+            }]
+        }));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let (col, row) = find_text_cell(term.backend().buffer(), "Alpha");
+
+        app.mouse_press(col, row);
+        app.mouse_drag(col + 5, row);
+        app.mouse_release(col + 5, row);
+
+        assert_eq!(
+            app.page.copied_text.as_deref(),
+            Some("Alpha"),
+            "复制的是页面上选中的那段"
+        );
+        assert!(
+            app.main.scroll.selection.anchor.is_none(),
+            "背后的对话选区不动"
+        );
+        assert!(
+            app.main.scroll.copied_text.is_none(),
+            "也没有复制背后的对话"
+        );
+    }
+
+    /// 页面盖住了执行单元条：在条的位置点击不该切走观察目标（条在页面背后，看不见）
+    #[tokio::test]
+    async fn clicking_where_the_hidden_units_bar_sits_does_not_switch_view() {
+        let mut app = test_app().await;
+        app.units.apply_roster(roster_with(&["s1"], &[]));
+        app.picker.open(OverlayKind::Config);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let bar = app.units.bar_area.expect("渲染后应有条区域");
+        let (_, _, x, w) = app
+            .units
+            .bar_segments
+            .iter()
+            .find(|(t, _, _, _)| matches!(t, crate::app::ObserveTarget::Sub(_)))
+            .cloned()
+            .expect("名册里有子 agent 段");
+
+        app.mouse_press(x + w / 2, bar.y);
+        app.mouse_release(x + w / 2, bar.y);
+
+        assert_eq!(
+            app.units.observe,
+            crate::app::ObserveTarget::Main,
+            "页面背后的条不该被点到"
+        );
     }
 }

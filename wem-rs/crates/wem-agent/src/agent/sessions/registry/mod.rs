@@ -216,6 +216,15 @@ impl SessionRegistry {
         // 全局助手：归属 NULL（不进文件夹列表），锚点强制 ~/.wem/workspace
         //（首次创建即落盘；请求方传的 working_dir 对助手无意义，忽略）
         let mut config = config;
+        // 客户端可能把清单里的选择串（<端点>/<模型>）原样传来：落配置的只能是裸模型名
+        //（roster 与发给 API 的名字都读它）。空串不动——「跟随全局默认」是合法配置
+        if !config.model.trim().is_empty()
+            && let Some(entry) = crate::agent::catalog::snapshot::load(&self.deps.catalog)
+                .catalog
+                .resolve(&config.model)
+        {
+            config.model = entry.model().to_string();
+        }
         // allowed_tools 保留为筛选策略；每个 Step 再与工具箱解析成 AgentToolSet。
         if config.is_global {
             let ws = self.assistant_working_dir.clone();

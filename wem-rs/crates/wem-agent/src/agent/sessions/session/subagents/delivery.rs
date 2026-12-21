@@ -17,7 +17,7 @@ impl Session {
             .collect();
         let mut changed = false;
         for (key, entry) in candidates {
-            let (runtime, run) = {
+            let runtime = {
                 let entry = entry.lock().await;
                 if entry.transition.is_some() || entry.last_active.elapsed() < timeout {
                     continue;
@@ -25,15 +25,8 @@ impl Session {
                 let Some(runtime) = entry.runtime.clone() else {
                     continue;
                 };
-                (runtime, entry.run.clone())
+                runtime
             };
-            // 非阻塞判断这一轮是否真的跑完。
-            // 等待语义会把整轮扫描钉在第一个候选上（run 句柄在正常收尾后不会从成员表清掉，不能按「有没有句柄」判断）。
-            // 一旦卡住，后面的 agent 就再也不会被检查。
-            // 表现正是「空闲很久也没休眠」
-            if run.as_ref().is_some_and(|handle| !handle.is_done()) {
-                continue;
-            }
             // 有后台任务在跑就不是「真空闲」：休眠会销毁 runtime，而任务完成
             // 通知还要送到它这里——先等任务收束，下一轮扫描再看
             if self
@@ -63,11 +56,7 @@ impl Session {
                     continue;
                 }
             }
-            if entry.run.as_ref().is_some_and(|handle| !handle.is_done()) {
-                continue;
-            }
             entry.runtime = None;
-            entry.run = None;
             changed = true;
             tracing::info!(agent = %key, "子 agent 空闲休眠：runtime 已释放，唤醒时从执行流重放");
             if let Some(db) = self.deps.db.as_ref() {
@@ -122,7 +111,6 @@ impl Session {
         // 与主 agent 同一判据：周期进度只入队；静默保底提醒会叫醒空闲
         // 子 agent，让它有机会检查或停止卡住的任务
         let wake = notice.wakes();
-        let on_done = Some(self.sub_done_callback(&agent_id));
         // 注入消息统一由 Notice::to_message 构造（与主 agent 投递路径同一份拼写）
         let msg = notice.to_message();
         // 摘要取注入文本的头部（带来源标签）——msg 随投递按值移走，先取出
@@ -130,7 +118,7 @@ impl Session {
 
         let runtime = entry.runtime.clone();
         let outcome = if let Some(runtime) = runtime {
-            // 忙闲判据与 deliver 同源（is_busy）：完成回调把子 agent 归位
+            // 忙闲判据与 deliver 同源（is_busy）：收尾把子 agent 归位
             // Idle 前有一个短暂的 Settled 窗口，按 state == Idle 会误判成
             // 忙而改走 Steer——消息进了队列却没有轮在跑，晾到下次投递
             let mode = if !runtime.lock().await.is_busy() {
@@ -144,7 +132,6 @@ impl Session {
                 Delivery {
                     input: notice.source.clone().queued(msg, mode),
                     request_id: None,
-                    on_done,
                     run_lease: Some(run_lease),
                     wake,
                 },
@@ -176,7 +163,6 @@ impl Session {
                 Delivery {
                     input: notice.source.clone().queued(msg, DeliveryTiming::NextTurn),
                     request_id: None,
-                    on_done,
                     run_lease: Some(run_lease),
                     wake,
                 },
@@ -186,11 +172,7 @@ impl Session {
             outcome
         };
 
-        let started = matches!(&outcome, Delivered::Started(_));
-        if let Delivered::Started(run) = outcome {
-            entry.run = Some(run);
-        }
-        if started {
+        if let Delivered::Started(_) = outcome {
             entry.summary = crate::text::truncate_chars(summary_text.trim(), 80);
             entry.last_active = std::time::Instant::now();
             if let Some(db) = self.deps.db.as_ref() {

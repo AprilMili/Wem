@@ -14,6 +14,7 @@ import {
   unsubscribeSession,
   listModels,
   listSessions,
+  modelMatches,
   resolveApproval,
   resolveQuestions,
   sendMessage,
@@ -433,6 +434,8 @@ export function ChatApp(): React.ReactElement {
     () => sessions.find((item) => item.id === currentSession)?.title ?? '新会话',
     [currentSession, sessions],
   )
+  // 当前模型在会话配置里是裸名、清单条目是选择串：下拉值与标题按模型部分对到条目
+  const currentModelEntry = models.find((entry) => modelMatches(entry, model)) ?? ''
 
   if (error) return <div className="state-page error">初始化失败：{error}</div>
   if (!ready) {
@@ -464,7 +467,7 @@ export function ChatApp(): React.ReactElement {
         </button>
         <div className="chat-heading">
           <span className="chat-title">{currentSessionTitle}</span>
-          <span className="brand-meta">{model || '默认模型'}</span>
+          <span className="brand-meta">{currentModelEntry || model || '默认模型'}</span>
         </div>
         <select
           className="agent-switcher"
@@ -629,8 +632,12 @@ export function ChatApp(): React.ReactElement {
         />
         <div className="composer-bar">
           <div className="composer-settings">
-            <select value={model} onChange={(event) => void changeModel(event.target.value)}>
+            <select
+              value={currentModelEntry || model}
+              onChange={(event) => void changeModel(event.target.value)}
+            >
               {models.length === 0 && <option value="">默认模型</option>}
+              {model !== '' && currentModelEntry === '' && <option value={model}>{model}</option>}
               {models.map((item) => (
                 <option key={item} value={item}>
                   {item}

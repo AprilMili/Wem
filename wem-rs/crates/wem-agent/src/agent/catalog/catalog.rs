@@ -41,6 +41,9 @@ impl ModelEntry {
 #[derive(Clone)]
 pub struct Catalog {
     entries: HashMap<String, ModelEntry>,
+    /// 规范化选择串（`<端点 id>/<模型>`）→ entries 的键：带前缀的输入一次查到条目。
+    /// 模型 id 可以含 `/`，端点 id 不含，所以左边的端点 id 与模型部分按第一个 `/` 分开
+    selection_keys: HashMap<String, String>,
     /// 配置注册的端点（按配置里的顺序；auto 与「指定某家」的候选就是它们）
     endpoints: Vec<(EndpointConfig, EndpointInfo)>,
     /// 这一版的默认选择（`[agent].model` 解析出来的）。它跟着路由表一起被热重载
@@ -57,6 +60,7 @@ impl Catalog {
     pub fn empty() -> Self {
         Self {
             entries: HashMap::new(),
+            selection_keys: HashMap::new(),
             endpoints: Vec::new(),
             default_selection: None,
             routes: BTreeMap::new(),
@@ -79,6 +83,7 @@ impl Catalog {
         factory: Arc<dyn ModelApiFactory>,
     ) -> Result<Self, String> {
         let mut entries: HashMap<String, ModelEntry> = HashMap::new();
+        let mut selection_keys: HashMap<String, String> = HashMap::new();
         let mut fallback_key = None;
         for (config, info) in &endpoints {
             for m in &info.models {
@@ -106,6 +111,7 @@ impl Catalog {
                     ));
                 }
                 fallback_key.get_or_insert_with(|| key.clone());
+                selection_keys.insert(format!("{}/{}", info.id, key), key.clone());
                 entries.insert(
                     key,
                     ModelEntry {
@@ -119,6 +125,7 @@ impl Catalog {
         }
         Ok(Self {
             entries,
+            selection_keys,
             endpoints,
             default_selection: None,
             routes: BTreeMap::new(),
@@ -143,12 +150,15 @@ impl Catalog {
         self.default_selection.as_ref()
     }
 
-    /// 空模型名回退默认模型
+    /// 空模型名回退默认模型。除裸模型名外也认 `<端点 id>/<模型>`——清单里的选择串
+    /// 可以原样发回来；带错端点前缀的串不认（选择索引查不到就只按裸名查）
     pub fn resolve(&self, model: &str) -> Option<&ModelEntry> {
         if model.is_empty() {
             return self.resolve_default();
         }
-        self.entries.get(&normalize_model(model))
+        let normalized = normalize_model(model);
+        let key = self.selection_keys.get(&normalized).unwrap_or(&normalized);
+        self.entries.get(key)
     }
 
     /// 为一个 Turn 构造 Provider。模型、温度和思考档位在这里一次性写入
@@ -367,12 +377,12 @@ impl Catalog {
         (model, self.context_budget_tokens(model))
     }
 
-    /// 全部可路由模型名（/model 命令列出）
+    /// 全部可路由模型的选择串（`<端点 id>/<模型>`，/model 命令列出）；按串排序
     pub fn list_models(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .entries
             .values()
-            .map(|entry| entry.model.clone())
+            .map(|entry| format!("{}/{}", entry.info.id, entry.model))
             .collect();
         names.sort();
         names
@@ -474,6 +484,73 @@ mod tests {
         assert_eq!(
             registry.default_entry().map(|entry| entry.model.as_str()),
             Some("first")
+        );
+    }
+
+    /// 清单条目是 `<端点 id>/<模型>` 选择串，排序按这个串来
+    #[test]
+    fn list_models_returns_prefixed_selections_in_sorted_order() {
+        let registry = Catalog::from_endpoints(vec![
+            (
+                config(),
+                info(
+                    "qwen",
+                    vec![test_model("qwen4", None), test_model("qwen3", None)],
+                ),
+            ),
+            (config(), info("GLM", vec![test_model("glm-5.3", None)])),
+        ])
+        .expect("registry");
+
+        assert_eq!(
+            registry.list_models(),
+            vec!["GLM/glm-5.3", "qwen/qwen3", "qwen/qwen4"]
+        );
+    }
+
+    /// 裸模型名与带端点前缀的选择串都认；模型 id 自带 `/` 时前缀只按第一个 `/` 切；
+    /// 带错端点前缀的串不认
+    #[test]
+    fn resolve_accepts_bare_names_and_prefixed_selections() {
+        let registry = Catalog::from_endpoints(vec![
+            (config(), info("GLM", vec![test_model("glm-5.3", None)])),
+            (
+                config(),
+                info("openrouter", vec![test_model("vendor/model-x", None)]),
+            ),
+        ])
+        .expect("registry");
+        assert_eq!(
+            registry.resolve("glm-5.3").map(|entry| entry.model()),
+            Some("glm-5.3"),
+            "裸名"
+        );
+        assert_eq!(
+            registry.resolve("GLM/glm-5.3").map(|entry| entry.model()),
+            Some("glm-5.3"),
+            "带端点前缀"
+        );
+        assert_eq!(
+            registry
+                .resolve("openrouter/vendor/model-x")
+                .map(|entry| entry.model()),
+            Some("vendor/model-x"),
+            "模型 id 自带的 / 不当成分隔符"
+        );
+        assert_eq!(
+            registry
+                .resolve("vendor/model-x")
+                .map(|entry| entry.model()),
+            Some("vendor/model-x"),
+            "裸的带 / 模型名"
+        );
+        assert!(
+            registry.resolve("openrouter/glm-5.3").is_none(),
+            "端点没声明这个模型：不认"
+        );
+        assert!(
+            registry.resolve("nope/glm-5.3").is_none(),
+            "不认识的端点前缀：不认"
         );
     }
 

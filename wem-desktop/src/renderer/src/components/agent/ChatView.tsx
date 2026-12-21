@@ -30,6 +30,7 @@ import { useFolderStore } from '@/stores/folderStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { listDocuments } from '@/api/knowledge'
 import { listDir, showOpenDialog, isElectron } from '@/api/fs'
+import { modelMatches } from '@/api/agent'
 import type { DocumentSummary } from '@/types/knowledge'
 import {
   type FollowSignal,
@@ -81,6 +82,7 @@ export interface ChatViewProps {
 export function ChatView(props: ChatViewProps) {
   const { ctx, variant, header, commands, thinking, model, models } = props
   const { entries, streaming, pendingApproval, pendingQuestions, activity, lastNotice, usage } = ctx
+  const currentModelEntry = models.find((entry) => modelMatches(entry, model)) ?? ''
   const [input, setInput] = useState('')
 
   const [thinkingOpen, setThinkingOpen] = useState(false)
@@ -534,7 +536,7 @@ export function ChatView(props: ChatViewProps) {
                   }
                 >
                   <Cpu className="h-3 w-3 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{model === '' ? '未配置模型' : model}</span>
+                  <span className="truncate">{currentModelEntry || model || '未配置模型'}</span>
                 </PopoverTrigger>
                 <PopoverContent align="end" className="max-h-48 w-56 overflow-y-auto p-1">
                   {models.length === 0 ? (
@@ -548,7 +550,7 @@ export function ChatView(props: ChatViewProps) {
                           props.onSetModel(candidate)
                         }}
                         className={`w-full rounded px-2 py-2 text-left text-xs cursor-pointer hover:bg-accent/40 ${
-                          candidate === model ? 'font-medium text-primary' : 'text-foreground'
+                          modelMatches(candidate, model) ? 'font-medium text-primary' : 'text-foreground'
                         }`}
                       >
                         {candidate}

@@ -23,12 +23,13 @@ use wem_protocol::wire::agent::message::{MessageKind, MessageView};
 
 use crate::app::root::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
 use crate::app::{ContextSection, ContextViewState};
+use crate::ui::base::selection::PageSelection;
 
 use crate::ui::base::text;
 use crate::ui::base::theme;
 use crate::ui::shell::hints;
 
-pub fn render(f: &mut Frame, state: &mut ContextViewState) {
+pub fn render(f: &mut Frame, state: &mut ContextViewState, page: &mut PageSelection) {
     let area = f.area();
     f.render_widget(Clear, area);
     let Some(snapshot) = state.snapshot.take() else {
@@ -49,18 +50,24 @@ pub fn render(f: &mut Frame, state: &mut ContextViewState) {
     .areas(area);
     render_header(f, header, &snapshot);
     render_tabs(f, tabs, state.section);
+    // 页面没有边框：页签行当顶行（回执落它右端），外框从页签行起到页底
+    let frame = Rect {
+        y: tabs.y,
+        height: area.bottom().saturating_sub(tabs.y),
+        ..area
+    };
     if area.width >= 96 {
         let [messages, summary] =
             Layout::horizontal([Constraint::Min(48), Constraint::Length(34)]).areas(body);
-        render_component(f, messages, &snapshot, state);
+        render_component(f, frame, messages, &snapshot, state, page);
         render_summary(f, summary, &snapshot);
     } else if body.height >= 10 {
         let [summary, content] =
             Layout::vertical([Constraint::Length(3), Constraint::Min(5)]).areas(body);
         render_narrow_summary(f, summary, &snapshot);
-        render_component(f, content, &snapshot, state);
+        render_component(f, frame, content, &snapshot, state, page);
     } else {
-        render_component(f, body, &snapshot, state);
+        render_component(f, frame, body, &snapshot, state, page);
     }
     render_footer(f, rule, hints, state);
     state.snapshot = Some(snapshot);
@@ -91,16 +98,18 @@ fn render_header(f: &mut Frame, area: Rect, snapshot: &ContextSnapshot) {
 
 fn render_component(
     f: &mut Frame,
+    frame: Rect,
     area: Rect,
     snapshot: &ContextSnapshot,
     state: &mut ContextViewState,
+    page: &mut PageSelection,
 ) {
     if area.height == 0 {
         return;
     }
     match state.section {
-        ContextSection::Messages => render_messages(f, area, snapshot, state),
-        ContextSection::Environment => render_environment(f, area, snapshot, state),
+        ContextSection::Messages => render_messages(f, frame, area, snapshot, state, page),
+        ContextSection::Environment => render_environment(f, frame, area, snapshot, state, page),
     }
 }
 
@@ -130,9 +139,11 @@ fn render_tabs(f: &mut Frame, area: Rect, active: ContextSection) {
 
 fn render_messages(
     f: &mut Frame,
+    frame: Rect,
     area: Rect,
     snapshot: &ContextSnapshot,
     state: &mut ContextViewState,
+    page: &mut PageSelection,
 ) {
     if area.height == 0 || area.width == 0 {
         return;
@@ -157,14 +168,16 @@ fn render_messages(
 
     state.sync_viewport(lines.len(), area.height as usize);
     let scroll = state.scroll.min(u16::MAX as usize) as u16;
-    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
+    page.show(f, frame, area, scroll as usize, lines);
 }
 
 fn render_environment(
     f: &mut Frame,
+    frame: Rect,
     area: Rect,
     snapshot: &ContextSnapshot,
     state: &mut ContextViewState,
+    page: &mut PageSelection,
 ) {
     let width = area.width.saturating_sub(2) as usize;
     let mut lines = Vec::new();
@@ -226,7 +239,7 @@ fn render_environment(
     }
     state.sync_viewport(lines.len(), area.height as usize);
     let scroll = state.scroll.min(u16::MAX as usize) as u16;
-    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
+    page.show(f, frame, area, scroll as usize, lines);
 }
 
 fn push_environment_heading(lines: &mut Vec<Line<'static>>, title: &str, meta: Option<&str>) {
@@ -825,7 +838,7 @@ mod tests {
 
     use super::{content_summary, format_tokens};
     use crate::app::App;
-    use crate::tests::test_app;
+    use crate::tests::{find_text_cell, screen_row, test_app};
     use wem_protocol::wire::agent::context::{
         CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView,
         ContextSnapshot, ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView,
@@ -1031,5 +1044,112 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 一条用户消息的上下文快照（页面上的拖选测试共用）
+    fn snapshot_with(text: &str) -> ContextSnapshot {
+        ContextSnapshot {
+            session_id: "session-1".into(),
+            agent_id: "main".into(),
+            model: "test".into(),
+            entries: vec![ContextEntryView::Message(MessageView::user(text))],
+            stats: ContextEntryStatsView {
+                environment_count: 0,
+                message_count: 1,
+                message_by_kind: vec![(MessageKind::User, 1)],
+                message_by_sender: vec![("user".into(), 1)],
+            },
+            tokens: ContextTokenUsageView {
+                system: 0,
+                tools: 0,
+                runtime: 0,
+                messages: 10,
+                total: 10,
+                budget: 100,
+                tools_over_budget: false,
+            },
+            compact: CompactStatus::Idle,
+            last_usage: Default::default(),
+            recent_usage: Vec::new(),
+        }
+    }
+
+    /// 在 110×30 的测试后端上画一帧上下文页
+    fn draw_context_page(app: &mut App) -> ratatui::Terminal<ratatui::backend::TestBackend> {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|f| crate::ui::render(f, app)).unwrap();
+        terminal
+    }
+
+    /// 上下文页上拖选复制的是页面上的文字：盖住对话区的整块页面走同一条选区链路
+    ///（手势落在页面登记的行上，不落到背后的对话）
+    #[tokio::test]
+    async fn dragging_over_the_context_page_copies_its_text() {
+        let mut app = test_app().await;
+        app.context_view.open(snapshot_with("检查上下文的文字"));
+        let terminal = draw_context_page(&mut app);
+        // 宽字符在缓冲里占两格，「检查上下文」在行里夹着占位：按单字找首格
+        let (col, row) = find_text_cell(terminal.backend().buffer(), "检");
+
+        app.mouse_press(col, row);
+        app.mouse_drag(col + 3, row);
+        app.mouse_release(col + 3, row);
+
+        assert_eq!(
+            app.page.copied_text.as_deref(),
+            Some("检查"),
+            "选中两格宽的两个汉字"
+        );
+        assert!(
+            app.main.scroll.selection.anchor.is_none(),
+            "背后的对话选区不动"
+        );
+    }
+
+    /// /context 开着、agent 又发来提问：键盘归提问，鼠标手势仍归页面——拖选复制的
+    /// 是 /context 上的文字，不是背后的对话（借 modal() 判归属就会落到背后）
+    #[tokio::test]
+    async fn dragging_over_the_context_page_copies_its_text_even_with_a_question_pending() {
+        let mut app = test_app().await;
+        app.context_view.open(snapshot_with("检查上下文的文字"));
+        app.agent.pending_question = Some(crate::tests::question_ctx());
+        assert_eq!(
+            app.modal(),
+            Some(crate::app::Modal::Question),
+            "前提：键盘归提问"
+        );
+        let terminal = draw_context_page(&mut app);
+        let (col, row) = find_text_cell(terminal.backend().buffer(), "检");
+
+        app.mouse_press(col, row);
+        app.mouse_drag(col + 3, row);
+        app.mouse_release(col + 3, row);
+
+        assert_eq!(
+            app.page.copied_text.as_deref(),
+            Some("检查"),
+            "复制的是页面上的文字"
+        );
+        assert!(
+            app.main.scroll.selection.anchor.is_none(),
+            "背后的对话选区不动"
+        );
+    }
+
+    /// /context 盖住了输入框：复制回执落在页面的顶行——页签行——右端，正文不受影响
+    #[tokio::test]
+    async fn the_copy_receipt_lands_on_the_tab_row_when_the_context_page_is_open() {
+        let mut app = test_app().await;
+        app.context_view.open(snapshot_with("检查上下文的文字"));
+        app.toast = Some(("已复制 1 行".into(), std::time::Instant::now()));
+        let terminal = draw_context_page(&mut app);
+        let buffer = terminal.backend().buffer();
+        let top = screen_row(buffer, app.page.top_row().y);
+        let flat: String = top.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(top.contains("Messages"), "顶行是页签行: {top}");
+        assert!(flat.contains("已复制1行"), "回执落在页签行右端: {top}");
+        let first = screen_row(buffer, app.page.area().y);
+        assert!(!first.contains("已复制"), "正文首行没有被回执盖住: {first}");
     }
 }

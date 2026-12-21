@@ -180,23 +180,34 @@ impl ModelApi for MockProtocol {
 /// 测试用的模型登记表：models[0] 是默认模型（ctx = 每个模型声明的窗口），
 /// 所有模型都由同一个 mock 提供服务
 pub fn mock_catalog(provider: Arc<MockProtocol>, models: &[&str], ctx: Option<u32>) -> Catalog {
+    let windows = models
+        .iter()
+        .map(|id| (*id, ctx.unwrap_or(200_000)))
+        .collect::<Vec<_>>();
+    mock_catalog_with_windows(provider, &windows)
+}
+
+/// 各模型自带窗口的登记表：窗口影响预算的用例（切到小窗口模型）用它
+pub fn mock_catalog_with_windows(provider: Arc<MockProtocol>, models: &[(&str, u32)]) -> Catalog {
     let mut info = wem_agent::agent::catalog::EndpointInfo::blank("mock");
     info.models = models
         .iter()
-        .map(|id| wem_agent::agent::catalog::ModelInfo {
-            id: (*id).to_string(),
-            capabilities: Some(wem_agent_core::model::ModelCapabilities {
-                context_window: ctx.unwrap_or(200_000),
-                max_output: 8_192,
-                input: wem_agent_core::model::ModelInput {
-                    text: true,
-                    image: false,
-                },
-                reasoning: false,
-                thinking_levels: Vec::new(),
-                cost: wem_agent_core::model::ModelCost::default(),
-            }),
-        })
+        .map(
+            |(id, context_window)| wem_agent::agent::catalog::ModelInfo {
+                id: (*id).to_string(),
+                capabilities: Some(wem_agent_core::model::ModelCapabilities {
+                    context_window: *context_window,
+                    max_output: 8_192,
+                    input: wem_agent_core::model::ModelInput {
+                        text: true,
+                        image: false,
+                    },
+                    reasoning: false,
+                    thinking_levels: Vec::new(),
+                    cost: wem_agent_core::model::ModelCost::default(),
+                }),
+            },
+        )
         .collect();
     Catalog::from_endpoints_with(
         vec![(EndpointConfig::default(), info)],

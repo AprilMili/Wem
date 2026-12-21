@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use wem_protocol::ContentBlockView;
 use wem_protocol::wire::agent::message::{MessageKind, MessageView};
+use wem_protocol::wire::agent::model::model_part;
 use wem_protocol::wire::agent::session::SessionSnapshot;
 use wem_protocol::wire::agent::snapshot::{AgentHistoryEntryView, AgentHistoryPageView};
 
@@ -167,21 +168,75 @@ impl App {
 
     /// /model 无参：模型选择浮层（选中项定位到「当前视角的模型」——观察子
     /// agent 时是它自己的模型，主视图是会话模型）
+    ///
+    /// 打开看到的是 daemon 此刻的清单：缓存只用来让第一帧立刻有东西，打开时经
+    /// 后台拉一次 agent.model.list——wem.json 热重载不会通知到 TUI，只读缓存的
+    /// 话手改配置加的端点永远进不了这张表。清单到达时保住高亮（见 apply_model_list）
     pub(crate) fn open_model_picker(&mut self) {
-        if self.agent.models.is_empty() {
-            self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "没有可用模型（检查 wem.json endpoints）".into(),
-            });
-            return;
-        }
         let current = self.viewpoint_model();
         self.picker.selected = self
             .agent
             .models
             .iter()
-            .position(|m| Some(m) == current.as_ref())
+            .position(|entry| {
+                current
+                    .as_deref()
+                    .is_some_and(|model| model_part(entry) == model)
+            })
             .unwrap_or(0);
         self.picker.open(crate::app::OverlayKind::Model);
+        let _ = self.request_backend(BackendCommand::ListModels);
+    }
+
+    /// daemon 的模型清单到了：运行期 self.agent.models 只在这里写（启动首拉除外；
+    /// 打开 /model 的刷新与保存配置后的回读都走它）。浮层开着时保住高亮——原来选中
+    /// 的条目还在就还选它，不在就退到当前视角的模型（条目按模型部分比，当前模型是
+    /// 裸名），再不行第一项；用户正在移动的高亮不能被重置到 0。拉不到（离线）时
+    /// 缓存照旧、浮层照常开着并给一条 toast；缓存也是空的话没有东西可显示，关掉
+    /// 空浮层并说明。daemon 说没有模型同理
+    pub(crate) fn apply_model_list(&mut self, result: Result<Vec<String>, String>) {
+        let models = match result {
+            Ok(models) => models,
+            Err(e) => {
+                if self.agent.models.is_empty() {
+                    if self.picker.kind == crate::app::OverlayKind::Model {
+                        self.picker.close();
+                    }
+                    self.main.chat.push_entry(ChatEntry::SystemInfo {
+                        text: format!("读取模型清单失败：{e}"),
+                    });
+                } else {
+                    self.toast = Some((
+                        format!("模型清单刷新失败，显示的是上次的清单：{e}"),
+                        std::time::Instant::now(),
+                    ));
+                }
+                return;
+            }
+        };
+        let highlighted = self.agent.models.get(self.picker.selected).cloned();
+        let current = self.viewpoint_model();
+        self.agent.models = models;
+        if self.picker.open && self.picker.kind == crate::app::OverlayKind::Model {
+            if self.agent.models.is_empty() {
+                self.picker.close();
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "没有可用模型（检查 wem.json endpoints）".into(),
+                });
+                return;
+            }
+            self.picker.selected = highlighted
+                .and_then(|m| self.agent.models.iter().position(|x| *x == m))
+                .or_else(|| {
+                    current.as_deref().and_then(|model| {
+                        self.agent
+                            .models
+                            .iter()
+                            .position(|entry| model_part(entry) == model)
+                    })
+                })
+                .unwrap_or(0);
+        }
     }
 
     /// ? / /help：帮助浮层（按键速查 + 命令列表）
@@ -698,9 +753,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{HistoryWindow, is_user_turn_start};
+    use crate::app::ChatEntry;
     use crate::app::ObserveTarget;
-    use crate::app::async_ops::BackendCommand;
-    use crate::tests::test_app;
+    use crate::app::async_ops::{BackendCommand, CommandBus};
+    use crate::tests::{test_app, test_app_with_daemon};
     use wem_protocol::wire::agent::message::MessageView;
     use wem_protocol::wire::agent::session::CreateSessionRequest;
 
@@ -858,5 +914,143 @@ mod tests {
         assert_eq!(partial.theme, "fresh");
         assert!(partial.last_session_id.is_empty());
         assert!(partial.folder.is_none());
+    }
+
+    // ─── /model 的清单以 daemon 此刻的为准 ─────────────────────
+
+    /// 打开 /model：第一帧用缓存（浮层立刻有东西），同时后台拉一次 agent.model.list
+    #[tokio::test]
+    async fn opening_the_model_picker_shows_the_cache_and_requests_a_fresh_list() {
+        let mut app = test_app().await;
+        app.drain_backend_commands();
+        app.open_model_picker();
+        assert!(app.picker.open, "浮层照常打开，第一帧是缓存");
+        assert!(!app.agent.models.is_empty(), "前提：缓存里有模型");
+        let commands = app.drain_backend_commands();
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c.command, BackendCommand::ListModels)),
+            "打开时要向 daemon 重新拉清单"
+        );
+    }
+
+    /// 清单刷新到达时保住高亮：原来选中的模型还在就还选它，不在就退到当前视角
+    /// 的模型（按模型部分比，当前模型是裸名），再不行第一项——用户正在移动的
+    /// 高亮不能被重置到 0
+    #[tokio::test]
+    async fn a_refreshed_model_list_keeps_the_highlighted_model() {
+        let mut app = test_app().await;
+        app.agent.models = vec![
+            "GLM/glm-4.6".into(),
+            "GLM/glm-5.3".into(),
+            "qwen/qwen4".into(),
+        ];
+        app.env.model = "glm-5.3".into();
+        app.open_model_picker();
+        assert_eq!(app.picker.selected, 1, "打开时按模型部分对上当前模型");
+        app.picker.selected = 2;
+        // 顺序变了但 qwen/qwen4 还在：高亮跟着它走
+        app.apply_model_list(Ok(vec![
+            "qwen/qwen4".into(),
+            "GLM/glm-4.6".into(),
+            "GLM/glm-5.3".into(),
+        ]));
+        assert_eq!(app.picker.selected, 0, "高亮跟着原选中的 qwen/qwen4");
+        // 原选中的没了：退到当前视角的模型 glm-5.3（清单里是 GLM/glm-5.3）
+        app.apply_model_list(Ok(vec!["GLM/glm-4.6".into(), "GLM/glm-5.3".into()]));
+        assert_eq!(app.picker.selected, 1, "退到当前视角的模型");
+        // 当前模型也没了：第一项
+        app.apply_model_list(Ok(vec!["qwen/qwen4".into(), "qwen/qwen3".into()]));
+        assert_eq!(app.picker.selected, 0, "再不行第一项");
+        assert_eq!(
+            app.agent.models,
+            vec!["qwen/qwen4".to_string(), "qwen/qwen3".to_string()],
+            "缓存以 daemon 的清单为准"
+        );
+    }
+
+    /// 选中带端点前缀的清单条目后 env.model 落模型部分：header 芯片不变成
+    /// 带前缀的形式，发回 daemon 的是清单串
+    #[tokio::test]
+    async fn switching_to_a_prefixed_entry_keeps_env_model_bare() {
+        let (mut app, _daemon) = test_app_with_daemon().await;
+        app.drain_backend_commands();
+        app.request_session_model("test/test".into());
+        let mut bus = CommandBus::spawn(app.agent.client.clone());
+        for envelope in app.drain_backend_commands() {
+            bus.send(envelope).expect("总线刚起跑，send 不会失败");
+        }
+        let result = bus.test_result().await.expect("后台结果");
+        app.apply_backend_result(result);
+
+        assert_eq!(app.env.model, "test", "env.model 只留模型名，不带端点前缀");
+    }
+
+    /// daemon 说没有模型：关掉空浮层并说明，不留一个空列表让人猜
+    #[tokio::test]
+    async fn an_empty_fresh_list_closes_the_picker_and_says_why() {
+        let mut app = test_app().await;
+        app.open_model_picker();
+        app.apply_model_list(Ok(Vec::new()));
+        assert!(!app.picker.open, "空清单不开空浮层");
+        assert!(
+            app.agent.models.is_empty(),
+            "缓存也清空——daemon 此刻就是没有模型"
+        );
+        assert!(
+            app.main.chat.entries.iter().any(
+                |e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("没有可用模型"))
+            ),
+            "要说清为什么没开"
+        );
+    }
+
+    /// 拉不到清单（离线）：缓存照旧、浮层照常开着并给一条 toast；缓存也是空的
+    /// 话没有东西可显示，关掉浮层并说明原因
+    #[tokio::test]
+    async fn a_failed_list_refresh_keeps_the_cache_and_the_picker_open() {
+        let mut app = test_app().await;
+        app.open_model_picker();
+        app.apply_model_list(Err("连接不可用".into()));
+        assert!(app.picker.open, "有缓存就照常开着");
+        assert!(!app.agent.models.is_empty(), "缓存不动");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("连接不可用")),
+            "失败要说，但不说成「没有模型」"
+        );
+
+        app.agent.models.clear();
+        app.open_model_picker();
+        app.apply_model_list(Err("连接不可用".into()));
+        assert!(!app.picker.open, "缓存也是空的：关掉空浮层");
+    }
+
+    /// daemon 热重载后清单变了（手改 wem.json 加了端点）：打开 /model 先用缓存出
+    /// 第一帧，后台拉回的清单到了浮层就换成新的——不必重启 TUI
+    #[tokio::test]
+    async fn model_picker_picks_up_the_daemons_new_list_without_a_restart() {
+        let (mut app, daemon) = test_app_with_daemon().await;
+        app.drain_backend_commands();
+        let cached = app.agent.models.clone();
+        assert!(!cached.is_empty(), "前提：启动时拉到过清单");
+        let mut fresh = cached.clone();
+        fresh.push("new/model".into());
+        daemon.set_models(fresh.clone());
+
+        app.open_model_picker();
+        assert_eq!(app.agent.models, cached, "第一帧用的是缓存");
+        // 真跑一遍后台命令：CommandBus → 内存 daemon → 结果回到 UI 线程
+        let mut bus = CommandBus::spawn(app.agent.client.clone());
+        for envelope in app.drain_backend_commands() {
+            bus.send(envelope).expect("总线刚起跑，send 不会失败");
+        }
+        let result = bus.test_result().await.expect("后台结果");
+        app.apply_backend_result(result);
+
+        assert_eq!(app.agent.models, fresh, "清单以 daemon 此刻的为准");
+        assert!(app.picker.open, "浮层仍开着，内容已更新");
     }
 }

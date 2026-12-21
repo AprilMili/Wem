@@ -551,7 +551,7 @@ pub fn wrap_rows(text: &str, width: usize) -> Vec<(usize, usize)> {
 // ─── 文本编辑原语（字符边界 + 显示列）─────────────────────────
 //
 // 单行文本字段的公共动作：中文按显示宽度算列、任何位置都不切进多字节字符。
-// 主输入框（InputState）与提问自由文本（agent_comm::FreeText）共用——两处
+// 主输入框（InputState）与单行编辑位（edit_buffer::EditBuffer）共用——两处
 // 折行都由 wrap_rows 出，这里再给「光标落在哪个视觉行 / 第几显示列 / 回到某列」
 // 三个换算，保证渲染、左右移、上下移口径一致。
 

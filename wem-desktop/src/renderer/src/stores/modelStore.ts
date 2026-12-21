@@ -7,11 +7,11 @@
  */
 import { create } from 'zustand'
 import { wsClient } from '@/api/ws'
-import { listModels } from '@/api/agent'
+import { listModels, modelPart } from '@/api/agent'
 
 interface ModelStore {
   models: string[]
-  /** 新会话的默认模型（models[0]；daemon 侧 default_model 路由兜底） */
+  /** 新会话的默认模型（清单第一条的模型部分；daemon 侧 default_model 路由兜底） */
   defaultModel: string
   /** 拉取模型列表（幂等：已拉过不重复拉；失败不置位，下次挂载重试） */
   init(): Promise<void>
@@ -32,12 +32,12 @@ export const useModelStore = create<ModelStore>((set) => ({
     const models = await listModels().catch(() => null)
     if (models === null) return
     loaded = true
-    set({ models, defaultModel: models[0] ?? '' })
+    set({ models, defaultModel: modelPart(models[0] ?? '') })
   },
 
   async refresh() {
     await wsClient.connect().catch(() => {})
     const models = await listModels().catch(() => [] as string[])
-    set({ models, defaultModel: models[0] ?? '' })
+    set({ models, defaultModel: modelPart(models[0] ?? '') })
   },
 }))

@@ -117,6 +117,7 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             let result = client.list_session_summaries(folder.as_deref()).await;
             CommandOutcome::SessionsListed { folder, result }
         }
+        BackendCommand::ListModels => CommandOutcome::ModelsListed(client.list_models().await),
         BackendCommand::SetModel {
             session_id,
             agent_id,

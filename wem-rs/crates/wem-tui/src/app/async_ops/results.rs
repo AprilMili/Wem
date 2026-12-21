@@ -1,5 +1,6 @@
 //! 后台结果怎么落回界面：过期结果在此丢弃，合法结果按种类回填。
 
+use wem_protocol::wire::agent::model::model_part;
 use wem_protocol::wire::agent::session::SessionSnapshot;
 
 use super::command::{BackendCommand, CommandOutcome, CommandResult};
@@ -131,6 +132,10 @@ impl App {
                 }
                 true
             }
+            CommandOutcome::ModelsListed(result) => {
+                self.apply_model_list(result);
+                true
+            }
             CommandOutcome::ModelSet {
                 agent_id,
                 model,
@@ -141,7 +146,7 @@ impl App {
                         let text = match agent_id.as_deref() {
                             // 主 agent：本地 env.model 就是它，直接对齐
                             None => {
-                                self.env.model = model.clone();
+                                self.env.model = model_part(&model).to_string();
                                 format!("✓ 模型已切为 {model}")
                             }
                             // 子 agent：芯片读 roster 推送（内核改完即推），这里

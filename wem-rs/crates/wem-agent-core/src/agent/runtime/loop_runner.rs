@@ -30,10 +30,9 @@ enum RunStat {
     Cancelled,
     Failed,
 }
-use crate::agent::runtime::component_set::{ComponentHandle, ComponentSet, load};
+use crate::agent::runtime::component_set::{ComponentHandle, ComponentSet, ResolvedModel, load};
 use crate::agent::runtime::{
     AssembleRequest, CompactMode, ContextHandle, ContextProjector, ProviderInput,
-    effective_context_budget_tokens,
 };
 
 use crate::agent::message::AgentMessage;
@@ -75,14 +74,6 @@ struct StepInput {
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + 工具声明面）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
     context: crate::agent::runtime::ModelContext,
-}
-
-/// 一个 Turn 解析出来的模型路由与上下文预算。Turn 内的所有 Step 共用；
-/// 外部修改会话模型只影响下一个 Turn。
-struct ResolvedModel {
-    model: String,
-    api: Option<Arc<dyn crate::model::ModelApi>>,
-    context_budget_tokens: u32,
 }
 
 /// 一个 Turn 开始时定格的东西，Turn 内所有读写组件的地方共用这一份：组件集快照、
@@ -589,36 +580,7 @@ impl AgentLoop {
                 rt.context_max_tokens,
             )
         };
-        let (model, api, model_window) = match components.model.resolve(&agent_key) {
-            Ok(route) => (
-                route.name,
-                Some(route.api),
-                Some(route.capabilities.context_window),
-            ),
-            Err(failure) => {
-                // 路由失败的原因要留痕：模型未注册或没有对应端点，
-                // 下游 generate_model_output 只报「模型未注册」，因只在日志里
-                tracing::warn!(
-                    model = %failure.requested,
-                    %failure.message,
-                    "模型路由失败"
-                );
-                (
-                    failure.requested,
-                    None,
-                    failure
-                        .capabilities
-                        .map(|capabilities| capabilities.context_window),
-                )
-            }
-        };
-        let context_budget_tokens =
-            effective_context_budget_tokens(model_window, context_max_tokens);
-        ResolvedModel {
-            model,
-            api,
-            context_budget_tokens,
-        }
+        components.resolve_model(&agent_key, context_max_tokens)
     }
 
     /// 上下文怎么组装、超限怎么压、token 怎么计量，全部委托 ContextManager

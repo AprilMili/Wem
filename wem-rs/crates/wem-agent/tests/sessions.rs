@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use wem_agent::agent::catalog::Catalog;
 use wem_agent::agent::catalog::snapshot::CatalogSnapshot;
+use wem_agent::agent::events::AgentUpdate;
 
 use wem_agent::agent::sessions::SessionRegistry;
 use wem_agent::agent::sessions::session::RosterStatus;
@@ -19,7 +20,7 @@ use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiError};
 
 mod support;
 
-use support::{MockProtocol, Step, mock_catalog};
+use support::{MockProtocol, Step, mock_catalog, mock_catalog_with_windows};
 
 // ─── 装配 ─────────────────────────────────────────────────────
 
@@ -444,6 +445,52 @@ async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
     assert_eq!(session.roster().await.main_agent.model, "mock-2");
 }
 
+/// 切到小窗口模型：空闲时没有一轮在跑，预算变化也要立刻广播——界面的 ctx%
+/// 否则要等下一轮才换分母
+#[tokio::test]
+async fn switching_to_a_smaller_model_announces_the_new_context_budget_at_once() {
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
+    let data_root = data_root();
+    let hub = Arc::new(SessionRegistry::with_db(
+        wem_agent::repo::init_memory_db(),
+        CatalogSnapshot {
+            catalog: mock_catalog_with_windows(provider, &[("big", 200_000), ("small", 32_000)]),
+            ..Default::default()
+        },
+        Default::default(),
+        wem_agent::agent::tools::ToolRegistry::new(),
+        data_root.path(),
+        &data_root.path().join("assistant"),
+    ));
+    let (_dir, dir) = work_dir();
+    let id = new_session(&hub, &dir);
+    let mut events = session_events(&hub, &id);
+
+    hub.set_session_model(&id, None, "small".into())
+        .await
+        .expect("切到小窗口模型");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut announced = None;
+    while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+        let Ok(event) = tokio::time::timeout(remaining, events.recv()).await else {
+            break;
+        };
+        if let AgentUpdate::Usage {
+            model, context_max, ..
+        } = event.expect("事件流没关").update
+        {
+            announced = Some((model, context_max));
+            break;
+        }
+    }
+    assert_eq!(
+        announced,
+        Some(("small".to_string(), 32_000)),
+        "切换落地后立刻收到一条按新窗口算的占用快照"
+    );
+}
+
 #[tokio::test]
 async fn sub_agent_sends_complete_report_through_send_to_main() {
     use wem_agent::agent::runtime::AgentRunState;
@@ -862,6 +909,317 @@ async fn stopping_an_idle_sub_agent_reports_that_it_is_not_running() {
             .iter()
             .any(|e| e.id == sub_id),
         "没在跑时调用不该删除成员（那是 release_agent 的事）"
+    );
+}
+
+/// 主 agent 事件流上看到的子 agent 来源通知：失败讣告几条、有没有打断通知、有没有回待机
+#[derive(Default)]
+struct SubAgentNotices {
+    failures: usize,
+    interrupts: usize,
+    standby: bool,
+}
+
+impl SubAgentNotices {
+    fn note(&mut self, update: &wem_agent::agent::events::AgentUpdate) {
+        if let wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. } = update
+            && origin.kind == "sub_agent"
+        {
+            if text.contains("run 失败，任务未完成") {
+                self.failures += 1;
+            }
+            if text.contains("已被主 agent 打断") {
+                self.interrupts += 1;
+            }
+            self.standby |= text.contains("已回待机：");
+        }
+    }
+}
+
+/// 两个模型各一份脚本的装配：主 agent 走 mock-main、子 agent 走 harness「worker-harness」
+/// 里的 mock-sub。两个 TempDir 绑在结构体上活到用例结尾：会话还在落盘时目录没了，
+/// 写进去的东西就没人收
+struct TwoModelRig {
+    hub: Arc<SessionRegistry>,
+    id: String,
+    events:
+        tokio::sync::broadcast::Receiver<wem_agent::agent::events::event_stream::SequencedUpdate>,
+    sub_provider: Arc<MockProtocol>,
+    _data_root: tempfile::TempDir,
+    _work_dir: tempfile::TempDir,
+}
+
+async fn two_model_session(main_steps: Vec<Step>, sub_steps: Vec<Step>) -> TwoModelRig {
+    let data_root = data_root();
+    let sub_provider = Arc::new(MockProtocol::new(sub_steps));
+    let hub = build_hub_with_two_providers(
+        Arc::new(MockProtocol::new(main_steps)),
+        sub_provider.clone(),
+        harness_table(
+            "worker-harness",
+            wem_agent::agent::sessions::harness::HarnessConfig {
+                model: Some("mock-sub".to_string()),
+                tools: None,
+                prompt: None,
+                budget_tokens: None,
+                compact_threshold: None,
+            },
+        ),
+        data_root.path(),
+    );
+    let (_dir, dir) = work_dir();
+    let id = hub
+        .create_session(wem_agent::agent::config::AgentConfig {
+            model: "mock-main".to_string(),
+            working_dir: dir.clone(),
+            ..Default::default()
+        })
+        .expect("create session");
+    let events = session_events(&hub, &id);
+    TwoModelRig {
+        hub,
+        id,
+        events,
+        sub_provider,
+        _data_root: data_root,
+        _work_dir: _dir,
+    }
+}
+
+/// 等成员在名册上落回待机；到期限还没到就带着当前状态返回，由调用方断言
+async fn wait_for_standby(
+    session: &Arc<wem_agent::agent::sessions::session::Session>,
+    sub_id: &str,
+) -> RosterStatus {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = session
+            .roster()
+            .await
+            .sub_agents
+            .iter()
+            .find(|entry| entry.id == sub_id)
+            .expect("子 agent 应留在成员表")
+            .status;
+        if status == RosterStatus::Idle || tokio::time::Instant::now() >= deadline {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// 等模型的调用次数到达 n。往一个正在跑的成员队列里塞输入要等第一次调用发出之后：
+/// 在那之前入队的 NextStep 输入会在这一轮的 open_turn 被取走，留不到取消后的续跑
+async fn wait_for_calls(provider: &MockProtocol, n: usize, what: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while provider.call_count() < n {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what}（模型调用 {} 次）",
+            provider.call_count()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// 队列续跑的那一轮（一轮被取消、队列里还有输入时由内核接着起，业务手里没有它的句柄）
+/// 结束后，成员照样回待机：运行时 Idle，主 agent 收到一条只记录的「已回待机」。
+/// 之前这靠内核把回调传给续跑的那一轮，漏传一次成员就永远停在上一轮的终态上
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_continued_by_the_queue_still_settles_the_member_back_to_standby() {
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        sub_provider,
+        ..
+    } = two_model_session(
+        // 打断的通知把主 agent 叫起来；回待机的通知可能在它那一轮结束前就排进队列，再多一轮
+        vec![
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+        ],
+        vec![
+            // 第一轮跑得久：留出往它队列里塞一条指令、再打断它的窗口
+            Step::Sleep(Duration::from_secs(30), "不会用到的回复".into()),
+            // 续跑那一轮带着排队的指令跑完；之后没人汇报，催报到上限放行
+            Step::Text("续跑跑完".into()),
+        ],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件很久的活",
+            None,
+            Some("worker".into()),
+            Some("worker-harness".into()),
+        )
+        .await
+        .expect("spawn sub agent");
+
+    // 等第一轮的模型调用真的发出，再往它队列里塞一条：忙时入队；没等到 step 边界第一轮就被
+    // 打断，这条输入留在队列里，内核接着起的第二轮把它消费掉
+    wait_for_calls(&sub_provider, 1, "子 agent 的第一轮没跑起来").await;
+    session
+        .send_to_sub_agent(&sub_id, "打断后接着干")
+        .await
+        .expect("忙时入队");
+    session
+        .stop_sub_agent(&sub_id)
+        .await
+        .expect("第一轮在跑，应能打断");
+
+    // 第二次模型调用是续跑那一轮的凭据；它跑完成员要回待机
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while sub_provider.call_count() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "续跑那一轮没起（模型调用 {} 次）",
+            sub_provider.call_count()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let status = wait_for_standby(&session, &sub_id).await;
+    assert_eq!(status, RosterStatus::Idle, "续跑那一轮结束后成员应回待机");
+
+    let mut seen = SubAgentNotices::default();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !(seen.interrupts >= 1 && seen.standby) {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        seen.note(&event.expect("event channel open").update);
+    }
+    assert!(
+        seen.standby,
+        "续跑那一轮回待机：主 agent 应收到一条只记录的通知"
+    );
+    assert_eq!(
+        seen.interrupts, 1,
+        "打断第一轮：主 agent 应收到一条「已被打断」"
+    );
+    assert_eq!(
+        seen.failures, 0,
+        "被取消的第一轮由打断方收尾，观察任务不发失败讣告"
+    );
+}
+
+/// 回归：打断等的是当前这一轮，不是成员表里早跑完的旧句柄。第一轮被打断、队列里那条输入
+/// 让内核接着起了第二轮时再打断，必须等第二轮真的取消退出才返回；之前等的是第一轮的旧句柄，
+/// 立刻返回，第二轮还在跑就把状态写成 Idle。两轮都被取消：收尾全归打断方，观察任务不发讣告
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupting_waits_for_the_continued_run_instead_of_a_stale_handle() {
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        sub_provider,
+        ..
+    } = two_model_session(
+        vec![
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+        ],
+        vec![
+            // 两轮都跑得久：留出「正在跑」的窗口（30 秒睡不完就只能是被打断）
+            Step::Sleep(Duration::from_secs(30), "不会跑完的回复".into()),
+            Step::Sleep(Duration::from_secs(30), "不会跑完的回复".into()),
+        ],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件很久的活",
+            None,
+            Some("worker".into()),
+            Some("worker-harness".into()),
+        )
+        .await
+        .expect("spawn sub agent");
+    wait_for_calls(&sub_provider, 1, "子 agent 的第一轮没跑起来").await;
+    session
+        .send_to_sub_agent(&sub_id, "打断后接着干")
+        .await
+        .expect("忙时入队");
+    session
+        .stop_sub_agent(&sub_id)
+        .await
+        .expect("第一轮在跑，应能打断");
+
+    // 等续跑那一轮真的跑起来：第二次模型调用是它的凭据，同时运行态要是 Running
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = session
+            .agent_snapshot(&sub_id, None, 1)
+            .await
+            .expect("子 agent 应在成员表")
+            .run_state;
+        if sub_provider.call_count() >= 2
+            && state == Some(wem_agent::agent::runtime::AgentRunState::Running)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "续跑那一轮没跑起来（模型调用 {} 次，状态 {state:?}）",
+            sub_provider.call_count()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // 先订阅子 agent 自己的事件流：第二次打断是否真的取消了续跑那一轮，只能从它的
+    // RunSettled(Cancelled) 看出来——状态被写成 Idle 并不能证明那一轮停了
+    let mut sub_events = session
+        .agent_stream(&sub_id)
+        .await
+        .expect("子 agent 的事件流")
+        .subscribe();
+
+    session
+        .stop_sub_agent(&sub_id)
+        .await
+        .expect("续跑那一轮在跑，应能打断");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_cancelled = false;
+    while !saw_cancelled {
+        let Ok(event) = tokio::time::timeout_at(deadline, sub_events.recv()).await else {
+            break;
+        };
+        saw_cancelled = matches!(
+            event.expect("子 agent 事件流开着").update,
+            wem_agent::agent::events::AgentUpdate::RunSettled {
+                outcome: wem_agent::agent::runtime::RunOutcome::Cancelled
+            }
+        );
+    }
+    assert!(
+        saw_cancelled,
+        "第二次打断必须真的取消续跑那一轮：它的事件流上要出现 RunSettled(Cancelled)，而不是只把状态写成 Idle"
+    );
+
+    let status = wait_for_standby(&session, &sub_id).await;
+    assert_eq!(status, RosterStatus::Idle, "打断后成员应落回待机");
+    assert_eq!(
+        sub_provider.call_count(),
+        2,
+        "打断后不该再有新一轮：续跑那一轮已把排队的输入消费掉"
+    );
+
+    let mut seen = SubAgentNotices::default();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while seen.interrupts < 2 {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        seen.note(&event.expect("event channel open").update);
+    }
+    assert_eq!(seen.interrupts, 2, "两次打断各一条「已被打断」的通知");
+    assert_eq!(
+        seen.failures, 0,
+        "被取消的两轮都由打断方收尾，观察任务不发失败讣告"
     );
 }
 

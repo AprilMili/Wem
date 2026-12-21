@@ -176,13 +176,8 @@ impl Session {
             .await
         };
         let runtime = agent.runtime().clone();
-        let prepared_run = AgentRuntime::prepare_run(
-            runtime.clone(),
-            self.id.clone(),
-            Some(self.sub_done_callback(&agent_id)),
-            Some(work_lease),
-        )
-        .await;
+        let prepared_run =
+            AgentRuntime::prepare_run(runtime.clone(), self.id.clone(), Some(work_lease)).await;
 
         // 活的逐 agent 配置表：派发即登记（路由与投影按 id 读得到）
         self.configs
@@ -211,18 +206,18 @@ impl Session {
         // 置 Running、起跑、登记、放行在 commit 里按固定顺序做：空档里进来的投递
         // 会把状态误判成空闲、在同一 runtime 上再起一轮（两轮并发写同一份上下文）
         prepared_run
-            .commit(|run| {
-                self.sub_agents.insert(
+            .commit(|| {
+                self.register_member(
                     agent_id.clone(),
-                    Arc::new(Mutex::new(AgentEntry {
+                    AgentEntry {
                         runtime: Some(runtime.clone()),
                         name: name.clone(),
                         summary: summary.clone(),
                         event_tx: event_tx.clone(),
                         last_active: std::time::Instant::now(),
-                        run: Some(run.clone()),
+                        observer_cancel: Some(tokio_util::sync::CancellationToken::new()),
                         transition: None,
-                    })),
+                    },
                 );
                 self.signal_metadata();
                 Ok::<(), String>(())

@@ -46,15 +46,16 @@ impl Session {
     }
 
     /// 模型名的唯一入口校验：空串落全局默认，未注册当场拒绝（配置里留一个
-    /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）
+    /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）。带端点前缀的
+    /// 选择串也认，落回配置的始终是裸模型名（roster、发给 API 的名字不变）
     fn registered_model(&self, model: String) -> Result<String, String> {
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         let registry = &current.catalog;
         let model = registry.resolve_window(&model).0.to_string();
-        if registry.resolve(&model).is_none() {
-            return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
+        match registry.resolve(&model) {
+            Some(entry) => Ok(entry.model().to_string()),
+            None => Err(format!("模型 '{model}' 未注册（无对应 provider 端点）")),
         }
-        Ok(model)
     }
 
     async fn set_main_model(&self, model: String) -> Result<(), String> {
@@ -69,6 +70,7 @@ impl Session {
             return Err(error);
         }
         self.remember_config(&main_agent_key(&self.id), &new_config);
+        self.runtime().lock().await.announce_context_budget().await;
         Ok(())
     }
 
@@ -85,7 +87,6 @@ impl Session {
             // 锁纪律（同 set_source_enabled）：rt 锁只包住「读旧值 + 写新值」，
             // 落库在锁外——持久层 IO 不占运行时锁，失败再取锁回滚
             Some(runtime) => {
-                let _ = &runtime;
                 let old_config = self
                     .config_of(agent_id)
                     .ok_or_else(|| format!("agent {agent_id} 缺少登记配置"))?;
@@ -96,9 +97,11 @@ impl Session {
                     return Err(error);
                 }
                 self.remember_config(agent_id, &new_config);
+                runtime.lock().await.announce_context_budget().await;
                 Ok(())
             }
-            // 休眠：库里那份配置就是它的全部状态，写进去即等于换了模型
+            // 休眠：库里那份配置就是它的全部状态，写进去即等于换了模型。
+            // 没有运行时就没有事件流，新预算由唤醒那一轮的 Usage 广播
             None => {
                 let Some(db) = self.deps.db.as_ref() else {
                     return Err(format!("agent {agent_id} 已休眠，且无持久层可写入模型"));
@@ -416,5 +419,50 @@ mod tests {
         );
         let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
         assert_eq!(config.thinking.as_deref(), Some("high"));
+    }
+
+    /// 切模型收带端点前缀的选择串（清单里的那一条），会话配置里落的仍是裸模型名
+    #[tokio::test]
+    async fn prefixed_model_selection_is_stored_as_the_bare_model_name() {
+        use crate::agent::catalog::Catalog;
+        use crate::agent::catalog::declaration::{EndpointInfo, test_model};
+        use wem_agent_core::model::EndpointConfig;
+
+        let registry = Catalog::from_endpoints(vec![(
+            EndpointConfig::default(),
+            EndpointInfo {
+                models: vec![test_model("glm-5.3", None)],
+                ..EndpointInfo::blank("GLM")
+            },
+        )])
+        .expect("测试注册表");
+        let db = crate::repo::init_memory_db();
+        let data_root = tempfile::tempdir().unwrap();
+        let mgr = SessionRegistry::with_db(
+            db.clone(),
+            CatalogSnapshot {
+                catalog: registry,
+                ..Default::default()
+            },
+            SessionSettings::default(),
+            crate::agent::tools::ToolRegistry::new(),
+            data_root.path(),
+            &data_root.path().join("assistant"),
+        );
+        let id = mgr
+            .create_session(AgentConfig {
+                model: "glm-5.3".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let session = mgr.get_session(&id).unwrap();
+
+        session
+            .set_agent_model(None, "GLM/glm-5.3".into())
+            .await
+            .expect("带端点前缀的选择串应被接受");
+
+        let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
+        assert_eq!(config.model, "glm-5.3", "会话配置里存裸模型名");
     }
 }

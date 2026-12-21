@@ -42,7 +42,11 @@ impl OpenaiResponses {
 
     /// 加 Authorization Bearer（api_key 为空 / http_headers 已接管鉴权时不加）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = crate::model::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::model::http::apply_headers(
+            req,
+            &self.config.http_headers,
+            self.config.prompt_cache_key.as_deref(),
+        );
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {

@@ -14,6 +14,7 @@ use ratatui::{
 };
 
 use crate::app::{App, LandingScope, OverlayKind};
+use wem_protocol::wire::agent::model::model_part;
 
 /// 列表窗口起点：选中项居中并夹进 [0, total-rows]。
 /// 选中行会移出可视区，Enter/d 作用在看不见的行上
@@ -29,10 +30,12 @@ pub(crate) fn render_landing(f: &mut Frame, app: &App) {
     render_startup_landing(f, app)
 }
 
-pub fn render(f: &mut Frame, app: &App) {
+/// 渲染浮层（覆盖在正常布局之上；kind 决定内容）。每张浮层把自己画出的行登记
+/// 进 PageSelection：拖选复制读的就是这一份（见 screen::page_top_layer）
+pub fn render(f: &mut Frame, app: &mut App) {
     match app.picker.kind {
         OverlayKind::Model => render_model(f, app),
-        OverlayKind::Help => render_help(f),
+        OverlayKind::Help => render_help(f, app),
         OverlayKind::Config => crate::ui::overlay::config_form::render(f, app),
         OverlayKind::History => render_history(f, app),
         OverlayKind::Rewind => render_rewind(f, app),
@@ -40,7 +43,7 @@ pub fn render(f: &mut Frame, app: &App) {
 }
 
 /// /rewind：统一回退点列表（时间倒序；Enter 回退对话与绑定文件）
-fn render_rewind(f: &mut Frame, app: &App) {
+fn render_rewind(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(72, 60, f.area());
     f.render_widget(Clear, area);
 
@@ -67,7 +70,7 @@ fn render_rewind(f: &mut Frame, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     if items.is_empty() {
         lines.push(Line::from(Span::styled("  （无可回退的对话边界）", subtle)));
-        f.render_widget(Paragraph::new(lines), inner);
+        app.page.show(f, area, inner, 0, lines);
         return;
     }
     // 每项两到三行（标题 + 时间 + 文件预览），窗口按选中项滚动
@@ -119,11 +122,11 @@ fn render_rewind(f: &mut Frame, app: &App) {
     lines.push(crate::ui::shell::hints::line(
         crate::ui::shell::hints::overlay(app),
     ));
-    f.render_widget(Paragraph::new(lines), inner);
+    app.page.show(f, area, inner, 0, lines);
 }
 
 /// History：过滤行 + 历史列表（最近优先；Enter 填入输入框）
-fn render_history(f: &mut Frame, app: &App) {
+fn render_history(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(70, 60, f.area());
     f.render_widget(Clear, area);
 
@@ -196,7 +199,7 @@ fn render_history(f: &mut Frame, app: &App) {
         crate::ui::shell::hints::overlay(app),
     ));
 
-    f.render_widget(Paragraph::new(lines), inner);
+    app.page.show(f, area, inner, 0, lines);
 }
 
 /// 启动页：当前目录的会话列表。命令面板形态——品牌与范围一行、搜索行带下划线、
@@ -354,7 +357,7 @@ fn landing_hints(app: &App, key_style: Style, desc_style: Style) -> Line<'static
 }
 
 /// Model：模型列表（当前模型行标注）
-fn render_model(f: &mut Frame, app: &App) {
+fn render_model(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(50, 60, f.area());
     f.render_widget(Clear, area);
 
@@ -380,9 +383,11 @@ fn render_model(f: &mut Frame, app: &App) {
     // 「当前」标记跟着视角走：观察子 agent 时标的是它自己的模型（浮层里选
     // 一项就是切它），主视图标会话模型
     let current_model = app.viewpoint_model();
-    for (i, model) in app.agent.models.iter().enumerate() {
+    for (i, entry) in app.agent.models.iter().enumerate() {
         let selected = i == app.picker.selected;
-        let current = Some(model) == current_model.as_ref();
+        let current = current_model
+            .as_deref()
+            .is_some_and(|model| model_part(entry) == model);
         let marker = if selected { "● " } else { "  " };
         let style = if selected {
             Style::default()
@@ -393,7 +398,7 @@ fn render_model(f: &mut Frame, app: &App) {
         };
         let mut spans = vec![
             Span::styled(marker, Style::default().fg(theme::accent())),
-            Span::styled(model.clone(), style),
+            Span::styled(entry.clone(), style),
         ];
         if current {
             spans.push(Span::styled(
@@ -409,11 +414,11 @@ fn render_model(f: &mut Frame, app: &App) {
         crate::ui::shell::hints::overlay(app),
     ));
 
-    f.render_widget(Paragraph::new(lines), inner);
+    app.page.show(f, area, inner, 0, lines);
 }
 
 /// Help：按键速查 + 命令列表（只读；与 hints 表同源对齐）
-fn render_help(f: &mut Frame) {
+fn render_help(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(66, 78, f.area());
     f.render_widget(Clear, area);
 
@@ -528,7 +533,7 @@ fn render_help(f: &mut Frame) {
         lines.push(Line::from(close_spans()));
     }
 
-    f.render_widget(Paragraph::new(lines), inner);
+    app.page.show(f, area, inner, 0, lines);
 }
 
 /// 渲染 / 命令补全浮层（贴在输入框正上方，实时按前缀过滤 COMMANDS）。

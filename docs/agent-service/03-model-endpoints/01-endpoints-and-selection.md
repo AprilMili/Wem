@@ -110,7 +110,7 @@ core 每个 Turn 开始时调一次 `ModelSelector::resolve(agent_id)`，业务�
 
 客户端不直接碰 `wem.json`，走 daemon 的四个方法：`agent.config.read` 读文件当前内容（密钥打码），`agent.config.write` 只覆盖 `endpoints`、`model`、`max_tokens`、`mcp_servers` 四个字段，其余原样保留，写盘前先校验再原子落盘。`agent.endpoint.models` 是「从服务商拉取」，`agent.model.list` 回可路由的模型名与当前选择。
 
-「从服务商拉取」打的是 `GET {base_url}/models`，拉回来的只是名字，不带能力。这些名字进表单当候选，选中之后要在表单里把能力补齐，谁都不许拿它去填 `capabilities`。
+「从服务商拉取」打的是 `GET {base_url}/models`（Anthropic 兼容端点按候选列表试：`{base_url}/models`、`{base_url}/v1/models`、同一主机的 `{origin}/models`（Bearer）；全部 404 时明说该地址没有列表接口、要手工填模型 id），拉回来的只是名字，不带能力。这些名字进表单当候选，选中之后要在表单里把能力补齐，谁都不许拿它去填 `capabilities`。
 
 手工改文件也行：daemon 监听配置目录，300ms 防抖后重载，装配失败就保留旧配置、记一条警告。旧键在读取时直接报错并点名新写法。
 

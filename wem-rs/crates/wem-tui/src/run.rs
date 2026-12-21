@@ -548,14 +548,14 @@ pub async fn run(
             }
         }
 
-        // 选区复制的消费：主对话或当前观察视图（各写各自的 copied_text；
-        // 只读主对话的话，子 agent 视图里复制会静默失效）。结果回显：
+        // 选区复制的消费：盖在最上面的整块页面、主对话或当前观察视图（各写各自的
+        // copied_text；只读主对话的话，子 agent 视图里复制会静默失效）。结果回显：
         // 失败必须说（剪贴板不可用），成功给一行回执
         let copied = app
-            .main
-            .scroll
+            .page
             .copied_text
             .take()
+            .or_else(|| app.main.scroll.copied_text.take())
             .or_else(|| app.active_scroll_mut().and_then(|s| s.copied_text.take()));
         if let Some(text) = copied
             && !text.trim().is_empty()

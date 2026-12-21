@@ -79,7 +79,6 @@ impl Agent {
                     },
                 },
                 request_id: None,
-                on_done: None,
                 run_lease: None,
                 wake: true,
             })

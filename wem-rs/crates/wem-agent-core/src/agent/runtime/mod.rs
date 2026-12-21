@@ -38,8 +38,8 @@ pub mod tool_batch;
 pub mod tool_gate;
 
 pub use agent::{
-    AgentRunState, AgentRuntime, ApprovalRequest, Delivered, Delivery, DoneCallback,
-    PendingInteraction, QuestionRequest, RunCompletion, RunHandle, WorkLease,
+    AgentRunState, AgentRuntime, ApprovalRequest, Delivered, Delivery, PendingInteraction,
+    QuestionRequest, RunHandle, WorkLease,
 };
 pub use agent_handle::{Agent, Reply};
 pub use component_set::{ComponentHandle, ComponentSet};

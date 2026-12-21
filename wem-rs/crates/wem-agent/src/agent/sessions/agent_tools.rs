@@ -493,7 +493,7 @@ pub struct SendToMain {
 #[async_trait]
 impl Tool for SendToMain {
     fn name(&self) -> &str {
-        "send_to_main"
+        crate::agent::sessions::tool_surface::RETURN_CHANNEL
     }
 
     fn description(&self) -> &str {

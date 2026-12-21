@@ -10,7 +10,11 @@
 //! 「行级」（逻辑行 wrap 成视觉行），这边管「屏级」（终端怎么切块 + 渲染顺序 +
 //! 浮层叠加）。配色统一走 theme。
 
-use ratatui::{Frame, layout::Rect};
+use ratatui::{
+    Frame,
+    layout::{Alignment, Position, Rect},
+    widgets::Paragraph,
+};
 
 use crate::app::input::INPUT_FRAME_ROWS;
 use crate::app::{App, ObserveTarget};
@@ -100,6 +104,8 @@ fn render_frame(f: &mut Frame, app: &mut App) {
     // 没人写就是「本帧不给光标」。放在 landing 判断之前：启动页不写光标，
     // 先清可以避免把上一帧输入框的位置留给终端（光标与画面对不上）
     app.cursor_pos = None;
+    // 整块页面的区域与行是每帧重登记的布局事实（见 PageSelection::begin_frame）
+    app.page.begin_frame();
     if app.landing {
         picker::render_landing(f, app);
         return;
@@ -108,13 +114,14 @@ fn render_frame(f: &mut Frame, app: &mut App) {
     // 上下文是独立页面：直接绘制并返回，不为被完全遮住的对话区
     // 重复构建 Markdown、工具卡和滚动缓存。
     if app.context_view.open {
-        context_view::render(f, &mut app.context_view);
+        context_view::render(f, &mut app.context_view, &mut app.page);
         if app.picker.open {
             picker::render(f, app);
         }
         if app.agent.pending_permission.is_some() {
             approval::render_approval_modal(f, app, area);
         }
+        page_top_layer(f, app);
         return;
     }
 
@@ -284,6 +291,8 @@ fn render_frame(f: &mut Frame, app: &mut App) {
         state.pending_copy = false;
         state.selection.clear();
     }
+    // 整块页面在最上层：它的选区高亮与回执都盖在对话选区高亮之上
+    page_top_layer(f, app);
 
     // 光标落帧：唯一的落点写在这里（谁在收键盘谁负责写 app.cursor_pos）。
     // 终端侧的实际落位在 run.rs——同步更新块之外，见那里的说明
@@ -292,11 +301,36 @@ fn render_frame(f: &mut Frame, app: &mut App) {
     }
 }
 
+/// 整块页面之上还剩两样：页面自己的选区高亮，和本来挂在输入框上边框的回执。
+/// 审批卡显示时不铺选区高亮（与对话区同一处理）
+fn page_top_layer(f: &mut Frame, app: &mut App) {
+    if !app.page_open() {
+        return;
+    }
+    if app.agent.pending_permission.is_none() {
+        app.page.paint(f.buffer_mut());
+    }
+    // 回执平时挂在输入框上边框的左端（Block 标题，左边框内侧一格）。
+    // 输入框没画出来（提问面板顶替了它）时没有那份可看。
+    // 画了的话，页面外框盖住了那一格才改画到页面顶行的右端：盖不住时输入框那份
+    // 看得见，再画一份就是两处回执
+    let input_title = Position::new(app.input_area.x + 1, app.input_area.y);
+    let input_hidden = app.input_area.height == 0;
+    if let Some((text, _)) = &app.toast
+        && (input_hidden || app.page.frame().contains(input_title))
+    {
+        f.render_widget(
+            Paragraph::new(input::toast_line(text)).alignment(Alignment::Right),
+            app.page.top_row(),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{AppPhase, ObserveTarget};
-    use crate::tests::{CursorRecorder, test_app};
+    use crate::tests::{CursorRecorder, find_text_cell, screen_row, test_app};
 
     /// 托盘四块按位置落到具名字段：贴底的永远是单元条，零高度的面板不占位。
     /// 这条盯住「高度清单顺序 = 字段顺序」这个契约
@@ -334,6 +368,112 @@ mod tests {
             pos.x, 2,
             "空输入时光标在内容起始列（左边框 + 行首缩进）: {pos:?}"
         );
+    }
+
+    /// /config 铺满整屏、盖住了输入框的标题格：复制回执改画在页面外框的顶行，
+    /// 拖出的选区高亮铺在页面之上——不然在 /config 里复制完看不到「已复制」
+    #[tokio::test]
+    async fn a_full_page_puts_the_copy_receipt_on_its_top_row_and_its_selection_on_top() {
+        use crate::app::overlay::config_form::from_json;
+
+        let mut app = test_app().await;
+        app.picker.open(crate::app::OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({
+            "endpoints": [{
+                "id": "alpha", "name": "Alpha", "protocol": "chat",
+                "base_url": "https://alpha.example", "api_key": "", "env_key": "",
+                "models": []
+            }]
+        }));
+        app.toast = Some(("已复制 1 行".into(), std::time::Instant::now()));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let top = app.page.top_row();
+        let receipt = screen_row(buffer, top.y);
+        let flat: String = receipt.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(flat.contains("已复制1行"), "回执落在页面顶行: {receipt}");
+        let accent = crate::ui::base::theme::accent();
+        assert!(
+            (top.x..top.x + top.width).any(|x| buffer[(x, top.y)].style().bg == Some(accent)),
+            "回执带着底色画在顶行: {receipt}"
+        );
+        let (col, row) = find_text_cell(buffer, "Alpha");
+
+        // 页面上拖一段再画一帧：选区底色出现在页面的行上
+        app.mouse_press(col, row);
+        app.mouse_drag(col + 5, row);
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let select_bg = crate::ui::base::theme::select_bg();
+        let painted = (col..col + 5).any(|x| buffer[(x, row)].style().bg == Some(select_bg));
+        assert!(painted, "选区高亮要铺在页面之上");
+    }
+
+    /// 居中的小浮层盖不住输入框的标题格：回执留在输入框上边框，页面顶行不画第二份
+    #[tokio::test]
+    async fn a_centered_page_leaves_the_copy_receipt_on_the_input_border_it_does_not_cover() {
+        let mut app = test_app().await;
+        app.picker.open(crate::app::OverlayKind::Help);
+        app.toast = Some(("已复制 1 行".into(), std::time::Instant::now()));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let accent = crate::ui::base::theme::accent();
+        let input = app.input_area;
+        assert!(
+            (input.x..input.x + input.width)
+                .any(|x| buffer[(x, input.y)].style().bg == Some(accent)),
+            "输入框上边框那份还在: {}",
+            screen_row(buffer, input.y)
+        );
+        let top = app.page.top_row();
+        assert!(
+            (top.x..top.x + top.width).all(|x| buffer[(x, top.y)].style().bg != Some(accent)),
+            "页面顶行没有第二份: {}",
+            screen_row(buffer, top.y)
+        );
+    }
+
+    /// 页面在拖选途中关掉：手势没有落点了，下一张打开的页面上不能画出上一页的选区
+    #[tokio::test]
+    async fn a_gesture_left_on_a_closed_page_does_not_paint_on_the_next_page() {
+        use crate::app::overlay::config_form::from_json;
+
+        let mut app = test_app().await;
+        app.picker.open(crate::app::OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({
+            "endpoints": [{
+                "id": "alpha", "name": "Alpha", "protocol": "chat",
+                "base_url": "https://alpha.example", "api_key": "", "env_key": "",
+                "models": []
+            }]
+        }));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let (col, row) = find_text_cell(terminal.backend().buffer(), "Alpha");
+        app.mouse_press(col, row);
+        app.mouse_drag(col + 5, row);
+        assert!(app.page.selection.has_selection(), "前提：页面上拖出了选区");
+
+        // 按住鼠标时按 Esc 关掉页面：关页那一帧没有登记，抬键落不到页面上
+        app.picker.close();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        app.mouse_release(col + 5, row);
+        app.picker.open(crate::app::OverlayKind::Help);
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        assert!(app.page.selection.anchor.is_none(), "残留的手势被清掉");
+        let buffer = terminal.backend().buffer();
+        let select_bg = crate::ui::base::theme::select_bg();
+        let inner = app.page.area();
+        let painted = (inner.y..inner.bottom()).any(|y| {
+            (inner.x..inner.right()).any(|x| buffer[(x, y)].style().bg == Some(select_bg))
+        });
+        assert!(!painted, "新页面上没有上一页的选区高亮");
     }
 
     /// 观察子 agent 时输入框照旧可编辑（输入发给它），聚焦时光标不能丢
@@ -551,11 +691,12 @@ mod tests {
     /// 的锚点——不给光标输入法就浮错位），且长文本软折行不被截断（刚敲的字在屏上）
     #[tokio::test]
     async fn question_free_text_cursor_and_wrap() {
-        use crate::app::root::agent_comm::{FreeText, PendingQuestion};
+        use crate::app::input::EditBuffer;
+        use crate::app::root::agent_comm::PendingQuestion;
         use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
 
         let mut app = test_app().await;
-        let mut free = FreeText::new();
+        let mut free = EditBuffer::new();
         free.text = format!("{}END", "x".repeat(30));
         free.move_to_end();
         app.agent.pending_question = Some(PendingQuestion {

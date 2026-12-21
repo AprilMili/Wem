@@ -4,7 +4,8 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::App;
-use crate::app::root::agent_comm::{FreeText, PendingQuestion, QuestionAnswer};
+use crate::app::input::EditBuffer;
+use crate::app::root::agent_comm::{PendingQuestion, QuestionAnswer};
 
 /// 切换某题的选中项（多选勾选/取消）
 fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
@@ -58,7 +59,7 @@ fn switch_question(q: &mut crate::app::root::agent_comm::PendingQuestion, next: 
 /// 进入「其它」自由文本输入态：建编辑位（没有则新建）、光标置尾（接着打字即
 /// 追加），并置 typing。空格 / Enter 落在「其它…」项时调用
 fn enter_free_text(q: &mut crate::app::root::agent_comm::PendingQuestion, cur: usize) {
-    let ft = q.custom[cur].get_or_insert_with(FreeText::new);
+    let ft = q.custom[cur].get_or_insert_with(EditBuffer::new);
     ft.move_to_end();
     q.typing = true;
 }
@@ -195,7 +196,7 @@ impl App {
                 // notes）——不必先移到「其它」。j/k/空格/数字已在上面的分支处理
                 KeyCode::Char(c) if !c.is_control() => {
                     q.cursor = other;
-                    let ft = q.custom[cur].get_or_insert_with(FreeText::new);
+                    let ft = q.custom[cur].get_or_insert_with(EditBuffer::new);
                     ft.move_to_end();
                     ft.insert_char(c);
                     q.typing = true;

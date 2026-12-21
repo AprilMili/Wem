@@ -5,7 +5,7 @@
  */
 export type ModelListView = {
 /**
- * 可路由的模型名（所有供应商的能力声明里出现过的）
+ * 可路由的模型选择串（`<端点 id>/<模型>`；客户端直接显示它，选中后原样发回）
  */
 models: Array<string>,
 /**

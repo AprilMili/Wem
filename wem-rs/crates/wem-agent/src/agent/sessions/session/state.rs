@@ -19,7 +19,7 @@ use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::events::event_stream::AgentEventStream;
-use crate::agent::runtime::{AgentRuntime, ExecutionResources, RunHandle, WorkLease};
+use crate::agent::runtime::{AgentRuntime, ExecutionResources, WorkLease};
 use crate::agent::sessions::channels::SessionChannels;
 use crate::agent::sessions::session_deps::SessionDeps;
 use crate::agent::storage::AgentMessageLog;
@@ -40,8 +40,8 @@ pub(crate) struct AgentEntry {
 
     /// 最近活跃时刻（空闲超时休眠判断用）
     pub last_active: std::time::Instant,
-    /// 当前 Run 的等待句柄；release/cancel 必须等它退出后才能提交终态。
-    pub run: Option<RunHandle>,
+    /// 成员的观察任务随它停：释放时取消；销毁经 session_cancel。主 agent 没有观察任务
+    pub observer_cancel: Option<tokio_util::sync::CancellationToken>,
     /// 正在执行的关闭动作。存在时拒绝新的投递。
     pub transition: Option<AgentTransition>,
 }
@@ -144,7 +144,7 @@ impl Session {
             summary: String::new(),
             event_tx,
             last_active: std::time::Instant::now(),
-            run: None,
+            observer_cancel: None,
             transition: None,
         };
         Self {
@@ -389,8 +389,8 @@ impl Session {
     /// 停机（销毁路径）：先关通知泵、取消会话令牌与全部成员的 runtime，
     /// 再排干在途读者、关掉本会话的后台任务。
     ///
-    /// 取消只发出退出信号；写租约返回即表示执行 loop 与 DoneCallback 都已
-    /// 结束。写锁只用来排干在途读者，拿到即释放——持锁去做后续清理会让
+    /// 取消只发出退出信号；写租约返回即表示执行 loop 与正在收尾的观察任务
+    /// 都已结束。写锁只用来排干在途读者，拿到即释放——持锁去做后续清理会让
     /// 之后每个读者（通知循环、投递、派活）永久排不上队，公平锁下写者优先
     pub(crate) async fn shutdown(&self) {
         self.stop_task_notifications();

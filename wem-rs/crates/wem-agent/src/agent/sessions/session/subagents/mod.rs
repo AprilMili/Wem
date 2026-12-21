@@ -1,10 +1,12 @@
 //! Session 子 Agent 池。这里放池本身（占用、恢复、名额）；其余按变化方向各占一个文件：
 //! - spawn.rs：派发与造人（spawn_agent / spawn_copy_agent / fork 共用的路径）
-//! - lifecycle.rs：收尾（跑完回待机、打断、停止、释放）
+//! - observe.rs：成员的观察任务——一轮结束（RunSettled）就回待机、落库、通知主 agent
+//! - lifecycle.rs：打断、停止、释放
 //! - fork.rs：克隆主 agent 成子 agent，主 agent 让出前台
 //! - delivery.rs：主到子、子到主的投递，空闲子 agent 的休眠
 //!
 //! 子 agent 不能再派生：它们的工具面里没有 spawn 那组工具（tool_surface.rs）。
+//! 子 agent 的建立、状态、收尾、通知全在这里：内核只管一个 agent 怎么跑，不为业务回调。
 
 use std::sync::Arc;
 
@@ -16,17 +18,39 @@ use tokio::sync::Mutex;
 
 use crate::agent::message::AgentMessage;
 
-use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
+use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
 use crate::agent::sessions::channels::SessionChannels;
+use crate::agent::sessions::notice_bus::{Notice, SubAgentState};
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
 mod delivery;
 mod fork;
 mod lifecycle;
+mod observe;
 mod spawn;
 
 impl Session {
+    /// 成员入表并起它的观察任务。三条入表路径（spawn、fork、装载恢复）共用：
+    /// 观察任务必须随成员一起出生，晚一步就漏掉第一轮的 RunSettled
+    pub(super) fn register_member(self: &Arc<Self>, agent_id: String, entry: AgentEntry) {
+        let observer_cancel = entry
+            .observer_cancel
+            .clone()
+            .expect("入表的都是子 agent，子 agent 必带观察任务的令牌；主 agent 不经这里入表");
+        let stream = entry.event_tx.clone();
+        self.sub_agents
+            .insert(agent_id.clone(), Arc::new(Mutex::new(entry)));
+        self.observe_member(agent_id, stream, observer_cancel);
+    }
+
+    /// 子 agent 的状态变化经通知总线告诉主 agent；措辞与叫醒规则在 SubAgentState
+    pub(super) async fn notify_sub_agent_state(&self, agent_id: &str, state: SubAgentState) {
+        let name = self.agent_label(agent_id).await;
+        self.inbox
+            .notify(Notice::sub_agent_state(agent_id, name, state));
+    }
+
     /// 池占用（已用, 上限）。agent_list 用它提示「接近上限，考虑释放」——
     /// 提醒出现在模型准备再派活的时候，而不是随便打断
     pub(crate) fn sub_pool_usage(&self) -> (usize, usize) {
@@ -41,7 +65,7 @@ impl Session {
     ///
     /// pub(crate)：装载是集合的事（manager），恢复成员表是会话自己的事。
     pub(crate) fn restore_sub_agents(
-        &self,
+        self: &Arc<Self>,
         rows: Vec<crate::repo::agent_repo::AgentRow>,
         mut channels: SessionChannels,
     ) {
@@ -49,21 +73,21 @@ impl Session {
             if row.kind != "sub" || row.status == "released" {
                 continue;
             }
+            let id = row.id.clone();
             if self.sub_agents.contains_key(&row.id) {
                 continue;
             }
-            self.sub_agents.insert(
-                row.id.clone(),
-                Arc::new(Mutex::new(AgentEntry {
+            self.register_member(
+                id.clone(),
+                AgentEntry {
                     runtime: None,
                     name: row.name,
                     summary: row.summary,
-                    event_tx: channels
-                        .take_member_stream(&row.id, || self.new_member_stream(&row.id)),
+                    event_tx: channels.take_member_stream(&id, || self.new_member_stream(&id)),
                     last_active: std::time::Instant::now(),
-                    run: None,
+                    observer_cancel: Some(tokio_util::sync::CancellationToken::new()),
                     transition: None,
-                })),
+                },
             );
         }
     }

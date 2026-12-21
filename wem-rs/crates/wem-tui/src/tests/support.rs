@@ -54,6 +54,11 @@ pub(crate) fn init_test_data_root() {
 
 /// 内存 App（MemoryDaemon + 内存库）：所有 UI 测试的起点
 pub(crate) async fn test_app() -> App {
+    test_app_mode(false).await.0
+}
+
+/// 带 daemon 句柄的内存 App：测试要改 daemon 的返回（如模拟热重载后清单变了）时用
+pub(crate) async fn test_app_with_daemon() -> (App, Arc<MemoryDaemon>) {
     test_app_mode(false).await
 }
 
@@ -94,10 +99,10 @@ pub(crate) fn roster_with(subs: &[&str], tasks: &[&str]) -> SessionRosterView {
 
 /// 启动页测试：不自动恢复或新建，直接打开当前文件夹会话列表
 pub(crate) async fn test_app_with_session_picker() -> App {
-    test_app_mode(true).await
+    test_app_mode(true).await.0
 }
 
-async fn test_app_mode(start_in_session_picker: bool) -> App {
+async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>) {
     init_test_data_root();
     let db = init_memory_db();
     let provider = wem_agent_core::model::EndpointConfig {
@@ -162,7 +167,8 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         &wem_layout::data_root(),
         &wem_layout::assistant_working_dir(),
     ));
-    let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));
+    let memory = Arc::new(MemoryDaemon::new(runtime));
+    let daemon: Arc<dyn DaemonApi> = memory.clone();
     let client = daemon.clone();
     let mut app = App::new(
         daemon,
@@ -183,7 +189,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         app.agent.client.set_focus(&session_id);
         app.agent.session_id = session_id;
     }
-    app
+    (app, memory)
 }
 
 /// 裸键事件（无修饰键）：测试里写 key(KeyCode::Esc) 比 KeyEvent::from 短
@@ -318,4 +324,40 @@ impl ratatui::backend::Backend for CursorRecorder {
     fn flush(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
+}
+
+/// 测试后端缓冲的一行拼成字符串，字符串下标等于格子列号：宽字符占两格，第二格
+/// 可能是空串也可能是空格，遇到宽字符就连它的续格一起算成两列，下标才不会错位
+pub(crate) fn screen_row(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let mut row = String::new();
+    let mut x = 0u16;
+    while x < buffer.area.width {
+        let symbol = buffer[(x, y)].symbol();
+        if symbol.is_empty() {
+            row.push(' ');
+        } else if symbol.width() == 2 {
+            row.push_str(symbol);
+            row.push(' ');
+            x += 1;
+        } else {
+            row.push_str(symbol);
+        }
+        x += 1;
+    }
+    row
+}
+
+/// 在测试后端的缓冲里找一段文本的起始格（返回 (列, 行)），找不到就 panic。
+/// 每行按 screen_row 拼接：宽字符之间会夹着占位，needle 要么不含宽字符，要么
+/// 写成带占位的样子（如 "已 复 制"）
+pub(crate) fn find_text_cell(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+    for y in 0..buffer.area.height {
+        let row = screen_row(buffer, y);
+        // find 给的是字节偏移（边框的 │ 就占 3 字节），列号要按字符数算
+        if let Some(col) = row.find(needle).map(|at| row[..at].chars().count()) {
+            return (col as u16, y);
+        }
+    }
+    panic!("缓冲里找不到 {needle:?}");
 }

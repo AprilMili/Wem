@@ -126,11 +126,9 @@ pub struct Delivery {
     pub input: crate::agent::inbox::QueuedInput,
     /// 用户请求的幂等键（仅用户消息带；起轮时记账用）
     pub request_id: Option<String>,
-    /// 起轮后的完成回调（子 agent 回待机用；主 agent 无）
-    pub on_done: Option<DoneCallback>,
     /// 本次投递若真正起 Run，则由执行任务接管的会话读租约。忙时只入队，
-    /// 租约在函数返回时释放；空闲起轮时移动到后台任务，直到 loop 与回调
-    /// 都结束才释放。这样 destroy 的写租约等待的是执行本身。
+    /// 租约在函数返回时释放；空闲起轮时移动到后台任务，直到 loop 结束才释放。
+    /// 这样 destroy 的写租约等待的是执行本身。
     pub run_lease: Option<WorkLease>,
     /// 空闲时要不要起一轮。false = 只入队（如任务进度报告：
     /// 内容不丢，等下次本来就要动起来的 step 边界）
@@ -178,19 +176,13 @@ impl Drop for WorkLease {
     }
 }
 
-/// 已启动的一轮执行。可被 cancel / release 同时等待。
+/// 已启动的一轮执行。可被多个等待方同时等待。
 #[derive(Debug, Clone)]
 pub struct RunHandle {
     done: tokio::sync::watch::Receiver<bool>,
 }
 
 impl RunHandle {
-    /// 这一轮是否已经收尾（非阻塞）。空闲休眠扫描用它筛候选：等待语义会把
-    /// 整轮扫描钉在第一个候选上，而 run 句柄在正常收尾后不会从成员表清掉
-    pub fn is_done(&self) -> bool {
-        *self.done.borrow()
-    }
-
     pub async fn wait(mut self) {
         if *self.done.borrow() {
             return;
@@ -206,8 +198,6 @@ pub struct PreparedRun {
     loop_runner: AgentLoop,
     scope_id: String,
     generation: u64,
-    cancellation_probe: CancellationToken,
-    on_done: Option<DoneCallback>,
     work_lease: Option<WorkLease>,
 }
 
@@ -221,24 +211,21 @@ impl PreparedRun {
     }
 
     /// 两段式提交：置 Running → 起跑（等令牌）→ 登记 → 放行。
-    /// 登记失败则令牌随之丢弃，任务不起跑、不回调，运行位复位——成员表与运行位
+    /// 登记失败则令牌随之丢弃，任务不起跑，运行位复位——成员表与运行位
     /// 不会留下「有成员没任务」的一半
-    pub async fn commit<E>(
-        self,
-        register: impl FnOnce(&RunHandle) -> Result<(), E>,
-    ) -> Result<RunHandle, E> {
+    pub async fn commit<E>(self, register: impl FnOnce() -> Result<(), E>) -> Result<RunHandle, E> {
         let generation = self.generation;
         let runtime = self.runtime.clone();
         runtime.lock().await.set_state(AgentRunState::Running);
         let (start_tx, start_rx) = tokio::sync::oneshot::channel();
         let run = self.spawn_after(start_rx);
-        match register(&run) {
+        match register() {
             Ok(()) => {
                 let _ = start_tx.send(());
                 Ok(run)
             }
             Err(error) => {
-                // 令牌被丢 = 任务按「起跑前取消」收尾，循环与回调都不发生
+                // 令牌被丢 = 任务按「起跑前取消」收尾，循环不会发生
                 drop(start_tx);
                 let mut rt = runtime.lock().await;
                 if rt.run_generation == generation && rt.is_busy() {
@@ -255,14 +242,12 @@ impl PreparedRun {
             loop_runner,
             scope_id,
             generation,
-            cancellation_probe,
-            on_done,
             work_lease,
         } = self;
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             // 只等「可以起跑」这一下。Err 的唯一来源是发送端被丢（commit 的登记
-            // 失败）：这一轮没有开始过，不跑循环、不回调，只归位
+            // 失败）：这一轮没有开始过，不跑循环，只归位
             if start.await.is_err() {
                 let mut rt = runtime.lock().await;
                 if rt.run_generation == generation && rt.is_busy() {
@@ -271,13 +256,10 @@ impl PreparedRun {
                 let _ = done_tx.send(true);
                 return;
             }
-            // 执行任务先接管读租约，再开始 loop。回调也在租约内执行：
-            // destroy 必须等子 agent 的待机/失败落库与通知发出后才能删除事实。
+            // 执行任务先接管读租约，再开始 loop：destroy 的写租约等待的是执行本身
             let mut work_lease = work_lease;
-            let mut result = loop_runner.run().await.map_err(|error| error.to_string());
-            if result.is_ok() && cancellation_probe.is_cancelled() {
-                result = Err("Run 已取消".to_string());
-            }
+            // 结局经事件流送达（Error + RunSettled），这里没有人再消费返回值
+            let _ = loop_runner.run().await;
             {
                 let mut rt = runtime.lock().await;
                 // 收尾只在非终态时归位 Idle：循环里已写入的 Error / Settled
@@ -289,13 +271,6 @@ impl PreparedRun {
                 {
                     rt.set_state(AgentRunState::Idle);
                 }
-            }
-            if let Some(cb) = &on_done {
-                cb(RunCompletion {
-                    generation,
-                    result: result.clone(),
-                })
-                .await;
             }
             // 一轮结束后的队列契约：仍排着的条目由新一轮接力投递。循环内的
             // 排干点只覆盖「正常收尾」——中断/出错在到达它之前就退出了，曾
@@ -312,7 +287,6 @@ impl PreparedRun {
                         &rt,
                         runtime.clone(),
                         scope_id,
-                        on_done,
                         work_lease.take(),
                     );
                     prepared.spawn();
@@ -323,21 +297,6 @@ impl PreparedRun {
         RunHandle { done: done_rx }
     }
 }
-
-/// 一轮 Run 的退出结果与代数。代数让迟到的旧轮回调无法覆盖已经接上的
-/// 新一轮。
-pub struct RunCompletion {
-    pub generation: u64,
-    pub result: Result<(), String>,
-}
-
-/// loop 跑完后的回调（子 agent 用它回待机；主 agent 无）。
-/// RunCompletion.result：Ok = 正常完成，Err = 失败或执行被取消。
-pub type DoneCallback = Arc<
-    dyn Fn(RunCompletion) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send
-        + Sync,
->;
 
 /// 执行实体（每个活跃 agent 一个实例）
 ///
@@ -449,6 +408,31 @@ impl AgentRuntime {
         self.context_manager.clone()
     }
 
+    /// 模型换了：按当前路由解析一次预算，广播一条占用快照——已用不变、上限跟着
+    /// 新窗口走。空闲时没有 Usage 事件，界面的 ctx% 否则要等下一轮才换分母。
+    /// 调用方持有运行时锁（读关联键与上限只要一瞬间）
+    pub async fn announce_context_budget(&self) {
+        let components = load(&self.components);
+        // 主 agent 没有 id（只是关联键）：空串就是「主」
+        let resolved = components.resolve_model(
+            &self.agent_id.clone().unwrap_or_default(),
+            self.context_max_tokens,
+        );
+        let snap = self.context_manager.usage().await;
+        components
+            .sink
+            .emit(AgentUpdate::Usage {
+                model: resolved.model,
+                endpoint: None,
+                context_used: snap.used,
+                context_max: resolved.context_budget_tokens,
+                compact: snap.compact,
+                by_kind: snap.by_kind,
+                report: None,
+            })
+            .await;
+    }
+
     /// 会话内共享的权限引擎：子 agent 出生时从主 agent 这里取同一份
     pub fn permission(&self) -> Arc<Mutex<PermissionEngine>> {
         load(&self.components).permission.clone()
@@ -486,18 +470,16 @@ impl AgentRuntime {
     pub async fn prepare_run(
         runtime: Arc<Mutex<Self>>,
         scope_id: String,
-        on_done: Option<DoneCallback>,
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
         let rt = runtime.lock().await;
-        Self::prepare_run_locked(&rt, runtime.clone(), scope_id, on_done, work_lease)
+        Self::prepare_run_locked(&rt, runtime.clone(), scope_id, work_lease)
     }
 
     fn prepare_run_locked(
         rt: &AgentRuntime,
         runtime: Arc<Mutex<Self>>,
         scope_id: String,
-        on_done: Option<DoneCallback>,
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
         let loop_runner = AgentLoop::new(
@@ -512,8 +494,6 @@ impl AgentRuntime {
             loop_runner,
             scope_id,
             generation: rt.run_generation,
-            cancellation_probe: rt.cancel.clone(),
-            on_done,
             work_lease,
         }
     }
@@ -594,7 +574,6 @@ impl AgentRuntime {
         let Delivery {
             input,
             request_id,
-            on_done,
             run_lease,
             wake,
         } = delivery;
@@ -642,13 +621,8 @@ impl AgentRuntime {
                 // 幂等对账键（只用户消息有）：忙时入队不碰它，
                 // 起轮才记——「正在处理的请求」是轮一级的事实
                 Self::begin_turn_locked(&mut rt, request_id);
-                let prepared = Self::prepare_run_locked(
-                    &rt,
-                    runtime.clone(),
-                    scope_id.to_string(),
-                    on_done,
-                    run_lease,
-                );
+                let prepared =
+                    Self::prepare_run_locked(&rt, runtime.clone(), scope_id.to_string(), run_lease);
                 Some(prepared.spawn())
             } else {
                 None
@@ -674,10 +648,9 @@ mod tests {
     #[tokio::test]
     async fn a_failed_commit_leaves_the_run_unstarted_and_the_slot_idle() {
         let runtime = Arc::new(Mutex::new(test_runtime()));
-        let prepared =
-            AgentRuntime::prepare_run(runtime.clone(), "scope".to_string(), None, None).await;
+        let prepared = AgentRuntime::prepare_run(runtime.clone(), "scope".to_string(), None).await;
         let refused = prepared
-            .commit(|_| Err::<(), _>("成员表登记失败".to_string()))
+            .commit(|| Err::<(), _>("成员表登记失败".to_string()))
             .await;
         assert!(refused.is_err(), "登记失败必须原样交回，不能假装起跑了");
         assert!(!runtime.lock().await.is_busy(), "运行位已复位");
@@ -712,7 +685,6 @@ mod tests {
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
             input: crate::tests::test_queued(AgentMessage::user(text), 1, "user"),
             request_id: request_id.map(str::to_string),
-            on_done: None,
             run_lease: None,
             wake: true,
         };

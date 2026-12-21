@@ -74,6 +74,45 @@ pub(crate) fn truncate_width(s: &str, max_width: usize) -> String {
     out
 }
 
+/// 单行文本的可见窗口（宽 width 显示列），保证第 cursor_col 列的光标落在窗口里。
+/// 返回窗口内的文本与光标在窗口内的列。
+///
+/// 窗口起点取「不小于 cursor_col − (width − 1)」的最小字符边界。
+/// 再往左一格，光标就贴在最右一格外面。
+/// 起点落在宽字符中间的话，画出来光标会插在一个字的肚子里。
+/// 这样的边界一个都没有（字段窄到装不下光标前面那一格）时，起点退到末字符的起点：
+/// 尾巴要露出来，窗口不能是空的。
+/// 起点上放不下的宽字符整字不进本窗，不撕半
+pub(crate) fn window_around_cursor(text: &str, cursor_col: usize, width: usize) -> (String, usize) {
+    use unicode_width::UnicodeWidthChar;
+    if width == 0 {
+        return (String::new(), 0);
+    }
+    let target = cursor_col.saturating_sub(width - 1);
+    let mut start = None;
+    let mut last_start = 0usize;
+    let mut begin = 0usize;
+    for c in text.chars() {
+        if begin >= target {
+            start = Some(begin);
+            break;
+        }
+        last_start = begin;
+        begin += UnicodeWidthChar::width(c).unwrap_or(0);
+    }
+    let start = start.unwrap_or(last_start);
+    let mut out = String::new();
+    let mut begin = 0usize;
+    for c in text.chars() {
+        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+        if begin >= start && begin + cw <= start + width {
+            out.push(c);
+        }
+        begin += cw;
+    }
+    (out, cursor_col - start)
+}
+
 /// 给一整行铺底色：所有 span 上底色，再补同色空格到 width（宽字符按显示
 /// 宽度算）。行底色（用户消息块 / 工具卡三档 / 列表选中行 / 代码块）都走它——
 /// 各处各补一套时，有的只补到内容宽、有的只给文字上底色、有的补一个空格，
@@ -254,6 +293,58 @@ mod tests {
         assert_eq!(truncate_width("hello", 10), "hello");
         assert_eq!(truncate_width("你好世界", 5), "你好…");
         assert_eq!(truncate_width("任何", 0), "");
+    }
+
+    /// 开窗保证光标在窗口里：光标在末尾时窗口滚到尾部；窗口起点落在字符边界上，
+    /// 中文不会被画成半个字、光标也不会插进一个字的肚子
+    #[test]
+    fn window_around_cursor_keeps_the_caret_inside_on_a_character_boundary() {
+        assert_eq!(
+            window_around_cursor("hello", 5, 10),
+            ("hello".to_string(), 5),
+            "装得下：整行"
+        );
+        assert_eq!(
+            window_around_cursor("abcdefghij", 10, 4),
+            ("hij".to_string(), 3),
+            "光标在末尾：窗口滚到尾部，光标那一格留在窗口最右一格"
+        );
+        assert_eq!(
+            window_around_cursor("abcdefghij", 2, 4),
+            ("abcd".to_string(), 2),
+            "光标在前半段：窗口从头开始"
+        );
+        // 你好世界（列 0,2,4,6,8）：光标在「界」之前（第 6 列），宽 4 → 起点取 4
+        assert_eq!(
+            window_around_cursor("你好世界", 6, 4),
+            ("世界".to_string(), 2)
+        );
+        // 宽 3：起点取不小于 6 − 2 的最小边界，落在「世」（第 4 列）；「界」放不进，整字不进本窗
+        assert_eq!(
+            window_around_cursor("你好世界", 6, 3),
+            ("世".to_string(), 2)
+        );
+        assert_eq!(
+            window_around_cursor("abc", 1, 0),
+            (String::new(), 0),
+            "零宽：什么都不画"
+        );
+    }
+
+    /// 字段窄到装不下光标前面那一格：窗口退到末字符起点把尾巴露出来，光标落在
+    /// 它后面那一格（下一个字会出现的位置），不是空窗口加一个落在开头的光标
+    #[test]
+    fn window_around_cursor_falls_back_to_the_last_character_when_the_field_is_too_narrow() {
+        assert_eq!(
+            window_around_cursor("ab", 2, 1),
+            ("b".to_string(), 1),
+            "宽 1、光标在 b 之后"
+        );
+        assert_eq!(
+            window_around_cursor("你", 2, 2),
+            ("你".to_string(), 2),
+            "宽 2、末字是宽字符"
+        );
     }
 
     #[test]

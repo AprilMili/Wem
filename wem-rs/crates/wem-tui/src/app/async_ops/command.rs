@@ -29,6 +29,7 @@ pub(crate) enum RequestKey {
     Permission(String, String),
     Question(String),
     SessionsList,
+    ModelsList,
     Load,
     CreateSession,
     DestroySession(String),
@@ -99,6 +100,8 @@ pub(crate) enum BackendCommand {
     ListSessions {
         folder: Option<String>,
     },
+    /// agent.model.list：/model 打开时重拉一次，清单以 daemon 此刻的为准
+    ListModels,
     SetModel {
         session_id: String,
         /// 目标 agent：None = 主 agent；Some = 观察中的子 agent
@@ -200,6 +203,7 @@ impl BackendCommand {
             | Self::CreateSession { .. }
             | Self::DestroySession { .. }
             | Self::ListSessions { .. }
+            | Self::ListModels
             | Self::Search { .. }
             | Self::RewindPoints { .. }
             | Self::Stats
@@ -231,6 +235,7 @@ impl BackendCommand {
                 Some(RequestKey::DestroySession(session_id.clone()))
             }
             Self::ListSessions { .. } => Some(RequestKey::SessionsList),
+            Self::ListModels => Some(RequestKey::ModelsList),
             Self::Dequeue { session_id, .. } => Some(RequestKey::Dequeue(session_id.clone())),
             Self::Clear { session_id } => Some(RequestKey::Clear(session_id.clone())),
             Self::Search { session_id, .. } => Some(RequestKey::Search(session_id.clone())),
@@ -308,6 +313,7 @@ impl BackendCommand {
                 | Self::ReadAgentConfig
                 | Self::ReadMcpFailures
                 | Self::ProviderModels { .. }
+                | Self::ListModels
         )
     }
 
@@ -341,7 +347,8 @@ impl BackendCommand {
             | Self::OlderHistory { .. }
             | Self::ContextSnapshot { .. }
             | Self::TaskOutput { .. }
-            | Self::StopObserved { .. } => RequestPolicy::SingleFlight,
+            | Self::StopObserved { .. }
+            | Self::ListModels => RequestPolicy::SingleFlight,
         }
     }
 }
@@ -395,6 +402,8 @@ pub(crate) enum CommandOutcome {
         folder: Option<String>,
         result: Result<Vec<SessionSummary>, String>,
     },
+    /// agent.model.list 的清单
+    ModelsListed(Result<Vec<String>, String>),
     ModelSet {
         /// 目标 agent（None = 主 agent）；回执按它点名，不说「切了」却不说给谁
         agent_id: Option<String>,

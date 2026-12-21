@@ -226,6 +226,27 @@ mod tests {
         assert_eq!(headers.get("X-Extra").map(String::as_str), Some("yes"));
     }
 
+    /// 会话占位不改装配校验：${session_id} 是合法的 header 值，装配原样带下去，
+    /// 换成会话标识是发请求那一刻的事
+    #[test]
+    fn session_placeholder_survives_assembly_unchanged() {
+        let mut cfg = settings();
+        let mut info = deepseek_like();
+        info.http_headers
+            .insert("x-opencode-session".into(), "${session_id}".into());
+        cfg.endpoints = vec![info];
+
+        let routes = build_endpoints(&cfg).expect("带占位的 header 值合法，装配不该拒");
+        let (endpoint, _) = routes.into_iter().next().expect("配置里只有一个端点");
+        assert_eq!(
+            endpoint.http_headers,
+            HashMap::from([(
+                "x-opencode-session".to_string(),
+                "${session_id}".to_string()
+            )])
+        );
+    }
+
     #[test]
     fn endpoint_settings_local_overrides_global() {
         let mut cfg = settings();

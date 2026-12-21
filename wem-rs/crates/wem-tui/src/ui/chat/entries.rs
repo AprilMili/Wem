@@ -167,10 +167,12 @@ pub(super) fn push_assistant(
         // 形态与流式思考共用（streaming::expanded/collapsed）：落定瞬间不跳变
         if expanded {
             lines.extend(streaming::expanded_thinking(t));
-            lines.push(Line::raw(""));
         } else {
             lines.push(streaming::collapsed_thinking(t, width));
         }
+        // 空行是段落分隔：折叠、展开、流式三态同一形态。
+        // 不补的话折叠摘要行与正文首行同为两列 gutter，读起来像一段话换了字体
+        lines.push(Line::raw(""));
     }
     // 延迟解析 + 缓存：首次解析走 pulldown-cmark + syntect，后续只走 render
     let parsed_md = parsed.get_or_init(|| Arc::new(markdown::parse(text)));
@@ -178,7 +180,8 @@ pub(super) fn push_assistant(
     // 兜底折行从中间劈开
     let mut md = markdown::render_parsed(parsed_md, streaming::body_width(width));
     // 去掉正文前导空行：模型常在 thinking 后换行再写正文（text 以 \n 开头），
-    // markdown 会渲染出前导空行，造成 thinking 折叠行与正文之间多出空隙
+    // markdown 会渲染出前导空行。
+    // 它叠在 thinking 后面那行段落分隔上，两段之间就成了两行空隙
     while md
         .first()
         .is_some_and(|l| l.spans.iter().all(|s| s.content.is_empty()))
@@ -317,7 +320,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn thinking_fold_directly_followed_by_text() {
+    async fn thinking_fold_is_separated_from_the_text_by_one_blank_line() {
         let mut app = test_app().await;
         app.main.chat.push_entry(ChatEntry::AssistantText {
             text: "16 章核验结果。".into(),
@@ -336,9 +339,14 @@ mod tests {
             .position(|r| r.contains("16 章核验结果。"))
             .expect("应有正文");
         assert_eq!(
-            thinking_idx + 1,
+            thinking_idx + 2,
             text_idx,
-            "thinking 折叠行后应直接是正文（无空行）"
+            "thinking 折叠行与正文之间隔一行空行，与展开态、流式期间同一形态"
+        );
+        assert!(
+            rows[thinking_idx + 1].is_empty(),
+            "中间那一行是空行: {:?}",
+            &rows[thinking_idx..=text_idx]
         );
     }
 }

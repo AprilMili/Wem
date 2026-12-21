@@ -76,7 +76,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 | 字段 | 含义 |
 |---|---|
-| `model` | 用哪个模型（必须是已注册的） |
+| `model` | 用哪个模型（必须是已注册的；写模型 id 或 `<端点 id>/<模型>` 都认） |
 | `tools` | 工具名单（必须落在主 agent 可用范围之内，且子 agent 拿得到） |
 | `prompt` | 角色说明，接在子 agent 身份段之后进 system |
 | `budget_tokens` | 单次 Run 的 token 预算（不能超过主 agent 的） |
@@ -94,8 +94,10 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `models` | 该端点可用的模型列表 |
 | `reasoning_effort` / `thinking_enabled` / `thinking_budget` | 局域思考参数，覆盖 agent 段全局值 |
 | `max_tokens` / `temperature` | 局域请求默认，覆盖全局 |
-| `http_headers` / `env_http_headers` | 额外 HTTP 头；后者写「header 名 → 环境变量名」，值运行时读，敏感头不进配置文件。其中带 `Authorization` 时视为用户接管鉴权，daemon 不再自动加 `Bearer` |
+| `http_headers` / `env_http_headers` | 额外 HTTP 头；后者写「header 名 → 环境变量名」，值运行时读，敏感头不进配置文件。值里可以写 `${session_id}`，发请求时换成这一轮的会话标识（主 agent 是 `main-<会话 id>`，子 agent 是它的 id，与前缀缓存的 `prompt_cache_key` 同一个值）；拿不到这个标识时，带占位的那一条头整条不发。头名不参与替换，也没有别的占位。其中带 `Authorization` 时视为用户接管鉴权，daemon 不再自动加 `Bearer` |
 | `allow_empty_signature` | Anthropic 系思考回传的兼容开关（默认 false）：无签名的思考块投影成普通文本块；置 true 则按空签名形态回传——给接受空签名的兼容端点用（对齐 Pi 的 `compat.allowEmptySignature`） |
+
+**客户端身份**：发往模型的请求统一带 `User-Agent: wem/<版本>`——网关按 UA 认客户端，HTTP 库的默认库名会被当成通用 SDK。
 
 **models 的写法**：每项是 `{ "id": "...", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "reasoning": false, "thinking_levels": [], "cost": { ... } } }`——**能力必填**，缺 `capabilities` 或 `context_window` / `max_output` 为 0 都在解析时按模型点名报错（没有默认值）；`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
 
@@ -104,6 +106,8 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 ### 模型与路由的选择串
 
 `[agent].model` 与 `[agent].compaction.model` 都是 `"<端点或路由>/<模型>"`：按第一个 `/` 切开，左边先查 `[routes]` 里的路由名、再查端点 id。写 `"openai/gpt-4o"` = 固定 `openai` 这一家（失败不换）；写 `"auto/gpt-4o"` = 按 `[routes.auto].endpoints` 的顺序逐家试；查不到就点名「不认识的路由/端点：x，可用的是 …」。
+
+客户端读到的模型清单（`agent.model.list` 的 `models`）与 `/model` 浮层、模型下拉显示的是同一种选择串 `"<端点 id>/<模型>"`（带端点前缀，方便区分同名模型）；切模型与建会话（`sessions.create` 的 `model`）都认这个串，原样发回即可，daemon 落到会话配置里的始终是裸模型名（roster、发给 API 的名字都读它）。
 
 ```json
 {
@@ -167,7 +171,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 - `agent.config.write` 只覆盖 `endpoints` / `model` / `max_tokens` / `mcp_servers` 四个字段。打码值原样回传 = 未修改（端点按 id、MCP 按 server 名 + 键名找回旧真值），回传空串 = 清除该 key。`mcp_servers` 先按 mcp_servers 的字段规则校验（名字空/重名/含 `__` 或 `:`、既没 `url` 也没 `command`、`url` 不是 http(s)、头名或 env 名不合法都在落盘前拒），再把打码值还原成旧真值（找不到旧值就拒），非法输入退回表单，磁盘和运行时都没动过。写盘先校验（JSON 要能解析、`endpoints` 不能为空），再临时文件 + rename 原子落盘；
 - 桌面端的「设置 → MCP」编的就是 `mcp_servers` 这一节，同一个 RPC；每个 server 最近一次没连上的原因由 `agent.mcp.status` 读（键是 server 名），与 `source_get` 目录里看到的是同一份事实；
 - 保存成功后立刻走一次完整重载（不等 watcher 的防抖），有错当场显示在表单里；
-- 表单里的「从服务商拉取」调 `agent.endpoint.models`：拿表单当前填的地址与协议去探测 `GET {base_url}/models`（key 若是打码值，daemon 用已保存的真 key）。**拉取成功 = 地址和 key 都配对了**，兼作一次连接测试；拉到的模型要再保存一次才落盘。
+- 表单里的「从服务商拉取」调 `agent.endpoint.models`：拿表单当前填的地址与协议去探测 `GET {base_url}/models`（key 若是打码值，daemon 用已保存的真 key）。**拉取成功 = 地址和 key 都配对了**，兼作一次连接测试；拉到的模型要再保存一次才落盘。Anthropic 兼容端点的 `base_url` 有几种写法，探测按候选顺序试：`{base_url}/models`、不带 `/v1` 时再试 `{base_url}/v1/models`（智谱只认带 v1 的）、再兜底同一主机的 `{origin}/models`（OpenAI 兼容面，Bearer 认证——DeepSeek 的 `/anthropic` 路径没有列表接口，根路径有）；全部 404 时错误里点明「该地址没有模型列表接口，模型 id 按服务商文档手工填写」，不是地址或 key 配错。
 
 ## 改完怎么生效
 

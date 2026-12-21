@@ -56,7 +56,6 @@ impl Session {
                 input: crate::agent::sessions::inbound_source::InboundSource::User
                     .queued(message, mode),
                 request_id: normalized_request_id,
-                on_done: None,
                 run_lease: Some(run_lease),
                 wake: true,
             },
@@ -237,7 +236,6 @@ impl Session {
             Delivery {
                 input: notice.source.queued(msg, DeliveryTiming::NextStep),
                 request_id: None,
-                on_done: None,
                 run_lease: Some(run_lease),
                 wake,
             },

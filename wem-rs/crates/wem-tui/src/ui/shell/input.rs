@@ -16,6 +16,18 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::App;
 use crate::app::input::INPUT_FRAME_ROWS;
 
+/// 回执（toast）的一行：平时挂在输入框上边框的标题位；整块页面盖住输入框时，
+/// 同一行画在页面的上边框（见 screen::page_top_layer）
+pub(crate) fn toast_line(text: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        format!(" {text} "),
+        Style::default()
+            .fg(theme::on_accent())
+            .bg(theme::accent())
+            .add_modifier(Modifier::BOLD),
+    ))
+}
+
 pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 输入框只取决于「此刻能不能打字」（App::input_editable——浮层与审批、
     // 提问三个模态之外都算可编辑）：
@@ -29,27 +41,21 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 上线左角只放与输入本身相关的标签（回执 / 审批），快捷键说明放在空输入
     // 引导里。运行阶段是全局事实，归 header——框顶常驻一条「● working · 12s ·
     // Esc/Ctrl+C 中断」会把边框挤成消息条，还把输入框顶得更高
-    let (title, title_style) = if let Some((text, _)) = app.toast.as_ref() {
-        (
-            format!(" {text} "),
-            Style::default()
-                .fg(theme::on_accent())
-                .bg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-        )
+    let title: Line<'static> = if let Some((text, _)) = app.toast.as_ref() {
+        toast_line(text)
     } else if app.agent.pending_permission.is_some() {
-        (
+        Line::from(Span::styled(
             // 分隔符用 ·：与 header 的运行态「working · 12s · …」同一节奏
             " 🔑 审批中 · y 允许 / a 始终 / n 拒绝 ".to_string(),
             Style::default()
                 .fg(theme::warning())
                 .add_modifier(Modifier::BOLD),
-        )
+        ))
     } else {
         // 空闲不显示权限模式：模式是配置常量、会话内不会变，常驻显示
         // 什么都是噪音（硬编码「● bypass」红字常驻，就是把配置态画成
         // 报警）。要查用 /permissions。对标 Claude Code：默认态不喊
-        (String::new(), Style::default())
+        Line::default()
     };
     // 边框只表达两件事：焦点（accent）、危险（warning）。其余一律细线——
     // 状态词在标题里已经带色，边框再跟着变色就是一句话喊两遍
@@ -66,7 +72,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
-        .title(Line::from(Span::styled(title, title_style)));
+        .title(title);
 
     // 空输入 / 审批等待：一条引导行，与视口无关，渲完即返回
     let placeholder = if app.agent.pending_permission.is_some() {

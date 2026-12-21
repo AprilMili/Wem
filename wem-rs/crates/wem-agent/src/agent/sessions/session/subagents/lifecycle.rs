@@ -1,104 +1,11 @@
-//! 子 agent 的收尾：跑完回待机、打断、停止、释放，以及让清理脱离调用方 future 的 run_detached。
+//! 子 agent 的打断、停止、释放，以及让清理脱离调用方 future 的 run_detached。
+//! 跑完回待机不在这里：那一轮由 observe.rs 的观察任务收尾。
 
+use super::observe::SettlementWatch;
 use super::*;
+use crate::agent::runtime::RunOutcome;
 
 impl Session {
-    /// 给子 agent 起一个执行（spawn 出生 / 派活 / 唤醒后复用）。
-    /// 跑完统一走 complete_sub_agent 回待机
-    /// 子 agent 一轮跑完的回调：Runtime 回待机（Idle），成员保留
-    pub(super) fn sub_done_callback(self: &Arc<Self>, agent_id: &str) -> DoneCallback {
-        let session = self.clone();
-        let agent_id = agent_id.to_string();
-        Arc::new(move |completion| {
-            let session = session.clone();
-            let agent_id = agent_id.clone();
-            Box::pin(async move { session.complete_sub_agent(&agent_id, completion).await })
-        })
-    }
-
-    /// 子 agent 结束一轮任务：Runtime 回到 Idle，成员继续保留。
-    /// 取消或释放已经开始时，由对应操作负责收尾，这里直接跳过。
-    pub async fn complete_sub_agent(self: &Arc<Self>, agent_id: &str, completion: RunCompletion) {
-        let Some(entry) = self
-            .sub_agents
-            .get(agent_id)
-            .map(|entry| entry.value().clone())
-        else {
-            return;
-        };
-        let mut entry = entry.lock().await;
-        if entry.transition.is_some() {
-            return;
-        }
-        let Some(runtime) = entry.runtime.clone() else {
-            return;
-        };
-        let result = completion.result;
-        // 摘要 = 最后一条 assistant 文本的尾部（没有则提示无输出）
-        let summary = {
-            let cm = runtime.lock().await.context_manager.clone();
-            let messages = cm.messages().await;
-            messages
-                .iter()
-                .rev()
-                .find(|m| m.kind() == &MessageKind::Assistant)
-                .and_then(|m| m.text_content().map(str::to_string))
-                .map(|t| crate::text::truncate_chars(t.trim(), 400))
-                .unwrap_or_else(|| "(无文本输出)".into())
-        };
-        // 摘要读取有 await，之后重新取运行锁并校验代数。从这里到任务表、
-        // 成员表、DB 落定期间运行锁不释放，新的投递无法插进半提交状态。
-        let mut rt = runtime.lock().await;
-        if rt.run_generation != completion.generation {
-            return;
-        }
-        entry.last_active = std::time::Instant::now();
-        // 名字查询（agent_label）要拿成员锁，先放行；之后的落定由运行锁守着
-        drop(entry);
-        // 执行收尾设了 Completed，这里覆盖回 Idle（子 agent 的常态是待机）
-        rt.set_state(AgentRunState::Idle);
-        // 失败兜底：子 agent 对主 agent 的承诺是「结果经 send_to_main 到达」。
-        // run 半途失败（如 provider 连续 5xx）时没有谁兜底。
-        // 父侧只能靠人肉发现「没回话」。
-        // 本轮还没汇报过的失败走同一条通知路补一条讣告。
-        // 已汇报过的失败不再打扰，主动中止到不了这里（transition 挡）
-        let unreported_failure = match &result {
-            Err(reason) if !rt.sent_to_main_this_run() => Some(reason.clone()),
-            _ => None,
-        };
-        let outcome_summary = match &result {
-            Ok(()) => summary.clone(),
-            Err(reason) => {
-                crate::text::truncate_chars(&format!("失败：{reason}\n{summary}"), 1_000)
-            }
-        };
-        // 持久登记更新为待机（状态列随生命周期走，不再是终态）；失败原因
-        // 同时留在 outcome_summary，重启后仍能区分“没输出”与“执行失败”。
-        if let Some(db) = self.deps.db.as_ref() {
-            crate::repo::agent_repo::update_status(
-                db,
-                agent_id,
-                AgentRunState::Idle.as_str(),
-                &outcome_summary,
-            );
-        }
-        drop(rt);
-        self.signal_metadata();
-        if let Some(reason) = unreported_failure {
-            let name = self.agent_label(agent_id).await;
-            self.inbox.notify(
-                crate::agent::sessions::notice_bus::Notice::sub_agent_report(
-                    agent_id,
-                    name,
-                    format!(
-                        "子 agent run 失败，任务未完成：{reason}\n它已回待机；需要的话用 \
-                     send_to_sub_agent 唤醒它继续，或 release_agent 释放。"
-                    ),
-                ),
-            );
-        }
-    }
-
     /// 中止子 agent 当前任务（session.cancel_sub_agent RPC）：取消并等待当前
     /// Run 退出，再回待机。没在跑就安静返回（客户端连点两下不该报错）。
     /// agent_id 可传 id 或名字
@@ -167,25 +74,22 @@ impl Session {
                 "子 agent {agent_id} 现在没在跑：要派活用 send_to_sub_agent；要把它删掉腾池位用 release_agent"
             ));
         }
-        let name = self.agent_label(&agent_id).await;
-        self.inbox.notify(
-            crate::agent::sessions::notice_bus::Notice::sub_agent_report(
-                &agent_id,
-                name,
-                "当前这一轮已被主 agent 打断（未回报结果）。它已回待机、上下文保留：\
-                 要它继续就再派活（send_to_sub_agent），不要了就 release_agent 释放。"
-                    .to_string(),
-            ),
-        );
+        self.notify_sub_agent_state(&agent_id, SubAgentState::Interrupted)
+            .await;
         Ok(())
     }
 
-    /// 打断在跑的那一轮：置 Cancel 过渡 → 取消本轮令牌 → 等本轮退出 → 复位过渡
-    /// 并置空闲。返回 true = 确实打断了一轮；false = 它没在跑（待机 / 休眠 /
-    /// 正在被释放或启动），什么都没动。调用方决定这是报错（模型工具）还是安静
-    /// 返回（RPC）
+    /// 打断在跑的那一轮：置 Cancel 过渡 → 取消本轮令牌 → 等这一轮的 RunSettled →
+    /// 复位过渡并置空闲。返回 true = 确实打断了一轮；false = 它没在跑（待机 / 休眠 /
+    /// 正在被释放或启动），或在取消落到之前自己跑完了（那一轮归观察者收尾）。
+    /// 调用方决定这是报错（模型工具）还是安静返回（RPC）
     async fn interrupt_running_turn(&self, agent_id: &str, entry: &Arc<Mutex<AgentEntry>>) -> bool {
-        let (runtime, run) = {
+        // 先订阅再判忙：判忙到取消之间那一轮可能自己结束，后订阅就漏掉它的 RunSettled
+        let mut settlement = {
+            let entry = entry.lock().await;
+            SettlementWatch::subscribe(&entry.event_tx)
+        };
+        let runtime = {
             let mut entry = entry.lock().await;
             if entry.transition.is_some() {
                 return false;
@@ -199,21 +103,27 @@ impl Session {
                 return false;
             }
             entry.transition = Some(AgentTransition::Cancel);
-            (runtime, entry.run.clone())
+            runtime
         };
         runtime.lock().await.cancel.cancel();
-        if let Some(run) = run {
-            run.wait().await;
-        }
+        let outcome = settlement.next_outcome(&runtime).await;
         let mut entry = entry.lock().await;
         if entry.transition != Some(AgentTransition::Cancel) {
             return false;
         }
         entry.transition = None;
+        // 只有确实被取消才归位；自己跑完的那一轮归观察者收尾，状态与落库都是它的。
+        // 流关闭（会话销毁）等不到结局：取消已经发出，按打断处理
+        match outcome {
+            Some(RunOutcome::Cancelled) | None => {}
+            Some(_) => return false,
+        }
         entry.last_active = std::time::Instant::now();
-        // 收尾回调被过渡挡住（见 complete_sub_agent），状态归位要在这里做：
-        // 打断后它就是待机，不是停在一轮的终态上
-        runtime.lock().await.set_state(AgentRunState::Idle);
+        let mut rt = runtime.lock().await;
+        // 续跑可能已经把状态置回 Running：覆盖它会让两轮并发写同一份上下文，只在它不忙时归位
+        if !rt.is_busy() {
+            rt.set_state(AgentRunState::Idle);
+        }
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::update_status(
                 db,
@@ -222,13 +132,14 @@ impl Session {
                 "被主 agent 中止",
             );
         }
+        drop(rt);
         drop(entry);
         self.signal_metadata();
         true
     }
 
-    /// 释放子 agent：阻断新投递，取消并等待当前 Run，再销毁运行时、
-    /// 移出成员表。日志保留为归档。agent_id 可传 id 或名字
+    /// 释放子 agent：阻断新投递，取消并等待当前 Run，再移出成员表、停掉它的观察任务。
+    /// 日志保留为归档。agent_id 可传 id 或名字
     pub async fn release_sub_agent(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
         let session = self.clone();
         let needle = agent_id.to_string();
@@ -254,20 +165,25 @@ impl Session {
         else {
             return Err(format!("子 agent {agent_id} 不存在"));
         };
-        let (summary, runtime, run) = {
+        let (summary, mut settlement) = {
             let mut entry = entry.lock().await;
             entry.transition = Some(AgentTransition::Release);
-            (
-                entry.summary.clone(),
-                entry.runtime.clone(),
-                entry.run.clone(),
-            )
+            let settlement = SettlementWatch::subscribe(&entry.event_tx);
+            (entry.summary.clone(), settlement)
         };
-        if let Some(rt) = runtime.as_ref() {
-            rt.lock().await.cancel.cancel();
-        }
-        if let Some(run) = run {
-            run.wait().await;
+        let runtime = entry.lock().await.runtime.clone();
+        if let Some(runtime) = runtime.as_ref() {
+            let was_busy = {
+                let mut rt = runtime.lock().await;
+                // 成员要没了：排队输入没有收件人，先清掉；续跑的条件（队列非空）也因此不成立
+                let _ = rt.inbox.drain();
+                let busy = rt.is_busy();
+                rt.cancel.cancel();
+                busy
+            };
+            if was_busy {
+                settlement.next_outcome(runtime).await;
+            }
         }
         // 任务跟着 agent 走，agent 亡任务亡：释放前终止它名下所有
         // 还在跑的后台命令——不留孤儿进程（进程的 OS 生命周期
@@ -284,8 +200,22 @@ impl Session {
             }
         }
         if let Some(db) = self.deps.db.as_ref() {
-            crate::repo::agent_repo::release_agent(db, &agent_id, &summary)?;
+            if let Err(error) = crate::repo::agent_repo::release_agent(db, &agent_id, &summary) {
+                // 没释放成：过渡必须摘掉，否则这个成员之后的投递全被「正在关闭」挡住
+                entry.lock().await.transition = None;
+                return Err(error);
+            }
         }
+        // 叫醒主 agent：这个成员没了，它不能再给这个名字派活
+        self.notify_sub_agent_state(&agent_id, SubAgentState::Released)
+            .await;
+        entry
+            .lock()
+            .await
+            .observer_cancel
+            .as_ref()
+            .expect("释放只作用于子 agent，它的观察任务令牌必在")
+            .cancel();
         let _pool = self.sub_pool_lock.lock().await;
         self.sub_agents.remove(&agent_id);
         self.signal_metadata();

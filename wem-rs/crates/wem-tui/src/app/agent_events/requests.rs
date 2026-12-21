@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use wem_protocol::wire::agent::event::{QuestionReplyView, QuestionResolutionView};
+use wem_protocol::wire::agent::model::model_part;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::run::InboundSourceView;
 
@@ -211,7 +212,16 @@ impl App {
     }
 
     pub(crate) fn request_default_model(&mut self) {
-        let model = self.env.model.clone();
+        // [agent].model 要的是选择串（<端点>/<模型>）：清单里有当前模型的条目就发它，
+        // 没有才退回裸名
+        let current = self.env.model.clone();
+        let model = self
+            .agent
+            .models
+            .iter()
+            .find(|entry| model_part(entry) == current)
+            .cloned()
+            .unwrap_or(current);
         let _ = self.request_backend(BackendCommand::SetDefaultModel { model });
     }
 

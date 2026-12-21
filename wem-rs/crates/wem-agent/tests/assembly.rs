@@ -104,7 +104,6 @@ async fn a_standalone_agent_runs_a_turn_and_the_in_memory_recorder_reads_it_back
                 },
             },
             request_id: None,
-            on_done: None,
             run_lease: None,
             wake: true,
         })

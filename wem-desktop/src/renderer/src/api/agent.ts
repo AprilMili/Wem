@@ -105,6 +105,17 @@ export async function listModels(): Promise<string[]> {
   return r.models ?? []
 }
 
+/** 模型清单条目（`<端点 id>/<模型>`）的模型部分：按第一个 `/` 切开取后半；裸名原样返回 */
+export function modelPart(entry: string): string {
+  const slash = entry.indexOf('/')
+  return slash < 0 ? entry : entry.slice(slash + 1)
+}
+
+/** 清单条目是不是当前模型：会话配置里存的是裸名，条目是选择串，两边按模型部分比 */
+export function modelMatches(entry: string, model: string): boolean {
+  return entry === model || modelPart(entry) === model
+}
+
 /**
  * 从服务商拉取可用模型列表（服务端用表单当前的地址/协议探测，key 的
  * 打码值还原成已保存真值）。拉取成功 = 地址和 key 都配对了（兼作连接

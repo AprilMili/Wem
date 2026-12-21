@@ -64,7 +64,9 @@ pub(crate) fn apply_to(
 ) -> Result<(), String> {
     // ─── 先全判完，再落进配置：拒了就是一条都没动 ───────────────
     if let Some(model) = harness.model.as_deref()
-        && !models.iter().any(|registered| registered == model)
+        && !models
+            .iter()
+            .any(|registered| registered == model || model_part(registered) == model)
     {
         return Err(format!(
             "harness 配置「{name}」的模型「{model}」未注册；可用的有：{}",
@@ -137,6 +139,11 @@ fn list_or_none(names: &[String]) -> String {
     } else {
         names.join("、")
     }
+}
+
+/// 清单条目 `<端点 id>/<模型>` 的模型部分：按第一个 `/` 切开取后半；裸名原样返回
+fn model_part(entry: &str) -> &str {
+    entry.split_once('/').map_or(entry, |(_, model)| model)
 }
 
 #[cfg(test)]
@@ -295,5 +302,23 @@ mod tests {
         .expect_err("未注册的模型必须拒");
         assert!(error.contains("nope-model"), "{error}");
         assert!(error.contains("cheap-model"), "要点名列可用的模型：{error}");
+    }
+
+    /// 清单条目现在是 `<端点 id>/<模型>` 选择串：harness 里写裸模型名照旧认
+    #[test]
+    fn apply_to_accepts_bare_model_names_from_prefixed_selections() {
+        let mut config = main_config();
+        apply_to(
+            &mut config,
+            "reviewer",
+            &reviewer(),
+            Some(&names(&["read_file", "grep"])),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &names(&["GLM/main-model", "GLM/cheap-model"]),
+            &ContextPolicy::default(),
+        )
+        .expect("清单条目带端点前缀时裸模型名仍应认");
+        assert_eq!(config.model, "cheap-model");
     }
 }

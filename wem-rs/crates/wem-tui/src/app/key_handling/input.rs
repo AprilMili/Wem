@@ -2,8 +2,9 @@
 
 use std::time::Instant;
 
+use crate::app::input::EditBuffer;
 use crate::app::overlay::config_form::ConfigStage;
-use crate::app::root::agent_comm::{FreeText, Outgoing};
+use crate::app::root::agent_comm::Outgoing;
 use crate::app::{App, AppPhase, Modal, ObserveTarget, OverlayKind};
 
 /// 单行语义的文本归一：换行与回车压成空格（过滤词 / 字段值 / 单行答案共用）
@@ -71,7 +72,7 @@ impl App {
         match self.picker.kind {
             OverlayKind::Config => {
                 if let Some(buf) = self.config_form.editing.as_mut() {
-                    buf.push_str(&flat); // 字段值单行语义：换行压成空格
+                    buf.insert_str(&flat); // 字段值单行语义：换行压成空格
                 } else if matches!(
                     self.config_form.stage,
                     ConfigStage::PickModel | ConfigStage::PickMcpShape | ConfigStage::PickDefault
@@ -103,11 +104,9 @@ impl App {
                 q.typing = true;
                 q.cursor = q.other_index();
             }
-            let ft = q.custom[cur].get_or_insert_with(FreeText::new);
+            let ft = q.custom[cur].get_or_insert_with(EditBuffer::new);
             ft.move_to_end();
-            for c in flat.chars() {
-                ft.insert_char(c);
-            }
+            ft.insert_str(&flat);
             self.needs_redraw = true;
             return;
         }
@@ -175,7 +174,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use crate::app::async_ops::BackendCommand;
-    use crate::app::root::agent_comm::FreeText;
+    use crate::app::input::EditBuffer;
     use crate::app::{AppPhase, ChatEntry, ObserveTarget, OverlayKind};
     use crate::tests::{ctrl, key, question_ctx, test_app};
 
@@ -431,7 +430,7 @@ mod tests {
         let mut c = question_ctx();
         c.typing = true;
         c.cursor = c.other_index();
-        c.custom[0] = Some(FreeText::new());
+        c.custom[0] = Some(EditBuffer::new());
         app.agent.pending_question = Some(c);
         app.handle_paste("贴进来的答案");
         let q = app.agent.pending_question.as_ref().unwrap();

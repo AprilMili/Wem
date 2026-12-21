@@ -28,6 +28,17 @@ export async function listModels(): Promise<ModelChoices> {
   return { models, defaultModel: result.model ?? models[0] ?? '' }
 }
 
+/** 模型清单条目（`<端点 id>/<模型>`）的模型部分：按第一个 `/` 切开取后半；裸名原样返回 */
+export function modelPart(entry: string): string {
+  const slash = entry.indexOf('/')
+  return slash < 0 ? entry : entry.slice(slash + 1)
+}
+
+/** 清单条目是不是当前模型：会话配置里存的是裸名，条目是选择串，两边按模型部分比 */
+export function modelMatches(entry: string, model: string): boolean {
+  return entry === model || modelPart(entry) === model
+}
+
 export async function listSessions(folder: string): Promise<SessionSummary[]> {
   const result = await rpc<SessionListView>('sessions.list', {
     folder,

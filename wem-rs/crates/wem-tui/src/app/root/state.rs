@@ -12,6 +12,7 @@ use crate::app::{
     ChatEntry, ChatState, ChatView, ContextViewState, InputState, LandingState, ObserveTarget,
     OverlayState, ScrollState, UnitsState, async_ops,
 };
+use crate::ui::base::selection::PageSelection;
 
 // ─── 常量/枚举/辅助 ─────────────────────────────────────────
 
@@ -115,6 +116,9 @@ pub struct App {
     /// 之间观察目标可能变化（名册刷新触发 set_observe），落在滚动状态上会让这次
     /// 点击被静默丢弃——条上点击「时好时坏」的根因就在这个耦合
     pub mouse_down: Option<(u16, u16)>,
+    /// 盖在最上面的整块页面（浮层 / 上下文页）：上一帧画出的行与它的鼠标选区。
+    /// 同一时刻只开着一个这样的页面，一份就够；页面每帧重新登记（见 PageSelection）
+    pub page: PageSelection,
 }
 
 /// 此刻占着输入的模态。按键路由、滚轮归属、「输入框能不能打字」都读它：
@@ -151,6 +155,13 @@ impl App {
         } else {
             None
         }
+    }
+
+    /// 此刻有没有整块页面盖着对话区与输入框（浮层 / 上下文页）：鼠标手势归页面
+    /// 自己的选区。判据放在这里而不借 modal()——那边是按键归属，提问、审批排在
+    /// 上下文页前面；借它判「盖没盖住」，/context 上的拖选会落到背后的对话
+    pub fn page_open(&self) -> bool {
+        self.picker.open || self.context_view.open
     }
 
     /// 输入框此刻是否可编辑。两个判据并列：
@@ -337,6 +348,7 @@ impl App {
             input_area: ratatui::layout::Rect::default(),
             input_drag: false,
             mouse_down: None,
+            page: PageSelection::default(),
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
             custom_cmds_checked_at: None,

@@ -34,13 +34,8 @@ impl Session {
             .await
             .runtime()
             .clone();
-        let prepared_run = AgentRuntime::prepare_run(
-            runtime.clone(),
-            self.id.clone(),
-            Some(self.sub_done_callback(&agent_id)),
-            Some(work_lease),
-        )
-        .await;
+        let prepared_run =
+            AgentRuntime::prepare_run(runtime.clone(), self.id.clone(), Some(work_lease)).await;
 
         // fork 同样登记活配置：路由按 id 读得到这一份
         self.configs
@@ -71,18 +66,18 @@ impl Session {
 
             // 同 spawn_sub_agent：置 Running、起跑、登记、放行在 commit 里做
             prepared_run
-                .commit(|run| {
-                    session.sub_agents.insert(
+                .commit(|| {
+                    session.register_member(
                         agent_id.clone(),
-                        Arc::new(Mutex::new(AgentEntry {
+                        AgentEntry {
                             runtime: Some(runtime.clone()),
                             name: String::new(),
                             summary: "fork 自主 agent".into(),
                             event_tx: sub_tx.clone(),
                             last_active: std::time::Instant::now(),
-                            run: Some(run.clone()),
+                            observer_cancel: Some(tokio_util::sync::CancellationToken::new()),
                             transition: None,
-                        })),
+                        },
                     );
                     session.signal_metadata();
                     Ok::<(), String>(())

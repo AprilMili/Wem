@@ -42,8 +42,9 @@ const SUB_AGENT_TOOLS: &[&str] = &[
 /// 主 agent 没有上级，所以反过来不给主 agent
 ///
 /// 名字的措辞归 AssemblyPrompt::report_channel_name（模型看得见），这里只是工具
-/// 注册用的数据——const 里不能调 trait 方法，两者的一致性由下面的用例钉住
-const RETURN_CHANNEL: &str = "send_to_main";
+/// 注册用的数据——const 里不能调 trait 方法，两者的一致性由下面的用例钉住。
+/// 成员的观察任务（subagents/observe.rs）按这个名字认「这一轮汇报过了」
+pub(crate) const RETURN_CHANNEL: &str = "send_to_main";
 const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &[RETURN_CHANNEL];
 
 /// 会话侧的工具面装配。

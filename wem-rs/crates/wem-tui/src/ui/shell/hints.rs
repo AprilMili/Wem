@@ -64,6 +64,16 @@ const CONFIG_MCP_EDIT: &[Hint] = &[
     ("d", "删行"),
     ("Esc", "返回"),
 ];
+/// 字段编辑态（provider 编辑页与 MCP 编辑页共用）：作用在编辑位上的键；退出
+/// 编辑回到各自那一页的键位
+const CONFIG_FIELD_EDITING: &[Hint] = &[
+    ("←→", "移动"),
+    ("Home/End", "行首尾"),
+    ("Backspace/Delete", "删除"),
+    ("Enter", "确认"),
+    ("Esc", "取消"),
+    ("Ctrl+S", "保存"),
+];
 /// 密文行的说明（键位行末尾追加）：值已被 daemon 打码，这一行的 Enter 有非
 /// 默认语义——不输入就是保持旧值。不说清楚，用户只能靠试
 const MASKED_ROW_NOTE: &str = "值已打码：输入新值回车替换，直接回车保持不变";
@@ -105,6 +115,7 @@ pub(crate) fn overlay(app: &App) -> &'static [Hint] {
         OverlayKind::Help => HELP,
         OverlayKind::History => HISTORY,
         OverlayKind::Rewind => REWIND,
+        OverlayKind::Config if app.config_form.editing.is_some() => CONFIG_FIELD_EDITING,
         OverlayKind::Config => match app.config_form.stage {
             ConfigStage::List => CONFIG_LIST,
             ConfigStage::Edit => CONFIG_EDIT,
@@ -199,6 +210,7 @@ mod tests {
             ("config-list", CONFIG_LIST),
             ("config-edit", CONFIG_EDIT),
             ("config-mcp-edit", CONFIG_MCP_EDIT),
+            ("config-field-editing", CONFIG_FIELD_EDITING),
             ("config-pick", CONFIG_PICK),
         ] {
             assert!(

@@ -897,8 +897,8 @@ mod tests {
     /// 自由文本折行分段（字节区间）：短文本一段、长文本按显示宽度切、空文本一段
     #[test]
     fn free_text_wraps_by_display_width() {
-        use crate::app::root::agent_comm::FreeText;
-        let mk = |t: &str, w: usize| FreeText {
+        use crate::app::input::EditBuffer;
+        let mk = |t: &str, w: usize| EditBuffer {
             text: t.into(),
             cursor: t.len(),
             wrap_w: w,
