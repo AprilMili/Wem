@@ -819,7 +819,6 @@ mod tests {
                     ],
                     is_error: false,
                     artifact: None,
-                    metadata: None,
                     task_id: None,
                 },
                 ContentBlock::ToolResult {
@@ -829,7 +828,6 @@ mod tests {
                     }],
                     is_error: false,
                     artifact: None,
-                    metadata: None,
                     task_id: None,
                 },
             ],

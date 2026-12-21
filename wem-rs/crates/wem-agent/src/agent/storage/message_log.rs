@@ -477,7 +477,6 @@ mod tests {
                         path: "out.log".into(),
                         original_bytes: 9,
                     }),
-                    metadata: None,
                 }],
             )
         };

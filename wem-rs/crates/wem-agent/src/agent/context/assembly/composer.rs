@@ -280,7 +280,6 @@ mod tests {
                         path: "C:/tools/result.txt".into(),
                         original_bytes: 50_000,
                     }),
-                    metadata: None,
                     task_id: None,
                 },
             ],

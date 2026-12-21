@@ -1,27 +1,25 @@
-//! SessionControl — AgentControl 的实现（工具回调面 → 路由到会话）
+//! SessionControl — 工具回调面：按 session_id 把调用转给会话。
 //!
-//! 工具执行时只有 session_id 字符串；这里做 id → 会话的解析，具体的池
-//! 操作在 Session（subagents.rs）。依赖倒置：tools 域只认 AgentControl 面，
-//! 不依赖会话域具体类型。持有会话集合的共享句柄（与 SessionRegistry 同源），
-//! 构造期即可建立，无循环依赖
+//! 工具执行时只有 session_id 字符串；这里做 id → 会话的解析，具体的池操作在
+//! Session（subagents.rs）。它和用它的工具同在会话域，不另立接口：只有一个
+//! 实现、也不跨层时，trait 只是多一层转发。持有会话集合的共享句柄（与
+//! SessionRegistry 同源），构造期即可建立
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use dashmap::DashMap;
 
 use super::session::{RosterEntry, Session};
 
-/// 工具回调路由：按 session_id 把 AgentControl 调用转给 Session。
+/// 工具回调路由：按 session_id 把调用转给 Session。
 pub(crate) struct SessionControl(pub(crate) Arc<DashMap<String, Arc<Session>>>);
 
 fn session_of(map: &DashMap<String, Arc<Session>>, id: &str) -> Option<Arc<Session>> {
     map.get(id).map(|e| e.value().clone())
 }
 
-#[async_trait]
-impl super::agent_tools::AgentControl for SessionControl {
-    async fn spawn_sub_agent(
+impl SessionControl {
+    pub(crate) async fn spawn_sub_agent(
         &self,
         session_id: &str,
         task: &str,
@@ -33,17 +31,25 @@ impl super::agent_tools::AgentControl for SessionControl {
         s.spawn_sub_agent(task, tools, name, harness).await
     }
 
-    async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
+    pub(crate) async fn release_sub_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+    ) -> Result<(), String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         s.release_sub_agent(agent_id).await
     }
 
-    async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
+    pub(crate) async fn cancel_sub_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+    ) -> Result<(), String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         s.stop_sub_agent(agent_id).await
     }
 
-    async fn spawn_copy_agent(
+    pub(crate) async fn spawn_copy_agent(
         &self,
         session_id: &str,
         task: &str,
@@ -55,12 +61,12 @@ impl super::agent_tools::AgentControl for SessionControl {
         s.spawn_copy_agent(task, tools, name, harness).await
     }
 
-    async fn fork_current(&self, session_id: &str) -> Result<String, String> {
+    pub(crate) async fn fork_current(&self, session_id: &str) -> Result<String, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         s.fork_current().await
     }
 
-    async fn send_to_sub_agent(
+    pub(crate) async fn send_to_sub_agent(
         &self,
         session_id: &str,
         target_id: &str,
@@ -70,11 +76,10 @@ impl super::agent_tools::AgentControl for SessionControl {
         s.send_to_sub_agent(target_id, message).await
     }
 
-    async fn send_to_main(
+    pub(crate) async fn send_to_main(
         &self,
         session_id: &str,
         from_id: &str,
-
         message: &str,
     ) -> Result<(), String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
@@ -84,7 +89,8 @@ impl super::agent_tools::AgentControl for SessionControl {
         s.sub_send_to_main(from_id, message).await
     }
 
-    async fn set_source_enabled(
+    /// 启用或禁用某个 agent 的可选来源；下一个 Step 的工具声明面生效
+    pub(crate) async fn set_source_enabled(
         &self,
         session_id: &str,
         agent_id: &str,
@@ -97,12 +103,17 @@ impl super::agent_tools::AgentControl for SessionControl {
 
     /// 列出子 agent：走会话自己的成员表（roster），不经 task 域——
     /// 子 agent 是对话伙伴，与后台命令/进程的生命周期不同
-    async fn list_agents(&self, session_id: &str) -> Result<Vec<RosterEntry>, String> {
+    pub(crate) async fn list_agents(&self, session_id: &str) -> Result<Vec<RosterEntry>, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         Ok(s.roster().await.sub_agents)
     }
 
-    async fn agent_pool_usage(&self, session_id: &str) -> Result<(usize, usize), String> {
+    /// 子 agent 池占用（已用, 上限）。agent_list 据此在接近上限时提醒释放——
+    /// 提醒只在模型主动看名单时出现，不打断它的工作
+    pub(crate) async fn agent_pool_usage(
+        &self,
+        session_id: &str,
+    ) -> Result<(usize, usize), String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         Ok(s.sub_pool_usage())
     }

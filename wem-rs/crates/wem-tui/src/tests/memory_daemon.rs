@@ -34,6 +34,34 @@ impl MemoryDaemon {
 
 #[async_trait]
 impl DaemonApi for MemoryDaemon {
+    async fn server_version(&self) -> Result<String, String> {
+        Ok("memory".into())
+    }
+
+    async fn server_protocol_version(&self) -> Result<u32, String> {
+        Ok(wem_protocol::wire::jsonrpc::PROTOCOL_VERSION)
+    }
+
+    /// 内存替身不读写配置文件：读了给空对象，写了当成功
+    async fn read_agent_settings(&self) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({}))
+    }
+
+    async fn write_agent_settings(&self, _agent: &serde_json::Value) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn list_provider_models(
+        &self,
+        _provider: &serde_json::Value,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn mcp_failures(&self) -> Result<std::collections::HashMap<String, String>, String> {
+        Ok(std::collections::HashMap::new())
+    }
+
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
         let config = opts
             .map(super::wire_view::agent_config_from_request)

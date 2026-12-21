@@ -12,22 +12,6 @@ use async_trait::async_trait;
 use wem_agent_core::model::vocabulary::ModelMessage;
 use wem_agent_core::model::{GenerationStream, ModelApi, ModelApiError, ToolDef};
 
-/// 一家失败之后换哪一家：判据是业务的（健康度、成本、额度），这里只留可注入的缝
-pub trait RoutePolicy: Send + Sync {
-    /// 候选只有 `count` 家时，这一轮按什么顺序试（返回候选下标；没列的不试）
-    fn order(&self, count: usize) -> Vec<usize>;
-}
-
-/// 默认策略：按配置里注册的顺序试——先写的那家先用，失败换下一家
-#[derive(Debug, Default, Clone, Copy)]
-pub struct InOrder;
-
-impl RoutePolicy for InOrder {
-    fn order(&self, count: usize) -> Vec<usize> {
-        (0..count).collect()
-    }
-}
-
 /// 凭据从哪来：配置里直接写的明文，还是某个环境变量的名字。
 /// 配置里本来就是二选一，照实写——空串表示「这一家不要鉴权」（ollama / vLLM）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,17 +59,16 @@ impl ModelApi for Endpoint {
 
 /// `auto`：一次调用里在几家之间挑一家，失败了换下一家。
 ///
-/// 候选就是配置注册的那几家（各带自己的端点配置，模型名用本轮请求的那个）；
-/// 「怎么挑」由 [`RoutePolicy`] 定。自报家门报的是最近一次真正服务的那一家——
-/// 还没发过请求时报 `auto` 本身。
+/// 候选就是配置注册的那几家（各带自己的端点配置，模型名用本轮请求的那个），
+/// 按配置里注册的顺序试——先写的那家先用。自报家门报的是最近一次真正服务的
+/// 那一家——还没发过请求时报 `auto` 本身。
 pub struct AutoRouteProvider {
     routes: Vec<(String, Arc<dyn ModelApi>)>,
-    policy: Arc<dyn RoutePolicy>,
 }
 
 impl AutoRouteProvider {
-    pub fn new(routes: Vec<(String, Arc<dyn ModelApi>)>, policy: Arc<dyn RoutePolicy>) -> Self {
-        Self { routes, policy }
+    pub fn new(routes: Vec<(String, Arc<dyn ModelApi>)>) -> Self {
+        Self { routes }
     }
 
     /// 全部尝试都失败（或一家都没有）时交回去的错误：最后一次尝试的那份最接近事实，
@@ -109,10 +92,7 @@ impl ModelApi for AutoRouteProvider {
     ) -> Result<GenerationStream, ModelApiError> {
         let mut failure: Option<ModelApiError> = None;
         // 开流是异步的：逐家 await，失败了再试下一家
-        for index in self.policy.order(self.routes.len()) {
-            let Some((id, provider)) = self.routes.get(index) else {
-                continue;
-            };
+        for (id, provider) in &self.routes {
             match provider.stream_generation(system, messages, tools).await {
                 Ok(stream) => {
                     return Ok(stream.with_endpoint(id.clone()));
@@ -133,10 +113,7 @@ impl ModelApi for AutoRouteProvider {
         tools: &[ToolDef],
     ) -> Result<String, ModelApiError> {
         let mut failure: Option<ModelApiError> = None;
-        for index in self.policy.order(self.routes.len()) {
-            let Some((id, provider)) = self.routes.get(index) else {
-                continue;
-            };
+        for (id, provider) in &self.routes {
             match provider.complete_generation(system, messages, tools).await {
                 Ok(text) => {
                     return Ok(text);
@@ -198,13 +175,10 @@ mod tests {
     /// auto：第一家失败就换下一家，成功的那家被记成「实际服务的」
     #[tokio::test]
     async fn auto_switches_to_the_next_provider_when_one_fails() {
-        let auto = AutoRouteProvider::new(
-            vec![
-                stub("broken", Err("connection refused")),
-                stub("healthy", Ok("hello")),
-            ],
-            Arc::new(InOrder),
-        );
+        let auto = AutoRouteProvider::new(vec![
+            stub("broken", Err("connection refused")),
+            stub("healthy", Ok("hello")),
+        ]);
         assert_eq!(
             auto.complete_generation("s", &[], &[]).await.unwrap(),
             "hello"
@@ -217,10 +191,10 @@ mod tests {
     /// 全都失败：把错误交回去，不静默成功
     #[tokio::test]
     async fn auto_reports_failure_when_every_provider_fails() {
-        let auto = AutoRouteProvider::new(
-            vec![stub("a", Err("first down")), stub("b", Err("second down"))],
-            Arc::new(InOrder),
-        );
+        let auto = AutoRouteProvider::new(vec![
+            stub("a", Err("first down")),
+            stub("b", Err("second down")),
+        ]);
         let error = auto
             .complete_generation("s", &[], &[])
             .await

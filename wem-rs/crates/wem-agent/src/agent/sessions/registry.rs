@@ -176,8 +176,7 @@ impl SessionRegistry {
         // 会话域的 agent 工具在装配期注册：构造时捕获控制回调，
         // 不经 ToolContext——工具系统对子 agent 的知识为零。
         // 注册必须发生在 registry 被 Arc 共享之前
-        let control: Arc<dyn super::agent_tools::AgentControl> =
-            Arc::new(SessionControl(session_catalog.shared_map()));
+        let control: Arc<SessionControl> = Arc::new(SessionControl(session_catalog.shared_map()));
         // 指纹追踪的持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对
         // 「读过/写过哪些文件」的记忆不清零——接着打补丁不需要从头重读每个文件
         let file_tracker: Arc<dyn crate::agent::storage::ReadTracker> =

@@ -29,14 +29,6 @@ pub enum InboundSource {
 }
 
 impl InboundSource {
-    /// 该来源能否唤醒空闲 agent。
-    ///
-    /// 完成通知、子 agent 汇报、定时器都是「有人在等的答案」，可以叫醒；
-    /// 进度报告只是过程——每次都叫醒等于把自激循环重新装回去
-    pub fn wakes(&self) -> bool {
-        !matches!(self, Self::TaskProgress { .. })
-    }
-
     /// 模型侧来源前缀（措辞归业务，空串 = 不加前缀）：让模型知道那句话是谁说的
     pub fn label(&self) -> String {
         match self {
@@ -177,7 +169,6 @@ mod tests {
             name: "worker".into(),
         };
         assert_eq!(source.label(), "[sub agent worker]");
-        assert!(source.wakes());
 
         let message = source.message("[sub agent worker] 干完了".into());
         assert_eq!(

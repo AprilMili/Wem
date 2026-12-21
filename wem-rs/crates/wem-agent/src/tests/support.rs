@@ -197,7 +197,6 @@ pub(crate) fn test_ctx_with_inbox(
         &session_id,
     ));
     let tool_context = ToolContext {
-        prompt: Arc::new(crate::agent::prompt::DefaultPrompt),
         ident: ToolIdent {
             call_id: "test-call".to_string(),
             scope_id: session_id,

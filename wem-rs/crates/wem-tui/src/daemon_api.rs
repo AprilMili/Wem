@@ -193,40 +193,27 @@ pub trait DaemonApi: Send + Sync {
     ) -> Result<wem_protocol::wire::folder_info::FolderInfo, String>;
 
     /// daemon 的构建标识（git 短哈希）：只用于显示与排障，不参与兼容判定
-    /// 默认实现不支持（内存实现等测试替身无需关心）。
-    async fn server_version(&self) -> Result<String, String> {
-        Err("server_version 不支持".to_string())
-    }
+    async fn server_version(&self) -> Result<String, String>;
 
     /// 协议语义版本：**唯一**的兼容判据。不一致就不能连（旧 daemon 没重启）
-    async fn server_protocol_version(&self) -> Result<u32, String> {
-        Err("server_protocol_version 不支持".to_string())
-    }
+    async fn server_protocol_version(&self) -> Result<u32, String>;
 
     /// 模型配置读（agent.config.read；api_key 已打码 ***尾4）
-    async fn read_agent_settings(&self) -> Result<serde_json::Value, String> {
-        Err("read_agent_settings 不支持".to_string())
-    }
+    async fn read_agent_settings(&self) -> Result<serde_json::Value, String>;
 
     /// 模型配置写（agent.config.write；合并语义，保存即热重载）
-    async fn write_agent_settings(&self, _agent: &serde_json::Value) -> Result<(), String> {
-        Err("write_agent_settings 不支持".to_string())
-    }
+    async fn write_agent_settings(&self, agent: &serde_json::Value) -> Result<(), String>;
 
     /// 从服务商拉取模型列表（agent.endpoint.models；参数 = 表单当前值，
     /// key 传打码值由 daemon 还原真值。拉取成功兼作连接测试）
     async fn list_provider_models(
         &self,
-        _provider: &serde_json::Value,
-    ) -> Result<Vec<String>, String> {
-        Err("list_provider_models 不支持".to_string())
-    }
+        provider: &serde_json::Value,
+    ) -> Result<Vec<String>, String>;
 
     /// MCP 来源最近一次没连上的原因（agent.mcp.status；键是 server 名）。
     /// 连上的 server 不出现——「没有」不等于「原因是一句空话」
-    async fn mcp_failures(&self) -> Result<HashMap<String, String>, String> {
-        Err("mcp_failures 不支持".to_string())
-    }
+    async fn mcp_failures(&self) -> Result<HashMap<String, String>, String>;
 
     /// 会话权限快照（/permissions 展示）：规则 + bypass 开关，一次取全
     async fn list_permissions(

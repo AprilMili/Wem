@@ -498,7 +498,6 @@ mod tests {
                 content: vec![ContentBlock::Text { text: cjk(units) }],
                 is_error: false,
                 artifact: None,
-                metadata: None,
                 task_id: None,
             }],
         )

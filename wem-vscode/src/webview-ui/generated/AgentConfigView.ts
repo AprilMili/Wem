@@ -2,9 +2,9 @@
 import type { ContextPolicy } from "./ContextPolicy";
 
 /**
- * Agent 配置（描述「干活的人」的能力：模型/工具/工作目录）
+ * Agent 配置的线上形状：AgentSnapshot.config
  */
-export type AgentConfig = { model: string, temperature: number, system_prompt_override: string | null, working_dir: string,
+export type AgentConfigView = { model: string, temperature: number, system_prompt_override: string | null, working_dir: string,
 /**
  * 上下文策略（None = 用全局默认）
  */

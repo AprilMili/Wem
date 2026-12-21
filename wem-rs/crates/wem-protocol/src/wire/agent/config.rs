@@ -1,7 +1,7 @@
-//! 一个 agent 的配置（描述「干活的人」的能力：模型/工具/工作目录）
+//! 一个 agent 的配置出线的那一份（描述「干活的人」的能力：模型/工具/工作目录）。
 //!
-//! 会话行里存的就是它，也是 AgentSnapshot.config 出线的那一份。角色（AgentKind）
-//! 在 wire/agent/kind，库里的主 agent 键在 settings/agent。
+//! 会话行里存的是内核那份 AgentConfig，这里是它投到线上的形状，只读。角色（AgentKind）
+//! 在 wire/agent/kind。
 
 use std::path::PathBuf;
 
@@ -27,9 +27,9 @@ pub struct AgentConfigSummary {
     pub provider_count: usize,
 }
 
-/// Agent 配置（描述「干活的人」的能力：模型/工具/工作目录）
+/// Agent 配置的线上形状：AgentSnapshot.config
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct AgentConfig {
+pub struct AgentConfigView {
     pub model: String,
     pub temperature: f32,
     /// 工具白名单：运行时配置，不落盘。
@@ -66,7 +66,7 @@ pub struct AgentConfig {
     pub enabled_sources: Vec<String>,
 }
 
-impl Default for AgentConfig {
+impl Default for AgentConfigView {
     fn default() -> Self {
         Self {
             model: String::new(),

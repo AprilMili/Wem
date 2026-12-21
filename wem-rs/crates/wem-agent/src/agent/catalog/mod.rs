@@ -20,6 +20,6 @@ pub use by_name::ByNameSelector;
 pub use catalog::{Catalog, ModelEntry};
 pub use declaration::{EndpointInfo, ModelInfo};
 pub use model_settings::{CompactionConfig, ModelSettings, RouteConfig};
-pub use route::{Credential, Endpoint, RoutePolicy};
+pub use route::{Credential, Endpoint};
 pub use selection::{ModelSelection, ModelSelectionPath, parse_model_selection};
 pub use snapshot::{CatalogHandle, CatalogSnapshot};

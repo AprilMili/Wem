@@ -28,7 +28,7 @@ include!(concat!(env!("OUT_DIR"), "/git_version.rs"));
 pub mod settings;
 pub mod wire;
 
-pub use wire::agent::config::AgentConfig;
+pub use wire::agent::config::AgentConfigView;
 pub use wire::agent::content::{ContentBlockView, ToolArtifactRefView};
 pub use wire::agent::context::{
     ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,

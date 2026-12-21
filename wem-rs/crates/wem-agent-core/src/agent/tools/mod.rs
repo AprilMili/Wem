@@ -23,6 +23,6 @@ pub use interface::Tool;
 pub use interface::{FsTool, ShellTool};
 pub use interface::{parse_tool_args, schema_for};
 pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
-pub use result::{Outcome, ToolResult, plain_summary};
+pub use result::{Outcome, ToolResult};
 pub use spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec};
 pub use tool_surface::{AgentToolSet, AllTools, ToolSurface, is_core_source};

@@ -10,6 +10,9 @@ use super::BlockProps;
 /// 它是接口上传送的快照，也是前端拿到的类型，定义只有这一份。
 /// 文档包的正文也是这棵树。文件里为了一条只写一个块，把属性平铺在块上，
 /// 线上属性收在 props 里，收拢和摊开由读写文件的那一层负责。
+///
+/// 只有数据，没有遍历：找块、找父块、改块都走 wem-knowledge 的 DocTree，
+/// 这一份只负责出线
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct DocTreeView {
     pub id: String,
@@ -25,49 +28,6 @@ pub struct DocTreeView {
     pub props: BlockProps,
     #[serde(default)]
     pub children: Vec<BlockNodeView>,
-}
-
-impl DocTreeView {
-    pub const KIND: &'static str = "doc";
-
-    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            block_type: Self::KIND.to_string(),
-            title: title.into(),
-            props: BlockProps::new(),
-            children: Vec::new(),
-        }
-    }
-
-    /// 父块排在子块前面。
-    pub fn blocks(&self) -> impl Iterator<Item = &BlockNodeView> {
-        let mut stack: Vec<&BlockNodeView> = self.children.iter().rev().collect();
-        std::iter::from_fn(move || {
-            let node = stack.pop()?;
-            stack.extend(node.children.iter().rev());
-            Some(node)
-        })
-    }
-
-    /// 文档根不算块。
-    pub fn get(&self, id: &str) -> Option<&BlockNodeView> {
-        self.blocks().find(|node| node.id == id)
-    }
-
-    pub fn get_mut(&mut self, id: &str) -> Option<&mut BlockNodeView> {
-        find_mut(&mut self.children, id)
-    }
-
-    /// 顶层块没有父块，找不到这个块，两种情况都返回 None。
-    pub fn parent_of(&self, id: &str) -> Option<&BlockNodeView> {
-        parent_in(&self.children, id)
-    }
-
-    /// 块算自己的祖先。
-    pub fn contains(&self, ancestor: &str, id: &str) -> bool {
-        self.get(ancestor).is_some_and(|root| subtree_has(root, id))
-    }
 }
 
 /// 树里的一个块。
@@ -98,32 +58,4 @@ pub struct BlockNodeView {
     pub props: BlockProps,
     #[serde(default)]
     pub children: Vec<BlockNodeView>,
-}
-
-fn find_mut<'a>(nodes: &'a mut [BlockNodeView], id: &str) -> Option<&'a mut BlockNodeView> {
-    for node in nodes {
-        if node.id == id {
-            return Some(node);
-        }
-        if let Some(found) = find_mut(&mut node.children, id) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn parent_in<'a>(nodes: &'a [BlockNodeView], id: &str) -> Option<&'a BlockNodeView> {
-    nodes
-        .iter()
-        .find(|node| node.children.iter().any(|child| child.id == id))
-        .or_else(|| {
-            nodes
-                .iter()
-                .filter_map(|node| parent_in(&node.children, id))
-                .next()
-        })
-}
-
-fn subtree_has(node: &BlockNodeView, id: &str) -> bool {
-    node.id == id || node.children.iter().any(|child| subtree_has(child, id))
 }

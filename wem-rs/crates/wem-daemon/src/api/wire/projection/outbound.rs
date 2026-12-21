@@ -10,7 +10,7 @@ use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::audio::{ActiveBackendView, AudioStatus};
-use wem_protocol::wire::agent::config::AgentConfig;
+use wem_protocol::wire::agent::config::AgentConfigView;
 use wem_protocol::wire::agent::context::{
     CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
     ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
@@ -138,8 +138,6 @@ fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Conten
             content,
             is_error,
             artifact,
-            // 附加事实是不透明字符串：这一版不搬它（线上还没有承载它的字段）
-            metadata: _,
             task_id,
         } => ContentBlockView::ToolResult {
             tool_use_id: tool_use_id.clone(),
@@ -631,7 +629,7 @@ pub(crate) fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) ->
 }
 
 /// 一个 agent 的能力配置 → 线上配置：十一个字段一一对应
-pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfig {
+pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfigView {
     let wem_agent::agent::config::AgentConfig {
         model,
         temperature,
@@ -645,7 +643,7 @@ pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) 
         budget_tokens,
         enabled_sources,
     } = config;
-    AgentConfig {
+    AgentConfigView {
         model: model.clone(),
         temperature: *temperature,
         allowed_tools: allowed_tools.clone(),
@@ -1203,7 +1201,6 @@ mod tests {
                             path: "out.log".into(),
                             original_bytes: 9,
                         }),
-                        metadata: None,
                         task_id: Some("task-9".into()),
                     }],
                 ),

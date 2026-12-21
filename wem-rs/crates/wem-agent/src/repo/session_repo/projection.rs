@@ -1273,7 +1273,6 @@ mod tests {
                 content: vec![ContentBlock::Text { text: "ok".into() }],
                 is_error: false,
                 artifact: None,
-                metadata: None,
                 task_id: None,
             }],
         );

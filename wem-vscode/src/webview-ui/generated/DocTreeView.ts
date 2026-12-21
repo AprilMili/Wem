@@ -7,6 +7,9 @@ import type { BlockNodeView } from "./BlockNodeView";
  * 它是接口上传送的快照，也是前端拿到的类型，定义只有这一份。
  * 文档包的正文也是这棵树。文件里为了一条只写一个块，把属性平铺在块上，
  * 线上属性收在 props 里，收拢和摊开由读写文件的那一层负责。
+ *
+ * 只有数据，没有遍历：找块、找父块、改块都走 wem-knowledge 的 DocTree，
+ * 这一份只负责出线
  */
 export type DocTreeView = { id: string,
 /**

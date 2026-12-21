@@ -49,7 +49,6 @@ impl ToolGate {
         // 事件流以 trait 视图交给工具：工具只认「能发进度」这个口，不认识流本体
         let sink: std::sync::Arc<dyn EventSink> = self.components.sink.clone();
         ToolContext {
-            prompt: self.components.prompt.clone(),
             ident: ToolIdent {
                 call_id,
                 scope_id: scope_id.to_string(),

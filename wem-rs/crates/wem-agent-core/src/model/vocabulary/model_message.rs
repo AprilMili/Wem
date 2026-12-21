@@ -56,7 +56,6 @@ impl ModelMessage {
                 content,
                 is_error,
                 artifact: None,
-                metadata: None,
                 task_id: None,
             }],
         }

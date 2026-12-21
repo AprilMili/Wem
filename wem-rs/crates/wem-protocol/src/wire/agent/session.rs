@@ -1,11 +1,8 @@
 //! 会话：它的摘要、完整快照、名下的执行单元，以及创建它的请求。
 
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::config::AgentConfig;
 use super::run::QueuedInputView;
 use super::snapshot::AgentSnapshotView;
 
@@ -89,37 +86,6 @@ pub struct CreateSessionRequest {
     /// 创建时显式启用的可选来源
     #[serde(default)]
     pub enabled_sources: Option<Vec<String>>,
-}
-
-impl From<CreateSessionRequest> for AgentConfig {
-    fn from(r: CreateSessionRequest) -> Self {
-        let mut c = AgentConfig::default();
-        if let Some(m) = r.model {
-            c.model = m;
-        }
-        if let Some(t) = r.temperature {
-            c.temperature = t;
-        }
-        if let Some(p) = r.system_prompt {
-            c.system_prompt_override = if p.is_empty() { None } else { Some(p) };
-        }
-        if let Some(d) = r.folder {
-            c.working_dir = PathBuf::from(d);
-        }
-        if let Some(t) = r.allowed_tools {
-            c.allowed_tools = t;
-        }
-        if r.global.unwrap_or(false) {
-            c.is_global = true;
-        }
-        if let Some(t) = r.thinking {
-            c.thinking = if t.is_empty() { None } else { Some(t) };
-        }
-        if let Some(sources) = r.enabled_sources {
-            c.enabled_sources = sources;
-        }
-        c
-    }
 }
 
 /// 一条执行单元此刻的状态。**客户端按它分支**，穷尽 match——不再靠读一个给人看的

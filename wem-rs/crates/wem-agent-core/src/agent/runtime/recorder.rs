@@ -125,8 +125,6 @@ impl ToolResultFact {
                     content: blocks,
                     is_error: fact.outcome.is_error(),
                     artifact: fact.outcome.artifact.clone(),
-                    // 附加事实由结果自带，这里只搬运
-                    metadata: fact.outcome.metadata.clone(),
                     task_id: fact.outcome.task_id.clone(),
                 }
             })

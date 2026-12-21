@@ -19,7 +19,7 @@ fn default_factory() -> Arc<dyn ModelApiFactory> {
 
 use super::declaration::EndpointInfo;
 use super::model_settings::RouteConfig;
-use super::route::{AutoRouteProvider, Credential, Endpoint, InOrder};
+use super::route::{AutoRouteProvider, Credential, Endpoint};
 use super::selection::{ModelSelection, ModelSelectionPath};
 
 #[derive(Clone)]
@@ -306,8 +306,7 @@ impl Catalog {
                         ),
                     ));
                 }
-                let api: Arc<dyn ModelApi> =
-                    Arc::new(AutoRouteProvider::new(candidates, Arc::new(InOrder)));
+                let api: Arc<dyn ModelApi> = Arc::new(AutoRouteProvider::new(candidates));
                 Ok((name.clone(), turn_model, api))
             }
         }

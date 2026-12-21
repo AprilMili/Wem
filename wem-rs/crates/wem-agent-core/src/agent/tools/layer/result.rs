@@ -55,10 +55,6 @@ pub struct ToolResult {
     /// 落盘，所以判据随每次调用算，不能挂在工具声明上。
     #[serde(default)]
     pub from_artifact: bool,
-    /// 工具自带的附加事实（JSON，形状由产生它的业务定义）。core 只原样落账、
-    /// 原样交还，不解析也不解释里面是什么
-    #[serde(default)]
-    pub metadata: Option<String>,
     /// 这次工具调用把活转成了后台任务时，任务的 id（其余情况 None）。
     /// 客户端凭它把任务卡挂到发起它的那条消息后面，不再去正文里搜 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,7 +69,6 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
-            metadata: None,
             task_id: None,
             outcome: Outcome::Done { bad: false },
         }
@@ -85,7 +80,6 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
-            metadata: None,
             task_id: None,
             outcome: Outcome::Fault,
         }
@@ -96,7 +90,6 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
-            metadata: None,
             task_id: None,
             outcome: Outcome::Denied,
         }
@@ -108,7 +101,6 @@ impl ToolResult {
             images: Vec::new(),
             artifact: None,
             from_artifact: false,
-            metadata: None,
             task_id: None,
             outcome: Outcome::Done { bad: true },
         }
@@ -120,7 +112,6 @@ impl ToolResult {
             images,
             artifact: None,
             from_artifact: false,
-            metadata: None,
             task_id: None,
             outcome: Outcome::Done { bad: false },
         }
@@ -162,17 +153,6 @@ impl ToolResult {
         self.content = truncate_preview(&self.content, preview_chars);
         self.artifact = Some(artifact);
     }
-}
-
-// ─── 摘要兜底 ──────────────────────────────────────────────
-
-/// 内容截断摘要（无工具可问时的兜底：错误标头 + 截断正文）
-pub fn plain_summary(result: &ToolResult) -> String {
-    let head = if result.is_error() { "Error: " } else { "" };
-    let cap = result
-        .content
-        .floor_char_boundary(result.content.len().min(200));
-    format!("{}{}", head, &result.content[..cap])
 }
 
 // ─── 落盘阈值 ────────────────────────────────────────────────

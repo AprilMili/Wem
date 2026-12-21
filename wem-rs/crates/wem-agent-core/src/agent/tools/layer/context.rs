@@ -78,9 +78,6 @@ pub struct ToolResources {
 pub struct ToolContext {
     pub ident: ToolIdent,
     pub env: ToolEnv,
-    /// 给模型看的措辞（未读先读、违规提示这些）：内核只决定「什么时候说什么」，
-    /// 具体怎么说归产品，工具产出的拒绝文案从它取
-    pub prompt: Arc<dyn crate::agent::prompt_text::PromptText>,
     pub resources: ToolResources,
     /// 产品的能力包（任务登记、后台执行……）：平台不解释，工具自己取回。
     /// 与组件集的 execution.capabilities 是同一份 Arc

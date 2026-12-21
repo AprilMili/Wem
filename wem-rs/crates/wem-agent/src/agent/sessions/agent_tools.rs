@@ -20,74 +20,7 @@ use serde::Deserialize;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-use super::session::RosterEntry;
-
-/// agent 管理回调（SessionControl 实现；工具域只认这个面）
-#[async_trait]
-pub trait AgentControl: Send + Sync {
-    /// 派发子 agent（异步返回 agent_id）
-    async fn spawn_sub_agent(
-        &self,
-        session_id: &str,
-        task: &str,
-        tools: Option<Vec<String>>,
-        name: Option<String>,
-        harness: Option<String>,
-    ) -> Result<String, String>;
-
-    /// 复制 agent：上下文克隆自调用方此刻的现场。与 spawn 同一条造人路径，
-    /// 只差起点上下文与身份段（复制 agent 没有派发能力，也拿不到用户通道）
-    async fn spawn_copy_agent(
-        &self,
-        session_id: &str,
-        task: &str,
-        tools: Option<Vec<String>>,
-        name: Option<String>,
-        harness: Option<String>,
-    ) -> Result<String, String>;
-
-    /// 打断子 agent 正在跑的那一轮（取消令牌、落回待机；上下文与成员都留着，
-    /// 之后照样能派活）。不是 release——那个完全删掉、腾池位
-    async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
-
-    /// 释放（完全删除）——腾出池名额
-    async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
-
-    /// fork 当前主 agent 到后台（克隆 runtime 成子 agent，主 agent 让出前台）
-    async fn fork_current(&self, session_id: &str) -> Result<String, String>;
-
-    /// 主 → 子：派遣、追加指令或唤醒；目标状态由会话域透明处理。
-    async fn send_to_sub_agent(
-        &self,
-        session_id: &str,
-        target_id: &str,
-        message: &str,
-    ) -> Result<(), String>;
-
-    /// 子 → 主：提问、汇报或通告结束。
-    async fn send_to_main(
-        &self,
-        session_id: &str,
-        from_id: &str,
-        message: &str,
-    ) -> Result<(), String>;
-
-    /// 启用或禁用当前 Agent 的可选来源；下一个 Step 的工具声明面生效。
-    async fn set_source_enabled(
-        &self,
-        session_id: &str,
-        agent_id: &str,
-        source_id: &str,
-        enabled: bool,
-    ) -> Result<(), String>;
-
-    /// 列出本会话的子 Agent（agent 域的查询面；不含后台命令与进程）
-    async fn list_agents(&self, session_id: &str) -> Result<Vec<RosterEntry>, String>;
-
-    /// 子 agent 池占用（已用, 上限）。agent_list 据此在接近上限时提醒释放——
-    /// 提醒只在模型主动看名单时出现，不打断它的工作
-    async fn agent_pool_usage(&self, session_id: &str) -> Result<(usize, usize), String>;
-}
+use super::control::SessionControl;
 
 // ─── spawn_agent ─────────────────────────────────────────────
 
@@ -115,7 +48,7 @@ struct SpawnAgentArgs {
     #[serde(default)]
     tools: Option<Vec<String>>,
     /// 用哪一份 harness 配置（wem.json 的 agent.harness 段里的名字）装这个子 agent。
-    /// 给了就按它装：模型、工具名单、角色说明、压缩策略、预算都从它来，缺的沿用
+    /// 给了就按它装：模型、工具名单、角色说明、预算都从它来，缺的沿用
     /// 你自己的；不给就从你的配置派生。它必须是你的子集——工具超出你的可用范围、
     /// 预算超过你的、模型没注册，都会当场拒（不静默夹）。名字不存在时错误里会
     /// 列出可用的那几份
@@ -129,7 +62,7 @@ struct SpawnAgentArgs {
 }
 
 pub struct SpawnAgent {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -249,7 +182,7 @@ impl Tool for SpawnAgent {
 struct AgentListArgs {}
 
 pub struct AgentList {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -325,7 +258,7 @@ impl Tool for AgentList {
 struct ForkCurrentArgs {}
 
 pub struct ForkCurrent {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -372,7 +305,7 @@ struct StopSubAgentArgs {
 }
 
 pub struct StopSubAgent {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -440,7 +373,7 @@ struct ReleaseAgentArgs {
 }
 
 pub struct ReleaseAgent {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -495,7 +428,7 @@ struct SendToSubAgentArgs {
 }
 
 pub struct SendToSubAgent {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -554,7 +487,7 @@ struct SendToMainArgs {
 }
 
 pub struct SendToMain {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -616,7 +549,7 @@ struct SourceSetEnabledArgs {
 }
 
 pub struct SourceSetEnabled {
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 }
 
 #[async_trait]
@@ -681,9 +614,9 @@ impl Tool for SourceSetEnabled {
 
 /// 会话域的 agent 工具注册（SessionRegistry 装配尾部调用；control 在构造
 /// 时捕获，不经 ToolContext——工具系统对子 agent 的知识为零）
-pub fn register_agent_tools(
+pub(crate) fn register_agent_tools(
     reg: &crate::agent::tools::ToolRegistry,
-    control: std::sync::Arc<dyn AgentControl>,
+    control: std::sync::Arc<SessionControl>,
 ) {
     reg.register_runtime(std::sync::Arc::new(SpawnAgent {
         control: control.clone(),

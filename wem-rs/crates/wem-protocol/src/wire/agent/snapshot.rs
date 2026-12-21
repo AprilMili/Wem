@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use crate::wire::agent::kind::AgentKind;
 
-use super::config::AgentConfig;
+use super::config::AgentConfigView;
 use super::event::AgentRunStateView;
 use super::message::MessageView;
 use super::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
@@ -73,7 +73,7 @@ pub struct AgentSnapshotView {
     /// 这个成员的运行状态；None = 休眠（运行时已释放，无状态可读）。
     /// 客户端据此判断「能不能直接派活」：is_some() 即可以，None 要先唤醒
     pub run_state: Option<AgentRunStateView>,
-    pub config: AgentConfig,
+    pub config: AgentConfigView,
     pub history: AgentHistoryPageView,
     pub stream_epoch: String,
     #[ts(type = "number")]
