@@ -73,7 +73,7 @@ impl Notice {
     }
 
     /// 作业周期进度：同样回给发起该作业的 agent（主 agent 记 None）。
-    /// 与完成通知的区别只在 source——它不唤醒空闲 agent（见 InboundSource::wakes），
+    /// 与完成通知的区别只在 source——它不唤醒空闲 agent（见 Notice::wakes），
     /// 所以内容会留在队列里，等下一次本来就要动起来时在边界被看到
     pub fn task_progress(owner: &str, task_id: &str, text: String) -> Self {
         Self {

@@ -170,7 +170,7 @@ impl Session {
             return Err(format!("来源 {source_id} 是核心能力，不能禁用"));
         }
 
-        // 锁纪律（同 agent_snapshot / clear_conversation）：rt 锁内只取快照，
+        // 锁纪律（同 agent_snapshot / clear）：rt 锁内只取快照，
         // cm 锁单独拿——压缩在 cm 锁内跨网络 await（最长 120s），嵌套持 rt 锁
         // 等 cm 会把 deliver / abort / 通知注入一起拖住
         let old_config = {

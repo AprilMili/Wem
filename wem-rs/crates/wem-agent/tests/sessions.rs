@@ -989,8 +989,6 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
         .unwrap();
     assert_eq!(restored.usage.max, 123_456);
     assert!(restored.usage.messages_tokens > 0);
-
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// 闲置卸载之后接着聊：会话换出内存，下一条消息把它从库重建。订阅者不断、
@@ -1058,8 +1056,6 @@ async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
             "历史里应有 {expected}: {texts:?}"
         );
     }
-
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// 压缩过的会话闲置卸载再重建：模型视图从折叠下界装载，与卸载前内存里的那份
@@ -1148,8 +1144,6 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
         texts.iter().any(|text| text == "问题0"),
         "压缩只影响模型视图，不影响界面历史: {texts:?}"
     );
-
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// 手动压缩的答复只表示接受：摘要还卡在模型那边时 force_compact 已经返回，
@@ -1211,8 +1205,6 @@ async fn force_compact_returns_before_the_summary_completes() {
         }),
         "视图里应有压缩摘要"
     );
-
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// 摘要失败：Error 事件带原因到达，运行位已复位、上下文原样，之后照常起新一轮
@@ -1280,8 +1272,6 @@ async fn a_failed_summary_reports_an_error_and_releases_the_run_slot() {
     let (_, text, error) = drain_until_settled(&mut events, 15).await;
     assert!(error.is_none(), "不应有错误: {error:?}");
     assert!(text.contains("第四轮答复"), "新一轮照常答复: {text:?}");
-
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// 工具调用全链路：模型吐 read_file 调用 → 真实执行 → 结果回灌 → 模型收尾

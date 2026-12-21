@@ -8,7 +8,7 @@
 //! 生命周期挂会话级令牌（job.cancel）：轮级 abort 不取消——压缩是维护任务
 //! 不属执行，已发出的请求跑完不浪费；会话销毁时 cancel。
 //! 模型路由（`[agent].compaction.model` 优先、回退会话模型）在触发点完成
-//!（ContextManager::schedule_compaction），本模块只管收活干活。
+//!（ContextManager::compact 的 Background 档），本模块只管收活干活。
 
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ use crate::agent::message::AgentMessage;
 use wem_agent_core::model::ModelApi;
 
 /// 后台压缩任务的全部依赖（触发点打包，spawn 带走）。
-/// cm 不在这里——触发点（schedule_compaction）负责升格自我弱引用并 spawn
+/// cm 不在这里——触发点（compact 的 Background 档）负责升格自我弱引用并 spawn
 pub(crate) struct BackgroundCompactJob {
     pub(crate) api: Arc<dyn ModelApi>,
     /// 会话级取消令牌（destroy 时 cancel；轮级 abort 不碰）

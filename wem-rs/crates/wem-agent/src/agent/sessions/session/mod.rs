@@ -18,7 +18,7 @@
 //! - subagents — 子 agent 池：出生、生命周期、通信、休眠与唤醒
 //!
 //! 对外接口的数据形状（错误类型等）在 types.rs；数据侧在 agent_messages /
-//! agents 和 sessions 表；集合与生命周期在 manager.rs。
+//! agents 和 sessions 表；集合与生命周期在 registry/。
 
 mod chat;
 mod config;

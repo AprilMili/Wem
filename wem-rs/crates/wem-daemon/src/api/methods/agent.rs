@@ -1,4 +1,4 @@
-﻿//! agent.*：模型清单与统计、模型配置读写、服务商探测、历史与上下文、取消子 agent。
+//! agent.*：模型清单与统计、模型配置读写、服务商探测、历史与上下文、取消子 agent。
 
 use std::collections::BTreeMap;
 
@@ -130,7 +130,7 @@ pub(crate) fn config_read() -> Result<Value, AppError> {
     })
 }
 
-/// agent.config.write：表单语义，只覆盖 endpoints / default_model / max_tokens
+/// agent.config.write：表单语义，只覆盖 endpoints / model / max_tokens
 /// 与 mcp_servers 四个字段，文件里其余内容（hooks、手写注释等）原样保留。
 /// 打码值一律先还原成旧真值（provider 按 id、MCP 按 server 名 + 键名）；
 /// mcp_servers 再按接口形状校验（名字、形态、url、头名、env 名），非法输入在落盘
