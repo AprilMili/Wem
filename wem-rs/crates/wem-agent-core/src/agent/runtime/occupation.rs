@@ -23,7 +23,7 @@ impl AgentRuntime {
     /// 不碰运行态。占住期间投递一律入队，压缩到一半不会又起一轮
     pub async fn occupy(runtime: &Arc<Mutex<Self>>) -> Result<RunOccupancy, String> {
         let mut rt = runtime.lock().await;
-        if rt.is_busy() || !rt.pending.is_empty() {
+        if rt.is_busy() || !rt.inbox.is_empty() {
             return Err("会话正在运行或压缩中，或还有排队输入；空闲后再压缩".to_string());
         }
         rt.set_state(AgentRunState::Running);
@@ -130,17 +130,23 @@ mod tests {
         );
 
         runtime.lock().await.set_state(AgentRunState::Idle);
-        runtime.lock().await.enqueue(
-            DeliveryTiming::NextTurn,
-            "q1".to_string(),
-            AgentMessage::user("排队中"),
-            1,
-            InputOrigin {
-                kind: "user".into(),
-                id: None,
-                display_name: None,
-            },
-        );
+        runtime
+            .lock()
+            .await
+            .inbox
+            .enqueue(crate::agent::inbox::PendingMessage {
+                id: "q1".to_string(),
+                input: crate::agent::inbox::QueuedInput {
+                    message: AgentMessage::user("排队中"),
+                    priority: 1,
+                    timing: DeliveryTiming::NextTurn,
+                    origin: InputOrigin {
+                        kind: "user".into(),
+                        id: None,
+                        display_name: None,
+                    },
+                },
+            });
         let refused = AgentRuntime::occupy(&runtime)
             .await
             .expect_err("有排队输入必须拒");

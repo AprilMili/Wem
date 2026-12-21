@@ -95,7 +95,7 @@ impl Session {
                 rt.state()
             ));
         }
-        if !rt.pending.is_empty() {
+        if !rt.inbox.is_empty() {
             return Err("还有排队中的输入，先处理或撤回再回退".to_string());
         }
         if rt.pending_interaction.is_pending() {
@@ -278,7 +278,7 @@ impl Session {
         let runtime = self.runtime();
         {
             let rt = runtime.lock().await;
-            if rt.is_busy() || !rt.pending.is_empty() {
+            if rt.is_busy() || !rt.inbox.is_empty() {
                 return Err("会话空闲且没有排队输入后才能清空".to_string());
             }
             let cm = rt.context_manager.clone();

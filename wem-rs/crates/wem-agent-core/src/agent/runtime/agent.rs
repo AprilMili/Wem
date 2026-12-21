@@ -13,20 +13,18 @@
 //! ContextManager（环境层），这里不重复持有。成员组织（谁跟谁同一个作用域）
 //! 也归上层——AgentRuntime 是纯执行实体，不管组织。
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::component_set::{ComponentHandle, load};
 use super::interaction_slot::InteractionSlot;
 use super::profile::AgentProfile;
-use super::request_ledger::RequestLedger;
 
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::inbox::DeliveryTiming;
+use crate::agent::inbox::{Inbox, PendingMessage};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::tools::EventSink;
@@ -120,16 +118,6 @@ pub enum PendingInteraction {
         reply: tokio::sync::oneshot::Sender<QuestionReply>,
         request: QuestionRequest,
     },
-}
-
-/// 待投递的消息：入队形状（内容 / 优先级 / 时机 / 来源事实）+ 入队账 id。
-/// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）
-#[derive(Debug, Clone)]
-pub struct PendingMessage {
-    /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
-    pub id: String,
-    /// 排队区的条目形状（内核只认内容 / 优先级 / 时机 / 来源事实）
-    pub input: crate::agent::inbox::QueuedInput,
 }
 
 /// 一次投递请求：要投的消息 + 它的投递参数
@@ -316,7 +304,7 @@ impl PreparedRun {
             // 不动队列（行未销账，重装载会重投）
             {
                 let mut rt = runtime.lock().await;
-                if !rt.is_busy() && !rt.pending.is_empty() && !rt.scope_cancel.is_cancelled() {
+                if !rt.is_busy() && !rt.inbox.is_empty() && !rt.scope_cancel.is_cancelled() {
                     // 起轮前置（提档 / 换令牌）与投递空闲分支同一份：
                     // 新的一轮把积压条目当作本轮输入，第一步边界即投递
                     AgentRuntime::begin_turn_locked(&mut rt, None);
@@ -386,9 +374,8 @@ pub struct AgentRuntime {
     state: AgentRunState,
     /// 当前等待用户处理的交互（审批或提问）：同一时刻只挂一个
     pub pending_interaction: InteractionSlot,
-    /// 待投递队列（忙时投递）：一条队列，条目自带投递时机。
-    /// 排队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放
-    pub pending: VecDeque<PendingMessage>,
+    /// 收件箱：排队区 + 请求幂等账（排队、出队、对账都在它那里）
+    pub inbox: Inbox,
     /// 当前轮的取消令牌（每轮 start 时替换；abort 只取消当前轮）
     pub cancel: CancellationToken,
     /// 作用域级生命周期令牌：后台维护任务（后台压缩等）挂它。与 cancel 的
@@ -397,8 +384,6 @@ pub struct AgentRuntime {
     pub scope_cancel: CancellationToken,
     /// 组件集的共享句柄：每个 Turn 开始拍一张快照，Turn 内稳定；换组件经 Agent 句柄
     pub(crate) components: ComponentHandle,
-    /// 请求幂等账：active 那条与最近处理过的若干条
-    ledger: RequestLedger,
     /// 执行代数：每次「起一轮执行」加一。迟到的收尾（上一轮的执行结束
     /// 回调）只清自己那代的状态——不加区分会盖掉新一轮刚置的 Running，
     /// busy 门失效、两轮执行并发写同一份消息历史
@@ -448,11 +433,11 @@ impl AgentRuntime {
             context_manager,
             state: AgentRunState::Idle,
             pending_interaction: InteractionSlot::default(),
-            pending: VecDeque::new(),
+            inbox: Inbox::default(),
             cancel,
             scope_cancel,
             components,
-            ledger: RequestLedger::default(),
+
             run_generation: 0,
             sent_to_main_this_run: false,
             last_tool_names: None,
@@ -538,12 +523,12 @@ impl AgentRuntime {
     /// 与队列续跑（异常出口后由新一轮接力投递积压条目）。分开写两份必漂移：
     /// 少换令牌这一句，abort 过的会话下一轮起步即退出
     fn begin_turn_locked(rt: &mut Self, request_id: Option<String>) {
-        rt.promote_all_to_next_step();
+        rt.inbox.promote_all_to_next_step();
         rt.set_state(AgentRunState::Running);
         rt.run_generation += 1;
         rt.sent_to_main_this_run = false;
         // 幂等对账键（只用户消息有）：忙时入队不碰它，起轮才记
-        rt.begin_request(request_id);
+        rt.inbox.begin_request(request_id);
         rt.cancel = rt.scope_cancel.child_token();
     }
 
@@ -580,7 +565,7 @@ impl AgentRuntime {
     /// 会话的休眠扫描与冷卸载门都读这一处——两处各写一遍这三个条件，
     /// 日后加一个「待办」来源就会一边漏
     pub fn is_quiescent(&self) -> bool {
-        !self.is_busy() && self.pending.is_empty() && !self.pending_interaction.is_pending()
+        !self.is_busy() && self.inbox.is_empty() && !self.pending_interaction.is_pending()
     }
 
     pub fn mark_sent_to_main(&mut self) {
@@ -623,10 +608,10 @@ impl AgentRuntime {
             // 幂等：同一 request_id 只要还在这台 runtime 的账上（正在跑 / 已
             // 处理完）就到此为止，不再入队
             if let Some(request_id) = request_id.as_deref() {
-                if rt.is_request_processed(request_id) {
+                if rt.inbox.is_request_processed(request_id) {
                     return Ok(Delivered::AlreadyProcessed);
                 }
-                if rt.active_request_id() == Some(request_id) {
+                if rt.inbox.active_request_id() == Some(request_id) {
                     return Ok(Delivered::InFlight);
                 }
             }
@@ -635,13 +620,12 @@ impl AgentRuntime {
                 .recorder
                 .enqueued(&id, &input)
                 .map_err(|error| error.to_string())?;
-            let crate::agent::inbox::QueuedInput {
-                message,
-                priority,
-                timing: mode,
-                origin: source,
-            } = input;
-            let position = rt.enqueue(mode, id.clone(), message.clone(), priority, source.clone());
+            let mode = input.timing;
+            let source = input.origin.clone();
+            let position = rt.inbox.enqueue(PendingMessage {
+                id: id.clone(),
+                input,
+            });
             // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达
             // （起轮分支的 claim 发生在 spawn 的任务里，仍在此之后）
             components
@@ -677,96 +661,7 @@ impl AgentRuntime {
             None => Ok(Delivered::Queued(position)),
         }
     }
-
-    /// 收下一条待投递的消息：入队，返回排队位次（1-based；「已排队：第 N 位」提示用）
-    pub fn enqueue(
-        &mut self,
-        timing: DeliveryTiming,
-        id: String,
-        message: crate::agent::message::AgentMessage,
-        priority: u8,
-        origin: crate::agent::inbox::InputOrigin,
-    ) -> usize {
-        // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
-        // 甩到后面，也不必等它们先清空——同一边界内只是先后顺序
-        let at = self
-            .pending
-            .iter()
-            .position(|p| p.input.priority > priority)
-            .unwrap_or(self.pending.len());
-        self.pending.insert(
-            at,
-            PendingMessage {
-                id,
-                input: crate::agent::inbox::QueuedInput {
-                    message,
-                    priority,
-                    timing,
-                    origin,
-                },
-            },
-        );
-        at + 1
-    }
-
-    pub fn dequeue(&mut self, id: &str) -> Option<PendingMessage> {
-        let pos = self.pending.iter().position(|x| x.id == id)?;
-        self.pending.remove(pos)
-    }
-
-    /// 取走「并入当前轮」的条目（step 边界；其余保持原序留在队列）
-    pub fn claim_next_step(&mut self) -> Vec<PendingMessage> {
-        self.claim_if(|t| t == DeliveryTiming::NextStep)
-    }
-
-    /// 取走全部待投递条目（本轮终止判定用；非空则不结算、续跑）。
-    /// 两个档位一起取：模型已给出最终回答时，「并入当前轮」的条目若没赶上
-    /// 最后一个 step 边界，同样代表用户要接着说——不兜底就会滞留到下次发送
-    pub fn drain_pending(&mut self) -> Vec<PendingMessage> {
-        self.pending.drain(..).collect()
-    }
-
-    /// 按档位取件：命中的按序取走，其余保持原序留下
-    fn claim_if(&mut self, take: impl Fn(DeliveryTiming) -> bool) -> Vec<PendingMessage> {
-        let mut taken = Vec::new();
-        let mut rest = VecDeque::new();
-        for item in self.pending.drain(..) {
-            if take(item.input.timing) {
-                taken.push(item)
-            } else {
-                rest.push_back(item)
-            }
-        }
-        self.pending = rest;
-        taken
-    }
-
-    /// 空闲起新轮前调用：把队列里积压的条目全部提前到「下一个 step 边界」——
-    /// 它们比刚进来的这条更早，随本轮一起被消费（abort 保留的条目据此
-    /// 在下次显式 send 时按序生效）
-    pub fn promote_all_to_next_step(&mut self) {
-        for item in self.pending.iter_mut() {
-            item.input.timing = DeliveryTiming::NextStep;
-        }
-    }
-
-    pub fn begin_request(&mut self, request_id: Option<String>) {
-        self.ledger.begin(request_id);
-    }
-    pub fn active_request_id(&self) -> Option<&str> {
-        self.ledger.active()
-    }
-
-    pub fn is_request_processed(&self, request_id: &str) -> bool {
-        self.ledger.has_display_entry(request_id)
-    }
-
-    pub fn finish_request(&mut self) {
-        self.ledger.finish();
-    }
 }
-
-// ─── 待投递队列 ───
 
 #[cfg(test)]
 mod tests {
@@ -810,108 +705,6 @@ mod tests {
         )
     }
 
-    fn push(rt: &mut AgentRuntime, id: &str, timing: DeliveryTiming) {
-        rt.enqueue(
-            timing,
-            id.to_string(),
-            AgentMessage::user(id),
-            1,
-            crate::agent::inbox::InputOrigin {
-                kind: "user".into(),
-                id: None,
-                display_name: None,
-            },
-        );
-    }
-
-    fn ids(items: &[PendingMessage]) -> Vec<&str> {
-        items.iter().map(|item| item.id.as_str()).collect()
-    }
-
-    /// step 边界只取「并入当前轮」的：命中按入队序取走，「等本轮结束」原序留着
-    #[test]
-    fn claim_next_step_takes_steer_entries_in_order_and_leaves_follow_ups() {
-        let mut rt = test_runtime();
-        push(&mut rt, "a", DeliveryTiming::NextTurn);
-        push(&mut rt, "b", DeliveryTiming::NextStep);
-        push(&mut rt, "c", DeliveryTiming::NextTurn);
-        push(&mut rt, "d", DeliveryTiming::NextStep);
-
-        let claimed = rt.claim_next_step();
-        assert_eq!(ids(&claimed), vec!["b", "d"], "steer 按入队序取走");
-        assert_eq!(
-            claimed[0].input.message.text_content(),
-            Some("b"),
-            "取走的是完整消息"
-        );
-
-        let left = rt
-            .pending
-            .iter()
-            .map(|item| (item.id.as_str(), item.input.timing))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            left,
-            vec![
-                ("a", DeliveryTiming::NextTurn),
-                ("c", DeliveryTiming::NextTurn)
-            ],
-            "followUp 原序留下且档位不变"
-        );
-
-        // 只剩「等本轮结束」时 step 边界无事可做：空取也不许动队列
-        assert!(rt.claim_next_step().is_empty(), "没有 steer 就不取");
-        assert_eq!(rt.pending.len(), 2, "空取不动队列");
-    }
-
-    /// 终止判定两档一起取：收尾窗口里没赶上 step 边界的 steer 也要一起带走
-    #[test]
-    fn drain_pending_takes_both_tiers_in_order_then_empties() {
-        let mut rt = test_runtime();
-        push(&mut rt, "a", DeliveryTiming::NextStep);
-        push(&mut rt, "b", DeliveryTiming::NextTurn);
-        push(&mut rt, "c", DeliveryTiming::NextStep);
-
-        let drained = rt.drain_pending();
-        assert_eq!(
-            ids(&drained),
-            vec!["a", "b", "c"],
-            "两档混排按入队序一次取尽"
-        );
-        assert!(rt.pending.is_empty(), "取完队列清空");
-        assert!(rt.drain_pending().is_empty(), "再取为空");
-    }
-    /// 队列按来源优先级插入、同级保序：任务完成与定时唤醒排在用户输入之前
-    ///（它们是模型正在等的答案），同类之间保持先来先到
-    #[test]
-    fn enqueue_orders_by_source_priority() {
-        fn put(rt: &mut AgentRuntime, id: &str, priority: u8, kind: &str) {
-            rt.enqueue(
-                DeliveryTiming::NextStep,
-                id.to_string(),
-                AgentMessage::user(id),
-                priority,
-                crate::agent::inbox::InputOrigin {
-                    kind: kind.into(),
-                    id: None,
-                    display_name: None,
-                },
-            );
-        }
-        let mut rt = test_runtime();
-        put(&mut rt, "user-1", 1, "user");
-        put(&mut rt, "task-1", 0, "task");
-        put(&mut rt, "user-2", 1, "user");
-        put(&mut rt, "timer-1", 0, "timer");
-
-        let order: Vec<String> = rt.claim_next_step().into_iter().map(|p| p.id).collect();
-        assert_eq!(
-            order,
-            vec!["task-1", "timer-1", "user-1", "user-2"],
-            "机器事件在前（同类保序），用户输入在后（同类保序）"
-        );
-    }
-
     /// 幂等判定与入队在同一把锁里：同一 request_id 正在跑 / 已跑完，都不再入队。
     /// 忙态由测试直接置上——真起一轮要 provider 与工具执行，这里只验判定本身
     #[tokio::test]
@@ -928,7 +721,7 @@ mod tests {
             let mut rt = runtime.lock().await;
             // 忙：deliver 只入队、不起轮，测试不必准备 provider
             rt.set_state(AgentRunState::Running);
-            rt.begin_request(Some("req-1".to_string()));
+            rt.inbox.begin_request(Some("req-1".to_string()));
         }
 
         let in_flight =
@@ -942,7 +735,7 @@ mod tests {
 
         {
             let mut rt = runtime.lock().await;
-            rt.finish_request();
+            rt.inbox.finish_request();
             rt.set_state(AgentRunState::Running);
         }
         let processed =
@@ -954,7 +747,7 @@ mod tests {
             "同一 request_id 已处理完：拒绝再入队"
         );
         assert!(
-            runtime.lock().await.pending.is_empty(),
+            runtime.lock().await.inbox.is_empty(),
             "两次重复投递都不许进队列（否则上下文里会有两份）"
         );
 
@@ -965,7 +758,7 @@ mod tests {
                 .expect("不同 request_id 正常入队");
         assert!(matches!(other, Delivered::Queued(1)), "忙时入队，位次 1");
         assert_eq!(
-            runtime.lock().await.pending.len(),
+            runtime.lock().await.inbox.len(),
             1,
             "只有这条新消息在队列里"
         );

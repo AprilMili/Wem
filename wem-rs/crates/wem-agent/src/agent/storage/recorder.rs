@@ -8,9 +8,9 @@
 use crate::agent::storage::edit_snapshot::EditSnapshotStore;
 use crate::agent::storage::history::{HistoryWrite, InputCommand, InputPersistFn, PersistFn};
 use std::sync::Arc;
+use wem_agent_core::agent::inbox::PendingMessage;
 use wem_agent_core::agent::inbox::QueuedInput;
 use wem_agent_core::agent::message::AgentMessage;
-use wem_agent_core::agent::runtime::PendingMessage;
 use wem_agent_core::agent::runtime::RunEnded;
 use wem_agent_core::agent::runtime::recorder::{ModelOutputFact, RunRecorder, ToolResultFact};
 use wem_agent_core::agent::runtime::{RecorderBoundary, RecorderError};

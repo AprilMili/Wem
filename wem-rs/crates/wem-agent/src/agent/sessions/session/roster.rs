@@ -63,7 +63,7 @@ pub struct SessionView {
     pub folder: Option<String>,
     pub roster: SessionRoster,
     /// 排队区的条目原样出读模型：id 与内容 / 档位一起给，daemon 投影出线
-    pub queued_inputs: Vec<crate::agent::runtime::PendingMessage>,
+    pub queued_inputs: Vec<crate::agent::inbox::PendingMessage>,
     pub main_agent: AgentView,
 }
 
@@ -72,7 +72,7 @@ pub struct SessionView {
 pub struct SessionMetadata {
     pub session_id: String,
     pub roster: SessionRoster,
-    pub queued_inputs: Vec<crate::agent::runtime::PendingMessage>,
+    pub queued_inputs: Vec<crate::agent::inbox::PendingMessage>,
 }
 
 /// 一条执行单元此刻的状态（内核自己这一份；线上那份在 wem-protocol，由 daemon 投影）。
@@ -748,17 +748,23 @@ mod tests {
             .create_session(AgentConfig::default())
             .expect("create session");
         let runtime = mgr.get_session(&id).unwrap().runtime();
-        runtime.lock().await.enqueue(
-            crate::agent::inbox::DeliveryTiming::NextTurn,
-            "q1".into(),
-            crate::agent::message::AgentMessage::user("queued"),
-            1,
-            crate::agent::inbox::InputOrigin {
-                kind: "user".into(),
-                id: None,
-                display_name: None,
-            },
-        );
+        runtime
+            .lock()
+            .await
+            .inbox
+            .enqueue(crate::agent::inbox::PendingMessage {
+                id: "q1".into(),
+                input: crate::agent::inbox::QueuedInput {
+                    message: crate::agent::message::AgentMessage::user("queued"),
+                    priority: 1,
+                    timing: crate::agent::inbox::DeliveryTiming::NextTurn,
+                    origin: crate::agent::inbox::InputOrigin {
+                        kind: "user".into(),
+                        id: None,
+                        display_name: None,
+                    },
+                },
+            });
 
         let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
         assert_eq!(view.session_id, id);

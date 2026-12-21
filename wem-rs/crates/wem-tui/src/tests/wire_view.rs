@@ -549,7 +549,7 @@ fn run_ended_view(run: &wem_agent::agent::runtime::RunEnded) -> RunEnded {
     }
 }
 
-fn queued_input_view(input: &wem_agent::agent::runtime::PendingMessage) -> QueuedInputView {
+fn queued_input_view(input: &wem_agent_core::agent::inbox::PendingMessage) -> QueuedInputView {
     QueuedInputView {
         id: input.id.clone(),
         text: input

@@ -664,7 +664,7 @@ pub(crate) fn run_outcome_view(outcome: wem_agent::agent::runtime::RunOutcome) -
 
 /// 排队输入 → 线上条目：档位在线上是那两个字符串（接口形状的约定），内核用枚举
 pub(crate) fn queued_input_view(
-    input: &wem_agent::agent::runtime::PendingMessage,
+    input: &wem_agent_core::agent::inbox::PendingMessage,
 ) -> QueuedInputView {
     QueuedInputView {
         id: input.id.clone(),

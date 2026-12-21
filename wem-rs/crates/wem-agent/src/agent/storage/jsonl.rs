@@ -11,10 +11,11 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use wem_agent_core::agent::inbox::PendingMessage;
 use wem_agent_core::agent::inbox::QueuedInput;
 use wem_agent_core::agent::message::AgentMessage;
 use wem_agent_core::agent::runtime::recorder::{ModelOutputFact, RunRecorder, ToolResultFact};
-use wem_agent_core::agent::runtime::{PendingMessage, RecorderBoundary, RecorderError, RunEnded};
+use wem_agent_core::agent::runtime::{RecorderBoundary, RecorderError, RunEnded};
 
 use crate::agent::storage::history::HistoryWrite;
 

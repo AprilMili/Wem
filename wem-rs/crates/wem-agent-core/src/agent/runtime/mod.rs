@@ -31,7 +31,6 @@ pub mod model_selector;
 pub mod occupation;
 pub mod profile;
 pub mod recorder;
-pub mod request_ledger;
 pub mod resources;
 pub mod run_ended;
 pub mod stats_sink;
@@ -40,7 +39,7 @@ pub mod tool_gate;
 
 pub use agent::{
     AgentRunState, AgentRuntime, ApprovalRequest, Delivered, Delivery, DoneCallback,
-    PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle, WorkLease,
+    PendingInteraction, QuestionRequest, RunCompletion, RunHandle, WorkLease,
 };
 pub use agent_handle::{Agent, Reply};
 pub use component_set::{ComponentHandle, ComponentSet};

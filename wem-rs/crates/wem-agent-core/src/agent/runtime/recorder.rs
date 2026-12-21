@@ -15,9 +15,9 @@
 
 use std::sync::Mutex;
 
+use crate::agent::inbox::PendingMessage;
 use crate::agent::inbox::QueuedInput;
 use crate::agent::message::{AgentMessage, MessageSender};
-use crate::agent::runtime::PendingMessage;
 use crate::agent::runtime::RunEnded;
 use crate::agent::tools::{ToolResult, model_input};
 use crate::model::vocabulary::ContentBlock;

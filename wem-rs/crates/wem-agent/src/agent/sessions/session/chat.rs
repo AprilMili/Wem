@@ -92,7 +92,7 @@ impl Session {
         let (text, source) = {
             let runtime = self.runtime();
             let mut rt = runtime.lock().await;
-            if !rt.pending.iter().any(|item| item.id == id) {
+            if !rt.inbox.iter().any(|item| item.id == id) {
                 return Err("排队条目不存在（可能已被消费）".to_string());
             }
             // 先销账、后摘队列：persist 失败（DB 层故障）提前返回时内存未动，
@@ -101,7 +101,7 @@ impl Session {
             persist(InputCommand::Claim {
                 ids: vec![id.to_string()],
             })?;
-            let Some(input) = rt.dequeue(id) else {
+            let Some(input) = rt.inbox.dequeue(id) else {
                 // 同一把锁内刚确认存在，dequeue 必定命中
                 unreachable!("已确认条目存在，dequeue 不可能落空");
             };
@@ -257,10 +257,10 @@ impl Session {
 
     // ─── 排队输入视图 ───────────────────────────
 
-    pub async fn queued_inputs(&self) -> Vec<crate::agent::runtime::PendingMessage> {
+    pub async fn queued_inputs(&self) -> Vec<crate::agent::inbox::PendingMessage> {
         let runtime = self.runtime();
         let rt = runtime.lock().await;
-        rt.pending.iter().cloned().collect()
+        rt.inbox.iter().cloned().collect()
     }
 }
 
@@ -310,18 +310,18 @@ mod tests {
             .unwrap();
         {
             let rt = runtime.lock().await;
-            assert_eq!(rt.pending.len(), 3, "三条都进同一条待投递队列");
+            assert_eq!(rt.inbox.len(), 3, "三条都进同一条待投递队列");
+            let timings: Vec<DeliveryTiming> =
+                rt.inbox.iter().map(|item| item.input.timing).collect();
             assert_eq!(
-                rt.pending[0].input.timing,
-                DeliveryTiming::NextTurn,
-                "缺省是等本轮结束"
+                timings,
+                vec![
+                    DeliveryTiming::NextTurn,
+                    DeliveryTiming::NextStep,
+                    DeliveryTiming::NextTurn
+                ],
+                "缺省等本轮结束，steer 并入当前轮，次序按入队"
             );
-            assert_eq!(
-                rt.pending[1].input.timing,
-                DeliveryTiming::NextStep,
-                "steer 是并入当前轮"
-            );
-            assert_eq!(rt.pending[2].input.timing, DeliveryTiming::NextTurn);
         }
 
         // abort：队列原样保留——排着的消息由下一轮按序发出去
@@ -329,12 +329,12 @@ mod tests {
         {
             let mut rt = runtime.lock().await;
             assert_eq!(
-                rt.pending.len(),
+                rt.inbox.len(),
                 3,
                 "打断不清队列（此前把 steer 一档作废，实拍「一打断就丢话」）"
             );
             // 下一轮起轮时整队提档，按序投递
-            let drained = rt.drain_pending();
+            let drained = rt.inbox.drain();
             assert_eq!(drained.len(), 3);
             assert_eq!(drained[0].input.message.text_content(), Some("later task"));
             assert_eq!(
@@ -343,7 +343,7 @@ mod tests {
                 "被打断时排着的那句仍在队里、位置不变"
             );
             assert_eq!(drained[2].input.message.text_content(), Some("also later"));
-            assert!(rt.drain_pending().is_empty(), "再取为空");
+            assert!(rt.inbox.drain().is_empty(), "再取为空");
         }
 
         // 兜底：steer 没赶上 step 边界（收尾窗口）时，终止判定也要一起
@@ -362,7 +362,7 @@ mod tests {
             .start_chat("follow me".into(), None, None, Vec::new())
             .await
             .unwrap();
-        let drained = runtime.lock().await.drain_pending();
+        let drained = runtime.lock().await.inbox.drain();
         assert_eq!(drained.len(), 2, "两档混排一次取尽且保序");
         assert_eq!(drained[0].input.message.text_content(), Some("steer me"));
         assert_eq!(drained[1].input.message.text_content(), Some("follow me"));

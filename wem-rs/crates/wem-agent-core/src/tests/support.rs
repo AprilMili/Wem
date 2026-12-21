@@ -117,7 +117,7 @@ impl crate::agent::runtime::RunRecorder for NoopRecorder {
 
     async fn claimed_inputs(
         &self,
-        _: &[crate::agent::runtime::PendingMessage],
+        _: &[crate::agent::inbox::PendingMessage],
     ) -> Result<Vec<crate::agent::message::AgentMessage>, crate::agent::runtime::RecorderError>
     {
         Ok(Vec::new())

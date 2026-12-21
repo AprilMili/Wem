@@ -273,7 +273,7 @@ impl AgentLoop {
     async fn record_claimed_inputs(
         &self,
         components: &ComponentSet,
-        inputs: Vec<crate::agent::runtime::PendingMessage>,
+        inputs: Vec<crate::agent::inbox::PendingMessage>,
     ) -> Result<(), AgentError> {
         let messages = components.recorder.claimed_inputs(&inputs).await?;
         self.append_all(messages).await;
@@ -417,7 +417,7 @@ impl AgentLoop {
     /// deliver 入队，这里与每个 step 边界取走、落账、进上下文
     async fn open_turn(&self) -> Result<Turn, AgentError> {
         let components = load(&self.components);
-        let drained = { self.runtime.lock().await.claim_next_step() };
+        let drained = { self.runtime.lock().await.inbox.claim_next_step() };
         self.record_claimed_inputs(&components, drained).await?;
         self.runtime.lock().await.set_state(AgentRunState::Running);
         self.announce_tool_surface(&components).await?;
@@ -473,7 +473,7 @@ impl AgentLoop {
             }
 
             // 运行中、审批挂起期间入队的即时纠正，在这个安全点并入本轮输入
-            let steered = { self.runtime.lock().await.claim_next_step() };
+            let steered = { self.runtime.lock().await.inbox.claim_next_step() };
             self.record_claimed_inputs(&components, steered).await?;
 
             let input = self.prepare_step(turn).await?;
@@ -1032,9 +1032,9 @@ impl AgentLoop {
         // 判空与落定必须在同一把锁内：先判空、后落定之间进来的 steer 没有人再取
         let leftover = {
             let mut runtime = self.runtime.lock().await;
-            let leftover = runtime.drain_pending();
+            let leftover = runtime.inbox.drain();
             if leftover.is_empty() {
-                runtime.finish_request();
+                runtime.inbox.finish_request();
                 runtime.set_state(AgentRunState::Settled);
             }
             leftover
@@ -1148,7 +1148,7 @@ impl AgentLoop {
         {
             // 一次锁内双操作，不留中间态窗口
             let mut rt = self.runtime.lock().await;
-            rt.finish_request();
+            rt.inbox.finish_request();
             rt.set_state(state);
         }
         components
@@ -1476,17 +1476,19 @@ mod tests {
         )));
         {
             let mut rt = runtime.lock().await;
-            rt.enqueue(
-                DeliveryTiming::NextStep,
-                "input-1".to_string(),
-                AgentMessage::user("你好"),
-                1,
-                crate::agent::inbox::InputOrigin {
-                    kind: "user".into(),
-                    id: None,
-                    display_name: None,
+            rt.inbox.enqueue(crate::agent::inbox::PendingMessage {
+                id: "input-1".to_string(),
+                input: crate::agent::inbox::QueuedInput {
+                    message: AgentMessage::user("你好"),
+                    priority: 1,
+                    timing: DeliveryTiming::NextStep,
+                    origin: crate::agent::inbox::InputOrigin {
+                        kind: "user".into(),
+                        id: None,
+                        display_name: None,
+                    },
                 },
-            );
+            });
         }
         let (cancel, context_manager) = {
             let rt = runtime.lock().await;
