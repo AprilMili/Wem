@@ -1,15 +1,15 @@
 //! 文档对象：块的树、块 ID 到位置的映射、文档属性、附件、认不出的部分；以及按 ID 或
 //! 按位置取块、取子树、取标题大纲。
+//!
+//! 只有读取，没有改动：怎么改一棵树是 wem-knowledge 的 editing 的事，这里不另带一套
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value};
 
 use crate::archive::ArchiveEntry;
 use crate::block::{Block, Blocks};
 use crate::body::FORMAT;
-use crate::edit::Step;
-use crate::reserve::Reservation;
 
 // ─── 认不出的部分 ─────────────────────────────────────────────────
 
@@ -75,10 +75,7 @@ pub(super) fn asset_of_entry_name(name: &str) -> Option<(AssetId, String)> {
 /// 位置是从顶层开始的一串下标，每一步是块在该层兄弟里的下标；它由树的结构唯一确定，
 /// 和文件里的嵌套一一对应。
 ///
-/// 位置表必须和树同步，所以字段私有：树只能由 parse 建、由 edit 改。
-///
-/// 改动的版本两级：文档一个，块各一个（见 edit）。文件里不存它们，只在一次打开的生命周期里
-/// 有意义。格式版本是另一回事，文件里写着，见 format。
+/// 位置表必须和树同步，所以字段私有：树只能由 parse 或 new 建，建好之后不再变。
 #[derive(Debug)]
 pub struct Document {
     id: String,
@@ -89,20 +86,12 @@ pub struct Document {
     index: HashMap<String, Vec<usize>>,
     assets: BTreeMap<AssetId, Asset>,
     unrecognized: Unrecognized,
-    revision: u64,
     /// 这一篇按哪一代格式写的。读出来的带着文件里的版本，新建的是最新的一代。
     /// 升级不在这里做：块按类型迁移是知识库的事（wem-knowledge 的 tree::migration）。
     pub(crate) format: u32,
-    /// 最近几次提交的逆动作，撤销用。运行期状态，不写进文件。
-    pub(crate) history: VecDeque<Vec<Step>>,
-    /// 现在的占位。只在这一次打开的内存里，不写进文件。
-    pub(crate) holds: Vec<Reservation>,
 }
 
-/// 文档等价看内容和版本：块树、属性、附件、认不出的部分、文档的版本。
-///
-/// 占位与撤销记录是这一次打开的运行期状态，不参与比较——两篇内容一样的文档不该因为谁提交
-/// 过、谁占着而判为不同；位置表由块树推出来，也不比。
+/// 文档等价看内容：块树、属性、附件、认不出的部分、格式版本。位置表由块树推出来，不比。
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -111,7 +100,6 @@ impl PartialEq for Document {
             && self.blocks == other.blocks
             && self.assets == other.assets
             && self.unrecognized == other.unrecognized
-            && self.revision == other.revision
             && self.format == other.format
     }
 }
@@ -119,7 +107,7 @@ impl PartialEq for Document {
 impl Document {
     /// 用零件拼一篇文档：写路径用，读路径走 parse。
     ///
-    /// 位置表在这里建，所以树只能从这里进、由 edit 改。调用方保证每个块的 ID 非空且互不
+    /// 位置表在这里建。调用方保证每个块的 ID 非空且互不
     /// 相同——拼坏的树写出去，别人读不回来。
     pub fn new(
         id: String,
@@ -138,10 +126,7 @@ impl Document {
             index,
             assets,
             unrecognized,
-            revision: 0,
             format: FORMAT,
-            history: VecDeque::new(),
-            holds: Vec::new(),
         }
     }
 
@@ -175,11 +160,6 @@ impl Document {
 
     pub fn unrecognized(&self) -> &Unrecognized {
         &self.unrecognized
-    }
-
-    /// 文档的第几代。每改一次加一。
-    pub fn revision(&self) -> u64 {
-        self.revision
     }
 
     /// 这一篇按哪一代格式写的。
@@ -223,66 +203,6 @@ impl Document {
     pub fn headings(&self) -> Vec<&Block> {
         self.iter().filter(|block| block.is_heading()).collect()
     }
-
-    // ─── 给 edit 用的部分 ─────────────────────────────────────
-
-    pub(crate) fn block_mut(&mut self, position: &[usize]) -> Option<&mut Block> {
-        let (last, prefix) = position.split_last()?;
-        let mut siblings = self.blocks.as_mut_slice();
-        for step in prefix {
-            siblings = siblings.get_mut(*step)?.children.as_mut_slice();
-        }
-        siblings.get_mut(*last)
-    }
-
-    pub(crate) fn bump_revision(&mut self) {
-        self.revision += 1;
-    }
-
-    // ─── 给 edit 用的增量改树 ─────────────────────────────────
-
-    /// 某一层的兄弟。位置来自位置表。
-    pub(crate) fn children(&self, parent: &[usize]) -> Option<&[Block]> {
-        children_at(&self.blocks, parent)
-    }
-
-    /// 位置上那一块的 id。
-    pub(crate) fn id_at(&self, path: &[usize]) -> Option<&str> {
-        self.block_at(path).map(|block| block.id.as_str())
-    }
-
-    /// 改一块的正文，返回它原来的正文（撤销要照抄回去）。
-    pub(crate) fn write_content(
-        &mut self,
-        path: &[usize],
-        content: Option<String>,
-    ) -> Option<String> {
-        // 位置表里的位置一定在树上
-        let block = self.block_mut(path).expect("位置表里的位置一定在树上");
-        std::mem::replace(&mut block.content, content)
-    }
-
-    /// 摘掉 parent 下第 index 块，连它的子树。
-    ///
-    /// 位置必须来自位置表：树和位置表不同步是记账的 bug，直接崩比悄悄改坏文档好。
-    pub(crate) fn detach(&mut self, parent: &[usize], index: usize) -> Block {
-        let siblings = children_at_mut(&mut self.blocks, parent).expect("位置表里的位置一定在树上");
-        let block = siblings.remove(index);
-        // 摘出去的子树不在文档里了，位置表里的记录一并抹掉；留在里面会让按 ID 取块取到
-        // 一个不在树上的位置
-        for id in Blocks::new(std::slice::from_ref(&block)).map(|block| block.id.as_str()) {
-            self.index.remove(id);
-        }
-        reindex(&self.blocks, parent, index, &mut self.index);
-        block
-    }
-
-    /// 把一棵子树放进 parent 下第 index 位。位置同样来自位置表。
-    pub(crate) fn attach(&mut self, parent: &[usize], index: usize, block: Block) {
-        let siblings = children_at_mut(&mut self.blocks, parent).expect("位置表里的位置一定在树上");
-        siblings.insert(index, block);
-        reindex(&self.blocks, parent, index, &mut self.index);
-    }
 }
 
 /// 块 ID 到位置的表。同一个 ID 出现两次时后一次覆盖，但这种文件在 parse 就被拒绝了。
@@ -299,50 +219,6 @@ fn positions(blocks: &[Block]) -> HashMap<String, Vec<usize>> {
     let mut map = HashMap::new();
     walk(blocks, &mut Vec::new(), &mut map);
     map
-}
-
-/// 某一层的兄弟。parent 为空是顶层。
-fn children_at<'a>(blocks: &'a [Block], parent: &[usize]) -> Option<&'a [Block]> {
-    let mut siblings = blocks;
-    for step in parent {
-        siblings = &siblings.get(*step)?.children;
-    }
-    Some(siblings)
-}
-
-fn children_at_mut<'a>(blocks: &'a mut Vec<Block>, parent: &[usize]) -> Option<&'a mut Vec<Block>> {
-    let mut siblings = blocks;
-    for step in parent {
-        siblings = &mut siblings.get_mut(*step)?.children;
-    }
-    Some(siblings)
-}
-
-/// 从第 from 块起重算这一层兄弟及其子树的位置：改了兄弟的个数，后面每一块的位置都要跟着变。
-fn reindex(
-    blocks: &[Block],
-    parent: &[usize],
-    from: usize,
-    index: &mut HashMap<String, Vec<usize>>,
-) {
-    let Some(siblings) = children_at(blocks, parent) else {
-        return;
-    };
-    for (offset, block) in siblings.iter().enumerate().skip(from) {
-        let mut path = parent.to_vec();
-        path.push(offset);
-        record(block, &path, index);
-    }
-}
-
-/// 记下一棵子树的每一块的位置。
-fn record(block: &Block, path: &[usize], index: &mut HashMap<String, Vec<usize>>) {
-    index.insert(block.id.clone(), path.to_vec());
-    for (offset, child) in block.children.iter().enumerate() {
-        let mut child_path = path.to_vec();
-        child_path.push(offset);
-        record(child, &child_path, index);
-    }
 }
 
 #[cfg(test)]

@@ -133,7 +133,6 @@ fn block_of(node: &BlockNode) -> wem_doc::Block {
         reference: node.reference.clone(),
         props: node.props.clone(),
         children: node.children.iter().map(block_of).collect(),
-        revision: 0,
     }
 }
 

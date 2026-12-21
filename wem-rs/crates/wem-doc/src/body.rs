@@ -327,32 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn changing_one_block_changes_only_its_line() {
-        let mut document = document(SAMPLE);
-        document
-            .apply(
-                "测试",
-                vec![crate::Op::SetContent {
-                    id: "20261123120005-q4r5s6t".to_string(),
-                    content: "改过了".to_string(),
-                    version: 0,
-                }],
-            )
-            .expect("块在文档里，版本是刚读到的");
-        let after = document.text();
-        let before_lines: Vec<&str> = SAMPLE.lines().collect();
-        let after_lines: Vec<&str> = after.lines().collect();
-        assert_eq!(before_lines.len(), after_lines.len(), "行数不该变");
-        let changed: Vec<usize> = before_lines
-            .iter()
-            .zip(&after_lines)
-            .enumerate()
-            .filter_map(|(index, (before, after))| (before != after).then_some(index))
-            .collect();
-        assert_eq!(changed, vec![5], "只有被改的那一块所在的行变了");
-    }
-
-    #[test]
     fn a_nested_props_object_stays_one_property() {
         let text = "{\"id\":\"d1\",\"type\":\"doc\",\"format\":2,\"title\":\"\",\"props\":{\"x\":1},\"children\":[\n  {\"id\":\"h1\",\"type\":\"heading\",\"props\":{\"level\":2}}\n]}\n";
         let document = document(text);

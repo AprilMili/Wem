@@ -120,9 +120,6 @@ pub struct Block {
     pub props: Map<String, Value>,
     #[serde(default)]
     pub children: Vec<Block>,
-    /// 这一块的第几代，改一次加一。只在内存里，不写进文件。
-    #[serde(skip)]
-    pub revision: u64,
 }
 
 impl Block {
