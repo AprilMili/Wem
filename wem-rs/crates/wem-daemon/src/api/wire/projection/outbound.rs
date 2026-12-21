@@ -8,7 +8,7 @@ use wem_agent::agent::message_label;
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
-use wem_protocol::settings::ContextPolicy;
+
 use wem_protocol::wire::agent::audio::{ActiveBackendView, AudioStatus};
 use wem_protocol::wire::agent::config::AgentConfigView;
 use wem_protocol::wire::agent::context::{
@@ -628,53 +628,18 @@ pub(crate) fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) ->
     }
 }
 
-/// 一个 agent 的能力配置 → 线上配置：十一个字段一一对应
+/// 一个 agent 的配置 → 线上配置：只投客户端显示用的三个字段
 pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfigView {
     let wem_agent::agent::config::AgentConfig {
         model,
-        temperature,
-        allowed_tools,
-        system_prompt_override,
-        working_dir,
-        context_policy,
-        is_global,
         thinking,
-
-        budget_tokens,
         enabled_sources,
+        ..
     } = config;
     AgentConfigView {
         model: model.clone(),
-        temperature: *temperature,
-        allowed_tools: allowed_tools.clone(),
-        system_prompt_override: system_prompt_override.clone(),
-        working_dir: working_dir.clone(),
-        context_policy: context_policy.as_ref().map(context_policy_view),
-        is_global: *is_global,
         thinking: thinking.clone(),
-
-        budget_tokens: *budget_tokens,
         enabled_sources: enabled_sources.clone(),
-    }
-}
-
-/// 上下文策略 → 线上策略：七个字段一一对应
-pub(crate) fn context_policy_view(
-    policy: &wem_agent_core::agent::runtime::ContextPolicy,
-) -> ContextPolicy {
-    let wem_agent_core::agent::runtime::ContextPolicy {
-        compact_threshold,
-        compact_keep_tail,
-        compact_max_retries,
-        include_environment,
-        tool_schema_budget_tokens,
-    } = policy;
-    ContextPolicy {
-        compact_threshold: *compact_threshold,
-        compact_keep_tail: *compact_keep_tail,
-        compact_max_retries: *compact_max_retries,
-        include_environment: *include_environment,
-        tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }
 }
 
