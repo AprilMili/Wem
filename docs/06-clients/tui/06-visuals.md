@@ -47,13 +47,13 @@ tok/s 是流式输出的速率：最近三秒内到达的增量（正文与思�
 
 ## 状态词只解析一次
 
-子 agent 和后台任务的状态来自 daemon 的字符串。`EntityStatus::parse`（`app/units/state.rs`）是唯一的解析入口：中文词由 `status_word`、状态字形由 `status_glyph`（这两个在 `ui/shell/units.rs`）、是否在跑由 `EntityStatus::is_running` 派生。
+子 agent 和后台任务的状态是协议枚举 `RosterStatus`（线上 snake_case 串，反序列化得出，不靠读给人看的字串猜）。展示由它派生，各只一处：中文词 `status_word`、状态字形 `status_glyph`、退出码后缀 `status_detail`（`ui/shell/units.rs`）；是否在跑 `is_running`，是否上条 `unit_shown` / `task_shown`（`app/units/state.rs`，环序与渲染共用同一判据）。
 
 ```text
-"done (exit 0)"  →  EntityStatus::Completed
-                     ├─ status_word    → 已完成
-                     ├─ status_glyph   → ✓
-                     └─ is_running     → false
+RosterStatus::Running
+  ├─ status_word    → 运行中
+  ├─ status_glyph   → spinner 帧
+  └─ is_running     → true
 ```
 
 主 agent 的阶段词由 `phase_label`（`ui/shell/units.rs`）定义，只显示在 header 里；执行单元条上的 main 段只给忙碌字形，不重复抄阶段词。

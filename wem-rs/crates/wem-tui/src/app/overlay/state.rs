@@ -3,6 +3,8 @@
 use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::rewind::RewindPointView;
 
+use crate::app::App;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {
     Model,
@@ -54,6 +56,19 @@ impl OverlayState {
             .filter(|(_, item)| fuzzy_contains(item, &needle))
             .map(|(index, _)| index)
             .collect()
+    }
+}
+
+impl App {
+    /// 浮层列表的条目数：滚轮与三个列表浮层的方向键导航共用这一份。None =
+    /// 该浮层不是列表（配置表单与帮助是静态内容，不滚）
+    pub(crate) fn picker_list_len(&self) -> Option<usize> {
+        match self.picker.kind {
+            OverlayKind::Model => Some(self.agent.models.len()),
+            OverlayKind::History => Some(self.picker.filtered_history(&self.input.history).len()),
+            OverlayKind::Rewind => Some(self.picker.rewind_points.len()),
+            OverlayKind::Config | OverlayKind::Help => None,
+        }
     }
 }
 

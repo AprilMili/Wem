@@ -2,7 +2,7 @@
 
 ## 怎么连、说什么话
 
-**传输层是 WebSocket**，端点是 `ws://127.0.0.1:<port>/ws`；另外有一个 `GET /api/v1/health` 用来探活。两边说的话按 JSON-RPC 2.0 编解码。
+**传输层是 WebSocket**，端点是 `ws://127.0.0.1:<port>/ws`；另外有两个 HTTP 地址：`GET /api/v1/health` 探活，`GET /assets/{workspace}/{doc_id}/{asset_id}` 取文档资源。两边说的话按 JSON-RPC 2.0 编解码。
 
 **能不能连由协议版本决定**：`health` 与 `server.info` 一起回 `protocol_version`（`wem-protocol` 的 `PROTOCOL_VERSION`）。协议版本相同就能连，不同才拒绝并提示重启 daemon；`version` 是构建哈希，只回答「你跑的是哪一版」，不参与判定——两边各自重编译过、构建哈希不同，协议没变就仍然兼容。
 
@@ -96,8 +96,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "enabled_sources": ["mcp:github"], // string[]，可选：创建时启用的可选来源
   "global": false,                  // bool，可选：true = 全局助手会话（folder 归 null）
   "thinking": "high"                // "off" | "low" | "medium" | "high"，可选：会话级思考档位
-                                    //   不给 = 跟随（模型 > 端点 > 全局，全局缺省 medium）
-                                    //   模型不支持这一档时向上夹到最近的可用档，夹过在名册里标出来
+                                    //   不给 = 跟随下层；四层与夹取规则见 ../agent-service/03-model-endpoints/01-endpoints-and-selection.md
 }
 ```
 
@@ -165,7 +164,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 | 字段 | 取值 | 含义 |
 |---|---|---|
 | `thinking` | `"off"` / `"low"` / `"medium"` / `"high"` | 这一行下一轮真正用的档。总有值，没有「没指定」 |
-| `thinking_source` | `"session"` / `"model"` / `"endpoint"` / `"global"` / `"clamped"` | 这一档从哪来：会话 > 模型 > 端点 > 全局里第一个指定了的。`clamped` = 要的档模型不支持，被夹到了最近的可用档（往上没有可用的就退成 `off`） |
+| `thinking_source` | `"session"` / `"model"` / `"endpoint"` / `"global"` / `"clamped"` | 这一档从哪来：四层里第一个指定了的；`clamped` = 要的档模型不支持，被夹到了最近的可用档 |
 | `thinking_levels` | 上面的档位数组 | 当前模型能选的档，`off` 恒在排头；客户端选档只在里面循环。不思考的模型只有 `off` |
 
 任务行不跑模型，记 `off`、`global`、`["off"]`。`clamped` 不分层：全局默认被模型适配成能用的档也照实标。`main_agent.config`（`AgentConfigView`）只放配置那一层的事实：`model` 与会话级思考档位 `thinking`（`"off"` / `"low"` / `"medium"` / `"high"` 或 `null`；`null` = 跟随下层，与 `sessions.set_model` 的显式 null 同义）。生效档位、来源、可选档只在名册行上，不在配置里重复一份。
@@ -199,8 +198,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
                               //   省略 = 主 agent
   "model": "deepseek-chat",   // string，可选：新模型名
   "thinking": "high"          // "off" | "low" | "medium" | "high" 或 null，可选：思考档位（会话级，只作用于主 agent）
-                              //   一个档位 = 设成这个档；模型不支持时向上夹到最近的可用档
-                              //   显式 null = 跟随下层（模型 > 端点 > 全局）
+                              //   一个档位 = 设成这个档；显式 null = 跟随下层
 }
 ```
 
@@ -547,7 +545,7 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
     {
       "model": "glm/glm-5.3",              // 选择串 <端点 id>/<模型>：直接显示、选中后原样发回；同名模型声明在多个端点时各占一条，按字典序
       "thinking_levels": ["off", "low", "medium", "high"], // 这个模型能选的档：关闭恒在排头；不思考的模型只有 ["off"]
-      "thinking": "medium"                 // 会话不设档（跟随下层）时这个模型的生效档：模型默认 > 端点默认 > 全局默认，已按支持集夹取
+      "thinking": "medium"                 // 会话不设档（跟随下层）时这个模型的生效档，已按支持集夹取
     }
   ],
   "model": "glm/glm-5.3"                   // 这一版的默认选择串（<端点或路由>/<模型>；没配时是第一条已注册模型的名字）
@@ -570,7 +568,7 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`model`、`endpoints`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
 
-`[agent].model` 有三种写法：写端点 id（如 `"openai/gpt-4o"`）= 固定那一家；写路由名（如 `"auto/gpt-4o"`，路由定义在 `[routes.auto] = { "endpoints": [...] }`）= 按路由列出的顺序逐家试、失败换下一家，名单里没声明这个模型的端点跳过；写裸模型名（如 `"gpt-4o"`）= 全目录只有一家声明它时落到那一家，多家声明是歧义，写盘时就被拒并点名各家。同名模型可以声明在多个端点上。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
+`[agent].model`（以及 `compaction.model`）的写法、解析与报错见 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)；写错在写盘时就被拒，不等到第一轮。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
 
 `mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 

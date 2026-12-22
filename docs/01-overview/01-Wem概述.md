@@ -117,7 +117,7 @@ flowchart TB
 | --------------- | ------------------------------------------ | ------------------------------- | ----------------- |
 | `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态              | 这台机器上的约定，agent、daemon、tui 三家同一份 | 任何依赖              |
 | `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）      | 它是两边的接口，在最底下                    | 任何一端的实现与规则        |
-| `wem-db`        | SQLite 的连接和公共设置                            | 会话库和知识库的索引库都要它，不在两边各写一份         | 表和表里的业务           |
+| `wem-db`        | SQLite 的连接、建表与存储契约（会话库与知识库的索引库共用）                            | 会话库和知识库的索引库都要它，不在两边各写一份         | 领域对象与业务规则           |
 | `wem-agent-core` | 引擎：循环骨架、上下文管理与计量的接口、事件序号、权限门、工具平台、框架钩子，以及模型接口（三家协议适配）与词汇。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-agent-core与可装配harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
 | `wem-agent`     | 会话与应用层：上下文的装配/压缩/计量、hook 配置、装配、文案、工具实现、后台执行、存储实现、环境探针 | 它认识业务，也认识 core；core 不认识它 | 知识库、daemon、界面 |
 | `wem-doc`       | 文档内核：wemd 的解析、写回与查询（只读；改树在 wem-knowledge 的 editing）   | 一篇文档的格式只有一份实现；原样存取，不带编辑语义 | 知识库、agent、界面      |
@@ -144,8 +144,8 @@ flowchart TB
 | 接入   | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                            | 收请求、解参数、翻译结果和错误                                                                     |
 | 应用   | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、settings）                | 一个用例一个入口。会话、子 agent、装配都在这层                                                      |
 | 执行   | `wem-agent-core/src/agent/runtime/`                                                                                | 一轮怎么跑。循环只认接口，不认识工具本体、不认识会话                                                |
-| 领域   | core：`permission`、runtime 的上下文接口、`tools/layer`、`hook`（机制）、`ledger`、`events`；业务：`context`、`hook`（配置）、`tools/builtin`、`tasks`、`shell`、`folder`；`wem-knowledge/src/editing/` | 规则和状态，一个能力一个目录。core 里只放机制，具体能力（哪些工具、怎么起进程、用不用 git）在业务侧 |
-| 基础设施 | `wem-doc`；`wem-agent/src/agent/` 下 `process`、`folder`；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/` | 存、取、发请求、起进程。core 不碰盘、不起进程，全走注入的接口                                       |
+| 领域   | core：`permission`、runtime 的上下文接口、`tools/layer`、`hook`（机制）、`message`、`events`；业务：`context`、`hook`（配置）、`tools/builtin`、`tasks`、`process`；`wem-knowledge/src/editing/` | 规则和状态，一个能力一个目录。core 里只放机制，具体能力（哪些工具、怎么起进程、用不用 git）在业务侧 |
+| 基础设施 | `wem-doc`；`wem-agent/src/agent/` 下 `process`、`storage`；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/` | 存、取、发请求、起进程。core 不碰盘、不起进程，全走注入的接口                                       |
 | 共用   | `wem-agent-core/src/agent/` 顶层的几个文件                                                                                   | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                        |
 | 接口   | `wem-protocol`、`wem-db`                                                                                            | 协议两面：`wire/` 是报文形状（域里按概念分文件，不属于任何一域的放顶层），`settings/` 是整份 wem.json 的形状               |
 
@@ -191,7 +191,7 @@ wem-rs/crates/wem-protocol/src/
 
 两条判据都写成了测试（`tests/wire_reachability.rs`）：`src/wire/` 里的每个对外类型都得能回答「哪个方法或通知带它出线」，`src/settings/` 里的每个都得能从 `agent.config.read` / `agent.config.write` 交回的那整份 wem.json 够得着。塞错面当场红。
 
-`wem-db` 只有一个文件：连接怎么开、锁怎么拿。
+`wem-db` 的 `lib.rs` 管连接、PRAGMA 与锁，`sqlite/schema.rs` 是全部建表语句，`sqlite/` 下按域分文件放 SQL，`store.rs` 是上层唯一认的存储契约。
 
 #### 机器环境：wem-layout
 
@@ -253,7 +253,7 @@ wem-rs/crates/wem-agent-core/src/
 │   │                 （权限、并发、审批、审计都在门里），tool_batch 是一批调用的形状，
 │   │                 checkpoint 是分身用的快照，resources 是执行资源
 │   ├── events/       内核事件：AgentUpdate 与 LoopPhase
-│   ├── ledger/       消息记录的词汇：消息、种类、发送者、历史、写入
+│   ├── message/      一条消息的词汇：AgentMessage、种类、发送者
 │   ├── permission/   权限引擎：规则、引擎、决策链
 │   ├── tools/        工具平台：Tool trait、参数、调用环境、结果、登记表、规格、
 │   │                 可见性、编辑守卫、编辑快照、产物存储、结果配对
@@ -317,7 +317,7 @@ wem-rs/crates/wem-knowledge/src/
 │                     块按类型的迁移（文件里的那份同形结构在 wem-doc）
 ├── wemd/             包。格式的读写在 wem-doc，这里做文件与块树之间的换算、资源的内容
 │                     哈希（assets）、身份（id），package 是一篇文档的文件表示
-├── index/            索引。rows 从一个包算出索引行，schema 是表，store 是读写
+├── index/            索引。rows 从一个包算出索引行，store 是读写（建表在 `wem-db` 的 `sqlite/schema.rs`）
 ├── editing/          领域。ops 是块的四个操作，rules 是每种块类型的规则
 ├── transform/        块 ↔ 文字。给 AI 的纯文本和 Markdown 导出是同一遍历的两种形式，导入是它的一份解析器
 └── workspace/        应用。open 是初始化和打开，scan 是扫描，documents 是一篇的读与改，
@@ -385,7 +385,7 @@ wem-rs/crates/wem-tui/src/
 
 ```
 wem-rs/crates/wem/src/
-├── main.rs       四个子命令：开界面、只跑内核、跑一条指令、打印数据在哪
+├── main.rs       三个去处：开界面、只跑内核、跑一条指令
 ├── client.rs     界面模式：确保内核在跑，连上，进终端的主循环
 ├── process.rs    怎么把内核拉起来
 ├── env.rs        连接参数：端口和工作目录
@@ -396,7 +396,7 @@ wem-rs/crates/wem/src/
 
 ```
 wem-desktop/src/
-├── main/             Electron 的主进程：起内核、开窗口、装插件
+├── main/             Electron 的主进程：起内核、开窗口
 ├── preload/          主进程交给界面用的几个入口
 └── renderer/src/     界面
     ├── api/          连内核。generated 里是生成的类型，不手改
@@ -404,7 +404,6 @@ wem-desktop/src/
     ├── components/   对话、编辑器、文件查看、布局、设置、通用控件
     ├── hooks/、lib/  可复用的行为和函数
     ├── pages/        整页
-    ├── plugins/      加载和运行插件
     └── types/        手写的类型，其余都从接口生成
 wem-desktop/e2e/      自测台：起一个隔离的内核，用浏览器驱动界面
 ```
@@ -530,11 +529,9 @@ sequenceDiagram
 
 #### 插件的加载与调用
 
-一个插件是一个文件夹加一份清单。界面启动时只读清单，知道有哪些插件、能加什么。点到它的面板或页面时才取代码。
+一个插件是一个文件夹加一份清单。界面启动时只读清单，知道有哪些插件、能加什么。点到它的面板或页面时才取代码。插件能加三样：面板、页面、命令；每加一样拿到一个可以撤销的句柄，插件卸载时逐个撤销。
 
-插件能加三样：面板、页面、命令。每加一样拿到一个可以撤销的句柄，插件卸载时逐个撤销。文档里的展示块也是这条路：块的类型是 render，属性里写着渲染器的名字，渲染器可以来自插件。
-
-插件要和内核说话，走和宿主同一条连接，能调的方法是内核接口的一部分。现在的实现里，插件代码和宿主在同一个进程里运行，权限也相同。这是第十二节要处理的差距。
+这是设计，代码里还没有加载器（形态见 [界面插件](../03-agent-core/05-agent-tools/05-界面插件.md)）。第十二节记着要处理的差距。
 
 ### 九、事实放在哪
 
@@ -591,7 +588,7 @@ sequenceDiagram
 | VSCode 插件断线时不攒请求、不补事件                                    | 第三节的断线规矩             | 照终端的做法接上                                                               |
 | 知识库没有历史的撤销，行内格式保存时还不规范化                         | 文档是事实，就得有版本可回   | 先做保存时规范化，再做按块的版本快照                                           |
 
-后端四层的边界原来漏了四条，其中两条已经收口：接入层不再直接拿领域和索引的类型（改走应用层的用例入口），也不再一手管连接、订阅和断线补发（订阅与续传归 `api/wire/stream/`）。还剩两条：
+后端四层的边界还有两条没守：
 
 - 后台任务直接写库（`tasks/background/`）。由任务这一层声明它要存的形状，repo 实现，装配时交进来。
 - 工作空间自己扫目录、改文件名（`workspace/`）。扫描和改名挪到包存取那一层，工作空间只定规则。
@@ -602,13 +599,13 @@ sequenceDiagram
 
 按这个顺序读，每一站只看一件事。
 
-1. `crates/wem/src/main.rs`：敲 wem 之后有四个去处，各做什么。
+1. `crates/wem/src/main.rs`：敲 wem 之后有三个去处，各做什么。
 2. `crates/wem-daemon/src/init.rs`：内核启动时把哪些东西装在一起。
 3. `crates/wem-daemon/src/api/mod.rs`：一张表把方法名映射到处理函数，怎么保证一条不漏。
 4. `crates/wem-agent/src/agent/sessions/session/chat.rs` 的 `inject_and_start`：一句话怎么进入一轮。
-5. `crates/wem-agent/src/agent/runtime/loop_runner.rs` 的 `run_inner`：一轮怎么一步一步走。
+5. `crates/wem-agent-core/src/agent/runtime/loop_runner.rs` 的 `run_inner`：一轮怎么一步一步走。
 6. `crates/wem-agent/src/agent/context/assembly/pipeline.rs` 的 `assemble`：每一步发给模型的到底是什么。
-7. `crates/wem-agent/src/agent/runtime/tool_executor.rs` 的 `execute_tools`：一次工具调用怎么被校验、放行、执行。
+7. `crates/wem-agent-core/src/agent/runtime/tool_gate/`：一次工具调用怎么被判定、放行、执行。
 8. `crates/wem-knowledge/src/workspace/`：一篇文档怎么被初始化、打开、修改、存盘。初始化和打开看 `open.rs`，改一篇看 `documents.rs`。
 
 路径都相对于 `wem-rs`。

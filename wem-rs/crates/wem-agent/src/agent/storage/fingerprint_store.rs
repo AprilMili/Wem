@@ -127,7 +127,7 @@ impl FingerprintEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::storage::file_tracker::{FileReadTracker, ReadTracker};
+    use crate::agent::storage::file_tracker::FileReadTracker;
     use std::sync::Arc;
 
     /// 文件形状（跨重启的承诺）：带算法标记 + 条目数组；目录里不留临时文件

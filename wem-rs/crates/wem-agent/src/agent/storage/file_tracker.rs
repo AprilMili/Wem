@@ -2,8 +2,7 @@
 //!
 //! read_file 与编辑类工具持有这里的追踪器：读/写/删之后登记内容指纹（touch），
 //! 编辑前核对（verify）——文件没读过或被外部改过就拒绝编辑，要求重新读取。
-//! 接口对象与实现同住一册：`ReadTracker` 是工具看到的边界，`FileReadTracker`
-//! 是装配件；调用方是谁、实例怎么传，见各工具注册处。
+//! 调用方是谁、实例怎么传，见各工具注册处。
 //!
 //! 按 (agent_id, 归一化路径) 做 key——会话由所属实例隔离。
 //! 归一化是必须的：同一个文件会被写成 L:/a/b.rs、L:\a\b.rs、相对路径
@@ -14,33 +13,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-/// 由各编辑类工具持有（注册时注入），工具执行时交给 edit_guard。
-pub(crate) type ReadTrackerHandle = Arc<dyn ReadTracker>;
-
-/// 编辑前的读追踪：读/写/删之后登记指纹，编辑前核对。
-pub(crate) trait ReadTracker: Send + Sync {
-    /// 记录文件最后一次被 agent 读过 / 写时的内容指纹
-    fn touch(&self, agent_id: &str, path: &Path, working_dir: &Path, size: u64, hash: u64);
-
-    /// 删除成功后清掉追踪条目：留下的指纹描述的是已不存在的文件，
-    /// 同路径被重建后它会把「从未读过」误判成「被外部改过」。
-    fn clear(&self, agent_id: &str, path: &Path, working_dir: &Path);
-
-    /// 验证文件自上次这个 agent 操作后是否未被外部修改。
-    ///
-    /// 返回 Ok(()) = 安全，可以编辑。
-    /// 返回 Err(VerifyError) = 从未读过 / 被外部改过——两种要区别对待：
-    /// 整文件覆盖（write_file）一律拒绝；按上下文匹配的 apply_patch 只需刷新
-    fn verify(
-        &self,
-        agent_id: &str,
-        path: &Path,
-        working_dir: &Path,
-        current_size: u64,
-        current_hash: u64,
-    ) -> Result<(), VerifyError>;
-}
 
 /// 编辑守卫的两种拒绝原因。分开是因为处置不同：整文件覆盖必须拒绝，
 /// 按上下文匹配的补丁则只需刷新指纹（补丁自己会判断上下文对不对）
@@ -178,10 +150,16 @@ impl FileReadTracker {
             .collect();
         store.save(&entries);
     }
-}
 
-impl ReadTracker for FileReadTracker {
-    fn touch(&self, agent_id: &str, path: &Path, working_dir: &Path, size: u64, hash: u64) {
+    /// 记录文件最后一次被 agent 读过 / 写时的内容指纹；写穿存储出口（best-effort）
+    pub(crate) fn touch(
+        &self,
+        agent_id: &str,
+        path: &Path,
+        working_dir: &Path,
+        size: u64,
+        hash: u64,
+    ) {
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         files.insert(
             (agent_id.to_string(), path_key(path, working_dir)),
@@ -192,15 +170,19 @@ impl ReadTracker for FileReadTracker {
 
     /// 删除成功后清掉追踪条目：留下的指纹描述的是已不存在的文件，
     /// 同路径被重建后它会把「从未读过」误判成「被外部改过」。
-    fn clear(&self, agent_id: &str, path: &Path, working_dir: &Path) {
+    pub(crate) fn clear(&self, agent_id: &str, path: &Path, working_dir: &Path) {
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         files.remove(&(agent_id.to_string(), path_key(path, working_dir)));
         self.save(&files);
     }
 
+    /// 验证文件自上次这个 agent 操作后是否未被外部修改：Ok 可以编辑；
+    /// 两种 Err 要区别对待——整文件覆盖（write_file）一律拒绝，按上下文匹配的
+    /// apply_patch 只需刷新指纹。
+    ///
     /// 判据只有内容指纹：指纹一致就是没被改过（内容没变，字节数也不会变，
     /// 不必刷新）；不一致报 Modified，带上记录的与现在的字节数
-    fn verify(
+    pub(crate) fn verify(
         &self,
         agent_id: &str,
         path: &Path,

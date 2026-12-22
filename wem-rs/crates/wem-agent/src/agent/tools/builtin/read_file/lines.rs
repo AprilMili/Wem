@@ -5,7 +5,7 @@ use std::path::Path;
 
 use wem_agent_core::model::vocabulary::ContentBlock;
 
-use crate::agent::storage::file_tracker::ReadTracker;
+use crate::agent::storage::FileReadTracker;
 use crate::agent::tools::ToolContext;
 
 use super::artifact::read_artifact;
@@ -20,7 +20,7 @@ pub(super) struct FileSection {
 
 /// 读一个文件：文本按行号视图分页，图片走多模态通道
 pub(super) async fn read_one(
-    tracker: &dyn ReadTracker,
+    tracker: &FileReadTracker,
     ctx: &ToolContext,
     path: &Path,
     offset: Option<usize>,
@@ -104,7 +104,7 @@ pub(super) async fn read_one(
 /// 读到的内容记入 file_tracker（mtime + 内容指纹），供 apply_patch 做修改检测。
 /// 落盘产物的续读也走这里：读过就算读过，判据是整份文件
 pub(super) fn record_read(
-    tracker: &dyn ReadTracker,
+    tracker: &FileReadTracker,
     ctx: &ToolContext,
     path: &Path,
     len: u64,

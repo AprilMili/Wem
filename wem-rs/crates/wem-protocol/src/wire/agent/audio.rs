@@ -1,7 +1,7 @@
 //! Audio 的 RPC 形状 — audio.status / audio.config.*
 //!
 //! wem.json 的 audio 段（provider 列表、选谁干活）是配置形状，在 crate::settings；
-//! 这里只有出线的部分：应答，以及 daemon 翻译成错误码的域错误。
+//! 这里只有出线的应答。错误走 RPC 错误码那一层，没有域错误枚举出线。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,19 +43,4 @@ pub struct AudioConfigSummary {
     pub ok: bool,
     pub provider_count: usize,
     pub active: Option<String>,
-}
-
-/// audio 域错误（daemon 映射到 RPC 错误码；客户端按类别提示）
-#[derive(Debug)]
-pub enum AudioError {
-    /// 无任何可用后端（无配置且本地模型不在位）
-    NotConfigured,
-    /// 输入音频为空
-    EmptyAudio,
-    /// provider 缺少 API key（api_key/env_key 都没给）
-    MissingKey { provider: String },
-    /// 单次音频超上限（长录音客户端分段）
-    AudioTooLarge { size_mb: usize, limit_mb: usize },
-    /// 下游失败（HTTP 服务 / 本地推理），带原始信息
-    Provider(String),
 }

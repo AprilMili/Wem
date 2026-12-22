@@ -4,7 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::RepoError;
-use crate::rows::{FolderRow, HistoryActionRow, InputRow, MessageRow, SessionRow};
+use crate::rows::{HistoryActionRow, InputRow, MessageRow, SessionRow};
 use crate::store::{InputWrite, NewMessage};
 
 /// 追加一条消息（seq 取房内 MAX+1），并同步维护会话索引。写入时刻落在列上
@@ -289,23 +289,6 @@ pub(super) fn sessions(
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         }
     }
-}
-
-/// 文件夹聚合：distinct folder + 会话数 + 最近活跃，按活跃倒序。
-/// 全局会话（folder 为空串）不参与——文件夹 = 有归属目录的会话活动
-pub(super) fn folders(conn: &Connection) -> Result<Vec<FolderRow>, RepoError> {
-    let mut stmt = conn.prepare(
-        "SELECT folder, COUNT(*), MAX(updated_at) FROM sessions \
-         WHERE folder != '' GROUP BY folder ORDER BY MAX(updated_at) DESC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(FolderRow {
-            folder: row.get(0)?,
-            session_count: row.get(1)?,
-            last_active: row.get(2)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 // ─── 会话销毁 ────────────────────────────────────────────────────

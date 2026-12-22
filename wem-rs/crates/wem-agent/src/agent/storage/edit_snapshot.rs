@@ -1,11 +1,11 @@
-//! EditSnapshot — 编辑快照（撤销的数据层）：端口与实现同住一册。
+//! EditSnapshot — 编辑快照（撤销的数据层）。
 //!
 //! 快照点 = 一轮（一次 run / 一个 AgentLoop 实例）编辑前的原文集合。
 //! 存储：<sessions_root>/<session_id>/snapshots/<point>/
 //!   manifest.json   { created_at, files: [{ path(绝对), existed, size, stored? }] }
 //!   f0 / f1 / ...   原文按序号存（原文件名可能含非法字符或重名，序号最稳）
 //!
-//! apply_patch / write_file 持有端口 Arc（注册时注入），实现按 (scope_id, agent_id)
+//! apply_patch / write_file 持有 SharedSnapshots 的 Arc（注册时注入），它按 (scope_id, agent_id)
 //! 记每个 agent 本轮的开点与已存文件；一轮收尾由记录器 close_point 关掉，下一轮
 //! 的首次编辑重新开。会话目录从哪来由调用方传：这里不认识数据根的布局。
 //!
@@ -23,20 +23,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::agent::storage::write_atomic;
-
-/// 编辑快照的端口：工具只认这三个动作，存哪、存不存由实现定
-pub(crate) trait EditSnapshotStore: Send + Sync {
-    /// 开一个快照点（本轮该 agent 首次编辑时；已开则复用当前点）。
-    /// None = 开不了，本轮编辑不存快照
-    fn open_point(&self, scope_id: &str, agent_id: &str) -> Option<String>;
-
-    /// 把一份原文存进当前点；同一点里同一文件只存一次由实现去重。
-    /// 没有开着的点时静默跳过——快照是安全带，不能阻塞编辑本身
-    fn save_file(&self, scope_id: &str, agent_id: &str, path: &Path) -> bool;
-
-    /// 一轮收尾：关掉该 agent 在该会话的当前点，下一轮的首次编辑重新开
-    fn close_point(&self, scope_id: &str, agent_id: &str);
-}
 
 pub struct SnapshotStore {
     root: PathBuf,
@@ -392,10 +378,10 @@ impl SharedSnapshots {
             .as_ref()
             .map(|root| SnapshotStore::new(root, scope_id))
     }
-}
 
-impl EditSnapshotStore for SharedSnapshots {
-    fn open_point(&self, scope_id: &str, agent_id: &str) -> Option<String> {
+    /// 开一个快照点（本轮该 agent 首次编辑时；已开则复用当前点）。
+    /// None = 开不了，本轮编辑不存快照
+    pub(crate) fn open_point(&self, scope_id: &str, agent_id: &str) -> Option<String> {
         let mut points = self.points.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((point, _)) = points.get(&(scope_id.to_string(), agent_id.to_string())) {
             return Some(point.clone());
@@ -411,7 +397,9 @@ impl EditSnapshotStore for SharedSnapshots {
         Some(point)
     }
 
-    fn save_file(&self, scope_id: &str, agent_id: &str, path: &Path) -> bool {
+    /// 把一份原文存进当前点；同一点里同一文件只存一次。
+    /// 没有开着的点时静默跳过——快照是安全带，不能阻塞编辑本身
+    pub(crate) fn save_file(&self, scope_id: &str, agent_id: &str, path: &Path) -> bool {
         let mut points = self.points.lock().unwrap_or_else(|e| e.into_inner());
         let Some((point, seen)) = points.get_mut(&(scope_id.to_string(), agent_id.to_string()))
         else {
@@ -431,7 +419,8 @@ impl EditSnapshotStore for SharedSnapshots {
         stored
     }
 
-    fn close_point(&self, scope_id: &str, agent_id: &str) {
+    /// 一轮收尾：关掉该 agent 在该会话的当前点，下一轮的首次编辑重新开
+    pub(crate) fn close_point(&self, scope_id: &str, agent_id: &str) {
         self.points
             .lock()
             .unwrap_or_else(|e| e.into_inner())

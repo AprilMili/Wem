@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use wem_protocol::wire::ack::Ack;
 use wem_protocol::wire::agent::config::{AgentConfigSummary, AgentSectionView};
@@ -11,7 +11,7 @@ use wem_protocol::wire::agent::mcp::McpStatus;
 use wem_protocol::wire::agent::model::{ModelEntryView, ModelListView, ProviderModelsView};
 use wem_protocol::wire::jsonrpc::Id;
 
-use super::secrets::{mask_secrets, restore_api_keys, restore_mcp_secrets};
+use super::secrets::{read_masked_section, restore_api_keys, restore_mcp_secrets};
 use crate::api::error::{self, AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
 use crate::api::wire::projection::outbound::{
@@ -137,15 +137,8 @@ pub(crate) fn stats(state: &WsState) -> Result<Value, AppError> {
 /// agent.config.read：模型配置表单数据源。密钥（provider 的 api_key 与 MCP 的
 /// env / headers 值）一律打码成 ***尾4，原文不外泄
 pub(crate) async fn config_read() -> Result<Value, AppError> {
-    let mut value = crate::api::blocking(|| {
-        crate::config::file::read_config_value().map_err(AppError::Internal)
-    })
-    .await?;
-    if let Some(agent) = value.get_mut("agent") {
-        mask_secrets(agent);
-    }
     to_value(AgentSectionView {
-        agent: value.get("agent").cloned().unwrap_or(json!({})),
+        agent: read_masked_section("agent").await?,
     })
 }
 

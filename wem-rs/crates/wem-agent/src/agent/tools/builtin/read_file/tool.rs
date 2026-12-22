@@ -3,12 +3,13 @@
 //! 声明、分页与超长行策略、Tool 与 FsTool 实现、注册入口。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::storage::file_tracker::ReadTrackerHandle;
+use crate::agent::storage::FileReadTracker;
 use crate::agent::tools::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
@@ -25,13 +26,13 @@ const MAX_FILES_PER_READ: usize = 10;
 
 pub(crate) fn register(
     reg: &crate::agent::tools::registry::ToolRegistry,
-    file_tracker: ReadTrackerHandle,
+    file_tracker: Arc<FileReadTracker>,
 ) {
     reg.register_fs(FileRead { file_tracker });
 }
 
 pub(crate) struct FileRead {
-    file_tracker: ReadTrackerHandle,
+    file_tracker: Arc<FileReadTracker>,
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -84,7 +84,7 @@ impl App {
     /// /rewind 回退点列表：导航 + Enter 立即提交回退命令。
     /// 无过滤词，导航走公共实现
     fn handle_rewind_key(&mut self, key: KeyEvent) {
-        let len = self.picker.rewind_points.len();
+        let len = self.picker_list_len().unwrap_or(0);
         if crate::app::overlay::list_nav_key(key, &mut self.picker.selected, len, None, &[]) {
             return;
         }
@@ -118,7 +118,7 @@ impl App {
     /// 历史搜索浮层：过滤输入 + 导航 + Enter 填入输入框。
     /// 导航 / 过滤 / 退格走公共实现（overlay::list_nav_key）
     fn handle_history_picker_key(&mut self, key: KeyEvent) {
-        let len = self.picker.filtered_history(&self.input.history).len();
+        let len = self.picker_list_len().unwrap_or(0);
         if crate::app::overlay::list_nav_key(
             key,
             &mut self.picker.selected,
@@ -154,7 +154,7 @@ impl App {
     /// 选的档里循环待生效档（会话层，子 agent 视图不动）。无过滤词（模型列表
     /// 不接受过滤输入），导航走公共实现
     fn handle_model_picker_key(&mut self, key: KeyEvent) {
-        let len = self.agent.models.len();
+        let len = self.picker_list_len().unwrap_or(0);
         let before = self.picker.selected;
         if crate::app::overlay::list_nav_key(key, &mut self.picker.selected, len, None, &[]) {
             if self.picker.selected != before {

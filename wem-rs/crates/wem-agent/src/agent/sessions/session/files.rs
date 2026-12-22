@@ -392,7 +392,7 @@ pub async fn fs_write_in(
             }),
         });
     }
-    crate::agent::tools::shared::atomic_write(&target, content.as_bytes())
+    crate::agent::storage::write_atomic(&target, content.as_bytes())
         .map_err(|e| FileReadError::BadRequest(format!("写入失败：{e}")))?;
     Ok(FileWriteOutcome {
         version: Some(crate::agent::storage::file_tracker::content_version(

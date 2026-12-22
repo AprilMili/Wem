@@ -39,14 +39,6 @@ pub struct SessionRow {
     pub updated_at: String,
 }
 
-/// 文件夹聚合行：有归属目录的会话活动
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FolderRow {
-    pub folder: String,
-    pub session_count: i64,
-    pub last_active: String,
-}
-
 /// agents 登记行：主/子 agent 的当前身份、配置（JSON）与生命周期
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentRow {

@@ -389,7 +389,6 @@ pub enum ToolOrigin {
     BuiltIn,
     Runtime,
     Mcp { server: String },
-    Plugin { id: String },
 }
 
 impl ToolOrigin {
@@ -398,7 +397,6 @@ impl ToolOrigin {
             Self::BuiltIn => "builtin".to_string(),
             Self::Runtime => "runtime".to_string(),
             Self::Mcp { server } => format!("mcp:{server}"),
-            Self::Plugin { id } => format!("plugin:{id}"),
         }
     }
 }

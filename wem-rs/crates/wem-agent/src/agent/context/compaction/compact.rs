@@ -117,7 +117,6 @@ fn pseudo_call_marker(text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // 这两个只在用例里用：生产侧删掉文件轨迹机制后不再需要它们
     use crate::agent::message::MessageKind;
     use crate::agent::message::MessageSender;
     use serde_json::json;

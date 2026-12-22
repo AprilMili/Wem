@@ -3,18 +3,21 @@
 //! 与写入一致。
 //! 这条路横跨 assembly / runtime / context / model 四域，单测无覆盖。
 
-mod support;
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
+use futures::stream;
 use tokio_util::sync::CancellationToken;
+use wem_agent_core::model::vocabulary::{ModelMessage, Usage};
+use wem_agent_core::model::{
+    EndpointConfig, GenerationEvent, GenerationStream, ModelApi, ModelApiError, ToolDef,
+};
 
-use support::{MockProtocol, Step, mock_catalog};
 use wem_agent::agent::assembly::{AgentBuilder, AgentIdentity, create_agent, standalone};
 use wem_agent::agent::catalog::snapshot::{self, CatalogSnapshot};
-use wem_agent::agent::catalog::{ByNameSelector, EndpointInfo};
+use wem_agent::agent::catalog::{ByNameSelector, Catalog, EndpointInfo};
 use wem_agent::agent::config::AgentConfig;
 use wem_agent::agent::inbox::{DeliveryTiming, InputOrigin, QueuedInput};
 use wem_agent::agent::message::{AgentMessage, MessageKind, MessageSender};
@@ -23,6 +26,52 @@ use wem_agent::agent::runtime::{
     RunOutcome, RunRecorder,
 };
 use wem_agent::agent::storage::{JsonlRecorder, load_initial_context};
+
+// ─── 假模型：装配这条线只跑一句话，不涉及工具调用与摘要 ─────────────
+
+/// 一句文本就收尾的模型：按名字路由到它，跑完一轮看记录器读回了什么
+struct OneLineText(&'static str);
+
+#[async_trait]
+impl ModelApi for OneLineText {
+    async fn stream_generation(
+        &self,
+        _system: &str,
+        _messages: &[ModelMessage],
+        _tools: &[ToolDef],
+    ) -> Result<GenerationStream, ModelApiError> {
+        let text = self.0.to_string();
+        let events = vec![
+            Ok(GenerationEvent::TextDelta { text }),
+            Ok(GenerationEvent::Done {
+                usage: Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..Default::default()
+                },
+            }),
+        ];
+        Ok(GenerationStream::new(Box::pin(stream::iter(events))))
+    }
+
+    async fn complete_generation(
+        &self,
+        _system: &str,
+        _messages: &[ModelMessage],
+        _tools: &[ToolDef],
+    ) -> Result<String, ModelApiError> {
+        Ok(String::new())
+    }
+}
+
+/// 只声明一个模型的目录，所有请求都由这份假模型应答
+fn one_line_catalog(provider: Arc<OneLineText>) -> Catalog {
+    Catalog::from_endpoints_with(
+        vec![(EndpointConfig::default(), mock_endpoint())],
+        Arc::new(move |_, _: &EndpointConfig| provider.clone() as Arc<dyn ModelApi>),
+    )
+    .expect("装配测试用的模型登记表")
+}
 
 fn settings(catalog: wem_agent::agent::catalog::Catalog) -> CatalogSnapshot {
     CatalogSnapshot {
@@ -45,7 +94,7 @@ fn mock_endpoint() -> EndpointInfo {
 
 /// 独立使用的 agent：默认组件集打底，模型换成按名字查假目录的路由，记录器换成内存的
 fn standalone_agent(
-    provider: Arc<MockProtocol>,
+    provider: Arc<OneLineText>,
     working_dir: &std::path::Path,
     recorder: Arc<InMemoryRecorder>,
     data_root: &Path,
@@ -57,7 +106,7 @@ fn standalone_agent(
             model: "mock-1".to_string(),
             ..AgentConfig::default()
         },
-        snapshot::handle(settings(mock_catalog(provider, &["mock-1"], None))),
+        snapshot::handle(settings(one_line_catalog(provider))),
     ));
     components.recorder = recorder;
     create_agent(
@@ -87,7 +136,7 @@ async fn a_standalone_agent_runs_a_turn_and_the_in_memory_recorder_reads_it_back
     let dir = tempfile::tempdir().expect("系统临时目录不可用");
     // 产物（工具超大输出的落盘文件）落在数据根下：独占的临时目录
     let data_root = tempfile::tempdir().expect("系统临时目录不可用");
-    let provider = Arc::new(MockProtocol::new(vec![Step::Text("修好了".into())]));
+    let provider = Arc::new(OneLineText("修好了"));
     let recorder = Arc::new(InMemoryRecorder::default());
     let agent = standalone_agent(provider, dir.path(), recorder.clone(), data_root.path());
 
@@ -199,7 +248,7 @@ fn builder_refuses_unknown_tool_names_and_lists_the_available_ones() {
 async fn prompt_asks_and_answers_in_one_call() {
     let dir = tempfile::tempdir().expect("系统临时目录不可用");
     let data_root = tempfile::tempdir().expect("系统临时目录不可用");
-    let provider = Arc::new(MockProtocol::new(vec![Step::Text("修好了".into())]));
+    let provider = Arc::new(OneLineText("修好了"));
     let agent = standalone_agent(
         provider,
         dir.path(),

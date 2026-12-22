@@ -143,10 +143,9 @@ impl SessionRegistry {
         let control: Arc<SessionControl> = Arc::new(SessionControl(session_catalog.shared_map()));
         // 指纹追踪的持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对
         // 「读过/写过哪些文件」的记忆不清零——接着打补丁不需要从头重读每个文件
-        let file_tracker: Arc<dyn crate::agent::storage::ReadTracker> =
-            Arc::new(crate::agent::storage::FileReadTracker::persistent(
-                Arc::new(crate::agent::storage::FileFingerprintStore::at(data_root)),
-            ));
+        let file_tracker = Arc::new(crate::agent::storage::FileReadTracker::persistent(
+            Arc::new(crate::agent::storage::FileFingerprintStore::at(data_root)),
+        ));
         let snapshots = Arc::new(crate::agent::storage::SharedSnapshots::new(&sessions_root));
         let hooks = wem_agent_core::agent::hook::SharedHooks::new(Arc::new(
             wem_agent_core::agent::hook::HookEngine::new(

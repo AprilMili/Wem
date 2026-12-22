@@ -80,12 +80,6 @@ export function codeLanguage(block: BlockNodeView): string {
   return typeof language === 'string' && language.length > 0 ? language : 'plaintext'
 }
 
-/** 提示块的图标。没写用默认的那个。 */
-export function calloutEmoji(block: BlockNodeView): string {
-  const emoji = block.props.emoji
-  return typeof emoji === 'string' && emoji.length > 0 ? emoji : '💡'
-}
-
 // ─── 父子规则 ────────────────────────────────────────────────────
 
 /** 规则表里这一类的行：none 不装，any 装任意块，其余是它唯一能装的那种类型。认不出的类型没有行。 */
@@ -98,22 +92,6 @@ export function canHold(parent: BlockNodeView | null, childType: BlockType): boo
   if (!parent) return true
   const rule = childRule(parent.type)
   return rule === 'any' || rule === childType
-}
-
-/** 这种块能装子块。 */
-export function isContainer(type: BlockType): boolean {
-  const rule = childRule(type)
-  return rule !== undefined && rule !== 'none'
-}
-
-/** 正文是行内 Markdown、用户直接打字输入的块。 */
-export function isTextBlock(type: BlockType): boolean {
-  return (
-    type === 'paragraph' ||
-    type === 'heading' ||
-    type === 'list_item' ||
-    type === 'callout'
-  )
 }
 
 // ─── 找路 ────────────────────────────────────────────────────────

@@ -31,6 +31,11 @@ pub struct ContextPolicy {
     /// 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
     pub include_environment: bool,
     /// Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露。
+    ///
+    /// 防的是可选来源（MCP）的工具声明无上界地进每一步请求（声明按 token 估算
+    /// 计入上下文占用）。数字依据：内置 15 个工具整套声明实测估 2_741 token，
+    /// 16_384 是给它之外留出约五倍于内置量的可选来源空间；没有这个界，挂几十
+    /// 个工具的服务每步都要付它的声明。超出的来源整组推迟；0 = 不限
     #[serde(
         default = "default_tool_schema_budget_tokens",
         rename = "tool_schema_budget"

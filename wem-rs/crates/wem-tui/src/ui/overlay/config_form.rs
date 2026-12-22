@@ -9,7 +9,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear},
+    widgets::Clear,
 };
 
 use crate::app::App;
@@ -19,6 +19,7 @@ use crate::app::overlay::config_form::{
 };
 use crate::ui::base::text::{fill_bg, pad_to_width, truncate_width, window_around_cursor};
 use crate::ui::base::theme;
+use crate::ui::overlay::dialog;
 
 /// 渲染入口（/config 浮层）
 pub fn render(f: &mut Frame, app: &mut App) {
@@ -104,25 +105,7 @@ fn push_value_row(
 // ─── 列表页 ───────────────────────────────────────────────────
 
 fn render_list(f: &mut Frame, app: &mut App) {
-    let area = f.area();
-    f.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "模型配置",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  /config", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let (area, inner) = dialog::frame(f, f.area(), "模型配置", "  /config");
 
     let subtle = Style::default().fg(theme::subtle());
     let mut lines: Vec<Line> = Vec::new();
@@ -256,7 +239,6 @@ fn render_edit(f: &mut Frame, app: &mut App) {
         area.x += excess / 2;
         area.width = 120;
     }
-    f.render_widget(Clear, area);
     let pi = match app.config_form.list_row {
         ListRow::Provider(i) => i,
         ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => return,
@@ -269,23 +251,7 @@ fn render_edit(f: &mut Frame, app: &mut App) {
     } else {
         p.id.clone()
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                format!("配置 {title}"),
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  Esc 返回列表", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let (area, inner) = dialog::frame(f, area, format!("配置 {title}"), "  Esc 返回列表");
 
     let subtle = Style::default().fg(theme::subtle());
     let label_w = 10;
@@ -491,7 +457,6 @@ fn render_mcp_edit(f: &mut Frame, app: &mut App) {
         area.x += excess / 2;
         area.width = 120;
     }
-    f.render_widget(Clear, area);
     let mi = match app.config_form.list_row {
         ListRow::Mcp(i) => i,
         ListRow::DefaultModel | ListRow::Provider(_) | ListRow::AddMcp => return,
@@ -504,23 +469,7 @@ fn render_mcp_edit(f: &mut Frame, app: &mut App) {
     } else {
         server.name.clone()
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                format!("配置 MCP {title}"),
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  Esc 返回列表", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let (area, inner) = dialog::frame(f, area, format!("配置 MCP {title}"), "  Esc 返回列表");
 
     let subtle = Style::default().fg(theme::subtle());
     let label_w = 10;
@@ -594,8 +543,6 @@ fn render_mcp_edit(f: &mut Frame, app: &mut App) {
 // ─── 选择层（拉取结果 / 形态 / 默认模型）──────────────────────
 
 fn render_pick(f: &mut Frame, app: &mut App, title: &str) {
-    let area = crate::ui::base::layout::centered_rect(58, 58, f.area());
-    f.render_widget(Clear, area);
     let is_pick_model = app.config_form.stage == ConfigStage::PickModel;
     // 只有默认模型层有「当前值」的概念；其余选择层（拉取结果 / 形态）没有
     let marks_default = app.config_form.stage == ConfigStage::PickDefault;
@@ -613,26 +560,8 @@ fn render_pick(f: &mut Frame, app: &mut App, title: &str) {
     } else {
         String::new()
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                title,
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("  {subtitle}"),
-                Style::default().fg(theme::subtle()),
-            ),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let area = crate::ui::base::layout::centered_rect(58, 58, f.area());
+    let (area, inner) = dialog::frame(f, area, title, &format!("  {subtitle}"));
 
     let subtle = Style::default().fg(theme::subtle());
     let mut lines: Vec<Line> = Vec::new();
@@ -942,6 +871,42 @@ mod tests {
         app.config_form.mcp_field = McpField::Row(McpList::Headers, 1);
         let plain = flat(&draw(&mut app, 200, 30));
         assert!(!plain.contains("值已打码"), "非密文行不画这句: {plain}");
+    }
+
+    /// 配置各页的外框标题行（ui::overlay::dialog 统一画）：标题、返回提示与
+    /// 已选 provider 的副标题逐字不变
+    #[tokio::test]
+    async fn every_config_page_keeps_its_title_line() {
+        // 列表页
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({ "endpoints": [] }));
+        let list = flat(&draw(&mut app, 100, 30));
+        assert!(list.contains("╭模型配置/config"), "{list}");
+
+        // provider 编辑页
+        let mut app = edit_page_on(FieldRow::Name).await;
+        let edit = flat(&draw(&mut app, 100, 30));
+        assert!(edit.contains("╭配置deepseekEsc返回列表"), "{edit}");
+
+        // MCP 编辑页
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "github".into(),
+            ..McpServerForm::new(McpShape::Stdio)
+        }];
+        app.config_form.stage = ConfigStage::McpEdit;
+        app.config_form.list_row = ListRow::Mcp(0);
+        let mcp = flat(&draw(&mut app, 100, 30));
+        assert!(mcp.contains("╭配置MCPgithubEsc返回列表"), "{mcp}");
+
+        // 选择层：标题 + 拉取来源（provider 名与已有模型数）
+        app.config_form.stage = ConfigStage::PickModel;
+        app.config_form.list_row = ListRow::Provider(0);
+        let pick = flat(&draw(&mut app, 100, 30));
+        assert!(
+            pick.contains("╭拉取到的模型deepseek（已有0模型）"),
+            "{pick}"
+        );
     }
 
     /// 停在 provider 编辑页、光标落在给定字段上的 App（显示名是 "DeepSeek"）

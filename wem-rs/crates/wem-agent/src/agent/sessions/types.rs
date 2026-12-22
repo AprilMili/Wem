@@ -65,9 +65,7 @@ pub enum SnapshotError {
 #[derive(Debug, Clone, Serialize)]
 pub struct ReloadSummary {
     pub model: String,
-    pub default_provider: String,
     pub provider_count: usize,
-    pub max_tokens: u32,
 }
 
 // ─── 文件系统只读视图（fs.list / fs.read / fs.write）───────────────

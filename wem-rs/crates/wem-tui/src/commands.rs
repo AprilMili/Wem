@@ -1,13 +1,10 @@
 //! Slash 命令分派
-//!
-//! 所有方法都是 impl App 的扩展。通过子 struct 访问字段。
 
 use crate::app::root::agent_comm::Outgoing;
 use crate::app::{App, ChatEntry};
 
 /// 一条内置命令：名称 + 一行描述。命令的「执行」归各客户端（/sessions 是界面行为、
-/// /compact 是一次 RPC），这份表只供补全与帮助用。它不再出线：终端是唯一读它的地方，
-/// 所以住在界面这一层，不占协议层
+/// /compact 是一次 RPC），这份表只供终端的补全与帮助用，所以住在界面这一层
 pub struct SlashCommand {
     pub name: &'static str,
     pub desc: &'static str,
@@ -348,8 +345,7 @@ impl App {
             "/stats" => self.request_stats(),
             "/context" => self.request_context(),
             "/status" => {
-                // 会话状态汇总（数据全在 env：模型/上下文/token/git，纯同步展示）
-                // 占用率与状态栏芯片同源（EnvInfo::context_percent），不各算一遍
+                // 会话状态汇总（纯同步展示；占用率与状态栏芯片同源，不各算一遍）
                 let ctx = if let Some(pct) = self.env.context_percent() {
                     let compact_tag = match self.env.compact {
                         wem_protocol::wire::agent::context::CompactStatus::Running => {
@@ -367,12 +363,11 @@ impl App {
                 } else {
                     "-".to_string()
                 };
-                // 当前视角的思考档位与来源：主视图是主 agent 的名册行，观察子
-                // agent 时是它自己的那一行（与模型行、自检段同一条视角规则）。
-                // 名册还没到就是还没有数据，显示占位符，不编一个 off
-                let thinking = self
-                    .viewpoint_thinking()
-                    .map(|state| state.describe())
+                // 当前视角的名册行：思考档与下面的自检发现都读它。名册还没到就
+                // 显示占位符，不编一个 off
+                let row = self.viewpoint_row();
+                let thinking = row
+                    .map(crate::app::thinking::describe)
                     .unwrap_or_else(|| "-".to_string());
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
                 // 缓存命中率（累计命中 / 累计输入）：命中率是省钱信号，
@@ -407,22 +402,10 @@ impl App {
                     ),
                     None => String::new(),
                 };
-                // 装配自检：主视图列主 agent 的发现，观察子 agent 时列它自己的
-                //（任务视图不跑模型，口径同主视图）。没有发现就说「通过」——
-                // 留白分不清「都过了」和「没算」
-                let findings = match &self.units.observe {
-                    crate::app::ObserveTarget::Sub(_) => self
-                        .units
-                        .observed_sub_entry()
-                        .map(|entry| entry.readiness.as_slice())
-                        .unwrap_or_default(),
-                    _ => self
-                        .units
-                        .roster
-                        .as_ref()
-                        .map(|roster| roster.main_agent.readiness.as_slice())
-                        .unwrap_or_default(),
-                };
+                // 装配自检：没有发现就说「通过」——留白分不清「都过了」和「没算」
+                let findings = row
+                    .map(|entry| entry.readiness.as_slice())
+                    .unwrap_or_default();
                 let readiness = if findings.is_empty() {
                     "自检通过".to_string()
                 } else {
@@ -625,8 +608,7 @@ fn parse_custom_command(path: &std::path::Path) -> Option<CustomCommand> {
     if body.trim().is_empty() {
         return None;
     }
-    // frontmatter 只支持单行 key: value（description / argument-hint 两个键够用，
-    // 不引 yaml 依赖）
+    // frontmatter 只认单行 description:（不引 yaml 依赖）
     let mut desc = String::new();
     for line in front.lines() {
         if let Some(v) = line.strip_prefix("description:") {

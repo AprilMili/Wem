@@ -1,8 +1,8 @@
-//! 思考档位：当前生效的档、它从哪来、当前模型能选的档。
+//! 思考档位：/status 的当前档行、/model 浮层里的待生效档预览与共用的词表。
 //!
-//! 三件事实一起走——/status 展示、/model 浮层里挑待生效档、回执文案都缺不了
-//! 其中任何一件，所以合成一个类型。数据源只有一处：名册行（内核按会话 > 模型
-//! > 端点 > 全局合流、再按模型支持集夹取后的结果，设档与换模型都会推一次）。
+//! 生效档、来源、能选的档只从名册行读（内核合流并按支持集夹取后的结果，设档
+//! 与换模型都会推一次）。浮层要在提交前让用户看见「按 Enter 会得到什么」，
+//! 那里另有一份按清单条目算出来的预览行。
 
 use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
 use wem_protocol::wire::agent::session::RosterEntryView;
@@ -17,42 +17,24 @@ const ASCENDING: [ThinkingLevelView; 4] = [
     ThinkingLevelView::High,
 ];
 
-/// 一个 agent 此刻的思考档位：生效档、它的来源、当前模型能选的档
-pub struct ThinkingState {
-    level: ThinkingLevelView,
-    source: ThinkingSourceView,
-    /// 内核给的顺序就是档位由低到高（关闭排头，后面跟模型声明支持的）
-    levels: Vec<ThinkingLevelView>,
-}
-
-impl ThinkingState {
-    /// 名册行（主 / 子 agent 行）→ 三件事实
-    pub(crate) fn from_roster(row: &RosterEntryView) -> Self {
-        Self {
-            level: row.thinking,
-            source: row.thinking_source,
-            levels: row.thinking_levels.clone(),
-        }
+/// 「生效档（来源）」——/status 的当前档行。被夹取时点明模型只支持哪些档、按
+/// 哪一档生效：夹过的事实不能静默
+pub(crate) fn describe(row: &RosterEntryView) -> String {
+    if row.thinking_source != ThinkingSourceView::Clamped {
+        return level_with_source(row.thinking, row.thinking_source);
     }
-
-    /// 「生效档（来源）」——/status 的当前档。被夹取时点明模型只支持哪些档、按
-    /// 哪一档生效：夹过的事实不能静默
-    pub(crate) fn describe(&self) -> String {
-        if self.source != ThinkingSourceView::Clamped {
-            return level_with_source(self.level, self.source);
-        }
-        format!(
-            "{}（{}：模型只支持 [{}]，按 {} 生效）",
-            level_word(self.level),
-            source_word(self.source),
-            self.level_words().join(", "),
-            level_word(self.level),
-        )
-    }
-
-    fn level_words(&self) -> Vec<&'static str> {
-        self.levels.iter().map(|level| level_word(*level)).collect()
-    }
+    let supported: Vec<&str> = row
+        .thinking_levels
+        .iter()
+        .map(|level| level_word(*level))
+        .collect();
+    format!(
+        "{}（{}：模型只支持 [{}]，按 {} 生效）",
+        level_word(row.thinking),
+        source_word(ThinkingSourceView::Clamped),
+        supported.join(", "),
+        level_word(row.thinking),
+    )
 }
 
 /// 要的档模型不支持时往上夹到最近的可用档，往上没有就退成 off——只向上不向
@@ -73,9 +55,8 @@ pub(crate) fn clamp_level(
         .unwrap_or(ThinkingLevelView::Off)
 }
 
-/// 模型浮层里高亮那一行的思考档：能选的档、待生效（按 Enter 之后生效）的那一
-/// 档、这一档的来源。来源为 None = 清单里查不到层（换到别的模型时，这一档来
-/// 自模型默认、端点默认还是全局默认只有 daemon 知道），界面不编一个
+/// 模型浮层里高亮那一行的思考档。来源为 None = 清单里查不到层（换到别的模型
+/// 时，这一档来自模型默认、端点默认还是全局默认只有 daemon 知道），界面不编
 pub(crate) struct PickerThinking {
     pub levels: Vec<ThinkingLevelView>,
     pub level: ThinkingLevelView,
@@ -190,31 +171,31 @@ pub(crate) fn source_word(source: ThinkingSourceView) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ThinkingLevelView, ThinkingSourceView, ThinkingState, clamp_level, level_word};
+    use super::{ThinkingLevelView, ThinkingSourceView, clamp_level, level_word};
     use crate::tests::roster_entry;
     use wem_protocol::wire::agent::session::RosterStatus;
 
-    fn state(
+    fn describe_row(
         level: ThinkingLevelView,
         source: ThinkingSourceView,
         levels: Vec<ThinkingLevelView>,
-    ) -> ThinkingState {
+    ) -> String {
         let mut row = roster_entry("main", RosterStatus::Idle);
         row.thinking = level;
         row.thinking_source = source;
         row.thinking_levels = levels;
-        ThinkingState::from_roster(&row)
+        super::describe(&row)
     }
 
     /// 名册行是三件事实的入口：生效档、来源、当前模型能选的档一起读出来
     #[test]
     fn a_roster_row_carries_the_three_thinking_facts() {
-        let current = state(
+        let current = describe_row(
             ThinkingLevelView::Low,
             ThinkingSourceView::Endpoint,
             vec![ThinkingLevelView::Off, ThinkingLevelView::Low],
         );
-        assert_eq!(current.describe(), "low（端点默认）");
+        assert_eq!(current, "low（端点默认）");
         assert_eq!(level_word(ThinkingLevelView::Low), "low");
         assert_eq!(level_word(ThinkingLevelView::Off), "off");
         assert_eq!(level_word(ThinkingLevelView::Medium), "medium");
@@ -225,12 +206,11 @@ mod tests {
     #[test]
     fn describe_words_every_source_and_spells_out_clamping() {
         let with_source = |source| {
-            state(
+            describe_row(
                 ThinkingLevelView::Medium,
                 source,
                 vec![ThinkingLevelView::Off, ThinkingLevelView::Medium],
             )
-            .describe()
         };
         assert_eq!(with_source(ThinkingSourceView::Session), "medium（会话）");
         assert_eq!(with_source(ThinkingSourceView::Model), "medium（模型默认）");

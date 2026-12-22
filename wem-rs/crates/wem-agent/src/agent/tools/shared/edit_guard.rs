@@ -15,13 +15,13 @@
 use std::path::Path;
 
 use crate::agent::prompt::AssemblyPrompt;
-use crate::agent::storage::file_tracker::{ReadTracker, VerifyError, content_hash};
+use crate::agent::storage::file_tracker::{FileReadTracker, VerifyError, content_hash};
 use wem_agent_core::agent::tools::ToolContext;
 
 /// 编辑前校验：文件已存在时必须「本 agent 读过且内容指纹一致」——未读过或
 /// 被外部改过一律拒绝并要求先 read_file；文件不存在（新建）直接放行。
 pub(crate) async fn verify_before_edit(
-    tracker: &dyn ReadTracker,
+    tracker: &FileReadTracker,
     ctx: &ToolContext,
     path: &Path,
     prompt: &dyn AssemblyPrompt,
@@ -55,7 +55,7 @@ pub(crate) async fn verify_before_edit(
 /// 自己会失败；一律拒绝只是纯摩擦（实测这条占补丁失败的大头）。
 /// 返回 true = 刷新过指纹，调用方在结果里提一句，让模型知道文件被别人动过
 pub(crate) async fn refresh_for_patch(
-    tracker: &dyn ReadTracker,
+    tracker: &FileReadTracker,
     ctx: &ToolContext,
     path: &Path,
     prompt: &dyn AssemblyPrompt,
@@ -90,7 +90,7 @@ pub(crate) async fn refresh_for_patch(
 }
 
 /// 落盘后记录内容指纹（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
-pub(crate) async fn touch_after_edit(tracker: &dyn ReadTracker, ctx: &ToolContext, path: &Path) {
+pub(crate) async fn touch_after_edit(tracker: &FileReadTracker, ctx: &ToolContext, path: &Path) {
     if let Ok(meta) = tokio::fs::metadata(path).await
         && let Ok(bytes) = tokio::fs::read(path).await
     {
@@ -104,9 +104,8 @@ pub(crate) async fn touch_after_edit(tracker: &dyn ReadTracker, ctx: &ToolContex
     }
 }
 
-/// 删除成功后清掉追踪条目——留下的指纹描述的是已不存在的文件。
 /// 与 touch_after_edit 成对：写完记状态、删完忘状态
-pub(crate) fn forget_after_delete(tracker: &dyn ReadTracker, ctx: &ToolContext, path: &Path) {
+pub(crate) fn forget_after_delete(tracker: &FileReadTracker, ctx: &ToolContext, path: &Path) {
     tracker.clear(&ctx.ident.agent_id, path, &ctx.env.working_dir);
 }
 
@@ -119,8 +118,7 @@ pub(crate) fn forget_after_delete(tracker: &dyn ReadTracker, ctx: &ToolContext, 
 ///   -行号  内容                    （删除行）
 ///   +行号  内容                    （新增行）
 ///
-/// 行号来自 similar 的 old_index/new_index（1-based），
-/// 供模型引用「改的是第几行」，也让 UI 渲染更清晰。
+/// 带行号是为了让模型能引用「改的是第几行」
 pub(crate) fn compute_diff(old: &str, new: &str) -> String {
     use similar::{ChangeTag, TextDiff};
     let diff = TextDiff::from_lines(old, new);

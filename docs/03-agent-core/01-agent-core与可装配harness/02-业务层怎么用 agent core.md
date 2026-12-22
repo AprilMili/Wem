@@ -382,7 +382,7 @@ impl RunRecorder for SessionRecorder {
 }
 ```
 
-`output.to_message()` 是内核的拼法（思考、正文、工具调用按输出顺序落成一条助手消息），三种记录器共用；`boundary.into()` 是 `From<RecorderBoundary> for HistoryWrite`（`wem-agent/src/agent/history.rs`）。
+`output.to_message()` 是内核的拼法（思考、正文、工具调用按输出顺序落成一条助手消息），三种记录器共用；`boundary.into()` 是 `From<RecorderBoundary> for HistoryWrite`（`wem-agent/src/agent/storage/history.rs`）。
 
 约束是先落盘后返回：方法返回 `Ok` 就承诺事实已经写进库，core 随后才把返回的消息 `append_message` 进上下文。崩溃时不会出现「上下文里有、库里没有」的消息。
 

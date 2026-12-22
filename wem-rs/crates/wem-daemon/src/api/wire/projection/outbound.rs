@@ -941,9 +941,7 @@ pub(crate) fn audio_status_view(status: &wem_agent::audio::AudioStatus) -> Audio
 }
 
 /// fs.list 的一项：名字、路径、种类、大小、修改时间一一对应
-pub(crate) fn directory_entry_view(
-    entry: &wem_agent::agent::sessions::DirectoryEntry,
-) -> DirectoryEntryView {
+fn directory_entry_view(entry: &wem_agent::agent::sessions::DirectoryEntry) -> DirectoryEntryView {
     let wem_agent::agent::sessions::DirectoryEntry {
         name,
         path,
@@ -1050,7 +1048,7 @@ pub(crate) fn rewind_point_view(
 // 不用为整棵树复制一遍。
 
 /// 一篇文档的块树 → 线上的树，连子块一层层搬。
-pub(crate) fn doc_tree_view(tree: wem_knowledge::tree::DocTree) -> DocTreeView {
+fn doc_tree_view(tree: wem_knowledge::tree::DocTree) -> DocTreeView {
     let wem_knowledge::tree::DocTree {
         id,
         title,

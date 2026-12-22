@@ -21,13 +21,16 @@ pub struct ContextPolicy {
 
     /// 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
     pub include_environment: bool,
-    /// Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露
+    /// Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露。
+    ///
+    /// 防的是可选来源（MCP）的工具声明无上界地进每一步请求：声明按
+    /// estimate_tools 估 token，与上下文占用同一把尺子，多占的就从对话窗口里扣。
+    /// 数字依据：内置 15 个工具整套声明实测估 2_741 token，16_384 是给它之外
+    /// 留出约五倍于内置量的可选来源空间；没有这个界，挂几十个工具的 server
+    /// 每步都要付它的声明。超出的来源整组推迟（仍能在来源清单里看到，腾出
+    /// 预算后下一步进声明面）；0 = 不限
     #[serde(rename = "tool_schema_budget")]
     pub tool_schema_budget_tokens: u32,
-}
-
-fn default_tool_schema_budget_tokens() -> u32 {
-    16_384
 }
 
 impl Default for ContextPolicy {
@@ -39,7 +42,7 @@ impl Default for ContextPolicy {
             compact_max_retries: 2,
 
             include_environment: true,
-            tool_schema_budget_tokens: default_tool_schema_budget_tokens(),
+            tool_schema_budget_tokens: 16_384,
         }
     }
 }

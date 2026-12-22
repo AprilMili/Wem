@@ -31,13 +31,7 @@ impl SessionRegistry {
         let fresh = CatalogSnapshot::build(model)?;
         let summary = ReloadSummary {
             model: model.model.clone(),
-            default_provider: fresh
-                .catalog
-                .default_entry()
-                .map(|e| e.info.id.clone())
-                .unwrap_or_default(),
             provider_count: fresh.catalog.provider_count(),
-            max_tokens: model.max_tokens,
         };
         let hooks = Arc::new(wem_agent_core::agent::hook::HookEngine::new(
             settings.hooks.clone().into_iter().map(Into::into).collect(),

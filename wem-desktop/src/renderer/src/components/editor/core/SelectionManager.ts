@@ -200,8 +200,4 @@ export function focusBlock(blockId: string, offset: number = 0): void {
   observer.observe(document.body, { childList: true, subtree: true })
 }
 
-/** 聚焦指定块的末尾 */
-export function focusBlockEnd(blockId: string): void {
-  const el = findEditable(blockId)
-  focusBlock(blockId, el?.textContent?.length ?? 0)
-}
+

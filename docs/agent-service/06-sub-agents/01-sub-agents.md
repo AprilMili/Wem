@@ -83,7 +83,7 @@ spawn_agent(task, tools?, name?, harness?)
   → 返回 agent_id
 ```
 
-`harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。能换哪几样、收窄怎么判，见 `docs/03-agent-core/01-harness/01-可装配harness.md`。装出来的结果落在 `agents.config`（`AgentConfig`，含压缩策略名 `compaction_strategy`），休眠唤醒照它重建。
+`harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。能换哪几样、收窄怎么判，见 [可装配 harness](../../03-agent-core/01-agent-core与可装配harness/01-agent%20core%20与可装配%20harness.md)。装出来的结果落在 `agents.config`（`AgentConfig`，含压缩策略名 `compaction_strategy`），休眠唤醒照它重建。
 
 任务描述是子 Agent 的唯一初始输入。它必须写清目标、边界和期望产出，否则子 Agent 只能猜。
 

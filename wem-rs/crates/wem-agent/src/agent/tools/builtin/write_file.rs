@@ -9,15 +9,14 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::agent::prompt::AssemblyPrompt;
-use crate::agent::storage::edit_snapshot::EditSnapshotStore;
-use crate::agent::storage::file_tracker::ReadTrackerHandle;
-use crate::agent::tools::paths::{extract_path, resolve_path};
+use crate::agent::storage::{FileReadTracker, SharedSnapshots, write_atomic};
+use crate::agent::tools::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 pub(crate) fn register(
     reg: &crate::agent::tools::registry::ToolRegistry,
-    file_tracker: ReadTrackerHandle,
-    edit_snapshots: Arc<dyn EditSnapshotStore>,
+    file_tracker: Arc<FileReadTracker>,
+    edit_snapshots: Arc<SharedSnapshots>,
     prompt: Arc<dyn AssemblyPrompt>,
 ) {
     reg.register_fs(FileWrite {
@@ -30,8 +29,8 @@ pub(crate) fn register(
 // ─── FileWrite ─────────────────────────────────────────────────
 
 pub(crate) struct FileWrite {
-    file_tracker: ReadTrackerHandle,
-    edit_snapshots: Arc<dyn EditSnapshotStore>,
+    file_tracker: Arc<FileReadTracker>,
+    edit_snapshots: Arc<SharedSnapshots>,
     /// 编辑守卫的拒绝措辞从这里取：注册时注入，工具不认识具体文案
     prompt: Arc<dyn AssemblyPrompt>,
 }
@@ -106,9 +105,7 @@ impl Tool for FileWrite {
         let existed = tokio::fs::try_exists(&path).await.unwrap_or(false);
         let original = tokio::fs::read_to_string(&path).await.ok();
 
-        // 与 fs.write 共用同一个原子写：临时文件 + rename，落盘不会出现半截文件；
-        // 父目录也由它建，建目录与写文件是同一步
-        match crate::agent::tools::shared::atomic_write(&path, args.content.as_bytes()) {
+        match write_atomic(&path, args.content.as_bytes()) {
             Ok(()) => {
                 crate::agent::tools::shared::edit_guard::touch_after_edit(
                     self.file_tracker.as_ref(),
@@ -153,6 +150,11 @@ impl FsTool for FileWrite {
             .map(|p| vec![resolve_path(&p, working_dir)])
             .unwrap_or_default()
     }
+}
+
+/// 从 args 提取 path 字段（权限检查在 execute 前，避免完整反序列化）
+fn extract_path(args: &serde_json::Value) -> Option<String> {
+    args.get("path").and_then(|v| v.as_str()).map(String::from)
 }
 
 #[cfg(test)]

@@ -28,11 +28,11 @@ use wire::connection::Connection;
 use wire::{reply, stream};
 
 /// 一次回多少条历史：agent.history 与 agent.subscribe 共用的缺省（客户端不传 limit 时）
-pub(crate) const DEFAULT_HISTORY_LIMIT: usize = 100;
+const DEFAULT_HISTORY_LIMIT: usize = 100;
 
 /// 一页历史的上限：客户端要得再多也按这个截。上限按现有客户端实际要的最大一页定
 /// （TUI 的归档加载要 200）；应答带 next_cursor，翻页接着取不受影响
-pub(crate) const HISTORY_MAX_LIMIT: usize = 200;
+const HISTORY_MAX_LIMIT: usize = 200;
 
 /// 客户端给的历史条数 → 实际取的条数（缺省与越界都落回这个范围）
 pub(crate) fn history_limit(limit: Option<usize>) -> usize {

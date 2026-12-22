@@ -133,9 +133,8 @@ impl EnvInfo {
         context_percent(self.context_used, self.context_max)
     }
 
-    /// Restore the context chips when an existing session snapshot is loaded.
-    /// Token totals are intentionally omitted: AgentUsageSnapshot describes the
-    /// latest request, while the header totals are cumulative for this client run.
+    /// 会话快照装载时恢复上下文芯片（used / max）。token 累计值故意不恢复：快照
+    /// 里那份是最近一次请求的，header 的累计值只算本客户端这一程
     pub fn restore_context_usage(&mut self, used: u32, max: u32) {
         if max == 0 {
             return;

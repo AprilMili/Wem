@@ -56,9 +56,9 @@ pub struct ResolvedTurn {
     pub api: Arc<dyn ModelApi>,
 }
 
-/// 界面要的那一份：按配置解析出的模型、它声明的窗口、生效的思考档。名册与自检读它，
-/// 不必为了一次显示去造模型接口
-pub struct ResolvedModel<'a> {
+/// 按配置解析出的模型事实：模型名、它声明的窗口、生效的思考档、能选的档。
+/// 名册与自检读它，不必为了一次显示去造模型接口
+pub struct ModelResolution<'a> {
     pub model: &'a str,
     pub context_window: Option<u32>,
     pub thinking: EffectiveThinking,
@@ -343,15 +343,15 @@ impl Catalog {
     ///
     /// 思考档与取接口那一轮是同一个合流（resolve_thinking）：名册显示的就是本轮真用的。
     /// 模型解不出来时没有声明可依，按「什么都不支持」夹取
-    pub fn resolve_window<'a>(&'a self, config: &'a AgentConfig) -> ResolvedModel<'a> {
+    pub fn resolve_window<'a>(&'a self, config: &'a AgentConfig) -> ModelResolution<'a> {
         match self.resolve(&config.model) {
-            Ok(entry) => ResolvedModel {
+            Ok(entry) => ModelResolution {
                 model: entry.model(),
                 context_window: Some(entry.capabilities.context_window),
                 thinking: self.thinking_of(entry, config.thinking),
                 thinking_levels: entry.capabilities.thinking_choices(),
             },
-            Err(_) => ResolvedModel {
+            Err(_) => ModelResolution {
                 model: self.requested_name(&config.model),
                 context_window: None,
                 thinking: resolve_thinking(config.thinking, None, None, self.thinking_default, &[]),

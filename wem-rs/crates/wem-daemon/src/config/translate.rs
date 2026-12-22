@@ -272,8 +272,7 @@ fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
 
 // ─── MCP 与语音 ───────────────────────────────────────────────
 
-/// mcp_servers 条目 → 连接用的启动配置
-pub(crate) fn mcp_server(config: &settings::McpServerConfig) -> McpServerConfig {
+fn mcp_server(config: &settings::McpServerConfig) -> McpServerConfig {
     let settings::McpServerConfig {
         name,
         command,

@@ -38,7 +38,7 @@
 
 你现在正在观察的那一条会高亮显示。条按终端宽度来排，一个屏幕放不下的会收成 `+N`，但**你选中的那一条一定保证看得见**（需要的时候条自己会滑动露出它）。后台任务结束会立即离开执行单元条；完成通知和登记 id 仍在，`task_output` 也能继续读取结果。登记表会保留最近一段终态用于审计，但不会再把它当成「正在后台运行」。子 agent 结束后进入待机或休眠：待机的留在条上，休眠的不占视觉位，唤醒后自动回来。
 
-条上的状态符号和中文词，都从 `EntityStatus::parse`（`app/units/state.rs`）这一个解析函数派生，取用它们的 `status_word` / `status_glyph` 在 `ui/shell/units.rs`。
+条上的状态符号和中文词，都从协议枚举 `RosterStatus` 派生：`status_word` / `status_glyph` 在 `ui/shell/units.rs`，是否在跑是 `app::units::is_running`，是否上条是 `unit_shown` / `task_shown`（`app/units/state.rs`）。
 
 ## 子 agent 的进度卡
 

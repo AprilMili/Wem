@@ -50,10 +50,10 @@ tokio::select! {
 **第二步，`app/` 里负责状态的代码收到这个按键。** `App::handle_key` 首先判断当前是在启动页、浮层，还是在会话里。会话里没有审批或提问占着输入时，就把 `a` 交给输入框，改动 `App` 里的输入框状态：
 
 ```rust
-// app/mod.rs
+// app/root/state.rs
 pub fn modal(&self) -> Option<Modal> {
     if self.picker.open { Some(Modal::Picker) }
-    else if self.agent.pending_permission_ctx.is_some() { Some(Modal::Approval) }
+    else if self.agent.pending_permission.is_some() { Some(Modal::Approval) }
     else if self.agent.pending_question.is_some() { Some(Modal::Question) }
     else if self.context_view.open { Some(Modal::Context) }
     else { None }          // 没有东西占着输入，输入框拿着键盘
@@ -80,7 +80,7 @@ if should_draw { terminal.draw(|f| ui::render(f, &mut app))?; }
 `App` **按职责拆成好几个小结构**，每个管一块：
 
 ```rust
-// app/mod.rs（挑了几个字段）
+// app/root/state.rs（挑了几个字段）
 pub struct App {
     pub input: InputState,        // 输入框：文字、光标、历史、命令补全
     pub main: ChatView,           // 主对话：对话内容 + 它自己的滚动位置

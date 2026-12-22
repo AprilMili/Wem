@@ -112,7 +112,7 @@ export function modelPart(entry: string): string {
   return slash < 0 ? entry : entry.slice(slash + 1)
 }
 
-/** 清单条目是不是当前模型：会话配置里存的是裸名，条目是选择串，两边按模型部分比 */
+/** 清单条目是不是当前模型：会话配置里存的是最短写法（全目录唯一时是裸名），条目是选择串 */
 export function modelMatches(entry: string, model: string): boolean {
   return entry === model || modelPart(entry) === model
 }

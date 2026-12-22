@@ -75,12 +75,6 @@ pub enum InboundSourceView {
 }
 
 impl InboundSourceView {
-    /// 是否在对话流里显示。机器事件（任务完成、定时唤醒）人类不想读——
-    /// 它们进上下文但不进界面；用户输入与子 agent 汇报照常显示
-    pub fn shown_in_chat(&self) -> bool {
-        matches!(self, Self::User | Self::SubAgent { .. } | Self::System)
-    }
-
     /// 该来源的一条入站文本消息（进历史后仍可辨来源）。
     ///
     /// 来源与消息身份（类别 + 发送者）的对应只此一份：服务端落库与客户端
@@ -112,18 +106,15 @@ mod tests {
     use super::InboundSourceView;
     use crate::wire::agent::message::MessageKind;
 
-    /// 任务进度是过程信息：不进对话流（人类不想读机器心跳）。
-    /// 行为（优先级、是否唤醒、来源前缀）住在内核的内部对象上，线上形状只带
-    /// 「有哪些变体 + 各自的数据」——两端不各写一份同样的方法体
+    /// 任务进度与完成通知各带各的来源前缀、都归 notice；是否进对话流、
+    /// 唤不唤醒内核，这些行为住在内核的内部对象上，线上形状只带变体与数据
     #[test]
-    fn task_progress_never_wakes_and_stays_out_of_chat() {
+    fn task_progress_and_done_carry_their_own_source_prefixes() {
         let source = InboundSourceView::TaskProgress { id: "bg-1".into() };
-        assert!(!source.shown_in_chat());
         let message = source.message("60%");
         assert_eq!(message.kind(), MessageKind::Notice);
         assert_eq!(message.sender().as_str(), "task-progress:bg-1");
 
-        // 对照组：完成通知照常进上下文（行为在 core，线上只投影形状）
         let done = InboundSourceView::Task { id: "bg-1".into() };
         assert_eq!(done.message("完成").sender().as_str(), "task:bg-1");
     }

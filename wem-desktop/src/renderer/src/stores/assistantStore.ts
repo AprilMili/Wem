@@ -26,7 +26,7 @@ import type { SessionMetadataNotification } from '@/api/generated/SessionMetadat
 import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
 import { useModelStore } from '@/stores/modelStore'
-import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
+
 import { type ChatControls, chatControls } from '@/stores/chatControls'
 import { type ChatShard, applyShardEvent, emptyShard, patchShard } from '@/stores/chatShard'
 import { applyEvent, emptyContext, entriesOf, localEntryId, thinkingToRpc, errorToEvent, type Entry } from '@/stores/chat-kit'
@@ -253,5 +253,4 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
   }
 })
 
-/** 助手标签的固定分片键 */
-export const ASSISTANT_SHARD = ASSISTANT_TAB_ID
+

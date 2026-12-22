@@ -41,8 +41,8 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `endpoints` | 端点列表（见下一节）。**空 = 没有可用模型**：daemon 照常启动，只是没有模型可调；界面保存空列表会被拒 | 空 | 热重载 |
 | `routes` | 具名路由：`[routes.auto] = { "endpoints": ["deepseek", "openai"] }`（数组顺序 = 试的顺序，一家失败换下一家） | 空 | 热重载 |
 | `compaction` | 压缩这一路：`compaction.model` 与 `model` 同一种写法（含裸模型名）；写错与 `model` 同一档，注册当场报 `[agent].compaction.model = "…" 无效：…`；缺省或空串才是沿用会话模型 | 空 | 热重载 |
-| `thinking` | 思考档位的全局默认：会话、模型、端点都没指定时用它（off / low / medium / high，规则见 `agent-service/03-model-endpoints/01-endpoints-and-selection.md`「思考档位」） | `medium` | 热重载，下一步生效 |
-| `thinking_budget` | 思考预算 token 的全局默认（Anthropic 协议用；端点同名覆盖）。不写按档位取默认表：low 2048、medium 8192、high 16384 | 按档位 | 热重载 |
+| `thinking` | 思考档位的全局默认（四档之一）；不写就是 `medium`。四层与夹取规则在 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md) | `medium` | 热重载，下一步生效 |
+| `thinking_budget` | 思考预算 token 的全局默认（Anthropic 协议用；端点同名覆盖）。不写按档位取默认表，见 [模型这一层](../03-agent-core/02-model/01-模型这一层.md) | 按档位 | 热重载 |
 | `custom_headers` | 全局静态 HTTP 头；端点的 headers 先占位，同名时全局只补缺、不覆盖 | 空 | 热重载 |
 | `hooks` | 生命周期钩子（`event` / `command` / `matcher`） | 空 | 热重载（整个引擎替换） |
 | `max_sub_agents` | 子 agent 池上限 | 10 | 热重载 |
@@ -83,7 +83,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `budget_tokens` | 单次 Run 的 token 预算（不能超过主 agent 的） |
 | `compact_threshold` | 压缩线 |
 
-启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」。越权的组合（工具超出主 agent、预算比主宽、模型未注册）在派发那一刻拒，不静默夹掉。设计与为什么这么切见 `docs/03-agent-core/01-harness/01-可装配harness.md`。
+启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」。越权的组合（工具超出主 agent、预算比主宽、模型未注册）在派发那一刻拒，不静默夹掉。设计与为什么这么切见 [可装配 harness](../03-agent-core/01-agent-core与可装配harness/01-agent%20core%20与可装配%20harness.md)。
 
 ### endpoints 列表
 
@@ -93,7 +93,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 |---|---|
 | `api_key` / `env_key` | key 的两种给法：明文直接写；或写存 key 的环境变量名。读取顺序：明文 > 环境变量 > 都没有（本地无鉴权端点，如 ollama、vLLM）。两个都不给是合法配置 |
 | `models` | 该端点可用的模型列表 |
-| `thinking` | 这个端点的模型默认用哪一档思考（off / low / medium / high）；不写 = 跟随 `[agent].thinking` |
+| `thinking` | 这个端点的模型默认用哪一档思考；不写 = 跟随 `[agent].thinking` |
 | `thinking_budget` | 覆盖 agent 段的思考预算 |
 | `max_tokens` / `temperature` | 局域请求默认，覆盖全局 |
 | `http_headers` / `env_http_headers` | 额外 HTTP 头；后者写「header 名 → 环境变量名」，值运行时读，敏感头不进配置文件。值里可以写 `${session_id}`，发请求时换成这一轮的会话标识（主 agent 是 `main-<会话 id>`，子 agent 是它的 id，与前缀缓存的 `prompt_cache_key` 同一个值）；拿不到这个标识时，带占位的那一条头整条不发。头名不参与替换，也没有别的占位。其中带 `Authorization` 时视为用户接管鉴权，daemon 不再自动加 `Bearer` |
@@ -101,39 +101,21 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 **客户端身份**：发往模型的请求统一带 `User-Agent: wem/<版本>`——网关按 UA 认客户端，HTTP 库的默认库名会被当成通用 SDK。
 
-**models 的写法**：每项是 `{ "id": "...", "thinking": "medium", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "thinking_levels": ["low", "medium", "high"], "cost": { ... } } }`——**能力必填**，缺 `capabilities` 或 `context_window` / `max_output` 为 0 都在解析时按模型点名报错（没有默认值）；`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）；`thinking_levels` = 这个模型支持哪些思考档，空数组就是不思考（`off` 恒可选，不用写进去）。条目的 `thinking` 可省，是这个模型自己的默认档，写了就必须落在它的 `thinking_levels` 里，注册时报错点名。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
+**models 的写法**：每项是 `{ "id": "...", "thinking": "medium", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "thinking_levels": ["low", "medium", "high"], "cost": { ... } } }`。`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。能力为什么必填、`thinking_levels` 与条目 `thinking` 的含义和校验，都在 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)；模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
 
-**两级怎么合流**：局域（端点条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。思考档位是四层（会话 > 模型 > 端点 > 全局），不算在两层里，缺省 `medium`，模型不支持时向上夹到最近的可用档并在名册里标 `clamped`。合流在装配时做，见下文「装配链」。
+**两级怎么合流**：局域（端点条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。合流在装配时做，见下文「装配链」。思考档位不是这两层，见上表 `thinking` 那一行。
 
 ### 模型与路由的选择串
 
-`[agent].model` 与 `[agent].compaction.model` 有三种写法：`"<端点 id>/<模型>"` = 固定那一家（失败不换）；`"<路由名>/<模型>"` = 按 `[routes.<名字>].endpoints` 的顺序逐家试；裸模型名 = 全目录只有一家声明它时用它（多家声明是歧义，报错点名各家、要求写全名）。按第一个 `/` 切开时只有第一段当端点，所以模型 id 自带 `/`（`vendor/model-x`）照原样留在右边。完整规则与各条报错见 `agent-service/03-model-endpoints/01-endpoints-and-selection.md`。
+`[agent].model` 与 `[agent].compaction.model` 有哪几种写法、怎么解析、报什么错，规则在 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)（那一篇也有完整的示例）。这里只记配置文件自己的几条约束：路由名不能与端点 id 同名（撞了的话选择串只会认路由，那个端点就选不到），也不能含 `/`；`[routes.<名字>].endpoints` 至少列一个、列的都得是已配置的端点 id。这几条与选择本身的校验都在注册时查：启动装配、写盘、热重载三处同一个入口，不拖到第一轮。写盘被拒时报错带 `[agent].model = "…" 无效：…` 前缀并点名具体是谁。
 
-同一个模型名可以声明在多个端点上（同一端点内重复才算错），路由的候选就是名单里声明了这个模型的那几家，没声明的跳过。
-
-路由名不能与端点 id 同名（撞了的话选择串只会认路由，那个端点就选不到），也不能含 `/`；`[routes.<名字>].endpoints` 至少列一个、列的都得是已配置的端点 id。这几条与选择本身的校验都在注册时查（启动装配、写盘、热重载三处同一个入口）：端点没声明、路由里没人声明、裸模型名多命中都报 `[agent].model = "…" 无效：…` 并点名具体是谁，不拖到第一轮。
-
-客户端读到的模型清单（`agent.model.list` 的 `models`，每条一个对象，`model` 字段是选择串，另带这个模型能选的思考档与跟随下层时的生效档）与 `/model` 浮层、模型下拉显示的是同一种选择串 `"<端点 id>/<模型>"`（带端点前缀，区分同名模型，同名模型在多个端点上就各占一条）；切模型与建会话（`sessions.create` 的 `model`）都认这个串，原样发回即可。daemon 落到会话配置里的是能唯一指到那个模型的最短写法：全目录只有一家声明它时是裸模型名，多家声明同一模型时是 `<端点 id>/<模型>`（roster 与界面照它显示）。
-
-```json
-{
-  "agent": {
-    "model": "auto/gpt-4o",
-    "endpoints": [
-      { "id": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "protocol": "responses", "env_key": "OPENAI_API_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": true }, "thinking_levels": [], "cost": {} } }] },
-      { "id": "gateway", "name": "Gateway", "base_url": "https://gw.example.com/v1", "protocol": "chat", "env_key": "GW_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": false }, "thinking_levels": [], "cost": {} } }] }
-    ],
-    "routes": { "auto": { "endpoints": ["openai", "gateway"] } },
-    "compaction": { "model": "gateway/gpt-4o" }
-  }
-}
-```
+客户端读到的模型清单（`agent.model.list`）与切模型、建会话用同一种选择串，形状见 [API 参考](../02-protocol/02-api-reference.md)；daemon 落到会话配置里的是能唯一指到那个模型的最短写法（见 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)「会话与 harness 里写哪个模型」）。
 
 ### 报错与迁移（旧键不再被接受）
 
-`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）、`thinking_enabled` / `reasoning_effort`（[agent] 与端点条目都一样，→ `thinking`，值写一个档位，例：`"thinking": "medium"`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
+`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
 
-模型能力里的 `reasoning` 是唯一的例外：老配置每个模型都带着它，报错等于让 daemon 起不来，所以读的时候在内存里换成 `thinking_levels`——`true` 当作 `["low", "medium", "high"]`，`false` 当作 `[]`，已经写了 `thinking_levels` 的以它为准——并记一条 warn 点名换过哪些模型，提醒改写文件。两个键对不上（写了不思考却列了档）才算错，报错点名那个模型。界面读到、写回的都已是新写法，经界面保存一次就落盘。
+思考那一组的旧键（`thinking_enabled` / `reasoning_effort`，以及模型能力里的 `reasoning`）怎么换、打到哪一层，见 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)。
 
 ### mcp_servers 列表
 

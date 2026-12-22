@@ -29,10 +29,6 @@ impl MessageSenderView {
         Self(format!("source:{}", id.as_ref()))
     }
 
-    pub fn tool(id: impl AsRef<str>) -> Self {
-        Self(format!("tool:{}", id.as_ref()))
-    }
-
     pub fn agent(id: impl AsRef<str>) -> Self {
         Self(format!("agent:{}", id.as_ref()))
     }

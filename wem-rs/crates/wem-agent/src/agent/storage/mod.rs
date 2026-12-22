@@ -16,7 +16,7 @@ pub mod recorder;
 pub use artifact_store::FileArtifactStore;
 pub(crate) use atomic_write::write_atomic;
 pub use edit_snapshot::{SharedSnapshots, SnapshotEntry, SnapshotManifest, SnapshotStore};
-pub(crate) use file_tracker::{FileReadTracker, ReadTracker};
+pub(crate) use file_tracker::FileReadTracker;
 pub use fingerprint_store::FileFingerprintStore;
 pub use history::{HistoryAction, HistoryWrite, InputCommand, InputPersistFn, PersistFn};
 pub use jsonl::{JsonlRecorder, load_initial_context};

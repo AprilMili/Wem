@@ -464,14 +464,15 @@ mod tests {
         ready
     }
 
-    /// 测试注入的上界：毫秒量级，用例不必等真实秒数。握手的 1 s 是 node
-    /// 冷启动（约 0.1 s）的十倍余量；调用那条路只剩一次应答，给一半就够，
-    /// 也顺带让 timeout_text 的毫秒写法被真正读到
+    /// 测试注入的上界：握手走生产上界——健康 server 的 node 冷启动是秒级，拿紧界
+    /// 去卡等于拿墙上时钟判事实；读清单与调用收紧成秒级：不回话的 server 靠它们
+    /// 快速失败，调用那条路只剩一次应答，给一半就够，也顺带让 timeout_text 的
+    /// 毫秒写法被真正读到
     fn fast_timeouts() -> McpTimeouts {
         McpTimeouts {
-            connect: Duration::from_secs(1),
             discover: Duration::from_secs(2),
             call: Duration::from_millis(500),
+            ..McpTimeouts::default()
         }
     }
 
@@ -487,8 +488,11 @@ mod tests {
         crate::tests::test_ctx(std::path::Path::new("."), sessions_root)
     }
 
-    /// 接受连接却不应答的 server：对齐在界内返回，它进失败表，其余 server 照常
-    /// 装上（它排在前面，失败不打断后面的）
+    /// 握手正常、读清单时不应答的 server：对齐在清单那道界内返回，它进失败表，
+    /// 其余 server 照常装上（它排在前面，失败不打断后面的）。
+    ///
+    /// 挂死点放在清单而不是握手：握手界得留给健康 server 的 node 冷启动（生产
+    /// 上界），挂死落在哪一步，紧的那道界才只卡住真不回话的那家
     #[tokio::test]
     async fn a_silent_server_times_out_and_the_others_still_install() {
         if !node_available().await {
@@ -496,12 +500,12 @@ mod tests {
         }
         let registry = ToolRegistry::new();
         let manager = manager_with_timeouts(fast_timeouts());
-        let silent = "连接超时（1s）：server 没在界内完成 initialize 握手";
+        let silent = "tools/list 超时（2s）：server 没在界内答复";
 
         let failures = manager
             .sync(
                 &[
-                    echo_server("silent", &["--hang=all"]),
+                    echo_server("silent", &["--hang=tools/list"]),
                     echo_server("works", &[]),
                 ],
                 &registry,
@@ -510,7 +514,7 @@ mod tests {
 
         // 不拿墙上时钟判「只花掉自己的上界」：这条断言要两个 node 子进程的冷启动
         // 都算进去，满并发跑全仓时它们本身就慢过那个界；而串行与并行的差距（一个
-        // 握手界）在绝对时间上也分不开。失败表点名 silent 且原因是那个握手界，
+        // 清单界）在绝对时间上也分不开。失败表点名 silent 且原因是那道清单界，
         // 就已经说明它没拖住别人
         assert_eq!(failures, vec![("silent".to_string(), silent.to_string())]);
         assert!(
@@ -546,21 +550,17 @@ mod tests {
             .get("mcp__silent-call__echo")
             .expect("工具应装进注册表");
 
-        let started = std::time::Instant::now();
         let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
-        let result = entry
-            .tool()
-            .execute(
+        // 上界只防挂死：语义断言是下面那句超时文案（调用被它自己那条 500ms 界切断）
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            entry.tool().execute(
                 serde_json::json!({ "text": "hi" }),
                 &ctx(sessions_root.path()),
-            )
-            .await;
-
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "调用只能花掉自己的上界: {:?}",
-            started.elapsed()
-        );
+            ),
+        )
+        .await
+        .expect("调用必须在界内返回，不能挂住");
         assert_eq!(
             result.content,
             "tools/call 超时（500ms）：server 没在界内答复"

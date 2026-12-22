@@ -5,7 +5,7 @@
 //! 只知道自己的身份，不认识会话对象。所有方法先落盘、后返回：
 //! 返回 Ok 即承诺「事实已持久」，内核随后才把消息写进内存上下文。
 
-use crate::agent::storage::edit_snapshot::EditSnapshotStore;
+use crate::agent::storage::SharedSnapshots;
 use crate::agent::storage::history::{HistoryWrite, InputCommand, InputPersistFn, PersistFn};
 use std::sync::Arc;
 use wem_agent_core::agent::inbox::PendingMessage;
@@ -19,7 +19,7 @@ pub(crate) struct SessionRecorder {
     persist: PersistFn,
     input_persist: InputPersistFn,
     /// 编辑快照出口：一轮收尾时关掉该 agent 的当前点，下一轮重新开
-    edit_snapshots: Arc<dyn EditSnapshotStore>,
+    edit_snapshots: Arc<SharedSnapshots>,
     scope_id: String,
     agent_id: String,
 }
@@ -28,7 +28,7 @@ impl SessionRecorder {
     pub(crate) fn new(
         persist: PersistFn,
         input_persist: InputPersistFn,
-        edit_snapshots: Arc<dyn EditSnapshotStore>,
+        edit_snapshots: Arc<SharedSnapshots>,
         scope_id: String,
         agent_id: String,
     ) -> Self {

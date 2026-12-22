@@ -53,7 +53,7 @@ tokio::select! {
 只有当**画面正在动**的时候，才需要每 33 毫秒刷新一次、约每秒 30 帧（转圈的图标、header 里的用时与重试倒计时、提问的倒计时）。这些「正在动」的阶段可以用一个方法概括：
 
 ```rust
-// app/mod.rs
+// app/root/state.rs
 impl AppPhase {
     pub fn is_busy(self) -> bool {
         matches!(self, AppPhase::Thinking | AppPhase::Streaming | AppPhase::ExecutingTools | AppPhase::Cancelling)

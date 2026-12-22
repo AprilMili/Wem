@@ -22,7 +22,7 @@ use wem_layout::discovery::{self, DaemonRecord};
 
 /// 构建 Axum 应用（路由 + 状态）。connections 由 run_server 创建传入
 /// （知识库变更广播 + ws_handler 共享）。
-pub(crate) fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
+fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
     spawn_knowledge_broadcaster(ctx.knowledge.clone(), connections.clone());
 
     let ws_routes = Router::new()
@@ -102,11 +102,11 @@ impl ServingDaemon {
         self.addr
     }
 
-    pub(crate) fn connections(&self) -> Arc<DashMap<usize, WsSink>> {
+    fn connections(&self) -> Arc<DashMap<usize, WsSink>> {
         self.connections.clone()
     }
 
-    pub(crate) fn shutdown_token(&self) -> CancellationToken {
+    fn shutdown_token(&self) -> CancellationToken {
         self.shutdown.clone()
     }
 
@@ -117,7 +117,7 @@ impl ServingDaemon {
     }
 
     /// 等服务自己收场（退休看门狗触发，或监听出错）
-    pub(crate) async fn wait(self) -> Result<(), std::io::Error> {
+    async fn wait(self) -> Result<(), std::io::Error> {
         self.finish().await
     }
 

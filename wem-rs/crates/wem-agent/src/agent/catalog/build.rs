@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::agent::catalog::catalog::Catalog;
 use crate::agent::catalog::declaration::EndpointInfo;
+use crate::agent::catalog::errors::route_without_endpoints;
 use crate::agent::catalog::model_settings::{ModelSettings, RouteConfig};
 
 use crate::agent::config::AgentConfig;
@@ -94,9 +95,7 @@ fn validate_routes(
             ));
         }
         if route.endpoints.is_empty() {
-            return Err(format!(
-                "路由 '{name}' 没列端点：[routes.{name}].endpoints 至少写一个端点 id"
-            ));
+            return Err(route_without_endpoints(name));
         }
         if let Some(missing) = route
             .endpoints

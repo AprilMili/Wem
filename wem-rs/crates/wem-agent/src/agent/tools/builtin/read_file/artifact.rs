@@ -20,7 +20,7 @@ const DEFAULT_ARTIFACT_CHARS: usize = SPILL_PREVIEW_CHARS;
 /// limit 是本次最多读多少字符（缺省 DEFAULT_ARTIFACT_CHARS）。返回值末尾写明
 /// 读了哪一段、共多少字符、接着读传什么 offset。
 pub(super) async fn read_artifact(
-    tracker: &dyn crate::agent::storage::file_tracker::ReadTracker,
+    tracker: &crate::agent::storage::FileReadTracker,
     ctx: &ToolContext,
     path: &Path,
     offset: Option<usize>,

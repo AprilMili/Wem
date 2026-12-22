@@ -14,7 +14,6 @@ impl MessageSender {
     pub const ASSISTANT: &'static str = "assistant";
     pub const SYSTEM: &'static str = "system";
     pub const ENVIRONMENT: &'static str = "environment";
-    pub const HOOK: &'static str = "hook";
     pub const TOOL: &'static str = "tool";
 
     pub fn new(value: impl Into<String>) -> Self {

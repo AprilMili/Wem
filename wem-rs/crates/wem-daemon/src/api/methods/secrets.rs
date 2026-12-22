@@ -57,6 +57,22 @@ pub(crate) fn mask_secrets(section: &mut Value) {
     }
 }
 
+pub(crate) async fn read_masked_section(
+    section: &str,
+) -> Result<Value, crate::api::error::AppError> {
+    let mut full = crate::api::blocking(|| {
+        crate::config::file::read_config_value().map_err(crate::api::error::AppError::Internal)
+    })
+    .await?;
+    Ok(match full.get_mut(section) {
+        Some(part) => {
+            mask_secrets(part);
+            part.clone()
+        }
+        None => serde_json::json!({}),
+    })
+}
+
 /// 写回时还原：打码值（*** 开头）换回旧值，空串清掉（表单清空语义）。
 /// old_section 是保存前的配置段（agent 或 audio），内部取其端点列表
 pub(crate) fn restore_api_keys(new_providers: &mut [Value], old_section: &Value) {

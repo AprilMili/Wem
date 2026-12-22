@@ -8,6 +8,7 @@ use wem_agent_core::model::normalize_model;
 
 use super::catalog::{Catalog, ModelEntry};
 use super::declaration::EndpointInfo;
+use super::errors::route_without_endpoints;
 use super::selection::{ModelSelection, ModelSelectionPath};
 
 impl Catalog {
@@ -187,9 +188,7 @@ impl Catalog {
             .get(name)
             .ok_or_else(|| self.unknown_route(name))?;
         if route.endpoints.is_empty() {
-            return Err(format!(
-                "路由 '{name}' 没列端点：[routes.{name}].endpoints 至少写一个端点 id"
-            ));
+            return Err(route_without_endpoints(name));
         }
         let normalized = normalize_model(written);
         let mut candidates = Vec::new();

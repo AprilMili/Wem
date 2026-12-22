@@ -106,7 +106,6 @@ pub trait SessionStore {
     fn session_folder(&self, session_id: &str) -> Result<Option<String>, RepoError>;
     /// 会话索引行（按 updated_at DESC；folder 过滤：None = 全部）
     fn sessions(&self, folder: Option<&str>) -> Result<Vec<SessionRow>, RepoError>;
-    fn folders(&self) -> Result<Vec<FolderRow>, RepoError>;
 }
 
 /// agent 登记面：主/子 agent 的当前身份、配置与生命周期
@@ -213,7 +212,6 @@ forward_through_arc! {
         fn session_exists(session_id: &str) -> Result<bool, RepoError>;
         fn session_folder(session_id: &str) -> Result<Option<String>, RepoError>;
         fn sessions(folder: Option<&str>) -> Result<Vec<SessionRow>, RepoError>;
-        fn folders() -> Result<Vec<FolderRow>, RepoError>;
     }
     AgentStore {
         fn upsert_sub_agent(agent: NewAgent<'_>, started_at: &str) -> Result<(), RepoError>;

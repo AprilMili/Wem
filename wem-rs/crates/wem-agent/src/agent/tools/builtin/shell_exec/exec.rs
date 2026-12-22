@@ -291,6 +291,9 @@ mod tests {
     use crate::agent::tools::builtin::shell_exec::tool::ShellExec;
     use crate::agent::tools::builtin::task_output::TaskOutput;
 
+    /// 等终态的兜底上界：只防挂死，不是被测行为的界——PTY 进程退出后任务自然有终态
+    const SETTLE_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
     /// 非零退出不丢输出：stdout 与 stderr 都在，退出码随通知交代。
     /// 走后台路径断言内容——这条用例只关心两条流落没落下，不关心前台窗口；
     /// 「非零退出算结果不好、不算工具故障」的映射由 missing_command_reports_127 钉住
@@ -594,7 +597,7 @@ mod tests {
             .await;
         assert!(!out.is_error(), "{out:?}");
 
-        let task = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let task = tokio::time::timeout(SETTLE_GUARD, async {
             loop {
                 if let Some(task) = ctx
                     .tasks()

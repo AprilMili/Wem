@@ -37,6 +37,9 @@ pub struct PendingPermission {
 }
 
 impl PendingPermission {
+    /// 测试用：不带审批 id 的卡片（生产路径一律由 PermissionRequired 事件带
+    /// approval_id 构造）
+    #[cfg(test)]
     pub fn new(
         tool_name: String,
         args: serde_json::Value,

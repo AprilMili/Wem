@@ -24,15 +24,14 @@ use std::sync::Arc;
 
 use super::builtin::history_query_source::HistoryQuerySource;
 use crate::agent::prompt::AssemblyPrompt;
-use crate::agent::storage::edit_snapshot::EditSnapshotStore;
-use crate::agent::storage::file_tracker::ReadTracker;
+use crate::agent::storage::{FileReadTracker, SharedSnapshots};
 
 /// 装配期调一次
 pub(crate) fn register(
     registry: &ToolRegistry,
     history: Arc<dyn HistoryQuerySource>,
-    file_tracker: Arc<dyn ReadTracker>,
-    edit_snapshots: Arc<dyn EditSnapshotStore>,
+    file_tracker: Arc<FileReadTracker>,
+    edit_snapshots: Arc<SharedSnapshots>,
     prompt: Arc<dyn AssemblyPrompt>,
     // shell：shell_exec 起命令用的解释器（[agent].shell 原值）；None = 平台默认
     shell: Option<&str>,

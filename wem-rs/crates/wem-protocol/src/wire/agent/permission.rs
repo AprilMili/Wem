@@ -45,16 +45,6 @@ pub enum RuleSourceView {
     Session,
 }
 
-impl RuleSourceView {
-    pub fn priority(self) -> u8 {
-        match self {
-            Self::Global => 0,
-            Self::Folder => 1,
-            Self::Session => 2,
-        }
-    }
-}
-
 /// 一条完整规则
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct PermissionRuleView {

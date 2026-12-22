@@ -76,7 +76,7 @@ pub(crate) fn agent_stream_event(event: &SequencedUpdate) -> AgentStreamEvent {
 
 /// 内核事件 → 接口事件：十七档一一对应，逐字段构造（不写 ..）。内核加一种更新、
 /// 或给某个变体加字段，这里先编译不过，逼着一起决定线上要不要跟着变
-pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
+fn agent_event(update: &AgentUpdate) -> AgentEvent {
     match update {
         AgentUpdate::TextDelta { text } => AgentEvent::TextDelta { text: text.clone() },
         AgentUpdate::ThinkingDelta { text } => AgentEvent::ThinkingDelta { text: text.clone() },

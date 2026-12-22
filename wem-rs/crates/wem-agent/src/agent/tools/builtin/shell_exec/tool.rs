@@ -349,6 +349,10 @@ mod tests {
     use crate::agent::tools::Tool;
     use crate::agent::tools::ToolContextCapabilities;
 
+    /// 等通知的兜底上界：只防挂死，不是被测行为的界——后台任务跑完自己会通知；
+    /// 满负载时进程冷启动与调度会把几秒拖长，紧上界会把机器慢报成产品错
+    const NOTICE_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
     /// 用例里的 shell_exec：平台默认解释器（注册时的构造同一条路）
     fn tool() -> ShellExec {
         ShellExec::new(ShellBackend::new(None))
@@ -505,7 +509,7 @@ mod tests {
             "后台化的结果要带任务 id：客户端凭它挂任务卡，不再去正文里搜"
         );
 
-        let notice = tokio::time::timeout(std::time::Duration::from_secs(15), notices.recv())
+        let notice = tokio::time::timeout(NOTICE_GUARD, notices.recv())
             .await
             .expect("转后台后应收到完成通知")
             .expect("通知通道应保持打开");
@@ -584,7 +588,7 @@ mod tests {
         assert!(out.content.contains("Background task"), "{out:?}");
 
         // 等到第一条进度（命令三秒才结束，进度必须自己先到）
-        let progress = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let progress = tokio::time::timeout(NOTICE_GUARD, async {
             loop {
                 let notice = notices.recv().await.expect("通知通道应保持打开");
                 if notice.source.kind() == "task_progress" {

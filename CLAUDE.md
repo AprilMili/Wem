@@ -25,7 +25,7 @@
 15. **类型的家按归属定**：有概念名的类型跟概念同文件（如 SessionEvent 在 events.rs）；无行为归属、被外部消费的接口形状（错误类型、响应摘要）放域的 `types.rs`；有行为归属的数据跟概念本体走（如 AgentEntry 在 session.rs，跟房间不变量长在一起）。不建 utils.rs——无家可归的代码应该起个概念名单独成文件，不扔进杂物间。
 16. **初始化与分发分离**：`main.rs` 只做 CLI 定义 + 命令分发，初始化逻辑在 `init.rs`，辅助命令在各自文件。
 17. **概念三级升级，按需不提前**：一个概念先做成一个文件；一个文件装不下或要分能力面时，升级成目录（原文件改成入口，只留文档、声明、转出）；要被其他 crate 复用时才升级成 crate。不预付结构。
-18. **只对一个子系统成立的规矩，放它自己门口**：这里只写整个仓库都成立的。终端画面的规矩在 `docs/12-clients/tui` 里，别处不重复；给那个子系统写代码之前先读它。
+18. **只对一个子系统成立的规矩，放它自己门口**：这里只写整个仓库都成立的。终端画面的规矩在 `docs/06-clients/tui` 里，别处不重复；给那个子系统写代码之前先读它。
 
 ## 代码规范：怎么写
 
@@ -45,7 +45,7 @@
 
 ## 代码规范：测试
 
-32. **测试放哪**：单元测试放实现文件尾部的测试模块里；跨多个文件协作的场景测试放 crate 的 `tests/` 目录，不放进 `src/`；几个单元测试共用的辅助代码放 `src/` 里的 `test_support.rs`，模块声明上标 `#[cfg(test)]`，正式构建里没有它。
+32. **测试放哪**：单元测试放实现文件尾部的测试模块里；跨多个文件协作的场景测试放 crate 的 `tests/` 目录，不放进 `src/`；几个单元测试共用的辅助代码放 `src/tests/`（分工见第 62、63 条）。
 33. **测试怎么写**：断言比较整个对象，不一个字段一个字段地比，失败信息要能直接看出差在哪。时序靠通知和超时上限去等，不用 sleep 排顺序，测试不依赖墙上时钟。写进文档的「永远成立」各配一条测试。
 34. **硬约定写进架构文档并标注**：永远成立的规则（如一个会话只有一个主 agent、子 agent 不能再派、工具调用与结果必须配对）在架构文档里逐条写明，一句话说明为什么故意这样设计——让后来的人知道哪些东西是特意不在代码里出现的（rust-analyzer 的做法：文档里专门标 Architecture Invariant 段落）。
 35. **规范交给工具盯**：不允许未使用的依赖、未使用的 import、未使用的 pub 字段。编译零警告、unreachable_pub 是底线，本该只在 crate 内可见却写成 pub 的，直接编译警告。两个前端各自的类型检查和规范检查零问题。格式交给格式化工具，人不手调也不争论。层只向下这一条，编译器在同一个 crate 里看不见它，靠评审盯：下层引用了上层、平级的两个互相认识、共用层的文件认识了别的东西，都算违例。
@@ -83,7 +83,7 @@
 54. **方法与构造器按标准库约定**：as_ 借用转引用、to_ 生成新值（有代价）、into_ 消费自身、take_ 取走并置空、set_、with_（闭包访问）、replace_；构造器 new 唯一，多个用 new_with_，返回 Result 的用 try_new_；值转换优先 from_ 配 From 实现。clippy 的 wrong_self_convention、new_without_default 已在盯。
 55. **测试名断言行为，用完整句子**：settle_follows_process_exit_even_when_grandchild_holds_the_pipe 是合格样本，test_parse、works 不合格。
 56. **常量用 UPPER_SNAKE 且名字带量纲**：PIPE_DRAIN_TIMEOUT_MS 而不是 PIPE_DRAIN_TIMEOUT；阈值配一句防什么、不满足会怎样（第 27 条）。
-57. **命名债记在清单里，一次改清，不顺手改**：当前一条——"ToolSurface（名字里的「面」是比喻，说的是「哪些工具给哪个 agent」，该叫 "ToolPolicy 之类；改名要动 core / 业务 / 文档十几处）。协议侧 `RunEnded` / `RunOutcome` 与内核同名同形（接口那份该带角色词）、`QueuedInputView.timing` 与 `InputQueued.delivery` 两套词说同一件事，下次协议变更一起改。已清：RequestUsage→UsageReport、Usage.request→report、UsageSnapshot→UsageSamples 三条；"DecisionReason::SafetyCheck" 那条记录不成立（引擎在 Confirm 步构造它，不是死词），已删。再出现同类问题记在这里，等下一次协议变更一起改，因为要动前端生成产物与 import。
+57. **命名债记在清单里，一次改清，不顺手改**：当前三条——`ToolSurface`（名字里的「面」是比喻，说的是「哪些工具给哪个 agent」，该叫 `ToolPolicy` 之类；改名要动 core / 业务 / 文档十几处）；协议侧 `RunEnded` / `RunOutcome` 与内核同名同形（接口那份该带角色词）；`QueuedInputView.timing` 与 `InputQueued.delivery` 两套词说同一件事。下次协议变更一起改，因为要动前端生成产物与 import。已清：RequestUsage→UsageReport、Usage.request→report、UsageSnapshot→UsageSamples 三条。再出现同类问题记在这里。
 58. **集合类类型用单数名词加角色后缀，不用裸复数**：SessionRegistry、McpRegistry、BackgroundExecutor、SessionSet；裸复数只用于字段与局部变量（sessions、messages）。
 
 ## 代码规范：测试的临时文件

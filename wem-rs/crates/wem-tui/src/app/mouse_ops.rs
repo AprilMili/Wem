@@ -45,15 +45,12 @@ impl App {
         }
     }
 
-    /// 三个列表（模型 / 历史 / 快照）
-    /// 共用 picker.selected；配置表单与帮助是静态内容，滚轮不动
+    /// 滚轮滚的是浮层列表本身（长度判据见 picker_list_len；配置表单与帮助是
+    /// 静态内容，滚轮不动）
     fn overlay_wheel(&mut self, up: bool) {
         const DELTA: usize = 3;
-        let n = match self.picker.kind {
-            super::OverlayKind::Model => self.agent.models.len(),
-            super::OverlayKind::History => self.picker.filtered_history(&self.input.history).len(),
-            super::OverlayKind::Rewind => self.picker.rewind_points.len(),
-            super::OverlayKind::Config | super::OverlayKind::Help => return,
+        let Some(n) = self.picker_list_len() else {
+            return;
         };
         if n == 0 {
             return;

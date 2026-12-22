@@ -48,18 +48,6 @@ pub enum AgentRunStateView {
     Error,
 }
 
-impl AgentRunStateView {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Running => "running",
-            Self::WaitingForUser => "waiting_for_user",
-            Self::Settled => "settled",
-            Self::Error => "error",
-        }
-    }
-}
-
 /// 一次模型调用上报的用量：这次调用的输入输出，以及输入里命中和新建缓存的部分。
 /// 各协议的原始分量在 provider 的 usage 归一成这个口径（input 含命中与写入缓存），
 /// 解析器构造它，界面读它出线

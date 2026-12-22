@@ -248,8 +248,9 @@ impl UnitsState {
             .unwrap_or_else(|| agent_id.chars().take(8).collect())
     }
 
-    /// 当前观察的子 agent 行（roster 快照里的它）：header 的 model 芯片与
-    /// 模型选择浮层的「当前项」标记都读它。主视图 / 任务视图 / 尚未拿到
+    /// 当前观察的子 agent 行（roster 快照里的它）：header 的模型芯片、/status
+    /// 的思考档行与自检段、模型浮层的「当前项」标记都经它读（主视图给的是
+    /// App::viewpoint_model / viewpoint_row）。主视图 / 任务视图 / 尚未拿到
     /// 名册时是 None
     pub fn observed_sub_entry(
         &self,
@@ -366,16 +367,17 @@ impl App {
         }
     }
 
-    /// 当前视角的思考档位（生效档 + 来源 + 可选的档）：与 viewpoint_model 同一条
-    /// 规则——主视图读主 agent 的名册行，观察子 agent 时读它自己的行（任务视图
-    /// 不跑模型，口径同主视图）。名册行是内核合流 + 夹取后的那一份，设档与换
-    /// 模型都会推一次；名册还没到就是 None（没有数据，不是 off）
-    pub(crate) fn viewpoint_thinking(&self) -> Option<crate::app::ThinkingState> {
-        let row = match &self.units.observe {
-            ObserveTarget::Sub(_) => self.units.observed_sub_entry()?,
-            _ => &self.units.roster.as_ref()?.main_agent,
-        };
-        Some(crate::app::ThinkingState::from_roster(row))
+    /// 当前视角的 agent 名册行：观察子 agent 时读它自己的行，主视图与任务视图
+    /// 读主 agent 行（任务视图不跑模型，口径同主视图）。名册还没到就是 None——
+    /// 没有数据，不编一份。名册行是内核合流 + 夹取后的那一份，设档与换模型都
+    /// 会推一次；/status 的思考档行与装配自检段共用这一份
+    pub(crate) fn viewpoint_row(
+        &self,
+    ) -> Option<&wem_protocol::wire::agent::session::RosterEntryView> {
+        match &self.units.observe {
+            ObserveTarget::Sub(_) => self.units.observed_sub_entry(),
+            _ => self.units.roster.as_ref().map(|roster| &roster.main_agent),
+        }
     }
 
     pub(crate) fn request_observe(&mut self, target: ObserveTarget) {

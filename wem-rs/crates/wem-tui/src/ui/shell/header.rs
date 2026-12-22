@@ -79,29 +79,28 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     const CACHE_HIT_GOOD_PCT: u32 = 50;
     // 环境芯片的来源由观察目标决定：主视图读会话环境；观察子 agent 时换成
     // 「它自己」的事实——模型取该 agent roster 行（App::viewpoint_model），
-    // ctx% 与 cache% 读该 agent 自己的 Usage 累积。都有对应事件，不拿主
-    // agent 的数冒充；没有观测就不显示
-    let (context_pct, cache_pct) = match &app.units.observe {
+    // ctx%、cache% 读该 agent 自己的 Usage 累积，tok/s 读它自己的流。都有对应
+    // 事件，不拿主 agent 的数冒充；没有观测就不显示（流停下速率即无，判据在
+    // StreamRate）。任务视图不跑模型（后台命令没有 model/窗口），口径同主视图
+    let (context_pct, cache_pct, tokens_per_second) = match &app.units.observe {
         crate::app::ObserveTarget::Sub(id) => {
             let usage = app.units.usage.get(id);
+            let rate = app
+                .units
+                .views
+                .get(id)
+                .and_then(|view| view.chat.stream_rate.tokens_per_second(now));
             (
                 usage.and_then(|u| u.context_percent()),
                 usage.and_then(|u| u.cache_hit_percent()),
+                rate,
             )
         }
-        // 任务视图不跑模型（后台命令没有 model/窗口），环境维持主视图口径
-        _ => (app.env.context_percent(), app.env.last_cache_hit_percent()),
-    };
-    // 输出速率同理跟着视角走：观察子 agent 时读它自己的流，不拿主 agent 的速度
-    // 冒充；有增量在到达时才有值，停下即无（判据在 StreamRate）。任务视图与
-    // ctx% / cache% 同口径，读会话环境
-    let tokens_per_second = match &app.units.observe {
-        crate::app::ObserveTarget::Sub(id) => app
-            .units
-            .views
-            .get(id)
-            .and_then(|view| view.chat.stream_rate.tokens_per_second(now)),
-        _ => app.main.chat.stream_rate.tokens_per_second(now),
+        _ => (
+            app.env.context_percent(),
+            app.env.last_cache_hit_percent(),
+            app.main.chat.stream_rate.tokens_per_second(now),
+        ),
     };
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
     // 芯片按语义顺序摆放（model → ctx → cache → tok/s），优先级只决定宽度不够时

@@ -96,10 +96,11 @@ impl ComponentSet {
 
 // ─── 按路由解析 ────────────────────────────────────────────────────────
 
-/// 当前路由解析出的模型与上下文预算。Turn 开始与每个 step 边界各解析一次
-///（loop_runner::resolve_step_model）；模型切换落地后也解析一次，用来立刻广播新预算
+/// 这一步路由给内核的模型：名字、接口与上下文预算。Turn 开始与每个 step 边界
+/// 各解析一次（loop_runner::resolve_step_model）；模型切换落地后也解析一次，
+/// 用来立刻广播新预算
 #[derive(Clone)]
-pub struct ResolvedModel {
+pub struct RoutedModel {
     pub model: String,
     pub api: Arc<dyn crate::model::ModelApi>,
     pub context_budget_tokens: u32,
@@ -113,7 +114,7 @@ impl ComponentSet {
         &self,
         agent_key: &str,
         context_max_tokens: Option<u32>,
-    ) -> Result<ResolvedModel, String> {
+    ) -> Result<RoutedModel, String> {
         let route = match self.model.resolve(agent_key) {
             Ok(route) => route,
             Err(failure) => {
@@ -125,7 +126,7 @@ impl ComponentSet {
                 return Err(failure.message);
             }
         };
-        Ok(ResolvedModel {
+        Ok(RoutedModel {
             model: route.name,
             api: route.api,
             context_budget_tokens: effective_context_budget_tokens(

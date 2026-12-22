@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::agent::storage::file_tracker::ReadTracker;
+use crate::agent::storage::FileReadTracker;
 use crate::agent::tools::{ToolContext, ToolResult};
 
 /// 图片读取上限（宽）：请求载荷内的缩放由投影层统一兜底（超载图自动
@@ -14,7 +14,7 @@ const MAX_IMAGE_BYTES: u64 = 52_428_800; // 50 MB
 /// 读出内容同样记入 file_tracker——图片与文本走同一守卫协议：不记指纹的话
 /// 「先 read_file 再写」对图片永远无法满足（读了不 touch，写入永远被拒）
 pub(super) async fn read_image(
-    tracker: &dyn ReadTracker,
+    tracker: &FileReadTracker,
     ctx: &ToolContext,
     path: &Path,
 ) -> ToolResult {

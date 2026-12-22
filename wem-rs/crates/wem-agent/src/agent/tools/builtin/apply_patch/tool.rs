@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::agent::prompt::AssemblyPrompt;
-use crate::agent::storage::edit_snapshot::EditSnapshotStore;
+use crate::agent::storage::{FileReadTracker, SharedSnapshots};
 use crate::agent::tools::shared::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
@@ -17,8 +17,8 @@ use super::exec::execute_patch;
 use super::patch::{FileOp, parse_patch};
 
 pub(crate) struct ApplyPatch {
-    file_tracker: crate::agent::storage::file_tracker::ReadTrackerHandle,
-    edit_snapshots: Arc<dyn EditSnapshotStore>,
+    file_tracker: Arc<FileReadTracker>,
+    edit_snapshots: Arc<SharedSnapshots>,
     /// 编辑守卫的拒绝措辞从这里取：注册时注入，工具不认识具体文案
     prompt: Arc<dyn AssemblyPrompt>,
 }
@@ -162,8 +162,8 @@ impl FsTool for ApplyPatch {
 
 pub(crate) fn register(
     reg: &crate::agent::tools::registry::ToolRegistry,
-    file_tracker: crate::agent::storage::file_tracker::ReadTrackerHandle,
-    edit_snapshots: Arc<dyn EditSnapshotStore>,
+    file_tracker: Arc<FileReadTracker>,
+    edit_snapshots: Arc<SharedSnapshots>,
     prompt: Arc<dyn AssemblyPrompt>,
 ) {
     reg.register_fs(ApplyPatch {

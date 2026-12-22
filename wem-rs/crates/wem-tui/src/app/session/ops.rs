@@ -215,20 +215,24 @@ impl App {
             .and_then(|model| self.model_entry_index(&model))
     }
 
+    /// 模型部分等于 `part` 的清单条目：选择串按第一个 `/` 切开取模型部分，同名
+    /// 多端点声明时全部列出来——配置写法与歧义提示都按它判
+    fn entries_with_model_part(&self, part: &str) -> Vec<&ModelEntryView> {
+        self.agent
+            .models
+            .iter()
+            .filter(|entry| model_part(&entry.model) == part)
+            .collect()
+    }
+
     /// 一条清单条目在配置里的写法：全目录只有这一家声明这个模型名时是裸模型名，
     /// 多家声明同名时是全名 <端点>/<模型>。与内核 model_reference 同一条规则，
     /// 判据取清单（同名条目有几条）——界面只看得见清单
     pub(crate) fn model_reference(&self, entry: &str) -> String {
         let bare = model_part(entry);
-        let same: Vec<&str> = self
-            .agent
-            .models
-            .iter()
-            .map(|other| other.model.as_str())
-            .filter(|other| model_part(other) == bare)
-            .collect();
+        let same = self.entries_with_model_part(bare);
         match same.as_slice() {
-            [only] if *only == entry => bare.to_string(),
+            [only] if only.model == entry => bare.to_string(),
             _ => entry.to_string(),
         }
     }
@@ -240,17 +244,14 @@ impl App {
         if let Some(index) = self.model_entry_index(name) {
             return Ok(self.agent.models[index].model.clone());
         }
-        let same: Vec<&str> = self
-            .agent
-            .models
-            .iter()
-            .filter(|entry| model_part(&entry.model) == name)
-            .map(|entry| entry.model.as_str())
-            .collect();
+        let same = self.entries_with_model_part(name);
         if same.len() > 1 {
             return Err(format!(
                 "模型 '{name}' 由多个端点声明，请写全名：{}",
-                same.join("、")
+                same.iter()
+                    .map(|entry| entry.model.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
             ));
         }
         Err(format!("模型 '{name}' 未注册（/model 查看可用）"))

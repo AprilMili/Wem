@@ -30,9 +30,9 @@ pub(crate) async fn open(params: &Value, knowledge: &Arc<Knowledge>) -> Result<V
 
 /// workspaces.list：打开着的工作空间，按文件夹路径排
 pub(crate) async fn list(knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
-    let knowledge = knowledge.clone();
-    let workspaces = crate::api::blocking(move || Ok(knowledge.list())).await?;
-    to_value(WorkspacesListResult { workspaces })
+    to_value(WorkspacesListResult {
+        workspaces: knowledge.list(),
+    })
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::message::MessageSender;
-use crate::agent::runtime::component_set::{ComponentHandle, ComponentSet, ResolvedModel, load};
+use crate::agent::runtime::component_set::{ComponentHandle, ComponentSet, RoutedModel, load};
 use crate::agent::runtime::run_ended::RunOutcome;
 use crate::agent::runtime::{
     AssembleRequest, CompactMode, ContextHandle, ContextProjector, ProviderInput,
@@ -75,7 +75,7 @@ struct StepInput {
 /// step 起生效。收尾前又排进新输入就开下一个 Turn 重新拍
 struct Turn {
     components: Arc<ComponentSet>,
-    model: ResolvedModel,
+    model: RoutedModel,
     tool_runner: Arc<dyn ToolRunner>,
 }
 
@@ -616,7 +616,7 @@ impl AgentLoop {
     async fn resolve_step_model(
         &self,
         components: &ComponentSet,
-    ) -> Result<ResolvedModel, AgentError> {
+    ) -> Result<RoutedModel, AgentError> {
         // 主 agent 没有 id（只是关联键）：空串就是「主」
         let (agent_key, context_max_tokens) = {
             let rt = self.runtime.lock().await;

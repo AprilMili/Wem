@@ -30,7 +30,7 @@ impl Catalog {
             .iter()
             .find(|(_, info)| info.id == endpoint)
             .map(|(_, info)| declared_models(info))
-            .unwrap_or_else(|| "没有声明任何模型".to_string())
+            .unwrap_or_else(|| NO_MODELS.to_string())
     }
 
     /// 按端点 id 找注册的端点（找不到时点名可用的端点。这里要的是端点，不是路由——
@@ -65,7 +65,7 @@ impl Catalog {
 /// 一个端点声明的模型名（原样，不归一）：报错里点名它声明了什么
 fn declared_models(info: &EndpointInfo) -> String {
     if info.models.is_empty() {
-        "没有声明任何模型".to_string()
+        NO_MODELS.to_string()
     } else {
         info.models
             .iter()
@@ -73,6 +73,15 @@ fn declared_models(info: &EndpointInfo) -> String {
             .collect::<Vec<_>>()
             .join("、")
     }
+}
+
+/// 端点没有模型可点名时的说法：端点存在但没声明模型、端点根本不存在，读出来是同一句
+const NO_MODELS: &str = "没有声明任何模型";
+
+/// 路由一个端点都没列。配置期（build 的 validate_routes）与取接口那一轮
+///（with_routes 直接装进来的目录）都报这一句
+pub(super) fn route_without_endpoints(name: &str) -> String {
+    format!("路由 '{name}' 没列端点：[routes.{name}].endpoints 至少写一个端点 id")
 }
 
 /// 能力里不能缺的项：窗口与输出上限必须写正数（窗口 0 = 什么都装不下，输出 0 =

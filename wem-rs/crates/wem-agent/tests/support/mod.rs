@@ -1,16 +1,11 @@
-//! 集成测试共用的设施：按脚本吐事件的 mock 模型。
+//! sessions 场景测试的设施：按脚本吐事件的 mock 模型与测试用模型目录。
 //!
-//! 集成测试拿不到 lib 的 #[cfg(test)] 模块，所以各测试文件共用这一份。
+//! 集成测试拿不到 lib 的 #[cfg(test)] 模块，所以单独放一份。
 //! 目录形式（support/mod.rs）而不是 support.rs：顶层的 tests/*.rs 每个都会
 //! 被当成一个独立测试 crate 编译，这个文件没有用例，不该单独成 crate
 //!
 //! 要落盘的用例各自建 TempDir 当数据根传给被测入口：没有进程级的数据根，
 //! 也不改环境变量
-//!
-//! 各测试 crate 只用到这里的一部分（assembly 不需要工具调用与闸门），
-//! 未用到的变体在每个 crate 里都会报 dead_code：共用模块按 crate 各取所需，
-//! 不是死代码，整个模块放行
-#![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

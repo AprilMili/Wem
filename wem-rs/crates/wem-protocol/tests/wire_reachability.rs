@@ -70,10 +70,6 @@ const SETTINGS_ROOTS: &[(&str, &str)] = &[(
 /// - jsonrpc 信封：每个报文都套在信封里，信封自己不被哪个方法「携带」
 const WHITELIST: &[(&str, &str)] = &[
     (
-        "AudioError",
-        "错误类型：daemon 在 api/methods/audio.rs 把它译成 AppError 出线，枚举不序列化",
-    ),
-    (
         "Id",
         "jsonrpc 信封：请求与回包的会话编号，随信封走而不被某个方法携带",
     ),

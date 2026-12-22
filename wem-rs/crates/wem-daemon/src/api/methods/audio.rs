@@ -5,11 +5,11 @@
 //! config.read/write 与 agent.config.* 同一表单语义：api_key 打码外泄、写回时
 //! 打码值还原旧 key，原子落盘后同步刷新内存快照。
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use wem_protocol::wire::agent::audio::{AudioConfigSummary, AudioSectionView};
 
-use super::secrets::{mask_secrets, restore_api_keys};
+use super::secrets::{read_masked_section, restore_api_keys};
 use crate::DaemonState;
 use crate::api::error::AppError;
 use crate::api::wire::projection::outbound::audio_status_view;
@@ -27,15 +27,8 @@ pub(crate) fn status() -> Result<Value, AppError> {
 
 /// audio.config.read：语音配置表单数据源（api_key 打码成 ***尾4，原文不外泄）
 pub(crate) async fn config_read() -> Result<Value, AppError> {
-    let mut full = crate::api::blocking(|| {
-        crate::config::file::read_config_value().map_err(AppError::Internal)
-    })
-    .await?;
-    if let Some(audio) = full.get_mut("audio") {
-        mask_secrets(audio);
-    }
     to_value(AudioSectionView {
-        audio: full.get("audio").cloned().unwrap_or(json!({})),
+        audio: read_masked_section("audio").await?,
     })
 }
 

@@ -10,10 +10,11 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 
 use crate::app::{App, LandingScope, OverlayKind};
+use crate::ui::overlay::dialog;
 use wem_protocol::wire::agent::config::ThinkingLevelView;
 
 /// 列表窗口起点：选中项居中并夹进 [0, total-rows]。
@@ -45,25 +46,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 /// /rewind：统一回退点列表（时间倒序；Enter 回退对话与绑定文件）
 fn render_rewind(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(72, 60, f.area());
-    f.render_widget(Clear, area);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "回退对话",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  回退点  /rewind", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let (area, inner) = dialog::frame(f, area, "回退对话", "  回退点  /rewind");
 
     let subtle = Style::default().fg(theme::subtle());
     let items = &app.picker.rewind_points;
@@ -128,25 +111,7 @@ fn render_rewind(f: &mut Frame, app: &mut App) {
 /// History：过滤行 + 历史列表（最近优先；Enter 填入输入框）
 fn render_history(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(70, 60, f.area());
-    f.render_widget(Clear, area);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "历史搜索",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  Ctrl+R", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let (area, inner) = dialog::frame(f, area, "历史搜索", "  Ctrl+R");
 
     let mut lines: Vec<Line> = Vec::new();
     // 过滤行
@@ -359,25 +324,7 @@ fn landing_hints(app: &App, key_style: Style, desc_style: Style) -> Line<'static
 /// Model：模型列表（当前模型行标注）
 fn render_model(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(50, 60, f.area());
-    f.render_widget(Clear, area);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "切换模型",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  /model", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let (area, inner) = dialog::frame(f, area, "切换模型", "  /model");
 
     let mut lines: Vec<Line> = Vec::new();
     // 「当前」标记跟着视角走：观察子 agent 时标的是它自己的模型（浮层里选
@@ -471,25 +418,7 @@ fn model_thinking_lines(app: &App) -> Vec<Line<'static>> {
 /// Help：按键速查 + 命令列表（只读；与 hints 表同源对齐）
 fn render_help(f: &mut Frame, app: &mut App) {
     let area = crate::ui::base::layout::centered_rect(66, 78, f.area());
-    f.render_widget(Clear, area);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "帮助",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  ? / /help", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let (area, inner) = dialog::frame(f, area, "帮助", "  ? / /help");
 
     let subtle = Style::default().fg(theme::subtle());
     let key = Style::default()
@@ -498,6 +427,13 @@ fn render_help(f: &mut Frame, app: &mut App) {
     let section = Style::default()
         .fg(theme::accent())
         .add_modifier(Modifier::BOLD);
+    let section_row = |k: &str, d: &str| {
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(crate::ui::base::text::pad_to_width(k, 12), key),
+            Span::styled(d.to_string(), subtle),
+        ])
+    };
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled("输入", section)));
@@ -513,11 +449,7 @@ fn render_help(f: &mut Frame, app: &mut App) {
         ("Ctrl+P/Ctrl+N", "翻输入历史（上一条 / 下一条）"),
         ("↑/↓", "滚动当前视图（多行草稿内移动光标；命令菜单里选择）"),
     ] {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(crate::ui::base::text::pad_to_width(k, 12), key),
-            Span::styled(d, subtle),
-        ]));
+        lines.push(section_row(k, d));
     }
 
     lines.push(Line::raw(""));
@@ -530,11 +462,7 @@ fn render_help(f: &mut Frame, app: &mut App) {
         ("Esc", "运行中中断本轮；有空草稿清草稿；有排队取回排队"),
         ("Ctrl+C", "复制选区 → 中止回复 → 清草稿 / 再按一次退出"),
     ] {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(crate::ui::base::text::pad_to_width(k, 12), key),
-            Span::styled(d, subtle),
-        ]));
+        lines.push(section_row(k, d));
     }
 
     lines.push(Line::raw(""));
@@ -548,11 +476,7 @@ fn render_help(f: &mut Frame, app: &mut App) {
         ("Ctrl+O", "展开 / 收起全部工具结果与思考"),
         ("↑↓ PgUp/Dn", "滚动（观察视图滚它自己的）"),
     ] {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(crate::ui::base::text::pad_to_width(k, 12), key),
-            Span::styled(d, subtle),
-        ]));
+        lines.push(section_row(k, d));
     }
 
     lines.push(Line::raw(""));
@@ -809,8 +733,8 @@ mod startup_tests {
         );
     }
 
-    /// 渲染模型浮层并把整屏文字拼成一串（空白去掉；宽字符的续格照旧）
-    fn model_picker_screen(app: &mut crate::app::App) -> String {
+    /// 渲染浮层并把整屏文字拼成一串（空白去掉；宽字符的续格照旧）
+    fn picker_screen(app: &mut crate::app::App) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal.draw(|f| super::render(f, app)).unwrap();
@@ -856,14 +780,14 @@ mod startup_tests {
         });
         app.open_model_picker();
 
-        let screen = model_picker_screen(&mut app);
+        let screen = picker_screen(&mut app);
         assert!(
             screen.contains("思考off·[medium]·high") && screen.contains("来源：模型默认←/→切换"),
             "没动过档位：方括号里是按 Enter 会生效的那一档，来源照名册: {screen}"
         );
 
         app.handle_key(crate::tests::key(crossterm::event::KeyCode::Right));
-        let screen = model_picker_screen(&mut app);
+        let screen = picker_screen(&mut app);
         assert!(
             screen.contains("思考off·medium·[high]") && screen.contains("来源：会话←/→切换"),
             "动过档位：那一档跟着走，来源换成会话: {screen}"
@@ -883,7 +807,7 @@ mod startup_tests {
         )];
         app.open_model_picker();
 
-        let screen = model_picker_screen(&mut app);
+        let screen = picker_screen(&mut app);
         assert!(screen.contains("该模型不支持思考"), "{screen}");
         assert!(
             !screen.contains("←/→"),
@@ -912,12 +836,36 @@ mod startup_tests {
             .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
         app.open_model_picker();
 
-        let screen = model_picker_screen(&mut app);
+        let screen = picker_screen(&mut app);
         assert!(screen.contains("glm/glm-5.3"), "模型列表照常画: {screen}");
         assert!(
             !screen.contains("思考"),
             "子 agent 视图不画思考行: {screen}"
         );
         assert!(!screen.contains("←/→"), "{screen}");
+    }
+
+    /// 浮层外框（ui::overlay::dialog）的标题行：各列表浮层的标题与入口提示
+    /// 逐字不变，四张浮层共用一份外框也不能把它们统一成同一个标题
+    #[tokio::test]
+    async fn picker_titles_keep_their_title_and_entry_tag() {
+        let mut app = crate::tests::test_app().await;
+
+        app.open_model_picker();
+        let model = picker_screen(&mut app);
+        assert!(model.contains("╭切换模型/model"), "{model}");
+
+        app.picker.open(crate::app::OverlayKind::Help);
+        let help = picker_screen(&mut app);
+        assert!(help.contains("╭帮助?//help"), "{help}");
+
+        app.picker.history_filter.clear();
+        app.picker.open(crate::app::OverlayKind::History);
+        let history = picker_screen(&mut app);
+        assert!(history.contains("╭历史搜索Ctrl+R"), "{history}");
+
+        app.picker.open(crate::app::OverlayKind::Rewind);
+        let rewind = picker_screen(&mut app);
+        assert!(rewind.contains("╭回退对话回退点/rewind"), "{rewind}");
     }
 }

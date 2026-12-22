@@ -15,7 +15,7 @@ use rusqlite::{Connection, Transaction};
 
 use crate::RepoError;
 use crate::rows::{
-    AgentRow, BackgroundTaskRow, FolderRow, HistoryActionRow, InputRow, MessageRow, SessionRow,
+    AgentRow, BackgroundTaskRow, HistoryActionRow, InputRow, MessageRow, SessionRow,
 };
 use crate::store::{
     AgentStore, InputWrite, KnowledgeIndex, NewAgent, NewMessage, SessionStore, Store, TaskStore,
@@ -101,7 +101,6 @@ store_impls! {
         fn session_exists(session_id: &str) -> Result<bool, RepoError> => session::session_exists;
         fn session_folder(session_id: &str) -> Result<Option<String>, RepoError> => session::session_folder;
         fn sessions(folder: Option<&str>) -> Result<Vec<SessionRow>, RepoError> => session::sessions;
-        fn folders() -> Result<Vec<FolderRow>, RepoError> => session::folders;
     }
     AgentStore {
         fn upsert_sub_agent(agent: NewAgent<'_>, started_at: &str) -> Result<(), RepoError> => agents::upsert_sub_agent;

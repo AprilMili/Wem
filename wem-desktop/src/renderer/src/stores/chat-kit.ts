@@ -69,7 +69,6 @@ export type Entry =
   | { kind: 'notice'; id: string; text: string }
   | { kind: 'error'; id: string; message: string }
 
-/** 工具行（工具卡片组件的入参类型） */
 export type ToolEntry = Extract<Entry, { kind: 'tool' }>
 
 export interface PendingApproval {
@@ -411,7 +410,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
           entry.kind === 'tool' && entry.id === ev.id
             ? {
                 ...entry,
-                // is_error 是协议给的结构化判决，不再从文案前缀猜
+                // is_error 是协议给的结构化判决，不从文案前缀猜
                 status: ev.is_error ? ('error' as const) : ('done' as const),
                 result: [{ kind: 'text' as const, text: ev.result_summary }],
                 ...(ev.is_error ? { open: entry.open ?? true } : {}),

@@ -96,14 +96,16 @@ impl AgentBuilder {
             ));
         }
         let tools = components.tools.canonicalize_names(&self.tools);
-        let config = AgentConfig {
+        let mut config = AgentConfig {
             model: self.model,
             allowed_tools: tools,
             system_prompt_override: self.system_prompt,
             budget_tokens: self.budget_tokens,
-            working_dir: self.working_dir.unwrap_or_else(current_dir),
             ..AgentConfig::default()
         };
+        if let Some(working_dir) = self.working_dir {
+            config.working_dir = working_dir;
+        }
         Ok(create_agent(
             &config,
             AgentIdentity {
@@ -119,8 +121,4 @@ impl AgentBuilder {
             components,
         ))
     }
-}
-
-fn current_dir() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }

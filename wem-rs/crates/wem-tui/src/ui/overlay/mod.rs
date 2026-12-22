@@ -6,5 +6,6 @@
 pub mod approval;
 pub mod config_form;
 pub mod context_view;
+pub(crate) mod dialog;
 pub mod picker;
 pub mod question;
