@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 // 协议种类（ModelApiKind）与模型名规范化属于端点自己的词汇，住内核：
 // 端点声明只引用它们，不改写它们的定义，也不再转出一份别名
 use wem_agent_core::model::ModelCapabilities;
-use wem_agent_core::model::{ModelApiKind, ModelCost, ModelInput, normalize_model};
+use wem_agent_core::model::{ModelApiKind, ModelCost, ModelInput, ThinkingLevel, normalize_model};
 
 use super::route::Credential;
 
@@ -27,6 +27,10 @@ pub struct ModelInfo {
     pub id: String,
     #[serde(default)]
     pub capabilities: Option<ModelCapabilities>,
+    /// 模型自己的默认思考档；None = 跟随端点、全局。注册时校验它落在能力的
+    /// thinking_levels 里
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
 }
 
 impl ModelInfo {
@@ -50,14 +54,10 @@ pub struct EndpointInfo {
     /// API key 的环境变量名（敏感信息不进配置文件）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_key: Option<String>,
-    /// 思考强度（"high"/"max" 等；None = 不发参数，用服务端默认）
+    /// 这个端点的模型默认用哪一档思考；None = 跟随全局。模型不支持的档在生效时
+    /// 向上夹到最近的可用档
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    /// 思考模式开关（None = 不发参数，用服务端默认）。
-    /// Chat 协议投影为 {"thinking":{"type":"enabled"/"disabled"}}；
-    /// Anthropic 协议投影为发/不发 thinking 参数；Responses 协议无开关
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking_enabled: Option<bool>,
+    pub thinking: Option<ThinkingLevel>,
     /// 思考预算 token（Anthropic 协议 thinking.budget_tokens）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<u32>,
@@ -104,8 +104,7 @@ impl EndpointInfo {
             protocol: ModelApiKind::Chat,
             api_key: None,
             env_key: None,
-            reasoning_effort: None,
-            thinking_enabled: None,
+            thinking: None,
             thinking_budget: None,
             max_tokens: None,
             temperature: None,
@@ -134,10 +133,10 @@ impl EndpointInfo {
                     text: true,
                     image: false,
                 },
-                reasoning: false,
                 thinking_levels: Vec::new(),
                 cost: ModelCost::default(),
             }),
+            thinking: None,
         });
         self
     }
@@ -206,10 +205,10 @@ pub(crate) fn test_model(id: &str, context_window: Option<u32>) -> ModelInfo {
                 text: true,
                 image: false,
             },
-            reasoning: false,
             thinking_levels: Vec::new(),
             cost: wem_agent_core::model::ModelCost::default(),
         }),
+        thinking: None,
     }
 }
 
@@ -234,16 +233,22 @@ mod tests {
     #[test]
     fn model_info_carries_declared_capabilities() {
         let full: ModelInfo = serde_json::from_str(
-            r#"{"id":"gpt-4o","capabilities":{"context_window":128000,"max_output":8192,"input":{"text":true,"image":true},"reasoning":true,"thinking_levels":["high"],"cost":{"input_per_million":1.5,"output_per_million":2.0}}}"#,
+            r#"{"id":"gpt-4o","thinking":"high","capabilities":{"context_window":128000,"max_output":8192,"input":{"text":true,"image":true},"thinking_levels":["low","high"],"cost":{"input_per_million":1.5,"output_per_million":2.0}}}"#,
         )
         .unwrap();
         assert_eq!(full.id(), "gpt-4o");
+        assert_eq!(full.thinking, Some(ThinkingLevel::High));
         let capabilities = full.capabilities.as_ref().expect("能力");
         assert_eq!(capabilities.context_window, 128_000);
         assert!(capabilities.input.image);
+        assert_eq!(
+            capabilities.thinking_levels,
+            vec![ThinkingLevel::Low, ThinkingLevel::High]
+        );
         // 整块没写：capabilities 是 None，到注册时按模型点名报错
         let bare: ModelInfo = serde_json::from_str(r#"{"id":"glm-4v"}"#).unwrap();
         assert!(bare.capabilities.is_none());
+        assert_eq!(bare.thinking, None, "没写默认档 = 跟随");
     }
 
     #[test]
@@ -260,14 +265,15 @@ mod tests {
                         text: true,
                         image: true,
                     },
-                    reasoning: false,
                     thinking_levels: Vec::new(),
                     cost: wem_agent_core::model::ModelCost::default(),
                 }),
+                thinking: None,
             },
             ModelInfo {
                 id: "deepseek-v4-flash".into(),
                 capabilities: None,
+                thinking: None,
             },
         ];
         let vision_set = p.vision_models();

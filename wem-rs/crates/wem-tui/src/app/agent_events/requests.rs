@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::event::{QuestionReplyView, QuestionResolutionView};
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::run::InboundSourceView;
@@ -201,8 +202,16 @@ impl App {
 
     /// 切模型的目标由观察视角决定：观察子 agent 时只换它（主 agent 不在观察，
     /// 就不去动它的东西）；主视图 / 任务视图归主 agent——任务不跑模型，
-    /// 那时能切的只有会话模型
-    pub(crate) fn request_session_model(&mut self, model: String) {
+    /// 那时能切的只有会话模型。
+    ///
+    /// thinking = 同一次请求里要设的会话级思考档位（模型浮层里按过 ←/→ 才
+    /// 有）；None = 不改会话档。子 agent 的模型切换一定不带档位：daemon 不接受
+    /// agent_id 与 thinking 同现
+    pub(crate) fn request_session_model(
+        &mut self,
+        model: String,
+        thinking: Option<ThinkingLevelView>,
+    ) {
         let session_id = self.agent.session_id.clone();
         let agent_id = match &self.units.observe {
             crate::app::ObserveTarget::Sub(id) => Some(id.clone()),
@@ -212,6 +221,7 @@ impl App {
             session_id,
             agent_id,
             model,
+            thinking,
         });
     }
 
@@ -221,7 +231,7 @@ impl App {
         // 挑第一家就是悄悄换了端点
         let model = self.model_entry_index(&self.env.model).map_or_else(
             || self.env.model.clone(),
-            |index| self.agent.models[index].clone(),
+            |index| self.agent.models[index].model.clone(),
         );
         let _ = self.request_backend(BackendCommand::SetDefaultModel { model });
     }

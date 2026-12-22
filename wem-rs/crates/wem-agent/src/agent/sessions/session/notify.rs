@@ -47,6 +47,7 @@ impl Session {
                     break;
                 };
                 session.deliver_one_notice(notice).await;
+                notices.settle();
             }
         });
     }

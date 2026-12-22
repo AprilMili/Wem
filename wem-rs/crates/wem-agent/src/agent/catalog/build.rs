@@ -29,12 +29,7 @@ pub(crate) fn resolve_configured(
     } else {
         config.model.trim()
     };
-    match registry.resolve_turn(
-        lookup,
-        config.temperature,
-        config.thinking.as_deref(),
-        Some(key),
-    ) {
+    match registry.resolve_turn(lookup, config.temperature, config.thinking, Some(key)) {
         Ok(resolved) => Ok(Model {
             name: resolved.model,
             api: resolved.api,
@@ -55,7 +50,9 @@ pub fn build_catalog(settings: &ModelSettings) -> Result<Catalog, String> {
     let endpoints = build_endpoints(settings)?;
     let catalog = Catalog::from_endpoints(endpoints)?;
     validate_routes(&settings.routes, &catalog.provider_ids())?;
-    let catalog = catalog.with_routes(settings.routes.clone());
+    let catalog = catalog
+        .with_routes(settings.routes.clone())
+        .with_thinking_default(settings.thinking);
     // [agent].model 在这里就解析成具体选择：写法错、模型没声明、裸模型名多命中都在
     // 注册时点名（不等第一轮），解析出来的选择一定指到确定的端点或路由
     let selection = if settings.model.trim().is_empty() {
@@ -162,9 +159,9 @@ fn build_endpoints(settings: &ModelSettings) -> Result<Vec<EndpointRoute>, Strin
             http_headers: headers,
             temperature: None,
             default_temperature: None,
-            reasoning_effort: None,
-            thinking_enabled: None,
-            thinking_budget: None,
+            // 思考档位每轮由 for_turn 写入（合流在取接口那一刻），模板上不留值
+            thinking: wem_agent_core::model::ThinkingLevel::Off,
+            thinking_budget: info.thinking_budget.or(settings.thinking_budget),
             // vision 声明随模型条目（未声明 = 纯文本模型，图片投影降级为文字）
             vision_models: info.vision_models(),
             allow_empty_signature: info.allow_empty_signature,
@@ -199,18 +196,12 @@ fn merge_headers(settings: &ModelSettings, info: &EndpointInfo) -> HashMap<Strin
     headers
 }
 
-/// 生成参数合流：思考类参数局域优先、全局兜底
+/// 温度合流：端点写死的优先，全局的作兜底
 fn apply_generation_defaults(
     endpoint: &mut EndpointConfig,
     settings: &ModelSettings,
     info: &EndpointInfo,
 ) {
-    endpoint.reasoning_effort = info
-        .reasoning_effort
-        .clone()
-        .or_else(|| settings.reasoning_effort.clone());
-    endpoint.thinking_enabled = info.thinking_enabled.or(settings.thinking_enabled);
-    endpoint.thinking_budget = info.thinking_budget.or(settings.thinking_budget);
     endpoint.temperature = info.temperature;
     endpoint.default_temperature = Some(settings.temperature);
 }
@@ -219,7 +210,9 @@ fn apply_generation_defaults(
 mod tests {
     use super::*;
     use crate::agent::catalog::declaration::test_model;
+    use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
     use wem_agent_core::model::ModelApiKind;
+    use wem_agent_core::model::ThinkingLevel::{Low, Off};
 
     fn settings() -> ModelSettings {
         ModelSettings::default()
@@ -240,8 +233,7 @@ mod tests {
             protocol: ModelApiKind::Responses,
             api_key: None,
             env_key: Some("DEEPSEEK_API_KEY".into()),
-            reasoning_effort: None,
-            thinking_enabled: None,
+            thinking: None,
             thinking_budget: None,
             max_tokens: None,
             temperature: None,
@@ -306,20 +298,58 @@ mod tests {
         );
     }
 
+    /// 思考预算：端点写了用端点的，没写用全局的；温度同理（端点写死的优先，全局兜底）
     #[test]
-    fn endpoint_settings_local_overrides_global() {
+    fn endpoint_budget_and_temperature_take_local_over_global() {
         let mut cfg = settings();
-        cfg.reasoning_effort = Some("high".into());
         cfg.thinking_budget = Some(2048);
-        let mut info = deepseek_like();
-        info.reasoning_effort = Some("max".into());
+        cfg.endpoints = vec![deepseek_like()];
+        let budget_of = |cfg: &ModelSettings| {
+            build_endpoints(cfg)
+                .expect("端点声明合法")
+                .into_iter()
+                .next()
+                .expect("配置里只有一个端点")
+                .0
+                .thinking_budget
+        };
+        assert_eq!(budget_of(&cfg), Some(2048), "端点没写：用全局的");
+
+        let mut local = deepseek_like();
+        local.thinking_budget = Some(1024);
+        cfg.endpoints = vec![local];
+        assert_eq!(budget_of(&cfg), Some(1024), "端点写了：端点的赢");
 
         let mut endpoint = EndpointConfig::default();
-        apply_generation_defaults(&mut endpoint, &cfg, &info);
-        // 局域有值 → 局域赢
-        assert_eq!(endpoint.reasoning_effort.as_deref(), Some("max"));
-        // 局域 None → 全局兜底
-        assert_eq!(endpoint.thinking_budget, Some(2048));
+        apply_generation_defaults(&mut endpoint, &cfg, &deepseek_like());
+        assert_eq!(endpoint.default_temperature, Some(cfg.temperature));
+        assert_eq!(
+            endpoint.thinking, Off,
+            "模板上不留档位：每轮由 for_turn 写入"
+        );
+    }
+
+    /// [agent].thinking 跟着目录走：没设会话档就按它生效。模型不声明支持时夹成 off
+    /// （is_clamped，层仍是全局）
+    #[test]
+    fn the_global_thinking_default_is_carried_by_the_catalog() {
+        let mut cfg = settings();
+        cfg.endpoints = vec![deepseek_like()];
+        cfg.thinking = Low;
+        let catalog = build_catalog(&cfg).expect("目录");
+        let config = AgentConfig::default();
+        let shown = catalog.resolve_window(&config);
+        assert_eq!(shown.model, "deepseek-v4-flash");
+        assert_eq!(
+            shown.thinking,
+            EffectiveThinking {
+                requested: Low,
+                level: Off,
+                layer: ThinkingLayer::Global
+            },
+            "测试夹具的模型不声明思考档"
+        );
+        assert!(shown.thinking.is_clamped());
     }
 
     /// 端点要写一个 http(s) 地址：漏了 scheme 的地址到发请求那一刻才报「连接失败」

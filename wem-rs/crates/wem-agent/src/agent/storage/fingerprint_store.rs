@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agent::storage::file_tracker::{FingerprintStore, TrackedFile};
+use crate::agent::storage::write_atomic;
 use serde::{Deserialize, Serialize};
 
 /// file_tracker.json 的文件名（根目录下）
@@ -35,38 +36,54 @@ impl FileFingerprintStore {
 }
 
 impl FingerprintStore for FileFingerprintStore {
-    /// 读回上次留下的指纹；文件不存在或坏了都按「没有存过」处理——
-    /// 指纹只是省一次重读，读不回来最多让模型多读一次文件，不该挡住启动
+    /// 读回上次留下的指纹。文件不存在、坏了、算法标记不是当前的，都按「没有
+    /// 存过」处理——指纹只是省一次重读，读不回来最多让模型多读一次文件，不该
+    /// 挡住启动；但后两种要留痕，否则重启后满屏「未读过」无从排查
     fn load(&self) -> Vec<TrackedFile> {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
-            // 没有标记、或标记不是当前算法的，一律当「没有存过」
-            .filter(|file| file.hash == HASH_ALGORITHM)
-            .map(|file| {
-                file.entries
-                    .into_iter()
-                    .map(FingerprintEntry::into_tracked)
-                    .collect()
-            })
-            .unwrap_or_default()
+        let Some(bytes) = std::fs::read(&self.path).ok() else {
+            return Vec::new();
+        };
+        match serde_json::from_slice::<StoreFile>(&bytes) {
+            Ok(file) if file.hash == HASH_ALGORITHM => file
+                .entries
+                .into_iter()
+                .map(FingerprintEntry::into_tracked)
+                .collect(),
+            Ok(file) => {
+                tracing::debug!(
+                    path = %self.path.display(),
+                    hash = %file.hash,
+                    "file_tracker.json 是别的哈希算法算的，整份作废"
+                );
+                Vec::new()
+            }
+            Err(error) => {
+                tracing::debug!(
+                    path = %self.path.display(),
+                    %error,
+                    "file_tracker.json 坏了，按没有存过处理"
+                );
+                Vec::new()
+            }
+        }
     }
 
-    /// 整份替换写穿。失败只留痕：持久化失败不能反过来挡编辑
+    /// 整份替换写穿（原子写：断电时要么整份旧的要么整份新的）。失败只留痕：
+    /// 持久化失败不能反过来挡编辑
     fn save(&self, files: &[TrackedFile]) {
-        let entries: Vec<FingerprintEntry> =
-            files.iter().map(FingerprintEntry::from_tracked).collect();
         let file = StoreFile {
             hash: HASH_ALGORITHM.to_string(),
-            entries,
+            entries: files.iter().map(FingerprintEntry::from_tracked).collect(),
         };
         match serde_json::to_vec(&file) {
             Ok(bytes) => {
-                if let Err(e) = std::fs::write(&self.path, bytes) {
-                    tracing::debug!("file_tracker 持久化失败: {e}");
+                if let Err(error) = write_atomic(&self.path, &bytes) {
+                    tracing::debug!(path = %self.path.display(), %error, "file_tracker 持久化失败");
                 }
             }
-            Err(e) => tracing::debug!("file_tracker 序列化失败: {e}"),
+            Err(error) => {
+                tracing::debug!(path = %self.path.display(), %error, "file_tracker 序列化失败")
+            }
         }
     }
 }
@@ -110,10 +127,10 @@ impl FingerprintEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::storage::file_tracker::FileReadTracker;
+    use crate::agent::storage::file_tracker::{FileReadTracker, ReadTracker};
     use std::sync::Arc;
 
-    /// 文件形状（跨重启的承诺）：带算法标记 + 条目数组；标记不在就整份作废
+    /// 文件形状（跨重启的承诺）：带算法标记 + 条目数组；目录里不留临时文件
     #[test]
     fn writes_the_legacy_json_shape() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
@@ -129,6 +146,12 @@ mod tests {
             r#"{"hash":"blake3","entries":[{"agent":"main","path":"l:/work/a.rs","hash":7,"size":42}]}"#
         );
         assert_eq!(store.load().len(), 1);
+        let mut names = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["file_tracker.json"], "原子写不许留临时文件");
     }
 
     /// 旧算法的指纹（数组形状、没有标记）读回来当「没有存过」：哈希换了算法，

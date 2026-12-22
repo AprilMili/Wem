@@ -4,18 +4,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use wem_protocol::wire::ack::Ack;
+use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, SessionListView};
 
 use super::session::SessionIdParams;
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
-use crate::api::wire::projection::inbound;
+use crate::api::wire::projection::inbound::{self, thinking_level};
 use crate::api::wire::projection::outbound::session_summary_view;
 use crate::api::wire::reply::{decode, to_value};
 
 /// 会话模型设置（一个概念一个入口：模型与思考档位可一起或单独更新）。
-/// model 省略 = 不改；thinking 三态：省略 = 不改、null = 恢复端点默认、
-/// "off"/"low"/"medium"/"high" = 设档（非法值当场 BadRequest）。
+/// model 省略 = 不改；thinking 三态：省略 = 不改、null = 跟随下层（模型 > 端点 > 全局）、
+/// 一个档位 = 设档。非法档位到不了这里：解参数时 serde 就拒了（BadRequest）
 #[derive(Deserialize)]
 struct SetModelParams {
     session_id: String,
@@ -25,7 +26,7 @@ struct SetModelParams {
     #[serde(default)]
     model: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
-    thinking: Option<Option<String>>,
+    thinking: Option<Option<ThinkingLevelView>>,
 }
 
 /// 双层 Option 反序列化：区分「字段缺失」（外层 None）与「显式 null」
@@ -104,13 +105,6 @@ pub(crate) async fn set_model(params: &Value, state: &WsState) -> Result<Value, 
             "thinking 是会话级档位，不能与 agent_id 同时使用".into(),
         ));
     }
-    if let Some(Some(v)) = &p.thinking
-        && !matches!(v.as_str(), "off" | "low" | "medium" | "high")
-    {
-        return Err(AppError::BadRequest(format!(
-            "thinking 取值仅限 off/low/medium/high（收到 '{v}'）"
-        )));
-    }
     if let Some(m) = &p.model {
         state
             .daemon
@@ -123,7 +117,7 @@ pub(crate) async fn set_model(params: &Value, state: &WsState) -> Result<Value, 
         state
             .daemon
             .session_manager
-            .set_session_thinking(&p.session_id, t)
+            .set_session_thinking(&p.session_id, t.map(thinking_level))
             .await
             .map_err(AppError::BadRequest)?;
     }
@@ -134,6 +128,7 @@ pub(crate) async fn set_model(params: &Value, state: &WsState) -> Result<Value, 
 mod tests {
     use super::SetModelParams;
     use serde_json::json;
+    use wem_protocol::wire::agent::config::ThinkingLevelView;
     #[test]
     fn set_model_params_distinguishes_null_from_missing() {
         // 缺失 thinking = 不改（外层 None）
@@ -146,13 +141,21 @@ mod tests {
             serde_json::from_value(json!({ "session_id": "s", "agent_id": "a1", "model": "m" }))
                 .unwrap();
         assert_eq!(p.agent_id.as_deref(), Some("a1"));
-        // 显式 null = 恢复默认（Some(None)）——serde 默认会坍缩，double_option 保住三态
+        // 显式 null = 跟随下层（Some(None)）——serde 默认会坍缩，double_option 保住三态
         let p: SetModelParams =
             serde_json::from_value(json!({ "session_id": "s", "thinking": null })).unwrap();
         assert_eq!(p.thinking, Some(None));
         // 设档 = Some(Some(档位))
         let p: SetModelParams =
             serde_json::from_value(json!({ "session_id": "s", "thinking": "high" })).unwrap();
-        assert_eq!(p.thinking, Some(Some("high".into())));
+        assert_eq!(p.thinking, Some(Some(ThinkingLevelView::High)));
+        // 非法档位解不出来：解参数那一层就拒，不往内核传任意字符串
+        assert!(
+            serde_json::from_value::<SetModelParams>(
+                json!({ "session_id": "s", "thinking": "max" })
+            )
+            .is_err(),
+            "max 不是档位"
+        );
     }
 }

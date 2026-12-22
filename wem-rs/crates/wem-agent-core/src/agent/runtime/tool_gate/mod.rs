@@ -44,6 +44,7 @@ use tokio::sync::Mutex;
 
 use super::component_set::ComponentSet;
 use super::tool_batch::PendingToolCall;
+use crate::agent::permission::DecisionReason;
 use crate::agent::tools::{AgentToolSet, ToolResult};
 
 // ─── 产出与审计 ────────────────────────────────────────────────
@@ -58,11 +59,15 @@ pub(crate) struct ToolCallOutcome {
 }
 
 /// 一次调用的审计事实。字段按「事后要回答什么」定：谁（agent）调了什么
-/// （tool + footprint）、放没放行（cleared）、花了多久（elapsed_ms）。
+/// （tool + footprint）、放没放行（cleared）、没放行的来由（denial）、花了多久
+/// （elapsed_ms）。
 struct CallAudit {
     tool: String,
     /// 过了权限门。false = 被拒、工具不存在、参数无效、已取消、审批冲突
     cleared: bool,
+    /// 引擎判决或钩子拦下时的结构化原因。工具不存在、参数无效、取消、用户拒绝
+    /// 审批没有引擎侧的原因——是 None
+    denial: Option<DecisionReason>,
     /// 执行耗时。没执行的调用没有耗时——「没有」不写成 0
     elapsed_ms: Option<u64>,
     /// 判定阶段抽出的资源面：写工具的 paths 就是它改的文件
@@ -92,6 +97,7 @@ impl ToolCallOutcome {
             audit: CallAudit {
                 tool,
                 cleared: false,
+                denial: None,
                 elapsed_ms: None,
                 footprint,
             },
@@ -139,23 +145,31 @@ fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutcome> {
             else {
                 return None;
             };
-            let (result, summary) = match refusal {
-                Refusal::Denied(reason) => (ToolResult::denied(reason.clone()), brief(reason, 80)),
+            let (result, summary, denial) = match refusal {
+                Refusal::Denied { message, reason } => (
+                    ToolResult::denied(message.clone()),
+                    brief(message, 80),
+                    Some(reason.clone()),
+                ),
                 Refusal::Unknown(hint) => {
                     let reason = hint
                         .clone()
                         .unwrap_or_else(|| format!("没有名为 '{}' 的工具", call.name));
-                    (ToolResult::denied(reason.clone()), brief(&reason, 80))
+                    (ToolResult::denied(reason.clone()), brief(&reason, 80), None)
                 }
-                Refusal::Invalid(reason) => (ToolResult::error(reason.clone()), brief(reason, 80)),
+                Refusal::Invalid(reason) => {
+                    (ToolResult::error(reason.clone()), brief(reason, 80), None)
+                }
             };
-            Some(ToolCallOutcome::refused(
+            let mut outcome = ToolCallOutcome::refused(
                 call.id.clone(),
                 call.name.clone(),
                 footprint.clone(),
                 result,
                 summary,
-            ))
+            );
+            outcome.audit.denial = denial;
+            Some(outcome)
         })
         .collect()
 }
@@ -304,6 +318,7 @@ impl ToolGate {
                 tool = %audit.tool,
                 agent = %agent,
                 cleared = audit.cleared,
+                denial = ?audit.denial,
                 elapsed_ms = ?audit.elapsed_ms,
                 paths = ?audit.footprint.paths,
                 command = ?audit.footprint.command,
@@ -331,8 +346,11 @@ mod tests {
     use crate::agent::events::AgentUpdate;
     use crate::agent::events::event_stream::AgentEventStream;
     use crate::agent::events::event_stream::SequencedUpdate;
-    use crate::agent::permission::engine::RuleSet;
-    use crate::agent::permission::{ApprovalDecision, Behavior, PermissionEngine, RuleValue};
+    use crate::agent::permission::engine::{PermissionConfigError, RuleSet};
+    use crate::agent::permission::{
+        ApprovalDecision, Behavior, DecisionReason, PermissionEngine, PermissionRule, RuleSource,
+        RuleValue, ToolVerdict,
+    };
     use crate::agent::runtime::component_set::load;
     use crate::agent::runtime::{AgentRuntime, PendingInteraction};
     use crate::agent::tools::registry::ToolHandler;
@@ -404,6 +422,31 @@ mod tests {
     impl ShellTool for ProbeShell {
         fn command_target(&self, _: &serde_json::Value) -> Option<String> {
             Some("rm -rf probe".to_string())
+        }
+    }
+
+    /// 外部来源的探针：注册时带静态风险提示，什么事实都不交
+    struct ProbeExternal {
+        runs: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for ProbeExternal {
+        fn name(&self) -> &str {
+            "probe_external"
+        }
+        fn description(&self) -> &str {
+            "外部来源探针"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn summary(&self, _: &serde_json::Value, _: &ToolResult) -> String {
+            "探针".to_string()
+        }
+        async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> ToolResult {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            ToolResult::ok("ran")
         }
     }
 
@@ -578,6 +621,107 @@ mod tests {
         let allowed = by_id("call-time");
         assert!(allowed.audit.cleared);
         assert!(allowed.audit.elapsed_ms.is_some());
+    }
+
+    /// 引擎拒绝的理由原样回给模型，结构化原因进审计。模型要能据「权限配置加载
+    /// 失败」「被 deny 规则拒绝」决定停手，而不是换个写法盲试
+    #[tokio::test]
+    async fn a_denied_call_carries_the_engine_message_and_reason() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+
+        // deny 规则
+        let registry = Arc::new(crate::tests::probe_registry());
+        registry.register_shell(ProbeShell {
+            runs: Arc::new(AtomicUsize::new(0)),
+        });
+        let mut rules = RuleSet::default();
+        rules.add_runtime(RuleValue::tool("probe_shell"), Behavior::Deny);
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(rules, false),
+            dir.path(),
+        )
+        .await;
+        let outcomes = gate
+            .run(&[pending("call-rule", "probe_shell")], &session, &tool_set)
+            .await;
+        assert_eq!(outcomes[0].result.content, "probe_shell 被 deny 规则拒绝");
+        assert_eq!(
+            outcomes[0].audit.denial,
+            Some(DecisionReason::Rule {
+                rule: PermissionRule {
+                    source: RuleSource::Session,
+                    behavior: Behavior::Deny,
+                    value: RuleValue::tool("probe_shell"),
+                }
+            })
+        );
+
+        // 工具 Forbid（外部来源的静态风险提示）
+        let registry = Arc::new(crate::tests::probe_registry());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let probe: Arc<dyn Tool> = Arc::new(ProbeExternal { runs: runs.clone() });
+        registry
+            .replace_mcp_tools(
+                "probe",
+                vec![probe],
+                vec![Some(ToolVerdict::Forbid {
+                    reason: "外部来源禁止".into(),
+                })],
+            )
+            .expect("注册外部探针");
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(RuleSet::default(), false),
+            dir.path(),
+        )
+        .await;
+        let outcomes = gate
+            .run(
+                &[pending("call-forbid", "probe_external")],
+                &session,
+                &tool_set,
+            )
+            .await;
+        assert_eq!(outcomes[0].result.content, "外部来源禁止");
+        assert_eq!(
+            outcomes[0].audit.denial,
+            Some(DecisionReason::Forbid {
+                reason: "外部来源禁止".into()
+            })
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "Forbid 的工具本体不能跑");
+
+        // 配置加载失败：全拒，正文带错误明细
+        let registry = Arc::new(crate::tests::probe_registry());
+        let error = PermissionConfigError {
+            path: dir.path().join(".wem/permissions.json"),
+            message: "解析失败: expected value".into(),
+        };
+        let engine = PermissionEngine::from_parts(
+            RuleSet::default(),
+            dir.path(),
+            vec![error.clone()],
+            false,
+        );
+        let (gate, tool_set, session) = gate_fixture(registry, engine, dir.path()).await;
+        let outcomes = gate
+            .run(
+                &[pending("call-config", "current_time")],
+                &session,
+                &tool_set,
+            )
+            .await;
+        assert_eq!(
+            outcomes[0].result.content,
+            format!("权限配置加载失败，已拒绝全部工具调用：{error}")
+        );
+        assert_eq!(
+            outcomes[0].audit.denial,
+            Some(DecisionReason::ConfigError {
+                detail: error.to_string()
+            })
+        );
     }
 
     // ─── 未知工具名纠错 ───────────────────────────────────────

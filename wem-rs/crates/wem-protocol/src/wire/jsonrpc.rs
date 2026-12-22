@@ -27,10 +27,13 @@ pub const NOT_INITIALIZED: i64 = -32004;
 
 // ─── 消息形状 ─────────────────────────────────────────────────
 
-/// 请求 id（数字或字符串，JSON-RPC 允许两种）
+/// 报文 id（JSON-RPC 允许数字或字符串）。Null 只有服务端在「认不出请求的 id」
+/// 时用：请求体根本不是合法 JSON，拿不到对方的 id，回包的 id 必须是 null
+/// （JSON-RPC 2.0 对 parse error / invalid request 的规定）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Id {
+    Null,
     Num(i64),
     Str(String),
 }
@@ -109,6 +112,37 @@ impl<'a, T: serde::Serialize> NotificationRef<'a, T> {
             jsonrpc: "2.0",
             method,
             params,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Id, PARSE_ERROR, Request, Response};
+
+    /// JSON-RPC 2.0：认不出请求的 id（parse error）时回包写 null，不拿 0 冒充一个编号
+    #[test]
+    fn parse_error_response_carries_a_null_id() {
+        let response = Response::error(Id::Null, PARSE_ERROR, "not json".into());
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": PARSE_ERROR, "message": "not json" },
+            })
+        );
+    }
+
+    /// 两种请求 id 原样往返；null 也能读进来（客户端拿它当普通 id 回带）
+    #[test]
+    fn request_ids_round_trip_as_number_string_or_null() {
+        for id in [Id::Num(7), Id::Str("abc".into()), Id::Null] {
+            let request = Request::new(id.clone(), "session.send", serde_json::json!({}));
+            let wire = serde_json::to_value(&request).unwrap();
+            assert_eq!(wire["id"], serde_json::to_value(&id).unwrap());
+            let parsed: Request = serde_json::from_value(wire).unwrap();
+            assert_eq!(parsed.id, id);
         }
     }
 }

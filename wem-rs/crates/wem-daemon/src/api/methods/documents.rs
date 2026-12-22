@@ -6,6 +6,8 @@
 //! 改动的请求都可以带 version，是调用方读到的版本。带了，而文档此后被别人改过，
 //! 请求就被拒绝。人的操作按锚点生效，不带它；AI 的操作应该带。
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -46,38 +48,60 @@ struct RenameDocumentParams {
     version: Option<String>,
 }
 
-pub(crate) fn list(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn list(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: WorkspaceParams = decode(params)?;
-    let documents = knowledge
-        .list_documents(&p.workspace)?
-        .into_iter()
-        .map(outbound::document_summary_view)
-        .collect();
-    to_value(DocumentList { documents })
+    let knowledge = knowledge.clone();
+    let documents = crate::api::blocking(move || {
+        knowledge
+            .list_documents(&p.workspace)
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(DocumentList {
+        documents: documents
+            .into_iter()
+            .map(outbound::document_summary_view)
+            .collect(),
+    })
 }
 
 /// documents.get：打开一篇文档，拿整棵树和它此刻的版本号
-pub(crate) fn get(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn get(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: DocParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(
-        knowledge.document(&p.workspace, &p.doc_id)?,
-    ))
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .document(&p.workspace, &p.doc_id)
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
 }
 
 /// documents.create：新建一篇文档，文件名用标题
-pub(crate) fn create(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn create(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: CreateDocumentParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(
-        knowledge.create_document(&p.workspace, &p.folder, &p.title)?,
-    ))
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .create_document(&p.workspace, &p.folder, &p.title)
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
 }
 
 /// documents.rename：改标题，文件名跟着走，文档 ID 不变
-pub(crate) fn rename(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn rename(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: RenameDocumentParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(
-        knowledge.rename_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.title)?,
-    ))
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .rename_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.title)
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
 }
 
 #[cfg(test)]
@@ -97,7 +121,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
 
-        let created = new_document(&fixture, "第一篇");
+        let created = new_document(&fixture, "第一篇").await;
         assert_eq!(created["document"]["title"], "第一篇");
         assert_eq!(created["document"]["children"], json!([]));
         assert!(created["version"].as_str().is_some_and(|v| !v.is_empty()));
@@ -108,10 +132,13 @@ mod tests {
             &fixture.with_workspace(json!({ "doc_id": doc_id })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(opened, created, "打开拿到的就是刚建的那一版");
 
-        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge).unwrap();
+        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+            .await
+            .unwrap();
         assert_eq!(
             listed["documents"],
             json!([{
@@ -127,13 +154,14 @@ mod tests {
     async fn errors_say_what_was_wrong() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "笔记");
+        let doc = new_document(&fixture, "笔记").await;
         let doc_id = doc["document"]["id"].as_str().unwrap();
 
         let unknown = get(
             &fixture.with_workspace(json!({ "doc_id": "没有这篇" })),
             &fixture.knowledge,
         )
+        .await
         .unwrap_err();
         assert!(matches!(unknown, AppError::NotFound(_)), "{unknown}");
 
@@ -145,6 +173,7 @@ mod tests {
             })),
             &fixture.knowledge,
         )
+        .await
         .unwrap_err();
         assert!(matches!(no_anchor, AppError::BadRequest(_)), "{no_anchor}");
 
@@ -160,6 +189,7 @@ mod tests {
             })),
             &fixture.knowledge,
         )
+        .await
         .unwrap_err();
         assert!(
             matches!(bad_nesting, AppError::BadRequest(_)),
@@ -170,6 +200,7 @@ mod tests {
                 &fixture.with_workspace(json!({ "doc_id": doc_id })),
                 &fixture.knowledge
             )
+            .await
             .unwrap(),
             doc,
             "不合法的改动没有落下"
@@ -179,6 +210,7 @@ mod tests {
             &fixture.with_workspace(json!({ "title": "甲", "folder": ".." })),
             &fixture.knowledge,
         )
+        .await
         .unwrap_err();
         assert!(
             matches!(bad_folder, AppError::BadRequest(_)),
@@ -192,14 +224,15 @@ mod tests {
         let fixture = Fixture::new(root.path());
         let mut events = fixture.knowledge.subscribe();
 
-        let doc = new_document(&fixture, "甲");
+        let doc = new_document(&fixture, "甲").await;
         let doc_id = doc["document"]["id"].as_str().unwrap();
         rename(
             &fixture.with_workspace(json!({ "doc_id": doc_id, "title": "乙" })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
-        insert_block(&fixture, &doc, paragraph("p1", "一"), json!({}));
+        insert_block(&fixture, &doc, paragraph("p1", "一"), json!({})).await;
 
         let mut announced = Vec::new();
         while let Ok(event) = events.try_recv() {
@@ -216,7 +249,7 @@ mod tests {
     async fn a_file_changed_on_disk_is_picked_up_by_a_rescan() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "原来的标题");
+        let doc = new_document(&fixture, "原来的标题").await;
         let doc_id = doc["document"]["id"].as_str().unwrap();
         let mut events = fixture.knowledge.subscribe();
 
@@ -231,19 +264,25 @@ mod tests {
             &fixture.with_workspace(json!({ "doc_id": doc_id })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(opened["document"]["title"], "在磁盘上改过的标题");
-        assert!(matches!(
-            events.try_recv().unwrap(),
-            KnowledgeEvent::Changed { .. }
-        ));
+        // 盘上改动可能先被后台监听扫掉：rescan 自己就不再报变更，订阅者照样该收到
+        // 一条 Changed。两种来源都算数，等到一条为止，不赌它同步到账
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("五秒内应该收到变更通知");
+        assert!(
+            matches!(event, Ok(KnowledgeEvent::Changed { .. })),
+            "{event:?}"
+        );
     }
 
     #[tokio::test]
     async fn the_watcher_reports_an_external_change_within_a_second() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "原来的标题");
+        let doc = new_document(&fixture, "原来的标题").await;
         let mut events = fixture.knowledge.subscribe();
         // 等监听把刚才自己建文件的事件消化掉
         tokio::time::sleep(Duration::from_millis(600)).await;

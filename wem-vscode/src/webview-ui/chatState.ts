@@ -250,9 +250,8 @@ export function applyChatEvent(
           entry.kind === 'tool' && entry.id === event.id
             ? {
                 ...entry,
-                status: event.result_summary.startsWith('Error:')
-                  ? 'error'
-                  : 'done',
+                // is_error 是协议给的结构化判决，不从文案前缀猜
+                status: event.is_error ? 'error' : 'done',
                 result: event.result_summary,
               }
             : entry,
@@ -289,6 +288,43 @@ export function applyChatEvent(
           compact: event.compact,
         },
       }
+    case 'phase_changed': {
+      switch (event.phase) {
+        case 'cancelling':
+          // 取消可能来自别的客户端（TUI）：这一轮还在收尾，状态行要说清不是卡死
+          return { ...state, activity: '取消中…' }
+        // 其余阶段不展示：进行时状态行由增量与工具事件写，阶段词没有独立位置
+        case 'initializing':
+        case 'preparing_step':
+        case 'streaming_model':
+        case 'executing_tools':
+        case 'completed':
+        case 'cancelled':
+        case 'failed':
+          return state
+        default: {
+          const unknown: never = event.phase
+          console.warn('[chat] 未处理的阶段', unknown)
+          return state
+        }
+      }
+    }
+    case 'retry':
+      // 模型调用失败正在退避：状态行说明第几次、等多久、原因，别显得卡死。
+      // 结果由成功后的增量 / 下一个 retry / 最终 error 交代（usage 与队列记账不擦它）
+      return {
+        ...state,
+        activity: `模型调用失败，${Math.max(1, Math.round(event.delay_ms / 1000))}s 后重试（${event.attempt}/${event.max_attempts}）：${event.reason}`,
+      }
+    case 'tool_progress':
+      // 单条工具的进度文字没有位置：工具行只分 运行中 / 完成 / 失败
+      return state
+    case 'step_progress':
+      // 没有步数显示：进行时状态行只写当前动作
+      return state
+    case 'loop_end':
+      // 一批工具跑完不代表整轮结束（压缩、排队续跑会让它继续转）：界面只认 run_settled
+      return state
     case 'run_settled':
       return { ...state, streaming: false, activity: null }
     case 'error':
@@ -301,7 +337,11 @@ export function applyChatEvent(
           { kind: 'error', id: nextId('error'), message: event.message },
         ],
       }
-    default:
+    default: {
+      // 协议加了新事件而这里没落位：编译期报错（never）；运行期收到更新 daemon 的事件时留痕再忽略
+      const unknown: never = event
+      console.warn('[chat] 未处理的事件类型', unknown)
       return state
+    }
   }
 }

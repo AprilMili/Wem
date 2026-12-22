@@ -179,12 +179,6 @@ impl Session {
         let prepared_run =
             AgentRuntime::prepare_run(runtime.clone(), self.id.clone(), Some(work_lease)).await;
 
-        // 活的逐 agent 配置表：派发即登记（路由与投影按 id 读得到）
-        self.configs
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(agent_id.clone(), config.clone());
-
         // 登记：成员表 + agents 表
         let summary = crate::text::truncate_chars(task.trim(), 80);
         let started_at = crate::time::now_iso();
@@ -364,6 +358,11 @@ impl Session {
         let mut initial_context = context;
         initial_context.extend(trailing);
         let components = self.sub_components(&agent_id, sink).await;
+        // 活的逐 agent 配置表：fork 出生同样登记（路由与投影按 id 读得到）
+        self.configs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(agent_id.clone(), config.clone());
         let settings = crate::agent::sessions::settings::load(&self.deps.settings);
         let agent = crate::agent::assembly::create_agent(
             &config,

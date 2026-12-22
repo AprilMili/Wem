@@ -54,6 +54,12 @@ impl SessionRegistry {
         load_catalog(&self.deps.catalog).catalog.list_models()
     }
 
+    /// 模型清单（agent.model.list 的每条）：选择串 + 会话跟随下层时这个模型的生效档
+    /// 能选的档。合流与取接口同一处，所以 /model 浮层显示的就是设回 None 后会发的那一档
+    pub fn model_choices(&self) -> Vec<crate::agent::catalog::ModelChoice> {
+        load_catalog(&self.deps.catalog).catalog.model_choices()
+    }
+
     /// 当前这一版的选择串（`[agent].model` 的形状：`<端点或路由>/<模型>`）；
     /// 没配选择就回第一条已注册模型的名字
     pub fn model_selection(&self) -> String {

@@ -30,33 +30,30 @@ pub(crate) fn folder_of(config: &AgentConfig) -> Option<String> {
     (!ws.is_empty()).then_some(ws)
 }
 
-/// 建会话索引行：缺行才建，已有行一个字节都不动。
-///
-/// 自我幂等，调用方不需要先查 exists——首条用户消息（append.rs）与孤儿会话
-/// 恢复（SessionRegistry::load_session）都直接调用它。
+/// 会话归属：从 agent 登记配置推 folder（全局会话没有归属，否则就是配置里的
+/// 工作目录）。sessions.folder 唯一的推导处——建行时推一次，之后那一行就是
+/// 权威，配置改了也不回填。
 ///
 /// 配置读不出来与「登记行不存在」必须分开：前者按默认配置建行会把会话静默归成
 /// 全局会话（folder 为空），后者才是真的没有配置可推。
-pub fn materialize(db: &Db, agent_id: &str, session_id: &str, now: &str) -> Result<(), RepoError> {
-    db.transaction(|tx| materialize_in(tx, agent_id, Some(session_id), now).map(|_| ()))
-}
-
-/// 事务内的物化，交回用到的 folder（给 append_message_json 把「物化」与「计入」
-/// 一次写进去）
-pub(crate) fn materialize_in(
+pub(crate) fn folder_from_config(
     store: &dyn Store,
     agent_id: &str,
-    session_id: Option<&str>,
-    now: &str,
 ) -> Result<Option<String>, RepoError> {
     // 读坏就上抛（?）；缺行才是「没有配置可推」，按默认配置建行（归属为空即全局会话）
     let config = parse_config(store.agent_config(agent_id)?, agent_id)?.unwrap_or_default();
-    let folder = folder_of(&config);
-    let Some(session_id) = session_id else {
-        return Ok(None);
-    };
-    store.materialize_session(session_id, folder.as_deref().unwrap_or(""), now)?;
-    Ok(Some(folder.unwrap_or_default()))
+    Ok(folder_of(&config))
+}
+
+/// 建会话索引行（孤儿会话恢复用）：缺行才建，已有行一个字节都不动。
+///
+/// 自我幂等，调用方不需要先查 exists——首条用户消息（append.rs）与孤儿会话
+/// 恢复（SessionRegistry::load_session）都直接调用它。
+pub fn materialize(db: &Db, agent_id: &str, session_id: &str, now: &str) -> Result<(), RepoError> {
+    db.transaction(|tx| {
+        let folder = folder_from_config(tx, agent_id)?;
+        tx.materialize_session(session_id, folder.as_deref().unwrap_or(""), now)
+    })
 }
 
 // ─── 排队输入（转正前的暂存）───────────────────────────────────
@@ -75,8 +72,10 @@ pub(crate) fn write_input(
             message,
         } => InputWrite::Enqueue {
             id,
-            delivery: &serde_json::to_string(delivery).unwrap_or_default(),
-            payload: &serde_json::to_string(message).unwrap_or_else(|_| "{}".into()),
+            delivery: &serde_json::to_string(delivery)
+                .map_err(|error| RepoError::Corrupt(format!("投递时机序列化失败: {error}")))?,
+            payload: &serde_json::to_string(message)
+                .map_err(|error| RepoError::Corrupt(format!("排队输入序列化失败: {error}")))?,
         },
         InputCommand::Claim { ids } => InputWrite::Claim { ids },
     };

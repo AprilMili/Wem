@@ -74,7 +74,7 @@ pub struct PermissionSnapshotView {
     pub rules: Vec<PermissionRuleView>,
 }
 
-/// 决策原因 — 供 UI 呈现"为什么问/为什么允许"，也用于审计与排查
+/// 决策原因 — 供 UI 呈现「为什么问 / 为什么拒绝 / 为什么放行」，也用于审计与排查
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DecisionReasonView {
@@ -86,6 +86,14 @@ pub enum DecisionReasonView {
     },
     /// 钩子要求确认（与安全检查分开：界面与日志要能区分是谁在问）
     Hook {
+        reason: String,
+    },
+    /// 权限配置读不出来或解析失败：引擎 fail-closed，拒绝全部调用
+    ConfigError {
+        detail: String,
+    },
+    /// 工具级硬阻断，任何规则豁免不了
+    Forbid {
         reason: String,
     },
     /// 免打扰（bypass）开关放行——与「无规则命中」可区分，日志/界面

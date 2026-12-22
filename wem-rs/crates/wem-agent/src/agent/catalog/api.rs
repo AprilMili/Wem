@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use wem_agent_core::model::ModelApi;
+use wem_agent_core::model::{ModelApi, ThinkingLevel};
 
 use super::catalog::{Catalog, ModelEntry, ResolvedTurn};
 use super::resolve::first_candidate;
@@ -22,11 +22,14 @@ impl Catalog {
     ///   `AutoRouteProvider`（只包声明了这个模型的端点）
     ///
     /// 交了哪一家是装配的事——内核拿到的始终是一个 `ModelApi`
+    ///
+    /// thinking 是会话级的档位（None = 跟随）：与模型默认、端点默认、全局默认合流，
+    /// 再按选中模型声明的支持集夹取，取接口这一轮照生效的档发请求
     pub fn resolve_turn(
         &self,
         model: &str,
         temperature: Option<f32>,
-        thinking: Option<&str>,
+        thinking: Option<ThinkingLevel>,
         prompt_cache_key: Option<&str>,
     ) -> Result<ResolvedTurn, String> {
         // 显式点了模型名：按名字找声明它的那个端点
@@ -47,7 +50,7 @@ impl Catalog {
         &self,
         model: &str,
         temperature: Option<f32>,
-        thinking: Option<&str>,
+        thinking: Option<ThinkingLevel>,
         prompt_cache_key: Option<&str>,
     ) -> Result<ResolvedTurn, String> {
         let entry = self.resolve(model)?;
@@ -61,7 +64,7 @@ impl Catalog {
         &self,
         selection: &ModelSelection,
         temperature: Option<f32>,
-        thinking: Option<&str>,
+        thinking: Option<ThinkingLevel>,
         prompt_cache_key: Option<&str>,
     ) -> Result<ResolvedTurn, String> {
         let candidates = self.selection_candidates(selection)?;
@@ -71,11 +74,15 @@ impl Catalog {
             ModelSelectionPath::Endpoint(_) => {
                 Ok(self.endpoint_api(primary, temperature, thinking, prompt_cache_key))
             }
-            // 路由：每个候选各造一份接口，包成 AutoRouteProvider（endpoint 是路由名）
+            // 路由：每个候选各造一份接口，包成 AutoRouteProvider（endpoint 是路由名）。
+            // 档位按首选候选合流：路由先试的就是它，名册显示的也是它
             ModelSelectionPath::Route(name) => {
+                let effective = self.thinking_of(primary, thinking);
                 let mut routed: Vec<(String, Arc<dyn ModelApi>)> =
                     Vec::with_capacity(candidates.len());
                 for &entry in &candidates {
+                    // 每个候选按自己声明的支持集夹取：先试的那家失败后换上的，
+                    // 发出去的档对它自己也成立
                     let resolved =
                         self.endpoint_api(entry, temperature, thinking, prompt_cache_key);
                     routed.push((resolved.endpoint, resolved.api));
@@ -85,6 +92,7 @@ impl Catalog {
                     endpoint: name.clone(),
                     model: primary.model.clone(),
                     capabilities: primary.capabilities.clone(),
+                    thinking: effective,
                     api,
                 })
             }
@@ -93,17 +101,20 @@ impl Catalog {
 
     /// 一个条目交成这一轮的接口：模板写进本轮采样参数，交给造法，再套上端点的 id 与
     /// 地址（自报家门要知道名字）。固定端点、裸模型名与路由的每个候选都是这一份构造
+    ///
+    /// 档位的四层合流与夹取在这里做一次：造法拿到的 EndpointConfig 里已是生效的档
     fn endpoint_api(
         &self,
         entry: &ModelEntry,
         temperature: Option<f32>,
-        thinking: Option<&str>,
+        thinking: Option<ThinkingLevel>,
         prompt_cache_key: Option<&str>,
     ) -> ResolvedTurn {
+        let thinking = self.thinking_of(entry, thinking);
         let config = entry
             .config
             .clone()
-            .for_turn(entry.model.clone(), temperature, thinking)
+            .for_turn(entry.model.clone(), temperature, thinking.level)
             .with_prompt_cache_key(prompt_cache_key);
         let api: Arc<dyn ModelApi> = Arc::new(Endpoint {
             id: entry.info.id.clone(),
@@ -115,6 +126,7 @@ impl Catalog {
             endpoint: entry.info.id.clone(),
             model: entry.model.clone(),
             capabilities: entry.capabilities.clone(),
+            thinking,
             api,
         }
     }
@@ -124,6 +136,9 @@ impl Catalog {
 mod tests {
     use super::super::test_support::*;
     use super::*;
+    use crate::agent::catalog::declaration::ModelInfo;
+    use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
+    use wem_agent_core::model::ThinkingLevel::{self, High, Low, Medium, Off};
     use wem_agent_core::model::{EndpointConfig, ModelApiFactory, ModelApiKind};
 
     /// 路由选择：候选 = 路由列出的端点里声明了这个模型的那几家（顺序不变），第一家
@@ -244,5 +259,86 @@ mod tests {
         assert!(error.contains("gateway"), "{error}");
         assert!(error.contains("gpt-x"), "{error}");
         assert!(error.contains("gw-model"), "要点名它声明了什么：{error}");
+    }
+
+    /// 取接口那一轮：四层合流后按生效的档造接口；名册（resolve_window）显示的是同一份。
+    /// 能选的档 = 关闭 + 模型声明支持的
+    #[test]
+    fn a_turn_is_built_with_the_effective_thinking_level() {
+        // 端点默认 low；模型声明支持 medium / high，自己的默认是 high
+        let mut endpoint = routed_endpoint("glm", "https://glm.invalid", &[]);
+        endpoint.1.thinking = Some(Low);
+        endpoint.1.models = vec![ModelInfo {
+            id: "m".into(),
+            thinking: Some(High),
+            capabilities: Some(wem_agent_core::model::ModelCapabilities {
+                context_window: 200_000,
+                max_output: 8_192,
+                input: wem_agent_core::model::ModelInput {
+                    text: true,
+                    image: false,
+                },
+                thinking_levels: vec![Medium, High],
+                cost: wem_agent_core::model::ModelCost::default(),
+            }),
+        }];
+
+        /// 记下造法每一步拿到的档：接口照的是夹取之后的
+        #[derive(Default)]
+        struct Recording(std::sync::Mutex<Vec<ThinkingLevel>>);
+        impl ModelApiFactory for Recording {
+            fn build(&self, _: ModelApiKind, config: &EndpointConfig) -> Arc<dyn ModelApi> {
+                self.0
+                    .lock()
+                    .expect("测试替身的锁未被毒化")
+                    .push(config.thinking);
+                Arc::new(Stub(Ok("hello")))
+            }
+        }
+        let recording = Arc::new(Recording::default());
+        let registry = Catalog::from_endpoints_with(vec![endpoint], recording.clone())
+            .expect("registry")
+            .with_thinking_default(Medium);
+
+        for (session, requested, level, layer) in [
+            (Some(High), High, High, ThinkingLayer::Session),
+            // 会话要 low，模型只有 medium / high：向上夹到 medium
+            (Some(Low), Low, Medium, ThinkingLayer::Session),
+            // 会话没设：跟随模型自己的默认
+            (None, High, High, ThinkingLayer::Model),
+        ] {
+            let config = AgentConfig {
+                thinking: session,
+                ..AgentConfig::default()
+            };
+            let resolved = registry
+                .resolve_turn("", config.temperature, config.thinking, None)
+                .expect("解析");
+            assert_eq!(
+                resolved.thinking,
+                EffectiveThinking {
+                    requested,
+                    level,
+                    layer
+                },
+                "{session:?}"
+            );
+            assert_eq!(resolved.thinking.is_clamped(), level != requested);
+            let shown = registry.resolve_window(&config);
+            assert_eq!(
+                shown.thinking, resolved.thinking,
+                "名册显示的必须就是本轮真用的：{session:?}"
+            );
+        }
+        assert_eq!(
+            *recording.0.lock().expect("测试替身的锁未被毒化"),
+            vec![High, Medium, High]
+        );
+        assert_eq!(
+            registry
+                .resolve_window(&AgentConfig::default())
+                .thinking_levels,
+            vec![Off, Medium, High]
+        );
     }
 }

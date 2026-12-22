@@ -123,7 +123,9 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 
 **什么时候生效：下一轮对话。** 正在跑的那一轮对话不会被打断，跑完自然切到新配置。
 
-**两阶段提交，保证不会「换一半」。** 顺序是：`config/watch` 先读好新配置（`config::file::read_config`），再交给 `config::file::apply`；里面的 `SessionRegistry::reload_config` 把 endpoints 建成新的模型表、重建 hook 引擎，**全部构建成功，才**替换运行时共享句柄和配置快照。任何一步失败都保留旧状态，不会出现「配置已经是新的、运行时还是旧的一半」这种分裂。MCP 连接不在这一步等：新的 server 列表只投给后台的对齐循环，保存立刻返回。
+**两阶段提交，保证不会「换一半」。** 顺序是：`config/watch` 先读好新配置（`config::file::read_config`），再经 `config::commit` 交给 `SessionRegistry::reload` 把 endpoints 建成新的模型表、重建 hook 引擎，**全部构建成功，才**替换运行时共享句柄和配置快照。任何一步失败都保留旧状态，不会出现「配置已经是新的、运行时还是旧的一半」这种分裂。MCP 连接不在这一步等：新的 server 列表只投给后台的对齐循环，保存立刻返回。
+
+**表单保存不会被自己触发第二次重载。** 界面保存先把新配置应用进运行时、再落盘；监听 300 毫秒后读回同一份文件。daemon 记着喂出当前快照的那份文件原文（`config/file.rs` 的 `Applied`），重载先比原文，一样就跳过（`config/commit.rs` 的 `reload_from_disk` 交回 `None`）。
 
 这里还有一条界线：**内核（core）不碰文件系统**。读哪个文件、什么时候读，由 daemon 决定，读好了再把结果交给内核。
 
@@ -150,7 +152,7 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 | `daemon_main` | `wem daemon` 子命令的入口（日志、初始化、启动服务） |
 | `init` | 初始化序列：配置 → 数据库 → 模型 → 工具 → 运行时 → 知识库（建各部件的唯一入口） |
 | `knowledge` | 知识库服务：所有打开着的工作空间，每个工作空间一把锁、一个盯着它文件夹的监听。打开过的记在数据目录的 `workspaces.json`。文档只从这里改 |
-| `api/server` | axum 应用：health 与资源两个 HTTP 路由，加 `/ws` |
+| `api/server` | axum 应用：health 与资源两个 HTTP 路由，加 `/ws`；`ServingDaemon` 与 `serve_bound`（常驻进程与集成测试共用同一份装配） |
 | `process/retirement` | 退休监控（`retirement_watchdog`）：连接归零又没有活干时退出 |
 | `state` | `DaemonState`：一个持有 `SessionRegistry` 的薄容器，`api` 和 `init` 共用 |
 | `api` | 对外接口层：`mod.rs` 是唯一的路由表（方法名 → 处理函数），`error.rs` 把领域错误翻成 JSON-RPC 错误码 |
@@ -159,7 +161,7 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 | `api/wire/stream` | 每连接的发送队列（sink）、订阅与续传（subscription）、事件投影与知识库变更广播（projection） |
 | `config/settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
 | `config/file` | `wem.json` 的查找、解析、快照、原子写，缺省值的补齐 |
-| `config/watch` | 文件监视、防抖、读新配置交给 `config::file::apply` |
+| `config/watch` | 文件监视、防抖、把新配置交给 `config::commit`（提交与落盘顺序在 `config/commit.rs`） |
 | `config/validate` | 落盘前的取值校验（`validate_mcp_servers`）与判定「这是不是打码值」（`is_masked_key`，前缀来自协议层的 `MASKED_KEY_PREFIX`）：非法输入退回表单，不写进文件 |
 | `mcp_align` | MCP 对齐的后台循环：保存与热重载只投递最新的 server 列表，连续改动合并成首轮加收尾一轮 |
 | `process/process_lifetime` | 进程生命周期兜底（`install`）：Windows 上把 daemon 放进 `KILL_ON_JOB_CLOSE` 的 Job Object，daemon 退出或被杀时它派生的 shell / hook / MCP 进程一起清理 |

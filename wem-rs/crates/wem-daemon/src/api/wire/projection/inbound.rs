@@ -4,9 +4,12 @@
 //! 唯一的翻译处：线上多一个变体、一个字段时，这里先编译不过，逼着决定内核要不要
 //! 跟着变。出线方向在 outbound.rs。
 
+use wem_agent_core::model::ThinkingLevel;
+
 use wem_agent::agent::config::AgentConfig;
 use wem_agent::agent::inbox::DeliveryTiming;
 use wem_agent::agent::permission::{ApprovalDecision, RuleValue};
+use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::permission;
 use wem_protocol::wire::agent::run::DeliveryMode;
 use wem_protocol::wire::agent::session::CreateSessionRequest;
@@ -15,7 +18,7 @@ use wem_protocol::wire::knowledge::{BlockChange, BlockNodeView, Position};
 // ─── 会话创建 ──────────────────────────────────────────────────
 
 /// sessions.create 的请求 → 会话的能力配置。可选字段覆盖缺省，空串按「没设」
-/// 处理（system_prompt / thinking 都是空串等于恢复默认）
+/// 处理（system_prompt 空串等于恢复默认）
 pub(crate) fn agent_config(request: CreateSessionRequest) -> AgentConfig {
     let CreateSessionRequest {
         model,
@@ -50,17 +53,21 @@ pub(crate) fn agent_config(request: CreateSessionRequest) -> AgentConfig {
     if global.unwrap_or(false) {
         config.is_global = true;
     }
-    if let Some(thinking) = thinking {
-        config.thinking = if thinking.is_empty() {
-            None
-        } else {
-            Some(thinking)
-        };
-    }
+    config.thinking = thinking.map(thinking_level);
     if let Some(sources) = enabled_sources {
         config.enabled_sources = sources;
     }
     config
+}
+
+/// 思考档位四档一一对应（线上 → 内核）。非法值到不了这里：serde 在解参数时就拒了
+pub(crate) fn thinking_level(level: ThinkingLevelView) -> ThinkingLevel {
+    match level {
+        ThinkingLevelView::Off => ThinkingLevel::Off,
+        ThinkingLevelView::Low => ThinkingLevel::Low,
+        ThinkingLevelView::Medium => ThinkingLevel::Medium,
+        ThinkingLevelView::High => ThinkingLevel::High,
+    }
 }
 
 // ─── 投递与审批回执 ────────────────────────────────────────────

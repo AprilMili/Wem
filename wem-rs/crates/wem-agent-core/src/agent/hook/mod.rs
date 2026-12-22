@@ -2,7 +2,8 @@
 //!
 //! 协议：
 //! - stdin 喂完整 payload：{"event", "session_id", "cwd", "tool", "tool_input", "tool_result"?}
-//! - 退出码三级：0 = 放行；1 = 给用户看的错误（显示不阻断）；2 = 给模型的阻塞错误
+//! - 退出码三级：0 = 放行；1 = 给用户看的错误（显示不阻断）；2 = 给模型的阻塞错误；
+//!   其余退出码与没有退出码（被信号终止）不是结论，按执行失败处理
 //! - stdout 以 { 开头时尝试 JSON 决策：
 //!   {"decision": "block"|"approve"|"ask", "reason", "updatedInput"?, "additionalContext"?}
 //!   - block → 同 exit 2（收窄）

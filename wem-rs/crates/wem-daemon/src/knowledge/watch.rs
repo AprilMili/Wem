@@ -58,7 +58,16 @@ impl Knowledge {
                 while let Ok(Some(())) = tokio::time::timeout(DEBOUNCE, rx.recv()).await {}
                 // 等的这一会儿工作空间被关掉了，就不用再扫
                 if let Some(opened) = weak.upgrade() {
-                    scan_and_announce(&opened, &events, &handle);
+                    // 扫盘与 sqlite 是同步活：挪到阻塞线程，不占 async worker
+                    let events = events.clone();
+                    let handle = handle.clone();
+                    if let Err(error) = tokio::task::spawn_blocking(move || {
+                        scan_and_announce(&opened, &events, &handle)
+                    })
+                    .await
+                    {
+                        tracing::error!(%error, "扫描任务异常退出");
+                    }
                 }
             }
         });

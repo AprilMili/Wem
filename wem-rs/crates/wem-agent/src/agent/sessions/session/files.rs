@@ -346,7 +346,12 @@ async fn authorize(
     });
     match decision {
         Decision::Allow { .. } => Ok(()),
-        Decision::Ask { message, .. } | Decision::Deny { message, .. } => {
+        Decision::Ask {
+            message, reason, ..
+        }
+        | Decision::Deny { message, reason } => {
+            // 正文给调用方，结构化原因留痕：排查「预览为什么打不开」要看得到命中的是哪条规则
+            tracing::warn!(tool = %tool, reason = ?reason, "只读预览被权限门拦下");
             Err(FileReadError::Denied(message))
         }
     }

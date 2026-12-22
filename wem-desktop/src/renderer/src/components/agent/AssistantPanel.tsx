@@ -13,6 +13,7 @@ import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
 import { ChatView, type ChatCommand } from './ChatView'
 import { emptyContext, type ThinkingLevel } from '@/stores/chat-kit'
 import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
+import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
 
 /** 助手无 /new（单会话，不新建） */
 const ASSISTANT_COMMANDS: ChatCommand[] = [
@@ -24,6 +25,7 @@ const ASSISTANT_COMMANDS: ChatCommand[] = [
 
 /** 分片还没建好（刚挂上那一瞬）时用的空上下文：稳定引用 */
 const NO_CTX = emptyContext()
+const NO_READINESS: ReadinessFindingView[] = []
 const KEY = ASSISTANT_TAB_ID
 
 export function AssistantPanel() {
@@ -32,6 +34,7 @@ export function AssistantPanel() {
   const ctx = shard?.ctx ?? NO_CTX
   const model = shard?.model ?? ''
   const thinking = shard?.thinking ?? 'default'
+  const readiness = shard?.agents.find((agent) => agent.id === 'main')?.readiness ?? NO_READINESS
   const models = useModelStore((s) => s.models)
 
   useEffect(() => {
@@ -73,6 +76,7 @@ export function AssistantPanel() {
       models={models}
       model={model}
       thinking={thinking}
+      readiness={readiness}
       commands={ASSISTANT_COMMANDS}
       placeholder="和助手聊聊…（/ 命令 · @ 引用）"
       emptyTitle="和助手聊点什么"

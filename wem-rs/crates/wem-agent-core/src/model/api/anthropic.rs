@@ -11,7 +11,7 @@ use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::model::config::normalize_model;
+use crate::model::config::{ThinkingLevel, normalize_model};
 use crate::model::vocabulary::content::ContentBlock;
 use crate::model::vocabulary::role::Role;
 
@@ -40,9 +40,18 @@ struct MessagesRequest {
     stream: bool,                     // true = SSE 流式返回，false = 一次性返回
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<serde_json::Value>, // 扩展思考（{"type":"enabled","budget_tokens":N}）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_config: Option<serde_json::Value>, // 思考强度（{"effort":"high"/"max"}，deepseek 档位）
 }
+
+// ─── 思考预算 ─────────────────────────────────────────────────
+//
+// 默认表的依据是 pi-agent 的 anthropic-messages.ts：low 2048、medium 8192；high 取 16384。
+// Anthropic 要求 budget_tokens 小于 max_tokens，pi 另给正文留至少 1024：
+// 两道限制合成一条——预算最高到 max_tokens - 1024
+const THINKING_BUDGET_TOKENS_LOW: u32 = 2_048;
+const THINKING_BUDGET_TOKENS_MEDIUM: u32 = 8_192;
+const THINKING_BUDGET_TOKENS_HIGH: u32 = 16_384;
+/// 思考之外至少留给正文的输出 token
+const MIN_ANSWER_TOKENS: u32 = 1_024;
 
 // ─── AnthropicProvider ─────────────────────────────────────────
 
@@ -231,6 +240,18 @@ impl AnthropicMessages {
             .collect()
     }
 
+    /// thinking 字段：端点写了预算用它，否则用这一档的默认值；
+    /// 都不超过 max_tokens - 1024（见 THINKING_BUDGET_TOKENS_* 旁的说明）
+    fn thinking_body(&self, default_budget_tokens: u32) -> serde_json::Value {
+        let ceiling = self.config.max_tokens.saturating_sub(MIN_ANSWER_TOKENS);
+        let budget_tokens = self
+            .config
+            .thinking_budget
+            .unwrap_or(default_budget_tokens)
+            .min(ceiling);
+        serde_json::json!({ "type": "enabled", "budget_tokens": budget_tokens })
+    }
+
     /// 组装 /v1/messages 请求体（流式）。cache 为 true 时打三段缓存断点：
     /// system 尾、tools 尾、最后一条消息的最后一个块——断点让服务端缓存
     /// 「最长公共前缀」，身份段不再带时间戳（前缀稳定）后，重复部分
@@ -288,16 +309,13 @@ impl AnthropicMessages {
                 .temperature
                 .filter(|temperature| *temperature != 0.0),
             stream: true,
-            // 扩展思考：开关未显式关闭就开（Some(false) 才关）；预算可配，默认 4096
-            thinking: (self.config.thinking_enabled != Some(false)).then(|| {
-                let budget = self.config.thinking_budget.unwrap_or(4096);
-                serde_json::json!({ "type": "enabled", "budget_tokens": budget })
-            }),
-            output_config: self
-                .config
-                .reasoning_effort
-                .as_ref()
-                .map(|e| serde_json::json!({ "effort": e })),
+            // 思考：关着不发字段；开着按档位给预算（见 thinking_body）
+            thinking: match self.config.thinking {
+                ThinkingLevel::Off => None,
+                ThinkingLevel::Low => Some(self.thinking_body(THINKING_BUDGET_TOKENS_LOW)),
+                ThinkingLevel::Medium => Some(self.thinking_body(THINKING_BUDGET_TOKENS_MEDIUM)),
+                ThinkingLevel::High => Some(self.thinking_body(THINKING_BUDGET_TOKENS_HIGH)),
+            },
         }
     }
 }
@@ -455,7 +473,6 @@ impl ModelApi for AnthropicMessages {
         // 非流式、且不开 thinking：摘要是整理，不需要模型长篇思考
         body.stream = false;
         body.thinking = None;
-        body.output_config = None;
 
         let endpoints = Self::messages_endpoints(&self.config.base_url);
         let mut body_text = self.send_and_read(&endpoints[0], &body).await?;
@@ -841,6 +858,54 @@ mod tests {
         let stripped =
             AnthropicMessages::convert_messages(&msgs, false, false, false, "<no-vision>");
         assert_eq!(stripped[0]["content"], "ok");
+    }
+
+    /// 思考：关着不发字段；开着按档位给预算，端点写了 thinking_budget 哪一档都用它；
+    /// 预算最高到 max_tokens - 1024（给正文留的）
+    #[test]
+    fn thinking_budget_follows_the_level_or_the_endpoint() {
+        let thinking_of = |thinking, thinking_budget, max_tokens| {
+            let client = AnthropicMessages::new(
+                EndpointConfig {
+                    model: "m".into(),
+                    max_tokens,
+                    thinking_budget,
+                    no_vision_text: Some("<no-vision>".into()),
+                    ..EndpointConfig::default()
+                }
+                .for_turn("m".into(), None, thinking),
+            );
+            serde_json::to_value(client.build_body("SYS", &[], false, &[], false, false))
+                .expect("请求体可序列化")["thinking"]
+                .clone()
+        };
+        // 输出上限给得够宽（32768），默认表不受 max_tokens - 1024 那条约束
+        assert_eq!(thinking_of(ThinkingLevel::Off, None, 32_768), Value::Null);
+        for (level, budget_tokens) in [
+            (ThinkingLevel::Low, 2_048),
+            (ThinkingLevel::Medium, 8_192),
+            (ThinkingLevel::High, 16_384),
+        ] {
+            assert_eq!(
+                thinking_of(level, None, 32_768),
+                serde_json::json!({ "type": "enabled", "budget_tokens": budget_tokens }),
+                "{level:?}"
+            );
+        }
+        // 端点写了预算：哪一档都用它
+        assert_eq!(
+            thinking_of(ThinkingLevel::High, Some(4_096), 32_768),
+            serde_json::json!({ "type": "enabled", "budget_tokens": 4_096 })
+        );
+        // 预算最高到输出上限减 1024：默认表与端点写的都受这条约束
+        assert_eq!(
+            thinking_of(ThinkingLevel::High, None, 8_192),
+            serde_json::json!({ "type": "enabled", "budget_tokens": 7_168 })
+        );
+        assert_eq!(
+            thinking_of(ThinkingLevel::Medium, Some(9_999), 8_192),
+            serde_json::json!({ "type": "enabled", "budget_tokens": 7_168 })
+        );
     }
 
     #[test]

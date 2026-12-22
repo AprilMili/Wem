@@ -1,5 +1,6 @@
 //! 居中浮层状态。浮层只描述当前打开的内容，不承载独立页面的数据。
 
+use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::rewind::RewindPointView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +18,9 @@ pub struct OverlayState {
     pub selected: usize,
     pub history_filter: String,
     pub rewind_points: Vec<RewindPointView>,
+    /// 模型浮层里待生效的思考档（←/→ 在高亮模型能选的档里循环）：None = 没
+    /// 动过，按 Enter 不改会话档。换高亮行、关闭、重开都回到 None
+    pub pending_thinking: Option<ThinkingLevelView>,
 }
 
 impl OverlayState {
@@ -27,6 +31,7 @@ impl OverlayState {
             selected: 0,
             history_filter: String::new(),
             rewind_points: Vec::new(),
+            pending_thinking: None,
         }
     }
 
@@ -37,6 +42,7 @@ impl OverlayState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.pending_thinking = None;
     }
 
     pub fn filtered_history(&self, history: &[String]) -> Vec<usize> {

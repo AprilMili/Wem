@@ -471,7 +471,12 @@ mod tests {
             );
         }
         assert_eq!(
-            registry.resolve_window("  glm-5.3  ").0,
+            registry
+                .resolve_window(&crate::agent::config::AgentConfig {
+                    model: "  glm-5.3  ".into(),
+                    ..Default::default()
+                })
+                .model,
             "glm-5.3",
             "窗口查询用的也是去掉空白的名字"
         );

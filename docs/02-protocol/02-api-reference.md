@@ -57,7 +57,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 | 码         | 什么时候出现                                   |
 | ---------- | ---------------------------------------------- |
-| `-32700` | 发过来的不是合法 JSON                          |
+| `-32700` | 发过来的不是合法 JSON（认不出请求的 id，回包的 `id` 是 `null`） |
 | `-32602` | 参数错：字段缺失、类型不对、取值非法         |
 | `-32603` | 服务端内部错误                                 |
 | `-32001` | 引用的东西不存在（会话 id、文档 id、块 id 等） |
@@ -91,11 +91,13 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "model": "deepseek-chat",         // string，可选：这次会话用哪个模型
   "temperature": 0.7,               // number，可选：采样温度
   "system_prompt": "你是…",          // string，可选：自定义系统提示
-  "working_dir": "L:/proj",         // string，可选：工作目录（agent 读写文件的根）
+  "folder": "L:/proj",              // string，可选：会话归属的文件夹（绝对路径；不给 = 全局助手）
   "allowed_tools": ["read_file"],   // string[]，可选：限定可用工具
   "enabled_sources": ["mcp:github"], // string[]，可选：创建时启用的可选来源
-  "global": false,                  // bool，可选：true = 全局助手会话（不属于任何文件夹）
-  "thinking": "high"                // string，可选：思考档位 off/low/medium/high
+  "global": false,                  // bool，可选：true = 全局助手会话（folder 归 null）
+  "thinking": "high"                // "off" | "low" | "medium" | "high"，可选：会话级思考档位
+                                    //   不给 = 跟随（模型 > 端点 > 全局，全局缺省 medium）
+                                    //   模型不支持这一档时向上夹到最近的可用档，夹过在名册里标出来
 }
 ```
 
@@ -114,18 +116,18 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 **请求参数**
 
 ```json
-{ "workspace": "L:/proj" }          // string，可选：只看这个文件夹下的会话；不传 = 看全部
+{ "folder": "L:/proj" }            // string，可选：只看这个文件夹下的会话；不传 = 看全部
 ```
 
 **返回体**
 
 ```json
 { "sessions": [
-  { "id": "s1", "title": "修一下测试", "updated_at": "1727…", "message_count": 12, "workspace": "L:/proj" }
+  { "id": "s1", "title": "修一下测试", "updated_at": "1727…", "message_count": 12, "folder": "L:/proj" }
 ] }
 ```
 
-每条都是一个摘要：id、标题、最后更新时间、消息条数、所属文件夹。`workspace` 有可能不出现，那表示这是一个全局会话。
+每条都是一个摘要：id、标题、最后更新时间、消息条数、所属文件夹。`folder` 有可能不出现，那表示这是一个全局会话。
 
 ### `session.subscribe` — 打开会话并建立元数据订阅
 
@@ -142,7 +144,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 ```json
 {
   "session_id": "s1",
-  "workspace": "L:/proj",
+  "folder": "L:/proj",
   "roster": { "main_agent": {}, "sub_agents": [], "tasks": [] },
   "queued_inputs": [],
   "main_agent": {
@@ -157,6 +159,16 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 历史来自 `AgentMessageLog` 的原始记录；模型上下文不会通过这个响应泄露。
 
 `roster` 的每一行带 `readiness`：装配自检的发现，空数组表示都过了；每项是 `{ "level": "error"|"warning", "message": "…" }`（`error` = 跑不起来，`warning` = 跑得起来、第一次用到那一块才会碰壁）。只有主 / 子 agent 行会填，任务行恒为空。`session.metadata` 通知里的 roster 是同一份。
+
+主 / 子 agent 行还带生效的思考档位，三个字段：
+
+| 字段 | 取值 | 含义 |
+|---|---|---|
+| `thinking` | `"off"` / `"low"` / `"medium"` / `"high"` | 这一行下一轮真正用的档。总有值，没有「没指定」 |
+| `thinking_source` | `"session"` / `"model"` / `"endpoint"` / `"global"` / `"clamped"` | 这一档从哪来：会话 > 模型 > 端点 > 全局里第一个指定了的。`clamped` = 要的档模型不支持，被夹到了最近的可用档（往上没有可用的就退成 `off`） |
+| `thinking_levels` | 上面的档位数组 | 当前模型能选的档，`off` 恒在排头；客户端选档只在里面循环。不思考的模型只有 `off` |
+
+任务行不跑模型，记 `off`、`global`、`["off"]`。`clamped` 不分层：全局默认被模型适配成能用的档也照实标。`main_agent.config`（`AgentConfigView`）只放配置那一层的事实：`model` 与会话级思考档位 `thinking`（`"off"` / `"low"` / `"medium"` / `"high"` 或 `null`；`null` = 跟随下层，与 `sessions.set_model` 的显式 null 同义）。生效档位、来源、可选档只在名册行上，不在配置里重复一份。
 
 ### `sessions.destroy` — 销毁会话
 
@@ -186,9 +198,9 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "agent_id": "a1b2c3d4",     // string，可选：目标 agent（id 或派发时给的名字）
                               //   省略 = 主 agent
   "model": "deepseek-chat",   // string，可选：新模型名
-  "thinking": "high"          // string 或 null，可选：思考档位（会话级，只作用于主 agent）
-                              //   "off"/"low"/"medium"/"high" = 设成这个档
-                              //   显式 null = 恢复成端点默认（不思考）
+  "thinking": "high"          // "off" | "low" | "medium" | "high" 或 null，可选：思考档位（会话级，只作用于主 agent）
+                              //   一个档位 = 设成这个档；模型不支持时向上夹到最近的可用档
+                              //   显式 null = 跟随下层（模型 > 端点 > 全局）
 }
 ```
 
@@ -197,6 +209,8 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 ```json
 { "ok": true }
 ```
+
+改完名册立刻推一次 `session.metadata`：行的 `thinking` / `thinking_source` 是合流之后的样子，不必等下一轮。模型不支持的档不拒绝——存下要的档，按夹取后的档生效，`thinking_source` 写 `clamped`。
 
 **错误**：以下情况返回 `-32602`：两个字段都没给、`thinking` 给了非法值、`agent_id` 与 `thinking` 同时出现（档位是会话级，与「切某个子 agent 的模型」不是一个作用对象）、模型未注册、找不到该 agent。
 
@@ -525,7 +539,20 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 ### `agent.model.list` — 可用模型列表
 
-**请求参数**：`{}` · **返回体**：`{ "models": [ /* <端点 id>/<模型> */ ], "model": "<端点或路由>/<模型>" }`（`models` 是客户端直接显示、选中后原样发回的选择串，同名模型声明在多个端点时各占一条；`model` 是这一版的默认选择串，没配时是第一条已注册模型的名字）
+**请求参数**：`{}` · **返回体**：
+
+```json
+{
+  "models": [
+    {
+      "model": "glm/glm-5.3",              // 选择串 <端点 id>/<模型>：直接显示、选中后原样发回；同名模型声明在多个端点时各占一条，按字典序
+      "thinking_levels": ["off", "low", "medium", "high"], // 这个模型能选的档：关闭恒在排头；不思考的模型只有 ["off"]
+      "thinking": "medium"                 // 会话不设档（跟随下层）时这个模型的生效档：模型默认 > 端点默认 > 全局默认，已按支持集夹取
+    }
+  ],
+  "model": "glm/glm-5.3"                   // 这一版的默认选择串（<端点或路由>/<模型>；没配时是第一条已注册模型的名字）
+}
+```
 
 ### `agent.stats` — 统计快照
 

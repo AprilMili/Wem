@@ -62,8 +62,13 @@ impl Scheduled<'_> {
 
 /// 不执行的三种来由：各自的措辞与计数档位不同
 pub(super) enum Refusal {
-    /// 权限规则 / 工具 Forbid / PreToolUse 钩子拦下。理由由判定点写好
-    Denied(String),
+    /// 权限规则 / 工具 Forbid / PreToolUse 钩子拦下。message 是判定点写好的
+    /// 理由，原样回给模型——它据「配置加载失败」「被 deny 规则拒绝」决定停手，
+    /// 而不是换个写法盲试；reason 是同一件事的结构化形状，进审计
+    Denied {
+        message: String,
+        reason: DecisionReason,
+    },
     /// 本步工具集里没有这个工具（带的说明由业务出词，None = 内核只报不存在）
     Unknown(Option<String>),
     /// 参数解析或语义校验没过
@@ -204,7 +209,7 @@ impl ToolGate {
         }
         // 第二趟（只在判决时持锁）：整批一次判完，判决之外的活一样都不做
         let mut candidates = Vec::with_capacity(prepared.len());
-        let mut gate = self.components.permission.lock().await;
+        let gate = self.components.permission.lock().await;
         for candidate in prepared {
             let decision = gate.check(&ToolFacts {
                 name: &candidate.call.name,
@@ -213,12 +218,9 @@ impl ToolGate {
                 provider_verdict: candidate.entry.provider_verdict.clone(),
             });
             match decision {
-                Decision::Deny { .. } => scheduled.push(Scheduled::Refused {
+                Decision::Deny { message, reason } => scheduled.push(Scheduled::Refused {
                     call: candidate.call,
-                    refusal: Refusal::Denied(format!(
-                        "Permission denied for tool: {}",
-                        candidate.call.name
-                    )),
+                    refusal: Refusal::Denied { message, reason },
                     footprint: candidate.footprint,
                 }),
                 decision => candidates.push((candidate, decision)),
@@ -271,7 +273,10 @@ impl ToolGate {
                 crate::agent::hook::HookDecision::Block(message) => {
                     scheduled.push(Scheduled::Refused {
                         call,
-                        refusal: Refusal::Denied(format!("blocked by PreToolUse hook: {message}")),
+                        refusal: Refusal::Denied {
+                            message: format!("blocked by PreToolUse hook: {message}"),
+                            reason: DecisionReason::Hook { reason: message },
+                        },
                         footprint,
                     });
                     continue;

@@ -37,17 +37,6 @@ pub(crate) struct SubAgentStart<'a> {
 pub(crate) fn start_sub_agent(db: &Db, start: SubAgentStart<'_>) -> Result<(), String> {
     let config = serde_json::to_string(start.config).map_err(|error| error.to_string())?;
     let parent = main_agent_key(start.origin_session);
-    let messages: Vec<(String, String, bool)> = start
-        .initial_messages
-        .iter()
-        .map(|message| {
-            (
-                message.kind().to_string(),
-                serde_json::to_string(message).unwrap_or_else(|_| "{}".into()),
-                message.kind().is_history_visible(),
-            )
-        })
-        .collect();
     db.transaction(|tx| {
         tx.upsert_sub_agent(
             NewAgent {
@@ -60,14 +49,12 @@ pub(crate) fn start_sub_agent(db: &Db, start: SubAgentStart<'_>) -> Result<(), S
             },
             start.started_at,
         )?;
-        for (kind, payload, counted) in &messages {
-            crate::repo::session_repo::append_message_json(
+        for message in start.initial_messages {
+            crate::repo::session_repo::append_in_transaction(
                 tx,
                 start.id,
                 None,
-                kind,
-                payload,
-                *counted,
+                message,
                 start.started_at,
             )?;
         }

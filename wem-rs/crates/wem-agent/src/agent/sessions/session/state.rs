@@ -93,7 +93,7 @@ pub struct Session {
     /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionRegistry
     pub(crate) deps: SessionDeps,
     /// 逐 agent 的活配置表（与 ConfigSelector 同一份 Arc）：创建/派发写入，
-    /// `/model`、`/thinking` 与配置更新改写，roster 投影从这里读
+    /// `/model`（含思考档）与配置更新改写，roster 投影从这里读
     pub(crate) configs: crate::agent::sessions::model_selector::AgentConfigTable,
     /// 已启用的可选来源 id：与 SessionToolSurface 共享同一份（来源开关写它）
     pub(crate) enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,

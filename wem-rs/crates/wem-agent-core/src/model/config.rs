@@ -1,5 +1,7 @@
 //! EndpointConfig：一份模型服务的完整构造参数（地址、凭据、模型、生成参数），每个 Turn 开始时解析一次。
 
+use serde::{Deserialize, Serialize};
+
 /// 规范化模型名：剥离上下文标注后缀（[1M]/[200k] 等，展示约定，API 只认纯名；
 /// deepseek Responses 端点带标注直接 400）。三协议统一在请求前剥离，
 /// 能力查询同样按剥离后形态比对。
@@ -7,6 +9,34 @@ pub fn normalize_model(name: &str) -> String {
     match name.find('[') {
         Some(idx) if name.ends_with(']') => name[..idx].to_string(),
         _ => name.to_string(),
+    }
+}
+
+// ─── 思考档位 ─────────────────────────────────────────────────
+
+/// 思考档位，由低到高。线上与配置文件里写小写的线上名
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl ThinkingLevel {
+    /// 全部档位，由低到高。夹取按这个顺序从要的那一档往上找
+    pub const ALL: [ThinkingLevel; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+
+    /// 线上的名字（= serde 名）。展示层要它，Responses 的 reasoning.effort 原样发它，
+    /// 所以必须与序列化一致
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
     }
 }
 
@@ -25,13 +55,11 @@ pub struct EndpointConfig {
     pub temperature: Option<f32>,
     /// 全局默认的采样温度（[agent].temperature）：端点与 会话都没给时用它
     pub default_temperature: Option<f32>,
-    /// 思考强度（Chat → reasoning_effort；Responses → reasoning.effort；
-    /// Anthropic → output_config.effort）
-    pub reasoning_effort: Option<String>,
-    /// 思考模式开关（Chat → thinking.type；Anthropic → 发/不发 thinking；
-    /// Responses 无开关）
-    pub thinking_enabled: Option<bool>,
-    /// 思考预算（Anthropic → thinking.budget_tokens；其他协议忽略）
+    /// 本轮生效的思考档位。四层合流与夹取是业务的事（它知道模型声明了哪些档），
+    /// 每轮开始经 for_turn 写入；Default 的 off 只有测试与独立装配会落到
+    pub thinking: ThinkingLevel,
+    /// 思考预算 token（Anthropic → thinking.budget_tokens；其他协议忽略）。
+    /// 不设就按档位取默认表
     pub thinking_budget: Option<u32>,
     /// vision 模型 id 集合（normalize 后；不在集合内的模型投影时图片降级文字）
     pub vision_models: std::collections::HashSet<String>,
@@ -57,8 +85,7 @@ impl Default for EndpointConfig {
             http_headers: Default::default(),
             temperature: None,
             default_temperature: None,
-            reasoning_effort: None,
-            thinking_enabled: None,
+            thinking: ThinkingLevel::Off,
             thinking_budget: None,
             vision_models: Default::default(),
             allow_empty_signature: false,
@@ -75,30 +102,20 @@ impl EndpointConfig {
         self
     }
 
-    /// 每轮开始：写入本轮模型名；温度按「端点写死 → 会话显式给 → 全局默认」取第一个
-    /// 有值的；会话未设置 thinking 时沿用端点默认
+    /// 每轮开始：写入本轮模型名与思考档位；温度按「端点写死 → 会话显式给 → 全局默认」
+    /// 取第一个有值的
     pub fn for_turn(
         mut self,
         model: String,
         temperature: Option<f32>,
-        thinking: Option<&str>,
+        thinking: ThinkingLevel,
     ) -> Self {
         self.model = model;
+        self.thinking = thinking;
         self.temperature = self
             .temperature
             .or(temperature)
             .or(self.default_temperature);
-        match thinking {
-            Some("off") => {
-                self.thinking_enabled = Some(false);
-                self.reasoning_effort = None;
-            }
-            Some(level @ ("low" | "medium" | "high")) => {
-                self.thinking_enabled = Some(true);
-                self.reasoning_effort = Some(level.to_string());
-            }
-            _ => {}
-        }
         self
     }
 
@@ -114,44 +131,51 @@ impl EndpointConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
+    /// as_str 与 serde 名必须逐字一致：Responses 把 as_str 原样发成 reasoning.effort
+    #[test]
+    fn thinking_level_names_match_serde() {
+        for level in ThinkingLevel::ALL {
+            assert_eq!(serde_json::to_value(level).unwrap(), json!(level.as_str()));
+        }
+        assert_eq!(
+            serde_json::from_str::<ThinkingLevel>("\"high\"").unwrap(),
+            ThinkingLevel::High
+        );
+    }
+
+    /// 每轮开始：模型名与思考档位直接写入，温度按端点写死、会话显式给、全局默认
+    /// 取第一个有值的
     #[test]
     fn turn_settings_are_baked_into_endpoint_config() {
-        let config = EndpointConfig {
-            reasoning_effort: Some("max".into()),
-            thinking_enabled: Some(true),
+        let pinned = EndpointConfig {
+            temperature: Some(0.4),
             thinking_budget: Some(4096),
             ..EndpointConfig::default()
         };
-
-        let off = config
+        let off = pinned
             .clone()
-            .for_turn("glm-5".into(), Some(0.7), Some("off"));
+            .for_turn("glm-5".into(), Some(0.7), ThinkingLevel::Off);
         assert_eq!(off.model, "glm-5");
-        assert_eq!(off.temperature, Some(0.7));
-        assert_eq!(off.thinking_enabled, Some(false));
-        assert_eq!(off.reasoning_effort, None);
-        assert_eq!(off.thinking_budget, Some(4096));
+        assert_eq!(off.thinking, ThinkingLevel::Off);
+        assert_eq!(off.thinking_budget, Some(4096), "预算随端点，不随档位改写");
+        assert_eq!(off.temperature, Some(0.4), "端点写死的压过会话给的");
 
-        let high = config.for_turn("glm-5".into(), Some(0.2), Some("high"));
-        assert_eq!(high.thinking_enabled, Some(true));
-        assert_eq!(high.reasoning_effort.as_deref(), Some("high"));
+        let high = pinned.for_turn("glm-5".into(), Some(0.2), ThinkingLevel::High);
+        assert_eq!(high.thinking, ThinkingLevel::High);
+        assert_eq!(high.temperature, Some(0.4));
 
-        let endpoint_fixed = EndpointConfig {
-            temperature: Some(0.4),
-            ..EndpointConfig::default()
-        }
-        .for_turn("glm-5".into(), Some(0.8), None);
-        assert_eq!(endpoint_fixed.temperature, Some(0.4));
-
-        // 会话没显式给：用全局默认；全局也没有：不设（API 默认值）
         let global = EndpointConfig {
             default_temperature: Some(0.5),
             ..EndpointConfig::default()
         }
-        .for_turn("glm-5".into(), None, None);
+        .for_turn("glm-5".into(), None, ThinkingLevel::Low);
         assert_eq!(global.temperature, Some(0.5));
-        let unset = EndpointConfig::default().for_turn("glm-5".into(), None, None);
+        assert_eq!(global.thinking, ThinkingLevel::Low);
+
+        let unset = EndpointConfig::default().for_turn("glm-5".into(), None, ThinkingLevel::Medium);
         assert_eq!(unset.temperature, None);
+        assert_eq!(unset.thinking, ThinkingLevel::Medium);
     }
 }

@@ -52,20 +52,12 @@ enum Command {
         #[arg(short = 'p', long = "print", value_name = "PROMPT")]
         prompt: String,
     },
-    /// 打印数据目录布局：配置、数据库、日志、会话、本地模型各在哪
-    Paths,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    // 追踪开关只在这里合流一次：命令行开关与环境变量等价，且不再改进程环境。
-    // 调试构建默认开着（要关就写 WEM_TUI_TRACE_INPUT=0）：性能问题第一步是先有数据
-    let trace_input = args.trace_input
-        || match std::env::var("WEM_TUI_TRACE_INPUT") {
-            Ok(value) => value == "1",
-            Err(_) => cfg!(debug_assertions),
-        };
+    let trace_input = env::resolve_trace_input(args.trace_input);
     match args.command {
         Some(Command::Daemon { host, port }) => {
             wem_daemon::daemon_main::run_daemon(&host, port).await?
@@ -75,31 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let code = headless::run_headless(prompt, working_dir).await;
             std::process::exit(code);
         }
-        Some(Command::Paths) => print_paths(),
         None => client::run_tui(args.cd, trace_input).await?,
     }
     Ok(())
-}
-
-/// wem paths：安装排障的第一站——东西到底放在哪，一条命令看清
-fn print_paths() {
-    use wem_layout::{config_path, data_root, default_db_path, is_dev, log_dir, sessions_root};
-    let mode = if is_dev() { "开发" } else { "生产" };
-    println!("Wem 数据目录（{mode}模式）");
-    println!("  数据根    {}", data_root().display());
-    println!("  配置      {}", config_path().display());
-    println!(
-        "  数据库    {}（wem.json 的 database.path 或 WEM_DB_PATH 可覆盖）",
-        default_db_path().display()
-    );
-    println!("  日志      {}", log_dir().display());
-    println!("  会话      {}", sessions_root().display());
-    println!(
-        "  发现文件  {}（端口与鉴权令牌，客户端据此连 daemon）",
-        wem_layout::discovery::path().display()
-    );
-    println!(
-        "  本地模型  {}",
-        data_root().join("models").join("asr").display()
-    );
 }

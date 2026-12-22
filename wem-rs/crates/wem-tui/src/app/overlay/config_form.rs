@@ -50,7 +50,7 @@ pub fn protocols() -> [&'static str; 3] {
 
 // ─── 表单数据 ──────────────────────────────────────────────────
 
-/// 一个模型的能力声明。协议里 capabilities 的六项都要写（缺一项要么 serde 报
+/// 一个模型的能力声明。协议里 capabilities 的五项都要写（缺一项要么 serde 报
 /// missing field，要么装配时按模型点名报错），所以每一项在表单里都得有地方编
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelForm {
@@ -60,8 +60,7 @@ pub struct ModelForm {
     pub max_output: u32,
     /// input.image；input.text 恒真（Wem 的端点都是文本模型）
     pub image: bool,
-    pub reasoning: bool,
-    /// 思考档位：逗号分隔，空 = 不开放档位
+    /// 支持的思考档：逗号分隔，空 = 这个模型不思考
     pub thinking_levels: String,
     /// 每百万 token 的价格，文本形态（空 = 0）。浮点输入框不友好，保存时解析
     pub cost_in: String,
@@ -76,19 +75,28 @@ impl ModelForm {
             context_window: 0,
             max_output: 0,
             image: false,
-            reasoning: false,
             thinking_levels: String::new(),
             cost_in: String::new(),
             cost_out: String::new(),
         }
     }
 
-    fn levels(&self) -> Vec<String> {
+    /// 思考档位：逗号分隔的档位名，空 = 这个模型不思考。不认识的档位当场点名——
+    /// 协议只认 off / low / medium / high，写错了保存不下去
+    fn levels(&self) -> Result<Vec<wem_protocol::settings::ThinkingLevelConfig>, String> {
+        use wem_protocol::settings::ThinkingLevelConfig;
         self.thinking_levels
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            .map(|name| {
+                ThinkingLevelConfig::from_str_name(name).ok_or_else(|| {
+                    format!(
+                        "模型 '{}' 的思考档位不认识：'{name}'（只认 off / low / medium / high，逗号分隔）",
+                        self.id
+                    )
+                })
+            })
             .collect()
     }
 
@@ -122,7 +130,7 @@ pub struct EndpointForm {
     /// 已存在的 provider 锁定 id（改 id 会导致旧 key 还原匹配失败）
     pub id_locked: bool,
     /// 读进来的原始 JSON（表单没展示的字段原样带回去）。表单是一张视图，
-    /// 不是数据模型：reasoning_effort / thinking_* / max_tokens / temperature /
+    /// 不是数据模型：thinking / thinking_budget / max_tokens / temperature /
     /// http_headers 这些只可能手改 wem.json 的字段，保存时不能被抹掉
     pub raw: Value,
 }
@@ -138,12 +146,11 @@ pub enum FieldRow {
     ApiKey,
     /// 模型行：id
     Model(usize),
-    /// 模型的六项能力各占一行（image / reasoning 是开关，其余文本）——
-    /// 协议里 capabilities 六项必填，缺哪项都要能就地补
+    /// 模型的五项能力各占一行（image 是开关，其余文本）——
+    /// 协议里 capabilities 五项必填，缺哪项都要能就地补
     ModelCtx(usize),
     ModelMaxOut(usize),
     ModelImage(usize),
-    ModelReasoning(usize),
     ModelLevels(usize),
     ModelCost(usize),
     AddModel,
@@ -157,7 +164,6 @@ impl FieldRow {
             | Self::ModelCtx(i)
             | Self::ModelMaxOut(i)
             | Self::ModelImage(i)
-            | Self::ModelReasoning(i)
             | Self::ModelLevels(i)
             | Self::ModelCost(i) => Some(*i),
             _ => None,
@@ -180,8 +186,7 @@ impl FieldRow {
             Self::Model(i) => Self::ModelCtx(*i),
             Self::ModelCtx(i) => Self::ModelMaxOut(*i),
             Self::ModelMaxOut(i) => Self::ModelImage(*i),
-            Self::ModelImage(i) => Self::ModelReasoning(*i),
-            Self::ModelReasoning(i) => Self::ModelLevels(*i),
+            Self::ModelImage(i) => Self::ModelLevels(*i),
             Self::ModelLevels(i) => Self::ModelCost(*i),
             Self::ModelCost(i) => {
                 if i + 1 < model_count {
@@ -211,8 +216,7 @@ impl FieldRow {
             Self::ModelCtx(i) => Self::Model(*i),
             Self::ModelMaxOut(i) => Self::ModelCtx(*i),
             Self::ModelImage(i) => Self::ModelMaxOut(*i),
-            Self::ModelReasoning(i) => Self::ModelImage(*i),
-            Self::ModelLevels(i) => Self::ModelReasoning(*i),
+            Self::ModelLevels(i) => Self::ModelImage(*i),
             Self::ModelCost(i) => Self::ModelLevels(*i),
             Self::AddModel => {
                 if model_count > 0 {
@@ -706,6 +710,13 @@ impl ConfigFormState {
                         field: FieldRow::ModelCost(j),
                     });
                 }
+                if let Err(e) = m.levels() {
+                    return Err(ValidationError {
+                        message: e,
+                        list_row: ListRow::Provider(i),
+                        field: FieldRow::ModelLevels(j),
+                    });
+                }
             }
         }
         // 默认模型是选择串 `<端点>/<模型>`：写了就必须指向一个存在的模型
@@ -760,17 +771,10 @@ impl ConfigFormState {
                 .get(i)
                 .map(|m| m.max_output.to_string())
                 .unwrap_or_default(),
-            FieldRow::ModelImage(i) | FieldRow::ModelReasoning(i) => p
+            FieldRow::ModelImage(i) => p
                 .models
                 .get(i)
-                .map(|m| {
-                    let on = if matches!(self.field, FieldRow::ModelImage(_)) {
-                        m.image
-                    } else {
-                        m.reasoning
-                    };
-                    if on { "是" } else { "否" }.to_string()
-                })
+                .map(|m| if m.image { "是" } else { "否" }.to_string())
                 .unwrap_or_default(),
             FieldRow::ModelLevels(i) => p
                 .models
@@ -1057,10 +1061,6 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                                         .pointer("/input/image")
                                         .and_then(|v| v.as_bool())
                                         .unwrap_or(false);
-                                    f.reasoning = c
-                                        .get("reasoning")
-                                        .and_then(|v| v.as_bool())
-                                        .unwrap_or(false);
                                     f.thinking_levels = c
                                         .get("thinking_levels")
                                         .and_then(|v| v.as_array())
@@ -1153,17 +1153,17 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
                 .models
                 .iter()
                 .map(|m| {
-                    // 能力六项一律写全：协议那边 serde 缺一项就报 missing field，
+                    // 能力五项一律写全：协议那边 serde 缺一项就报 missing field，
                     // 整块不写则装配时报「缺能力声明」——两种都是保存不下去
                     let (cost_in, cost_out) = m.cost()?;
+                    let thinking_levels = m.levels()?;
                     Ok(json!({
                         "id": m.id,
                         "capabilities": {
                             "context_window": m.context_window,
                             "max_output": m.max_output,
                             "input": { "text": true, "image": m.image },
-                            "reasoning": m.reasoning,
-                            "thinking_levels": m.levels(),
+                            "thinking_levels": thinking_levels,
                             "cost": {
                                 "input_per_million": cost_in,
                                 "output_per_million": cost_out,
@@ -1523,10 +1523,6 @@ impl App {
                             m.image = !m.image;
                             self.config_form.dirty = true;
                         }
-                        FieldRow::ModelReasoning(_) => {
-                            m.reasoning = !m.reasoning;
-                            self.config_form.dirty = true;
-                        }
                         // 文本行上空格是普通字符（进编辑态由 Enter 负责）
                         _ => {}
                     }
@@ -1821,7 +1817,7 @@ impl App {
         &mut self,
         write: Result<(), String>,
         refreshed: Option<Value>,
-        models: Option<Vec<String>>,
+        models: Option<Vec<wem_protocol::wire::agent::model::ModelEntryView>>,
         switched: Option<(String, Result<(), String>)>,
     ) {
         if let Err(e) = write {
@@ -1922,7 +1918,7 @@ mod tests {
     use crate::tests::{ctrl, key, test_app};
 
     /// 保存不能抹掉表单没展示的字段：打开一次 /config 按 s，wem.json 里手配的
-    /// reasoning_effort / thinking_* / max_tokens / temperature / http_headers
+    /// thinking / thinking_budget / max_tokens / temperature / http_headers
     /// 都要原样还在
     #[test]
     fn save_preserves_fields_the_form_does_not_show() {
@@ -1931,8 +1927,7 @@ mod tests {
             "endpoints": [{
                 "id": "p", "name": "P", "protocol": "chat", "base_url": "u",
                 "api_key": "***1234", "env_key": "K", "models": ["m"],
-                "reasoning_effort": "high",
-                "thinking_enabled": true,
+                "thinking": "high",
                 "thinking_budget": 2048,
                 "max_tokens": 8192,
                 "temperature": 0.3,
@@ -1943,8 +1938,7 @@ mod tests {
         let out = to_json(&from_json(&agent)).expect("表单里的输入都能表达");
         let p = &out["endpoints"][0];
         for key in [
-            "reasoning_effort",
-            "thinking_enabled",
+            "thinking",
             "thinking_budget",
             "max_tokens",
             "temperature",
@@ -1981,13 +1975,13 @@ mod tests {
                         { "id": "m1", "capabilities": {
                             "context_window": 128000, "max_output": 8192,
                             "input": { "text": true, "image": false },
-                            "reasoning": false, "thinking_levels": [],
+                            "thinking_levels": [],
                             "cost": { "input_per_million": 0.0, "output_per_million": 0.0 }
                         } },
                         { "id": "mv", "capabilities": {
                             "context_window": 128000, "max_output": 16384,
                             "input": { "text": true, "image": true },
-                            "reasoning": true, "thinking_levels": ["low", "high"],
+                            "thinking_levels": ["low", "high"],
                             "cost": { "input_per_million": 1.5, "output_per_million": 2.0 }
                         } }
                     ]
@@ -2007,11 +2001,11 @@ mod tests {
         assert_eq!(p.models.len(), 2);
         assert_eq!(p.models[1].context_window, 128000);
         assert_eq!(p.models[1].max_output, 16384);
-        assert!(p.models[1].image && p.models[1].reasoning);
+        assert!(p.models[1].image);
         assert_eq!(p.models[1].thinking_levels, "low,high");
         assert_eq!(p.models[0].context_window, 128000);
 
-        // 回转：能力六项写全（协议那边缺一项就 missing field）；打码 key 原样传回
+        // 回转：能力五项写全（协议那边缺一项就 missing field）；打码 key 原样传回
         let out = to_json(&form).expect("表单里的输入都能表达");
         let ps = out["endpoints"].as_array().unwrap();
         assert_eq!(ps[0]["api_key"], json!("***3456"));
@@ -2021,7 +2015,7 @@ mod tests {
             json!({ "id": "mv", "capabilities": {
                 "context_window": 128000, "max_output": 16384,
                 "input": { "text": true, "image": true },
-                "reasoning": true, "thinking_levels": ["low", "high"],
+                "thinking_levels": ["low", "high"],
                 "cost": { "input_per_million": 1.5, "output_per_million": 2.0 }
             } })
         );
@@ -2032,18 +2026,14 @@ mod tests {
 
     #[test]
     fn field_row_navigation_covers_all_rows() {
-        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → 六项能力 → Model(1) → …
+        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → 五项能力 → Model(1) → …
         assert_eq!(FieldRow::ApiKey.next(0), FieldRow::AddModel);
         assert_eq!(FieldRow::ApiKey.next(2), FieldRow::Model(0));
-        // 每个模型占七个导航位：id + 六项能力，走完接下一个模型
+        // 每个模型占六个导航位：id + 五项能力，走完接下一个模型
         assert_eq!(FieldRow::Model(0).next(2), FieldRow::ModelCtx(0));
         assert_eq!(FieldRow::ModelCtx(0).next(2), FieldRow::ModelMaxOut(0));
         assert_eq!(FieldRow::ModelMaxOut(0).next(2), FieldRow::ModelImage(0));
-        assert_eq!(FieldRow::ModelImage(0).next(2), FieldRow::ModelReasoning(0));
-        assert_eq!(
-            FieldRow::ModelReasoning(0).next(2),
-            FieldRow::ModelLevels(0)
-        );
+        assert_eq!(FieldRow::ModelImage(0).next(2), FieldRow::ModelLevels(0));
         assert_eq!(FieldRow::ModelLevels(0).next(2), FieldRow::ModelCost(0));
         assert_eq!(FieldRow::ModelCost(0).next(2), FieldRow::Model(1));
         assert_eq!(FieldRow::ModelCost(1).next(2), FieldRow::AddModel);
@@ -2051,6 +2041,8 @@ mod tests {
         assert_eq!(FieldRow::Model(1).prev(2), FieldRow::ModelCost(0));
         assert_eq!(FieldRow::ModelCtx(0).prev(2), FieldRow::Model(0));
         assert_eq!(FieldRow::ModelCost(0).prev(2), FieldRow::ModelLevels(0));
+        assert_eq!(FieldRow::ModelLevels(0).prev(2), FieldRow::ModelImage(0));
+        assert_eq!(FieldRow::ModelImage(0).prev(2), FieldRow::ModelMaxOut(0));
         // AddModel 的上一行依赖模型数（无模型时回 ApiKey）
         assert_eq!(FieldRow::AddModel.prev(2), FieldRow::ModelCost(1));
         assert_eq!(FieldRow::AddModel.prev(0), FieldRow::ApiKey);
@@ -2146,12 +2138,11 @@ mod tests {
         // 空白表单刚建出来时必须拦下，并指到 context_window 那一行
         let err = form.validate().expect_err("能力没填不许保存");
         assert_eq!(err.field, FieldRow::ModelCtx(0));
-        // 就地填完六项（image / reasoning 是开关，其余文本）
+        // 就地填完五项（image 是开关，其余文本）
         let p = &mut form.endpoints[0];
         p.models[0].context_window = 200_000;
         p.models[0].max_output = 8_192;
         p.models[0].image = true;
-        p.models[0].reasoning = true;
         p.models[0].thinking_levels = "low,high".into();
         p.models[0].cost_in = "1.5".into();
         p.models[0].cost_out = "2".into();
@@ -2159,7 +2150,7 @@ mod tests {
         form.validate().expect("能力齐了、选择串合法就该过");
 
         let out = to_json(&form).expect("表单里的输入都能表达");
-        // 协议类型原样吃得下：六项缺任何一项 serde 都会报 missing field
+        // 协议类型原样吃得下：五项缺任何一项 serde 都会报 missing field
         let endpoints: Vec<wem_protocol::settings::EndpointInfo> =
             serde_json::from_value(out["endpoints"].clone()).expect("端点形状要合协议");
         let caps = endpoints[0].models[0]
@@ -2167,17 +2158,15 @@ mod tests {
             .as_ref()
             .expect("能力声明必须写出来");
         assert_eq!(
-            (
-                caps.context_window,
-                caps.max_output,
-                caps.input.image,
-                caps.reasoning
-            ),
-            (200_000, 8_192, true, true)
+            (caps.context_window, caps.max_output, caps.input.image),
+            (200_000, 8_192, true)
         );
         assert_eq!(
             caps.thinking_levels,
-            vec!["low".to_string(), "high".to_string()]
+            vec![
+                wem_protocol::settings::ThinkingLevelConfig::Low,
+                wem_protocol::settings::ThinkingLevelConfig::High
+            ]
         );
         assert_eq!(out["model"], json!("glm/glm-4"));
     }

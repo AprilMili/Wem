@@ -26,6 +26,12 @@ pub(super) struct SettledRun {
     pub reported: bool,
 }
 
+/// 观察任务从成员事件流读到的一条：正常更新，或一次落后（丢了多少条）
+enum Received {
+    Event(SequencedUpdate),
+    Lagged(u64),
+}
+
 /// 把成员事件流上的更新累积成「这一轮」的事实。纯数据，单测不必起 runtime。
 ///
 /// 「汇报过」从事件流上看：send_to_main 那一次调用成功结束就算。不读运行时里的标记——
@@ -138,17 +144,48 @@ impl Session {
             let mut events = stream.subscribe();
             let mut tracker = RunTracker::default();
             loop {
-                let event = tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    _ = session_cancel.cancelled() => break,
-                    event = events.recv() => match event {
-                        Ok(event) => event,
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    },
-                };
-                let Some(settled) = tracker.push(&event.update) else {
-                    continue;
+                let settled = loop {
+                    let received = tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = session_cancel.cancelled() => return,
+                        received = events.recv() => match received {
+                            Ok(event) => Received::Event(event),
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                Received::Lagged(skipped)
+                            }
+                            Err(broadcast::error::RecvError::Closed) => return,
+                        },
+                    };
+                    let event = match received {
+                        Received::Event(event) => event,
+                        Received::Lagged(skipped) => {
+                            // 丢掉的事件不重放。先把缓冲里还留着的按序喂完——丢的
+                            // 可能只是工具事件，这一轮的收口信号仍在缓冲里；缓冲空了
+                            // 还没有，才按运行时现状自愈（否则成员显示与落库陈旧到
+                            // 下一轮）
+                            tracing::warn!(
+                                agent = %agent_id,
+                                skipped,
+                                "成员事件流落后：丢弃的事件不重放"
+                            );
+                            let mut buffered = None;
+                            while let Ok(event) = events.try_recv() {
+                                if let Some(settled) = tracker.push(&event.update) {
+                                    buffered = Some(settled);
+                                }
+                            }
+                            if let Some(settled) = buffered {
+                                break settled;
+                            }
+                            if let Some(session) = session.upgrade() {
+                                session.settle_member_after_lag(&agent_id).await;
+                            }
+                            continue;
+                        }
+                    };
+                    if let Some(settled) = tracker.push(&event.update) {
+                        break settled;
+                    }
                 };
                 // 取消的那一轮归取消方收尾：打断、释放、销毁各自落状态
                 if settled.outcome == RunOutcome::Cancelled {
@@ -213,7 +250,6 @@ impl Session {
         };
 
         let mut entry = entry.lock().await;
-        let mut rt = runtime.lock().await;
         // 释放进行中：成员要走了，它的行由释放写成 released。这里若再写 idle，落库
         // 顺序一颠倒，一个已释放的成员重启后会被当成休眠成员恢复。取消进行中不跳过：
         // 那一轮若自己跑完，仍归这里收尾
@@ -223,20 +259,26 @@ impl Session {
         entry.last_active = std::time::Instant::now();
         // 续跑已经起了（队列里还有输入时 core 接着起的那一轮）：状态与落库归那一轮的收尾，
         // 这里只补主 agent 等着的结果
-        let continued = rt.is_busy();
-        if !continued {
+        let continued = {
+            let mut rt = runtime.lock().await;
+            let continued = rt.is_busy();
             // 执行收尾停在 Settled / Error，子 agent 的常态是待机：覆盖回 Idle
-            rt.set_state(AgentRunState::Idle);
-            if let Some(db) = self.deps.db.as_ref() {
-                crate::repo::agent_repo::update_status(
-                    db,
-                    agent_id,
-                    AgentRunState::Idle.as_str(),
-                    &outcome_summary,
-                );
+            if !continued {
+                rt.set_state(AgentRunState::Idle);
             }
+            continued
+        };
+        // 落库只留 entry 锁：投递起轮要先拿同一把 entry 锁，中间插不进一轮，
+        // 「idle 覆盖 running」不会发生；运行时锁不跨持久层 IO——roster / 投递 /
+        // 休眠扫描都排它，为一次 SQLite 写把她们全堵住不值
+        if !continued && let Some(db) = self.deps.db.as_ref() {
+            crate::repo::agent_repo::update_status(
+                db,
+                agent_id,
+                AgentRunState::Idle.as_str(),
+                &outcome_summary,
+            );
         }
-        drop(rt);
         drop(entry);
         if !continued {
             self.signal_metadata();
@@ -247,6 +289,68 @@ impl Session {
         } else if !failed && !continued {
             self.notify_sub_agent_state(agent_id, SubAgentState::Standby { summary })
                 .await;
+        }
+    }
+
+    /// 收口信号丢了之后的一次自愈：事件流落后（Lagged）把这一轮的 RunSettled 挤掉了，
+    /// 成员却已经跑完——不补这一下，它会停在上一轮的显示与落库上直到下一轮。
+    /// 按运行时现状归位待机；不补发通知：这一轮的结局与「有没有交回结果」都随
+    /// 事件丢了，凭空报一句「跑完了」会让主 agent 以为等到了回报。它仍可以用
+    /// agent_list 看到成员已回待机
+    pub(super) async fn settle_member_after_lag(self: &Arc<Self>, agent_id: &str) {
+        let Some(_lease) = self.work_lease().await else {
+            return;
+        };
+        let Some(entry) = self
+            .sub_agents
+            .get(agent_id)
+            .map(|entry| entry.value().clone())
+        else {
+            return;
+        };
+        let runtime = entry.lock().await.runtime.clone();
+        let Some(runtime) = runtime else {
+            return;
+        };
+        // 读消息账有 await，放在锁外；之后重新取锁
+        let context = runtime.lock().await.context_handle();
+        let summary = last_assistant_text(&context).await;
+        let mut entry = entry.lock().await;
+        // 取消 / 释放进行中：状态归那条路写，这里不抢
+        if entry.transition.is_some() {
+            return;
+        }
+        // 休眠扫描可能已经把 runtime 摘掉：只处理还是这一份的
+        if !entry
+            .runtime
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &runtime))
+        {
+            return;
+        }
+        let idle = {
+            let mut rt = runtime.lock().await;
+            let idle = !rt.is_busy();
+            if idle {
+                rt.set_state(AgentRunState::Idle);
+            }
+            idle
+        };
+        if idle {
+            entry.last_active = std::time::Instant::now();
+            // 落库只留 entry 锁（同 settle_member_run）：投递起轮要拿这把锁
+            if let Some(db) = self.deps.db.as_ref() {
+                crate::repo::agent_repo::update_status(
+                    db,
+                    agent_id,
+                    AgentRunState::Idle.as_str(),
+                    &summary,
+                );
+            }
+        }
+        drop(entry);
+        if idle {
+            self.signal_metadata();
         }
     }
 }
@@ -335,5 +439,71 @@ mod tests {
             },
             "上一轮的汇报与原因不串到下一轮"
         );
+    }
+
+    /// 收口信号丢了：成员停在 Settled、库里还是 running，自愈把它归回待机并落库
+    #[tokio::test]
+    async fn a_member_whose_settlement_signal_was_lost_returns_to_standby() {
+        use crate::agent::catalog::snapshot::CatalogSnapshot;
+        use crate::agent::config::AgentConfig;
+        use crate::agent::sessions::registry::SessionRegistry;
+        use crate::agent::sessions::settings::SessionSettings;
+
+        let db = crate::repo::init_memory_db();
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let mgr = SessionRegistry::with_db(
+            db.clone(),
+            CatalogSnapshot::default(),
+            SessionSettings::default(),
+            crate::agent::tools::ToolRegistry::new(),
+            data_root.path(),
+            &data_root.path().join("assistant"),
+        );
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+        // 借主 agent 的运行时当一名成员：自愈只看运行时的忙闲与终态
+        let runtime = session.runtime();
+        session.sub_agents.insert(
+            "sub-x".into(),
+            Arc::new(Mutex::new(AgentEntry {
+                runtime: Some(runtime.clone()),
+                name: "worker".into(),
+                summary: "调研".into(),
+                event_tx: session.new_member_stream("sub-x"),
+                last_active: std::time::Instant::now(),
+                observer_cancel: None,
+                transition: None,
+            })),
+        );
+        crate::repo::agent_repo::start_sub_agent(
+            &db,
+            crate::repo::agent_repo::SubAgentStart {
+                id: "sub-x",
+                origin_session: &id,
+                name: "worker",
+                summary: "调研",
+                config: &AgentConfig::default(),
+                initial_messages: &[],
+                started_at: "2026-01-01T00:00:00Z",
+            },
+        )
+        .expect("登记成员行");
+        runtime.lock().await.set_state(AgentRunState::Settled);
+
+        session.settle_member_after_lag("sub-x").await;
+
+        assert_eq!(
+            runtime.lock().await.state(),
+            AgentRunState::Idle,
+            "成员归位待机"
+        );
+        let row = crate::repo::agent_repo::list_by_session(&db, &id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == "sub-x")
+            .expect("成员行在");
+        assert_eq!(row.status, "idle", "落库跟上");
     }
 }

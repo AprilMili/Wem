@@ -18,6 +18,9 @@ import type {
 } from '@/api/types'
 import type { MessageView as ProtocolMessage } from '@/api/generated/MessageView'
 import type { AgentHistoryPageView } from '@/api/generated/AgentHistoryPageView'
+import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
+import type { ReadinessLevelView } from '@/api/generated/ReadinessLevelView'
+import type { ThinkingLevelView } from '@/api/generated/ThinkingLevelView'
 import type { ToolArtifactRefView } from '@/api/generated/ToolArtifactRefView'
 
 // ─── 条目模型（渲染单元；稳定 id 作 React key） ─────────────────
@@ -114,10 +117,10 @@ export function localEntryId(entries: readonly Entry[]): string {
   return `l${entries.length}`
 }
 
-// ─── 思考档位（会话级单旋钮；协议映射在后端 RequestOptions::from_thinking） ───
+// ─── 思考档位（会话级单旋钮） ──────────────────────────────────
 
-/** 'default' = 跟随端点配置（不发覆盖） */
-export type ThinkingLevel = 'default' | 'off' | 'low' | 'medium' | 'high'
+/** 'default' = 不设会话档，由后端按 模型 > 端点 > 全局 合流；其余就是线上四档 */
+export type ThinkingLevel = 'default' | ThinkingLevelView
 
 export const THINKING_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = [
   { value: 'default', label: '默认' },
@@ -127,8 +130,8 @@ export const THINKING_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = 
   { value: 'high', label: '高' },
 ]
 
-/** 档位 → RPC thinking 字段（'default' → null = 恢复端点默认） */
-export function thinkingToRpc(t: ThinkingLevel): string | null {
+/** 档位 → RPC thinking 字段（'default' → null = 跟随下层） */
+export function thinkingToRpc(t: ThinkingLevel): ThinkingLevelView | null {
   return t === 'default' ? null : t
 }
 
@@ -152,6 +155,27 @@ export function thinkingText(blocks: readonly Block[]): string {
 
 export function hasThinking(blocks: readonly Block[]): boolean {
   return blocks.some((block) => block.kind === 'thinking')
+}
+
+// ─── 装配自检发现的显示文本 ────────────────────────────────────
+
+function readinessLevelLabel(level: ReadinessLevelView): string {
+  switch (level) {
+    case 'error':
+      return '[错误]'
+    case 'warning':
+      return '[警告]'
+    default: {
+      // 档位表新增一档而这里没跟上：编译期报错；运行期如实写下陌生档位，不冒充已知两档
+      const unknown: never = level
+      return `[${String(unknown)}]`
+    }
+  }
+}
+
+/** 一条自检发现的显示文本：档位词 + 原因（与 TUI 的 /status 同一套档位词） */
+export function readinessLine(finding: ReadinessFindingView): string {
+  return `${readinessLevelLabel(finding.level)} ${finding.message}`
 }
 
 // ─── 协议块 → 界面块 ──────────────────────────────────────────
@@ -411,7 +435,47 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
       return { ...ctx, lastNotice: `ℹ ${ev.text}` }
     case 'usage':
       return { ...ctx, usage: { used: ev.context_used, max: ev.context_max } }
+    case 'phase_changed': {
+      switch (ev.phase) {
+        case 'cancelling':
+          // 取消可能由别的客户端发起（TUI）：这一轮还在收尾，状态行要说清不是卡死
+          return { ...ctx, activity: '取消中…' }
+        // 其余阶段不展示：桌面端的进行时状态行由增量与工具事件写（思考中… / 正在执行 X…），
+        // 阶段词是终端 header 那一行的写法，这里没有对应位置
+        case 'initializing':
+        case 'preparing_step':
+        case 'streaming_model':
+        case 'executing_tools':
+        case 'completed':
+        case 'cancelled':
+        case 'failed':
+          return ctx
+        default: {
+          const unknown: never = ev.phase
+          console.warn('[chat] 未处理的阶段', unknown)
+          return ctx
+        }
+      }
+    }
+    case 'retry':
+      // 模型调用失败正在退避：状态行说明第几次、等多久、为什么，别显得卡死。
+      // 结果由成功后的增量 / 下一个 retry / 最终 error 交代（usage 与队列记账不擦它）
+      return {
+        ...ctx,
+        activity: `模型调用失败，${Math.max(1, Math.round(ev.delay_ms / 1000))}s 后重试（${ev.attempt}/${ev.max_attempts}）：${ev.reason}`,
+      }
+    case 'input_queued':
+    case 'input_claimed':
+      // 桌面端还没有排队区（SessionContext 不存排队输入）：排队与出队都不展示
+      return ctx
+    case 'tool_progress':
+      // 单条工具的进度文字没有位置：工具行只分 运行中 / 完成 / 失败
+      return ctx
+    case 'step_progress':
+      // 没有步数显示：进行时状态行只写当前动作
+      return ctx
     case 'loop_end':
+      // 一批工具跑完不代表整轮结束（压缩、排队续跑会让它继续转）：界面只认 run_settled
       return ctx
     case 'run_settled':
       return {
@@ -431,9 +495,12 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
           { kind: 'error', id: localEntryId(ctx.entries), message: ev.message },
         ],
       }
-    default:
-      // step_progress / phase_changed / tool_progress / input_*：不展示
+    default: {
+      // 协议加了新事件而这里没落位：编译期报错（never）；运行期收到更新 daemon 的事件时留痕再忽略
+      const unknown: never = ev
+      console.warn('[chat] 未处理的事件类型', unknown)
       return ctx
+    }
   }
 }
 

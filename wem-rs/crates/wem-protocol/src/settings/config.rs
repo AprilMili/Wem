@@ -8,7 +8,7 @@ use super::audio::AudioConfig;
 use super::context::{ContextLimits, ContextPolicy};
 use super::hook::HookConfig;
 use super::mcp::McpServerConfig;
-use super::provider::EndpointInfo;
+use super::provider::{EndpointInfo, ThinkingLevelConfig};
 
 /// 顶层配置
 #[derive(Debug, Deserialize, Default)]
@@ -32,6 +32,11 @@ pub struct DatabaseConfig {
 
 fn default_idle_timeout_secs() -> u64 {
     300
+}
+
+/// 思考档位的全局缺省：不思考之外总得有一档，取中间那档
+fn default_thinking() -> ThinkingLevelConfig {
+    ThinkingLevelConfig::Medium
 }
 
 /// 一套 harness 配置：这次装配要什么样的 agent。字段全可缺省，缺省 = 代码里的常量——
@@ -150,10 +155,12 @@ pub struct AgentSettings {
     /// 上下文窗口额度由 context_limits 单独控制。
     #[serde(default)]
     pub budget_tokens: Option<u64>,
-    #[serde(default)]
-    pub reasoning_effort: Option<String>,
-    #[serde(default)]
-    pub thinking_enabled: Option<bool>,
+    /// 思考档位的全局默认（缺省 medium）：会话、模型、端点都没指定时用它。
+    /// 写了模型不支持的档不算错：生效时向上夹到最近的可用档，夹过的事实进名册与自检
+    #[serde(default = "default_thinking")]
+    pub thinking: ThinkingLevelConfig,
+    /// 思考预算 token 的全局默认（Anthropic 协议用；端点同名覆盖）。
+    /// 不写就按档位取默认表：low 2048、medium 8192、high 16384
     #[serde(default)]
     pub thinking_budget: Option<u32>,
     /// 全局 HTTP headers（provider 的 http_headers 同名字段优先）
@@ -191,8 +198,7 @@ impl Default for AgentSettings {
             shell: None,
 
             budget_tokens: None,
-            reasoning_effort: None,
-            thinking_enabled: None,
+            thinking: default_thinking(),
             thinking_budget: None,
             custom_headers: HashMap::new(),
             mcp_servers: Vec::new(),

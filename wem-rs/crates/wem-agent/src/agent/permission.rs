@@ -24,7 +24,12 @@ pub use wem_agent_core::agent::permission::{
 ///   "ask":   ["shell_exec(npm publish:*)"]
 /// }
 /// ```
+///
+/// 没有 allow：引擎缺省放行，常驻 allow 无意义；会话级 allow 来自审批的
+///「以后都允许」，只活在内存里。写错键名（比如写了 allow）按解析失败处理——
+/// 静默忽略会让用户以为规则生效了
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PermissionConfig {
     /// 免打扰开关：true 时跳过 ask 规则的询问，工具直接放行。deny 规则与
     /// 工具级 Forbid 仍生效——bypass 解决「被打扰」，不是「无约束」。
@@ -51,9 +56,7 @@ impl PermissionConfig {
         }
     }
 
-    /// 将字符串规则列表解析成规则。只读 deny / ask：引擎是「缺省放行」模型，
-    /// 没有「常驻 allow」的位置（会话级 allow 由审批浮层的「以后都允许」产生，
-    /// 只活在内存里）
+    /// 将两组规则串解析成规则（只有 deny / ask，见结构注释）
     pub fn to_rules(&self, source: RuleSource) -> Vec<PermissionRule> {
         let mut out = Vec::new();
         for s in &self.deny {
@@ -213,6 +216,17 @@ mod tests {
     fn malformed_config_is_an_error_not_empty_rules() {
         let error = parse(Path::new(".wem/permissions.json"), "{").unwrap_err();
         assert!(error.message.contains("解析失败"));
+    }
+
+    #[test]
+    fn a_key_the_engine_does_not_read_is_an_error_not_silently_dropped() {
+        let Err(error) = parse(
+            Path::new(".wem/permissions.json"),
+            r#"{"allow": ["shell_exec(ls)"]}"#,
+        ) else {
+            panic!("allow 不是配置文件支持的键，应报解析失败");
+        };
+        assert!(error.message.contains("unknown field"), "{error}");
     }
 
     #[test]

@@ -253,7 +253,12 @@ impl App {
             cmd if cmd.starts_with("/model ") => {
                 let name = arg_of(cmd, "/model ").trim().to_string();
                 if name.is_empty() {
-                    let models = self.agent.models.clone();
+                    let models: Vec<String> = self
+                        .agent
+                        .models
+                        .iter()
+                        .map(|entry| entry.model.clone())
+                        .collect();
                     // 回显点名目标：观察子 agent 时 /model 只作用于它，读到
                     // 的却是一个光秃秃的模型名容易以为改的是会话模型
                     let target = match &self.units.observe {
@@ -271,7 +276,7 @@ impl App {
                     });
                 } else {
                     match self.resolve_model_selection(&name) {
-                        Ok(entry) => self.request_session_model(entry),
+                        Ok(entry) => self.request_session_model(entry, None),
                         Err(error) => self.main.chat.push_entry(ChatEntry::Error { text: error }),
                     }
                 }
@@ -362,6 +367,13 @@ impl App {
                 } else {
                     "-".to_string()
                 };
+                // 当前视角的思考档位与来源：主视图是主 agent 的名册行，观察子
+                // agent 时是它自己的那一行（与模型行、自检段同一条视角规则）。
+                // 名册还没到就是还没有数据，显示占位符，不编一个 off
+                let thinking = self
+                    .viewpoint_thinking()
+                    .map(|state| state.describe())
+                    .unwrap_or_else(|| "-".to_string());
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
                 // 缓存命中率（累计命中 / 累计输入）：命中率是省钱信号，
                 // 与状态栏的 cache 芯片同源。输入总数上一行 tokens 已给过，
@@ -427,6 +439,7 @@ impl App {
                         "folder  {}
 session     {}
 model    {}
+thinking {}
 context  {}
 tokens   in {} · out {}
 cache    {}
@@ -436,6 +449,7 @@ entries  {}{}{}
                         self.env.folder_name.clone(),
                         self.agent.session_id,
                         self.env.model,
+                        thinking,
                         ctx,
                         self.env.total_input_tokens,
                         self.env.total_output_tokens,
@@ -651,6 +665,8 @@ pub fn load_custom_commands(working_dir: &std::path::Path) -> Vec<CustomCommand>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
+    use wem_protocol::wire::agent::session::{RosterStatus, SessionRosterView};
 
     /// 最近一条系统提示的文本：/status、/cost、/tasks 这类纯文本回执都走它
     fn system_text(app: &crate::app::App) -> String {
@@ -665,6 +681,23 @@ mod tests {
                 _ => None,
             })
             .expect("应推入一条系统信息")
+    }
+
+    /// 名册里的主 agent 行：思考档位三件事实由参数给（/status 读它）
+    fn roster_with_thinking(
+        thinking: ThinkingLevelView,
+        source: ThinkingSourceView,
+        levels: Vec<ThinkingLevelView>,
+    ) -> SessionRosterView {
+        let mut main = crate::tests::roster_entry("main", RosterStatus::Idle);
+        main.thinking = thinking;
+        main.thinking_source = source;
+        main.thinking_levels = levels;
+        SessionRosterView {
+            main_agent: main,
+            sub_agents: Vec::new(),
+            tasks: Vec::new(),
+        }
     }
 
     /// 运行中敲 / 也要给候选：回车对「/」开头一律执行命令（见 submit_input），
@@ -750,7 +783,26 @@ mod tests {
         use crate::app::async_ops::BackendCommand;
 
         let mut app = crate::tests::test_app().await;
-        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+        app.agent.models = vec![
+            crate::tests::model_entry(
+                "gateway/deepseek-v4",
+                ThinkingLevelView::Medium,
+                &[
+                    ThinkingLevelView::Off,
+                    ThinkingLevelView::Medium,
+                    ThinkingLevelView::High,
+                ],
+            ),
+            crate::tests::model_entry(
+                "official/deepseek-v4",
+                ThinkingLevelView::Medium,
+                &[
+                    ThinkingLevelView::Off,
+                    ThinkingLevelView::Medium,
+                    ThinkingLevelView::High,
+                ],
+            ),
+        ];
         app.drain_backend_commands();
 
         app.handle_slash_command("/model deepseek-v4");
@@ -925,5 +977,123 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("失败 (exit 3) · cargo test"), "{text}");
+    }
+
+    /// /status 的思考档位行：生效档与来源来自当前视角的名册行（主视图主 agent、
+    /// 观察子 agent 时它自己的）；被夹取时点明模型只支持哪些档、按哪一档生效
+    #[tokio::test]
+    async fn status_shows_the_effective_thinking_level_and_its_source() {
+        use crate::app::ObserveTarget;
+
+        let mut app = crate::tests::test_app().await;
+        // 名册还没到：没有档位事实，显示占位符而不是编一个 off
+        app.handle_slash_command("/status");
+        assert!(
+            system_text(&app).contains("thinking -"),
+            "{}",
+            system_text(&app)
+        );
+
+        app.units.apply_roster(roster_with_thinking(
+            ThinkingLevelView::Medium,
+            ThinkingSourceView::Model,
+            vec![
+                ThinkingLevelView::Off,
+                ThinkingLevelView::Medium,
+                ThinkingLevelView::High,
+            ],
+        ));
+        app.handle_slash_command("/status");
+        assert!(
+            system_text(&app).contains("thinking medium（模型默认）"),
+            "{}",
+            system_text(&app)
+        );
+
+        // 观察子 agent：显示它自己的那一行，主 agent 的不顶替
+        let mut sub = crate::tests::roster_entry("sub-1", RosterStatus::Running);
+        sub.thinking = ThinkingLevelView::Low;
+        sub.thinking_source = ThinkingSourceView::Endpoint;
+        sub.thinking_levels = vec![ThinkingLevelView::Off, ThinkingLevelView::Low];
+        app.units.apply_roster(SessionRosterView {
+            main_agent: roster_with_thinking(
+                ThinkingLevelView::Medium,
+                ThinkingSourceView::Model,
+                vec![ThinkingLevelView::Off, ThinkingLevelView::Medium],
+            )
+            .main_agent,
+            sub_agents: vec![sub],
+            tasks: Vec::new(),
+        });
+        app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
+        app.handle_slash_command("/status");
+        assert!(
+            system_text(&app).contains("thinking low（端点默认）"),
+            "{}",
+            system_text(&app)
+        );
+
+        // 被夹取：点明模型只支持哪几档、按哪一档生效
+        app.units.apply_roster(roster_with_thinking(
+            ThinkingLevelView::Medium,
+            ThinkingSourceView::Clamped,
+            vec![ThinkingLevelView::Off, ThinkingLevelView::Medium],
+        ));
+        app.units.set_observe(ObserveTarget::Main);
+        app.handle_slash_command("/status");
+        assert!(
+            system_text(&app)
+                .contains("thinking medium（夹取：模型只支持 [off, medium]，按 medium 生效）"),
+            "{}",
+            system_text(&app)
+        );
+    }
+
+    /// 切模型回执：同一次请求带了思考档位就补一句「思考档位：档（会话）」；
+    /// 没动过档位（thinking 缺席）不提档位
+    #[tokio::test]
+    async fn the_model_switch_receipt_mentions_a_thinking_level_only_when_it_was_set() {
+        use crate::app::async_ops::CommandBus;
+        use crossterm::event::KeyCode;
+
+        let (mut app, _daemon) = crate::tests::test_app_with_daemon().await;
+        app.drain_backend_commands();
+        app.agent.models = vec![crate::tests::model_entry(
+            "test/test",
+            ThinkingLevelView::Medium,
+            &[
+                ThinkingLevelView::Off,
+                ThinkingLevelView::Medium,
+                ThinkingLevelView::High,
+            ],
+        )];
+
+        // 没动过档位：Enter 只交模型，回执只有模型那一句
+        app.open_model_picker();
+        app.drain_backend_commands();
+        app.handle_key(crate::tests::key(KeyCode::Enter));
+        let mut bus = CommandBus::spawn(app.agent.client.clone());
+        for envelope in app.drain_backend_commands() {
+            bus.send(envelope).expect("总线刚起跑，send 不会失败");
+        }
+        let result = bus.test_result().await.expect("后台结果");
+        app.apply_backend_result(result);
+        assert_eq!(system_text(&app), "✓ 模型已切为 test/test");
+
+        // → 一次再 Enter：模型与档位同一条命令交出去，回执补一句档位
+        app.open_model_picker();
+        app.drain_backend_commands();
+        app.handle_key(crate::tests::key(KeyCode::Right));
+        app.handle_key(crate::tests::key(KeyCode::Enter));
+        let mut bus = CommandBus::spawn(app.agent.client.clone());
+        for envelope in app.drain_backend_commands() {
+            bus.send(envelope).expect("总线刚起跑，send 不会失败");
+        }
+        let result = bus.test_result().await.expect("后台结果");
+        app.apply_backend_result(result);
+        assert_eq!(
+            system_text(&app),
+            "✓ 模型已切为 test/test，思考档位：high（会话）"
+        );
     }
 }

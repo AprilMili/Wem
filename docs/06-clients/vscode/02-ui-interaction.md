@@ -34,9 +34,17 @@ flowchart TB
 | `pendingApproval` | `permission_required` |
 | `pendingQuestions` | `user_question_required` |
 | `usage` | `usage` |
+| `notice` | `system_notice` |
+| `activity` | `text_delta` / `tool_call_begin` 写的当前动作；`retry` 写「第几次 / 等多久 / 原因」，`phase_changed(cancelling)` 写「取消中…」 |
 | `streaming` | 本地提交置 true，`run_settled` / `error` 置 false |
 
 事件处理按 session id 过滤，插件只更新当前视图；切换会话时重新拉取历史并丢弃旧状态。
+
+`phase_changed` 的其余阶段与 `step_progress` / `tool_progress` / `loop_end` 不占显示位置（状态行只写当前动作，收口只认 `run_settled`）；`input_queued` / `input_claimed` 只动排队区与用户消息，不擦重试提示。
+
+## 装配自检
+
+当前成员的 `RosterEntryView.readiness` 非空时：成员下拉里那一项带 ⚠，输入区上方列出每条发现（`[错误]` / `[警告]` + 原因，与 TUI 的 `/status` 同一套档位词）。`readiness` 随 `session.subscribe` 快照与 `session.metadata` 推送刷新；没有发现不画任何东西。
 
 ## 输入与排队
 

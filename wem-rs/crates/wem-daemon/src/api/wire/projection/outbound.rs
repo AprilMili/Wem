@@ -10,7 +10,7 @@ use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 
 use wem_protocol::wire::agent::audio::{ActiveBackendView, AudioStatus};
-use wem_protocol::wire::agent::config::AgentConfigView;
+use wem_protocol::wire::agent::config::{AgentConfigView, ThinkingLevelView, ThinkingSourceView};
 use wem_protocol::wire::agent::context::{
     CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
     ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
@@ -230,6 +230,8 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         summary,
         run_state,
         config,
+        thinking: _,
+        thinking_levels: _,
         history,
         stream_epoch,
         last_seq,
@@ -289,6 +291,8 @@ pub(crate) fn roster_entry_view(
         summary,
         status,
         model,
+        thinking,
+        thinking_levels,
         running_tasks,
         started_at,
         finished_at,
@@ -302,6 +306,12 @@ pub(crate) fn roster_entry_view(
         summary: summary.clone(),
         status: roster_status_view(*status),
         model: model.clone(),
+        thinking: thinking_level_view(thinking.level),
+        thinking_source: thinking_source_view(thinking),
+        thinking_levels: thinking_levels
+            .iter()
+            .map(|level| thinking_level_view(*level))
+            .collect(),
         running_tasks: *running_tasks,
         started_at: started_at.clone(),
         finished_at: finished_at.clone(),
@@ -647,7 +657,8 @@ pub(crate) fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) ->
     }
 }
 
-/// 一个 agent 的配置 → 线上配置：只投客户端显示用的三个字段
+/// 一个 agent 的配置 → 线上配置：模型与会话级思考档位都是配置里的写法（None = 跟随
+/// 下层）。生效的那一档、来源与能选的档在名册行（roster_entry_view）
 pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfigView {
     let wem_agent::agent::config::AgentConfig {
         model,
@@ -657,8 +668,38 @@ pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) 
     } = config;
     AgentConfigView {
         model: model.clone(),
-        thinking: thinking.clone(),
+        thinking: thinking.map(thinking_level_view),
         enabled_sources: enabled_sources.clone(),
+    }
+}
+
+/// 思考档位四档一一对应
+pub(crate) fn thinking_level_view(
+    level: wem_agent_core::model::ThinkingLevel,
+) -> ThinkingLevelView {
+    use wem_agent_core::model::ThinkingLevel as Domain;
+    match level {
+        Domain::Off => ThinkingLevelView::Off,
+        Domain::Low => ThinkingLevelView::Low,
+        Domain::Medium => ThinkingLevelView::Medium,
+        Domain::High => ThinkingLevelView::High,
+    }
+}
+
+/// 生效档位 → 线上的来源五档：被夹过的一律出 clamped（不分哪一层——全局默认被模型
+/// 适配也照实标），没夹过按选中的那一层
+fn thinking_source_view(
+    thinking: &wem_agent::agent::config::EffectiveThinking,
+) -> ThinkingSourceView {
+    use wem_agent::agent::config::ThinkingLayer as Layer;
+    if thinking.is_clamped() {
+        return ThinkingSourceView::Clamped;
+    }
+    match thinking.layer {
+        Layer::Session => ThinkingSourceView::Session,
+        Layer::Model => ThinkingSourceView::Model,
+        Layer::Endpoint => ThinkingSourceView::Endpoint,
+        Layer::Global => ThinkingSourceView::Global,
     }
 }
 
@@ -821,7 +862,7 @@ fn behavior_view(behavior: wem_agent::agent::permission::Behavior) -> BehaviorVi
     }
 }
 
-/// 决策原因四档一一对应
+/// 决策原因逐档一一对应
 pub(crate) fn decision_reason_view(
     reason: &wem_agent::agent::permission::DecisionReason,
 ) -> DecisionReasonView {
@@ -837,6 +878,16 @@ pub(crate) fn decision_reason_view(
         wem_agent::agent::permission::DecisionReason::Hook { reason } => DecisionReasonView::Hook {
             reason: reason.clone(),
         },
+        wem_agent::agent::permission::DecisionReason::ConfigError { detail } => {
+            DecisionReasonView::ConfigError {
+                detail: detail.clone(),
+            }
+        }
+        wem_agent::agent::permission::DecisionReason::Forbid { reason } => {
+            DecisionReasonView::Forbid {
+                reason: reason.clone(),
+            }
+        }
         wem_agent::agent::permission::DecisionReason::Bypass => DecisionReasonView::Bypass,
         wem_agent::agent::permission::DecisionReason::Default => DecisionReasonView::Default,
     }
@@ -1299,15 +1350,19 @@ mod tests {
     #[test]
     fn a_roster_row_carries_its_readiness_findings_to_the_wire() {
         use wem_agent::agent::assembly::{Finding, Level};
+        use wem_agent::agent::config::{EffectiveThinking, ThinkingLayer};
         use wem_agent::agent::sessions::session::{RosterEntry, RosterStatus as DomainStatus};
+        use wem_agent_core::model::ThinkingLevel;
 
-        let entry = |readiness| RosterEntry {
+        let entry = |readiness, thinking, thinking_levels| RosterEntry {
             id: "main".to_string(),
             agent_id: Some("main".to_string()),
             name: String::new(),
             summary: String::new(),
             status: DomainStatus::Idle,
             model: "glm-5.3".to_string(),
+            thinking,
+            thinking_levels,
             running_tasks: 0,
             started_at: None,
             finished_at: None,
@@ -1324,9 +1379,32 @@ mod tests {
                 message: "工具来源 mcp:github 没连上".to_string(),
             },
         ];
+        let supported = vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ];
 
-        let value =
-            serde_json::to_value(super::roster_entry_view(&entry(findings))).expect("可序列化");
+        let value = serde_json::to_value(super::roster_entry_view(&entry(
+            findings,
+            EffectiveThinking {
+                requested: ThinkingLevel::Medium,
+                level: ThinkingLevel::Medium,
+                layer: ThinkingLayer::Global,
+            },
+            supported.clone(),
+        )))
+        .expect("可序列化");
+        let clamped = serde_json::to_value(super::roster_entry_view(&entry(
+            Vec::new(),
+            EffectiveThinking {
+                requested: ThinkingLevel::High,
+                level: ThinkingLevel::Medium,
+                layer: ThinkingLayer::Session,
+            },
+            supported,
+        )))
+        .expect("可序列化");
         assert_eq!(
             value,
             json!({
@@ -1336,6 +1414,9 @@ mod tests {
                 "summary": "",
                 "status": "idle",
                 "model": "glm-5.3",
+                "thinking": "medium",
+                "thinking_source": "global",
+                "thinking_levels": ["off", "medium", "high"],
                 "running_tasks": 0,
                 "started_at": null,
                 "finished_at": null,
@@ -1347,9 +1428,11 @@ mod tests {
             })
         );
         assert!(
-            super::roster_entry_view(&entry(Vec::new()))
-                .readiness
-                .is_empty()
+            clamped["thinking_source"] == json!("clamped")
+                && clamped["thinking"] == json!("medium")
+                && clamped["thinking_levels"] == json!(["off", "medium", "high"])
+                && clamped["readiness"].as_array().is_some_and(Vec::is_empty),
+            "被夹的档照实出线、没有发现就是空表：{clamped}"
         );
     }
 }

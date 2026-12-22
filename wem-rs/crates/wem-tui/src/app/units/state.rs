@@ -366,6 +366,18 @@ impl App {
         }
     }
 
+    /// 当前视角的思考档位（生效档 + 来源 + 可选的档）：与 viewpoint_model 同一条
+    /// 规则——主视图读主 agent 的名册行，观察子 agent 时读它自己的行（任务视图
+    /// 不跑模型，口径同主视图）。名册行是内核合流 + 夹取后的那一份，设档与换
+    /// 模型都会推一次；名册还没到就是 None（没有数据，不是 off）
+    pub(crate) fn viewpoint_thinking(&self) -> Option<crate::app::ThinkingState> {
+        let row = match &self.units.observe {
+            ObserveTarget::Sub(_) => self.units.observed_sub_entry()?,
+            _ => &self.units.roster.as_ref()?.main_agent,
+        };
+        Some(crate::app::ThinkingState::from_roster(row))
+    }
+
     pub(crate) fn request_observe(&mut self, target: ObserveTarget) {
         if self.units.set_observe(target) {
             self.needs_redraw = true;
@@ -732,7 +744,7 @@ mod tests {
         app.units.apply_roster(roster_with(&["s1"], &["t1"]));
 
         app.units.set_observe(ObserveTarget::Sub("s1".into()));
-        app.request_session_model("m2".into());
+        app.request_session_model("m2".into(), None);
         assert!(
             matches!(
                 app.drain_backend_commands().pop().map(|c| c.command),
@@ -743,7 +755,7 @@ mod tests {
         );
 
         app.units.set_observe(ObserveTarget::Main);
-        app.request_session_model("m3".into());
+        app.request_session_model("m3".into(), None);
         assert!(
             matches!(
                 app.drain_backend_commands().pop().map(|c| c.command),

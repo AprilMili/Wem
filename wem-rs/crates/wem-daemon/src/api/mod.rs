@@ -8,10 +8,11 @@
 
 mod error;
 pub(crate) mod methods;
-mod server;
-mod wire;
+pub(crate) mod server;
+pub(crate) mod wire;
 
 pub(crate) use error::AppError;
+pub use server::ServingDaemon;
 pub(crate) use server::run_server;
 pub(crate) use wire::connection::{WsState, ws_handler};
 pub(crate) use wire::projection::events::spawn_knowledge_broadcaster;
@@ -27,13 +28,38 @@ use wire::connection::Connection;
 use wire::{reply, stream};
 
 /// 一次回多少条历史：agent.history 与 agent.subscribe 共用的缺省（客户端不传 limit 时）
-pub(crate) const DEFAULT_HISTORY_LIMIT: u64 = 100;
+pub(crate) const DEFAULT_HISTORY_LIMIT: usize = 100;
 
-pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -> Response {
+/// 一页历史的上限：客户端要得再多也按这个截。上限按现有客户端实际要的最大一页定
+/// （TUI 的归档加载要 200）；应答带 next_cursor，翻页接着取不受影响
+pub(crate) const HISTORY_MAX_LIMIT: usize = 200;
+
+/// 客户端给的历史条数 → 实际取的条数（缺省与越界都落回这个范围）
+pub(crate) fn history_limit(limit: Option<usize>) -> usize {
+    limit
+        .unwrap_or(DEFAULT_HISTORY_LIMIT)
+        .clamp(1, HISTORY_MAX_LIMIT)
+}
+
+/// 同步的活挪到阻塞线程。知识库的扫盘与 sqlite、配置文件的读写都是同步调用，
+/// 直接在 async worker 上跑会卡住同一个 worker 上别的连接的读写与定时器
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| AppError::Internal(format!("阻塞任务异常退出: {error}")))?
+}
+
+/// 一条请求：解参数、调应用层、把结果或错误翻成应答帧。
+///
+/// 交回 None = 处理函数把答复交给后台任务了：答复带着同一个请求 id 经这条连接的
+/// 发送队列回来（客户端按 id 配对），读循环不等它，接着收下一条
+pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -> Option<Response> {
     let Request {
         id, method, params, ..
     } = req;
-    match method.as_str() {
+    let response = match method.as_str() {
         // ─── 会话生命周期（sessions.*）────────────────────────────
         m::SESSIONS_CREATE => reply::answer(id, sessions::create(&params, state)),
         m::SESSIONS_LIST => reply::answer(id, sessions::list(&params, state)),
@@ -78,31 +104,38 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::AGENT_HISTORY => reply::answer(id, agent::history(&params, state).await),
         m::AGENT_MODEL_LIST => reply::answer(id, agent::model_list(state)),
         m::AGENT_STATS => reply::answer(id, agent::stats(state)),
-        m::AGENT_CONFIG_READ => reply::answer(id, agent::config_read()),
+        m::AGENT_CONFIG_READ => reply::answer(id, agent::config_read().await),
         m::AGENT_CONFIG_WRITE => reply::answer(id, agent::config_write(&params, state).await),
-        m::AGENT_ENDPOINT_MODELS => reply::answer(id, agent::endpoint_models(&params).await),
+        m::AGENT_ENDPOINT_MODELS => {
+            agent::endpoint_models(id, &params, conn.sink.clone());
+            return None;
+        }
         m::AGENT_MCP_STATUS => reply::answer(id, agent::mcp_status(state)),
         // ─── 知识库（workspaces.* / documents.* / blocks.* / assets.*）──
-        m::WORKSPACES_OPEN => reply::answer(id, workspaces::open(&params, &state.knowledge)),
-        m::WORKSPACES_LIST => reply::answer(id, workspaces::list(&state.knowledge)),
-        m::DOCUMENTS_LIST => reply::answer(id, documents::list(&params, &state.knowledge)),
-        m::DOCUMENTS_GET => reply::answer(id, documents::get(&params, &state.knowledge)),
-        m::DOCUMENTS_CREATE => reply::answer(id, documents::create(&params, &state.knowledge)),
-        m::DOCUMENTS_RENAME => reply::answer(id, documents::rename(&params, &state.knowledge)),
-        m::BLOCKS_INSERT => reply::answer(id, blocks::insert(&params, &state.knowledge)),
-        m::BLOCKS_UPDATE => reply::answer(id, blocks::update(&params, &state.knowledge)),
-        m::BLOCKS_MOVE => reply::answer(id, blocks::r#move(&params, &state.knowledge)),
-        m::BLOCKS_DELETE => reply::answer(id, blocks::delete(&params, &state.knowledge)),
-        m::BLOCKS_SEARCH => reply::answer(id, blocks::search(&params, &state.knowledge)),
-        m::BLOCKS_LOOKUP => reply::answer(id, blocks::lookup(&params, &state.knowledge)),
+        m::WORKSPACES_OPEN => reply::answer(id, workspaces::open(&params, &state.knowledge).await),
+        m::WORKSPACES_LIST => reply::answer(id, workspaces::list(&state.knowledge).await),
+        m::DOCUMENTS_LIST => reply::answer(id, documents::list(&params, &state.knowledge).await),
+        m::DOCUMENTS_GET => reply::answer(id, documents::get(&params, &state.knowledge).await),
+        m::DOCUMENTS_CREATE => {
+            reply::answer(id, documents::create(&params, &state.knowledge).await)
+        }
+        m::DOCUMENTS_RENAME => {
+            reply::answer(id, documents::rename(&params, &state.knowledge).await)
+        }
+        m::BLOCKS_INSERT => reply::answer(id, blocks::insert(&params, &state.knowledge).await),
+        m::BLOCKS_UPDATE => reply::answer(id, blocks::update(&params, &state.knowledge).await),
+        m::BLOCKS_MOVE => reply::answer(id, blocks::r#move(&params, &state.knowledge).await),
+        m::BLOCKS_DELETE => reply::answer(id, blocks::delete(&params, &state.knowledge).await),
+        m::BLOCKS_SEARCH => reply::answer(id, blocks::search(&params, &state.knowledge).await),
+        m::BLOCKS_LOOKUP => reply::answer(id, blocks::lookup(&params, &state.knowledge).await),
         m::BLOCKS_TO_MARKDOWN => reply::answer(id, blocks::to_markdown(&params)),
         m::BLOCKS_FROM_MARKDOWN => reply::answer(id, blocks::from_markdown(&params)),
-        m::ASSETS_PUT => reply::answer(id, assets::put(&params, &state.knowledge)),
+        m::ASSETS_PUT => reply::answer(id, assets::put(&params, &state.knowledge).await),
         // ─── 设置与语音（settings.* / audio.*）───────────────────
-        m::SETTINGS_GET => reply::answer(id, settings::get(&state.settings)),
-        m::SETTINGS_SET => reply::answer(id, settings::set(&params, &state.settings)),
+        m::SETTINGS_GET => reply::answer(id, settings::get(&state.settings).await),
+        m::SETTINGS_SET => reply::answer(id, settings::set(&params, &state.settings).await),
         m::AUDIO_STATUS => reply::answer(id, audio::status()),
-        m::AUDIO_CONFIG_READ => reply::answer(id, audio::config_read()),
+        m::AUDIO_CONFIG_READ => reply::answer(id, audio::config_read().await),
         m::AUDIO_CONFIG_WRITE => {
             reply::answer(id, audio::config_write(&params, &state.daemon).await)
         }
@@ -118,60 +151,17 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
             id,
             AppError::MethodNotFound(format!("未知 method: {method}")),
         ),
-    }
+    };
+    Some(response)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-
-    use dashmap::DashMap;
-    use serde_json::json;
-    use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
-
-    use wem_agent::agent::SessionRegistry;
-    use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
+    use serde_json::{Value, json};
     use wem_protocol::wire::jsonrpc::{Id, METHOD_NOT_FOUND, Request};
 
     use super::*;
-    use crate::config::settings::SettingsState;
-    use crate::knowledge::Knowledge;
-    use wire::stream::ConnectionSubscriptions;
-
-    /// 空内核 + 空知识库 + 临时数据目录：只为把路由跑通，用例不看处理结果
-    fn ws_state(home: &std::path::Path) -> WsState {
-        WsState {
-            daemon: Arc::new(crate::DaemonState {
-                session_manager: Arc::new(SessionRegistry::new(home, home)),
-                mcp_align: crate::mcp_align::McpAligner::spawn(
-                    Arc::new(McpRegistry::new()),
-                    Arc::new(ToolRegistry::new()),
-                ),
-            }),
-            knowledge: Knowledge::load(&home.join("workspaces.json")),
-            connections: Arc::new(DashMap::new()),
-            next_conn_id: Arc::new(AtomicUsize::new(0)),
-            settings: SettingsState {
-                data_dir: home.to_path_buf(),
-            },
-        }
-    }
-
-    /// 一条没有 socket、也没有订阅的连接：写端交回时它的接收端要活到用例结束，
-    /// 否则推送会看到「连接已断」
-    fn connection() -> (Connection, mpsc::Receiver<axum::extract::ws::Message>) {
-        let (sink, outbox) = mpsc::channel(8);
-        (
-            Connection {
-                sink,
-                subscriptions: ConnectionSubscriptions::new(),
-                closed: CancellationToken::new(),
-            },
-            outbox,
-        )
-    }
+    use crate::tests::{connection, ws_state};
 
     /// 协议表里的每个方法名都要路由到处理函数。路由表按字符串 match，编译器看不见
     /// 少了一条臂，漏掉的方法客户端只收到「未知 method」，没有任何编译期信号——
@@ -187,11 +177,13 @@ mod tests {
         for method in wem_protocol::wire::rpc::methods::ALL {
             let response =
                 dispatch(Request::new(Id::Num(1), method, json!({})), &state, &conn).await;
-            assert_ne!(
-                response.error.map(|error| error.code),
-                Some(METHOD_NOT_FOUND),
-                "{method} 没有路由归属"
-            );
+            if let Some(response) = response {
+                assert_ne!(
+                    response.error.map(|error| error.code),
+                    Some(METHOD_NOT_FOUND),
+                    "{method} 没有路由归属"
+                );
+            }
         }
 
         let unknown = dispatch(
@@ -199,11 +191,56 @@ mod tests {
             &state,
             &conn,
         )
-        .await;
+        .await
+        .expect("未知方法当场回错");
         assert_eq!(
             unknown.error.map(|error| error.code),
             Some(METHOD_NOT_FOUND),
             "协议表里没有的方法要明确报出来，不是静默成功"
+        );
+    }
+
+    /// 历史条数：不传是缺省 100，越界截到 200，过小（含 0）至少取 1
+    #[test]
+    fn history_limit_defaults_and_caps() {
+        assert_eq!(history_limit(None), DEFAULT_HISTORY_LIMIT);
+        assert_eq!(history_limit(Some(80)), 80);
+        assert_eq!(
+            history_limit(Some(HISTORY_MAX_LIMIT + 1)),
+            HISTORY_MAX_LIMIT
+        );
+        assert_eq!(history_limit(Some(0)), 1);
+    }
+
+    /// `agent.endpoint.models` 把答复交给后台：dispatch 当场交回 None，答复带着
+    /// 同一个请求 id 走这条连接的发送队列回来（参数不合形状也走同一条路）
+    #[tokio::test]
+    async fn a_deferred_answer_comes_back_through_the_outbox_with_the_request_id() {
+        let home = tempfile::tempdir().unwrap();
+        let state = ws_state(home.path());
+        let (conn, mut outbox) = connection();
+
+        let routed = dispatch(
+            Request::new(Id::Num(41), m::AGENT_ENDPOINT_MODELS, json!({})),
+            &state,
+            &conn,
+        )
+        .await;
+        assert!(routed.is_none(), "出网探测不等：这条请求没有当场答复");
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outbox.recv())
+            .await
+            .expect("答复应很快回来")
+            .expect("连接还在");
+        let axum::extract::ws::Message::Text(text) = frame else {
+            panic!("应为文本帧");
+        };
+        let value: Value = serde_json::from_str(text.as_str()).expect("JSON 帧");
+        assert_eq!(value["id"], 41, "答复带着同一个请求 id 回来");
+        assert_eq!(
+            value["error"]["code"],
+            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
+            "参数不合形状也在同一条后台任务里回错: {value}"
         );
     }
 }

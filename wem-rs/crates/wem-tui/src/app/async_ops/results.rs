@@ -138,11 +138,12 @@ impl App {
             CommandOutcome::ModelSet {
                 agent_id,
                 model,
+                thinking,
                 result,
             } => {
                 match result {
                     Ok(()) => {
-                        let text = match agent_id.as_deref() {
+                        let mut text = match agent_id.as_deref() {
                             // 主 agent：env.model 落成配置写法（同名模型多家声明时
                             // 是全名，退成裸名就分不清换的是哪一家）
                             None => {
@@ -156,6 +157,17 @@ impl App {
                                 self.units.agent_label(id)
                             ),
                         };
+                        // 同一次请求设的思考档：回执补一句，写法照 /status 那行
+                        //（发之前已按浮层里那一行的支持集算过，会话设的就是这一档）
+                        if let Some(level) = thinking {
+                            text.push_str(&format!(
+                                "，思考档位：{}",
+                                crate::app::thinking::level_with_source(
+                                    level,
+                                    wem_protocol::wire::agent::config::ThinkingSourceView::Session,
+                                )
+                            ));
+                        }
                         self.main.chat.push_entry(ChatEntry::SystemInfo { text });
                     }
                     Err(e) => self.main.chat.push_entry(ChatEntry::Error { text: e }),
@@ -650,7 +662,11 @@ mod tests {
                 name: String::new(),
                 summary: String::new(),
                 run_state: Some(run_state),
-                config: Default::default(),
+                config: wem_protocol::wire::agent::config::AgentConfigView {
+                    model: String::new(),
+                    thinking: None,
+                    enabled_sources: Vec::new(),
+                },
                 history: Default::default(),
                 stream_epoch: String::new(),
                 last_seq: 0,

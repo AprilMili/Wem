@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::config::{ThinkingLevelView, ThinkingSourceView};
 use super::run::QueuedInputView;
 use super::snapshot::AgentSnapshotView;
 
@@ -80,9 +81,10 @@ pub struct CreateSessionRequest {
     /// ~/.wem/workspace，请求方不用传）
     #[serde(default)]
     pub global: Option<bool>,
-    /// 思考档位（"off"/"low"/"medium"/"high"；空串或缺失 = 端点默认）
+    /// 会话级思考档位；缺失 = 跟随（模型 > 端点 > 全局）。模型不支持的档会被夹到
+    /// 最近的可用档，夹过的事实进名册与自检
     #[serde(default)]
-    pub thinking: Option<String>,
+    pub thinking: Option<ThinkingLevelView>,
     /// 创建时显式启用的可选来源
     #[serde(default)]
     pub enabled_sources: Option<Vec<String>>,
@@ -149,6 +151,15 @@ pub struct RosterEntryView {
     /// 就是真实模型名）。任务行留空——后台命令不跑模型
     #[serde(default)]
     pub model: String,
+    /// 这一行实际生效的思考档位与它的来源（主 / 子 agent 行）。任务行不跑模型：
+    /// 记 off，可选档只有 off
+    #[serde(default)]
+    pub thinking: ThinkingLevelView,
+    #[serde(default)]
+    pub thinking_source: ThinkingSourceView,
+    /// 当前模型能选的档：关闭恒在，加上模型声明支持的思考档
+    #[serde(default)]
+    pub thinking_levels: Vec<ThinkingLevelView>,
     /// 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
     /// 是两种状态：后者不该被休眠掉，界面上也该看得出来。
     /// 只用一个计数表达，不再造第二个状态字段——语义交给读取方
@@ -179,4 +190,37 @@ pub struct SessionRosterView {
     /// 后台 bash（登记表行投影）
     /// 会话的长任务（后台命令；子 agent 在 sub_agents）
     pub tasks: Vec<RosterEntryView>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReadinessLevelView, RosterEntryView};
+
+    /// 自检档位的线上名是 snake_case 的 error / warning（文档示例与前端都按它分支）
+    #[test]
+    fn readiness_levels_are_wire_named_error_and_warning() {
+        for (level, wire) in [
+            (ReadinessLevelView::Error, "error"),
+            (ReadinessLevelView::Warning, "warning"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(level).unwrap(),
+                serde_json::json!(wire)
+            );
+        }
+    }
+
+    /// 旧 daemon 的名册行没有 readiness 这个键：读成空数组（都过了），不当成缺字段整条丢
+    #[test]
+    fn a_roster_row_without_readiness_reads_as_clean() {
+        let row: RosterEntryView = serde_json::from_value(serde_json::json!({
+            "id": "main",
+            "summary": "",
+            "status": "idle",
+        }))
+        .expect("缺省字段走 serde default");
+        assert!(row.readiness.is_empty());
+        assert_eq!(row.agent_id, None);
+        assert_eq!(row.thinking, super::ThinkingLevelView::Off);
+    }
 }

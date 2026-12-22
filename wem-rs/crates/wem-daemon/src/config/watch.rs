@@ -83,18 +83,25 @@ pub(crate) fn spawn(state: Arc<DaemonState>) {
                 }
                 // 窗口期内还有事件：继续等（防抖重置）
             }
+            // 读文件、构建、换运行时都是同步的事：挪到阻塞线程，不占 async worker。
             // 与 RPC 写配置走同一把提交锁：agent、audio 与进程内配置快照同属一次
             // 两阶段提交，构建全成后才一起换，失败时都保留旧态。MCP 对齐在这一步
             // 只是投递，不等它连上
-            let reload_result = super::commit::reload_from_disk(&state);
+            let reload_state = state.clone();
+            let reload_result =
+                tokio::task::spawn_blocking(move || super::commit::reload_from_disk(&reload_state))
+                    .await
+                    .unwrap_or_else(|error| Err(format!("热重载任务异常退出: {error}")));
             match reload_result {
-                Ok(summary) => {
+                Ok(Some(summary)) => {
                     tracing::info!(
                         "配置热重载完成：model={} endpoints={}",
                         summary.model,
                         summary.provider_count
                     );
                 }
+                // 磁盘上就是正在生效的那一份（表单保存刚写下去的）：没有改动可应用
+                Ok(None) => {}
                 Err(e) => {
                     // 用户写到一半保存的常见形态：保留旧配置，下次保存自动再试
                     tracing::warn!("配置热重载失败（保留旧配置）: {e}");

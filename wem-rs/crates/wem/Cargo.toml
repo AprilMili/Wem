@@ -28,3 +28,5 @@ tokio = { version = "1", features = ["full"] }
 [dev-dependencies]
 # 发现文件与探活用例落盘用独占临时目录
 tempfile = "3"
+# 暂停时钟：探活超时用虚拟时间验证，用例不真等 3 秒、也不拿墙钟当判据
+tokio = { version = "1", features = ["test-util"] }

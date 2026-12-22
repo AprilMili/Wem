@@ -20,9 +20,9 @@ daemon 生命周期是这样走的。启动时先探测端口：没在线，就�
 
 鉴权这件事已经整链移除，main 里也就不再有转发 token 的职责。现在的边界是：daemon 只监听回环地址，握手时按 `Origin` 挡掉本机网页，不校验调用方身份。
 
-版本对比也放在 main 里：把 daemon 报出来的 git 版本，和本程序编译时注入的 `__WEM_GIT_VERSION__`（在 electron.vite.config 的 define 里注入）比一比。一致就直接复用；不一致说明连着的 daemon 是旧构建、没重启，main 会把它收走重拉（`killExternalDaemon`），保证界面和 daemon 同版本同生命周期。收走的是**端口上那一个进程**：先按端口反查监听者 pid，拿不到才退回本程序拉起的子进程 pid；绝不按进程名通杀，否则用户 TUI 连着的另一个 daemon 会被一起打断。
+版本对比放在 supervisor 里（`main/supervisor/`）：探活拿 health 的两个数——`protocol_version` 是唯一的兼容判据，和生成物里的 `PROTOCOL_VERSION`（与 daemon 同源）比；不一致就报 `version_mismatch` 交给界面，**绝不另起一个 daemon**（端口上已经坐着一个协议对不上的 daemon，再拉一个要么绑不上端口，要么两个 daemon 各写一份数据库），只有自己刚拉起的那个协议对不上才当场收走。构建哈希（`version`）只回答「你跑的是哪一版」：和本程序编译时注入的 `__WEM_GIT_VERSION__`（在 electron.vite.config 的 define 里注入）不同就多记一行日志，不拒绝、不收走。用户点「重启 daemon」时按端口反查监听者 pid 收走本端口上那一个进程，绝不按进程名通杀，否则用户 TUI 连着的另一个 daemon 会被一起打断。
 
-**preload（`src/preload/`）**：界面和 Node 之间的 IPC 桥。它只暴露最小的一小面（文件操作 `electronFS`、daemon 端口 `wemDaemonPort` 等），不开通用的 Node 通道：界面上即使被注入了脚本，也拿不到整个 Node 环境。
+**preload（`src/preload/`）**：界面和 Node 之间的 IPC 桥（`window.wem`）。它只把通道表里的那一面交出去——daemon 状态与启停、窗口控制、托盘菜单、选路径对话框、`app`（平台 / 家目录 / 建目录）与布局文档读写；没有任意 fs 或 child_process，业务通信与文件读写都走 daemon 的 RPC，界面上即使被注入了脚本，也拿不到整个 Node 环境。
 
 **renderer（React，`src/renderer/`）**：全部的界面都在这儿，下面单独讲。
 
@@ -52,8 +52,9 @@ WS 通知  →  store 的 action 改状态  →  组件订阅 store 渲染
 
 **组件不直接发 RPC**，一律走 store 的 action。这样同一个请求不会被两个组件各写一遍，状态也只有一个改动入口。几个主要的 store：
 
-- **agentStore**：会话和消息流。`init` 里有单例守卫（防止重复订阅事件），通知按 sessionId 和 agentId 过滤。
-- **folderStore**：工作空间目录，也就是文件树的根。
+- **agentStore**：文件夹对话的会话和消息流。`init` 里有单例守卫（防止重复订阅事件）；事件按自带的 `session_id` 写进装着那条会话的分片，不是当前选中成员的事件只记未读。
+- **assistantStore**：全局助手（✦）的会话；分片形状、事件归约与 `agentStore` 共用，独占的是会话生命周期。
+- **folderStore**：个人空间的数据路径、工作台选中的文件夹和打开过的文件夹列表（持久化在 localStorage）。它只是工作台视图的参数，不是文件树的根。
 - **settingsStore**：用户设置，走 WS 的 `settings.get` / `settings.set` 读写。
 - **布局和 tab 相关的 store**：管面板怎么摆。
 
@@ -61,7 +62,7 @@ WS 通知  →  store 的 action 改状态  →  组件订阅 store 渲染
 
 ### components/：只负责画
 
-- **agent/**：对话部分。`ChatView` 是共享渲染层，`AssistantPanel` 和 `ProjectChatPanel` 是两个容器：同一套渲染，接在两个不同的入口上。里面还包括消息流、工具卡折叠、审批卡、命令补全。
+- **agent/**：对话部分。`ChatView` 是共享渲染层，`AssistantPanel` 和 `FolderChatPanel` 是两个容器：同一套渲染，接在两个不同的入口上。里面还包括消息流、工具卡折叠、审批卡、命令补全；输入区上方挂当前成员的装配自检发现（⚠），进行时状态行显示重试与取消中。
 - **settings/**：模型配置表单——provider 增删改、从服务商拉取模型、上下文预算声明。另有 MCP 一节（`McpSettings`）：server 增删改，按形态切换字段（stdio 的命令/参数/环境变量，或 HTTP 的地址/请求头），保存走 `agent.config.write` 的 `mcp_servers`，每个 server 最近一次没连上的原因读 `agent.mcp.status`；保存即热重载，不用重启。
 - **editor/**：知识库的块编辑器，block 模型在 UI 这一侧的实现。
 - **layout/**：面板系统。
@@ -75,12 +76,12 @@ WS 通知  →  store 的 action 改状态  →  组件订阅 store 渲染
 - TUI 的会话接续按**启动目录**锚定：你在哪个目录打开，就是哪个文件夹。
 - 桌面端有**文件夹**这个概念：它能看到所有文件夹，并点击进入。
 
-**文件夹切换器**就是为这件事做的，位置在 FolderBar 左上角，用的是 shadcn 的 Popover：里面是最近文件夹列表（每项显示文件夹名、全路径、会话数、活跃时间，当前那个高亮），底部一项「打开其他文件夹…」走系统目录框。切换的实现在 `agentStore.openFolder`：`setDir` 换目录、按新目录过滤会话、接续该文件夹最近的会话；没有会话就留一块空地，不替用户建，第一句话发出去时会话才建立。会话列表头部同样带着过滤状态和「显示全部文件夹」的切换，语义对齐 TUI 浮层里的 scope。
+**文件夹选择器**就是为这件事做的（`components/layout/FolderPicker.tsx`），在侧边栏工作台视图的标题位（`Sidebar.tsx`），用的是 shadcn 的 Popover：里面是打开过的文件夹列表（最近的在前，每项显示文件夹名、悬停看全路径，当前选中的高亮；× 从列表移走、不动磁盘），底部一项「打开文件夹…」走系统目录框。切换的实现在 `folderStore.setDir`：只换工作台选中的文件夹，文件树与对话列表跟着变，窗口区的标签不动；没有会话就留一块空地，不替用户建，第一句话发出去时会话才建立。
 
-还有一处现状值得记下来：**斜杠命令表现在还是两份维护的**：TUI 的 `commands.rs` 已经从协议层 `wem_protocol::wire::commands::BUILTIN_COMMANDS` 取清单，桌面端仍是各面板手写（`FOLDER_COMMANDS` / `ASSISTANT_COMMANDS`）。长期的解法是两端都从协议清单渲染，命令集自动一致，已经记在待办里。
+还有一处现状值得记下来：**斜杠命令表现在还是两份维护的**：桌面端各面板手写（`FOLDER_COMMANDS` / `ASSISTANT_COMMANDS`），TUI 的 `commands.rs` 也有自己的一份，协议层还没有命令清单类型。长期的解法是把命令清单收进协议层，两端都从它渲染，命令集自动一致，已经记在待办里。
 
 ## 待办
 
-- **斜杠命令表统一走协议清单**：桌面端各面板改从 `wem_protocol::wire::commands` 渲染，消除双份维护。
+- **斜杠命令表统一走协议清单**：把命令清单收进协议层生成物，桌面端与 TUI 都从它渲染，消除双份维护。
 - **文件树改为推送**：现在是展开目录时才 readdir 取内容；规划改成 daemon 侧做文件监视、经 WS 把变更推下来（思路来自 pi 笔记里的 workspace 事件流）。
 

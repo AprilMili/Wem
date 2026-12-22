@@ -182,6 +182,7 @@ impl ToolGate {
             audit: CallAudit {
                 tool: name,
                 cleared: true,
+                denial: None,
                 elapsed_ms: Some(started.elapsed().as_millis() as u64),
                 footprint: cleared.footprint.clone(),
             },

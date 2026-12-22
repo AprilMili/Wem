@@ -368,44 +368,17 @@ pub(crate) async fn update_context(params: &Value, state: &WsState) -> Result<Va
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-
-    use dashmap::DashMap;
     use serde_json::json;
 
-    use wem_agent::agent::SessionRegistry;
-    use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
-
     use super::*;
-    use crate::config::settings::SettingsState;
-    use crate::knowledge::Knowledge;
-
-    /// 空内核 + 空知识库 + 临时数据目录：只为把回执一路跑到会话层
-    async fn state_in(home: &std::path::Path) -> WsState {
-        WsState {
-            daemon: Arc::new(crate::DaemonState {
-                session_manager: Arc::new(SessionRegistry::new(home, home)),
-                mcp_align: crate::mcp_align::McpAligner::spawn(
-                    Arc::new(McpRegistry::new()),
-                    Arc::new(ToolRegistry::new()),
-                ),
-            }),
-            knowledge: Knowledge::load(&home.join("workspaces.json")),
-            connections: Arc::new(DashMap::new()),
-            next_conn_id: Arc::new(AtomicUsize::new(0)),
-            settings: SettingsState {
-                data_dir: home.to_path_buf(),
-            },
-        }
-    }
+    use crate::tests::ws_state;
 
     /// 审批、提问、上下文三条回执的失败都是「这次来晚了」：会话不在就是找不到，
     /// 挂起槽不在就是参数错——都不能报成服务器内部故障
     #[tokio::test]
     async fn late_receipts_are_not_reported_as_internal_errors() {
         let home = tempfile::tempdir().unwrap();
-        let state = state_in(home.path()).await;
+        let state = ws_state(home.path());
 
         let permission = resolve_permission(
             &json!({

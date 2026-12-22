@@ -37,12 +37,6 @@ impl Session {
         let prepared_run =
             AgentRuntime::prepare_run(runtime.clone(), self.id.clone(), Some(work_lease)).await;
 
-        // fork 同样登记活配置：路由按 id 读得到这一份
-        self.configs
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(agent_id.clone(), main_config.clone());
-
         let session = self.clone();
         run_detached("fork 提交", async move {
             let _pool = _pool;

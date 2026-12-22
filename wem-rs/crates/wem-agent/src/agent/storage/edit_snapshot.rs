@@ -2,7 +2,7 @@
 //!
 //! 快照点 = 一轮（一次 run / 一个 AgentLoop 实例）编辑前的原文集合。
 //! 存储：<sessions_root>/<session_id>/snapshots/<point>/
-//!   manifest.json   { created_at, files: [{ path(绝对), stored, size }] }
+//!   manifest.json   { created_at, files: [{ path(绝对), existed, size, stored? }] }
 //!   f0 / f1 / ...   原文按序号存（原文件名可能含非法字符或重名，序号最稳）
 //!
 //! apply_patch / write_file 持有端口 Arc（注册时注入），实现按 (scope_id, agent_id)
@@ -12,9 +12,17 @@
 //! 与消息历史的关系：快照是附属数据（与 tools/ 落盘同一生命周期），不写
 //! 消息历史——恢复动作经 SystemNotice 写日志告知模型；会话销毁随数据目录清理。
 //! 全部保留到会话销毁，不做中途淘汰（简单可预期；有真实磁盘压力再加）。
+//!
+//! 落盘顺序：原文先于 manifest（索引指向的内容一定已在盘上）；恢复先写意向文件
+//! 再动文件——restore-intent.json 是文件这一侧的预写日志，提交点是消息记录里的
+//! 回退事件，装载时按它决定重放目标点还是撤销点（见 recover_restore）。
+//! 快照是安全带：存不下去只留痕、不阻塞编辑本身；但恢复存不下去就停下，
+//! 不做半截。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+use crate::agent::storage::write_atomic;
 
 /// 编辑快照的端口：工具只认这三个动作，存哪、存不存由实现定
 pub(crate) trait EditSnapshotStore: Send + Sync {
@@ -45,8 +53,10 @@ pub struct SnapshotManifest {
 pub struct SnapshotEntry {
     /// 原文件绝对路径（恢复写回的目标）
     pub path: String,
-    /// 存储文件名（f0/f1/…；序号规避非法字符与重名）
-    pub stored: String,
+    /// 存储文件名（f0/f1/…；序号规避非法字符与重名）。原文件不存在时没有原文，
+    /// 也就没有存储文件
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<String>,
     #[serde(rename = "size")]
     pub size_bytes: u64,
     #[serde(rename = "existed")]
@@ -58,7 +68,18 @@ fn default_was_present() -> bool {
     true
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
+/// 读点的 manifest 失败的两种情形，处置不同：没有 manifest 的目录是不完整的点
+///（开点中途崩溃留下的），列表与恢复都当它不存在；在但读不出来是坏点，恢复
+/// 必须失败、存文件必须停——把它当空点会把之前存过的原文从索引里抹掉
+#[derive(Debug, thiserror::Error)]
+enum ManifestError {
+    #[error("快照点 {0} 没有 manifest")]
+    Missing(String),
+    #[error("快照点 {0} 的 manifest 读不出来: {1}")]
+    Unreadable(String, String),
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct RestoreIntent {
     pub target_point: String,
     pub undo_point: String,
@@ -100,18 +121,28 @@ impl SnapshotStore {
     }
 
     /// 保存文件当前状态；缺失也是一种状态，恢复中断时要删掉新创建的文件。
+    /// None = 没存上（原因已留痕）：读不到原文、点不可用、原文或 manifest 写失败
     fn save_file_state(&self, point: &str, path: &Path) -> Option<bool> {
         let (content, was_present) = match std::fs::read(path) {
             Ok(content) => (content, true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
-            Err(_) => return None,
+            Err(error) => {
+                tracing::warn!(%point, path = %path.display(), %error, "读不到要快照的原文");
+                return None;
+            }
         };
-        let mut manifest = self.read_manifest(point).unwrap_or(SnapshotManifest {
-            created_at: crate::time::now_iso(),
-            files: Vec::new(),
-        });
-        let stored = format!("f{}", manifest.files.len());
-        if std::fs::write(self.root.join(point).join(&stored), &content).is_err() {
+        let mut manifest = match self.read_manifest(point) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::warn!(%error, "快照点不可用，本次编辑不存快照");
+                return None;
+            }
+        };
+        let stored = was_present.then(|| format!("f{}", manifest.files.len()));
+        if let Some(stored) = &stored
+            && let Err(error) = write_atomic(&self.root.join(point).join(stored), &content)
+        {
+            tracing::warn!(%point, path = %path.display(), %error, "快照原文写入失败");
             return None;
         }
         manifest.files.push(SnapshotEntry {
@@ -120,14 +151,14 @@ impl SnapshotStore {
             size_bytes: content.len() as u64,
             was_present,
         });
-        match self.write_manifest(point, &manifest) {
-            Ok(()) => Some(was_present),
-            Err(error) => {
-                tracing::warn!(%point, %error, "快照 manifest 写入失败");
-                let _ = std::fs::remove_file(self.root.join(point).join(&stored));
-                None
+        if let Err(error) = self.write_manifest(point, &manifest) {
+            tracing::warn!(%point, %error, "快照 manifest 写入失败");
+            if let Some(stored) = &stored {
+                let _ = std::fs::remove_file(self.root.join(point).join(stored));
             }
+            return None;
         }
+        Some(was_present)
     }
 
     /// 点列表（按 id 倒序 = 时间倒序）；同时返回 manifest 供 UI 展示文件数
@@ -140,24 +171,26 @@ impl SnapshotStore {
             .filter(|e| e.path().is_dir())
             .filter_map(|e| {
                 let id = e.file_name().to_string_lossy().into_owned();
-                let m = self.read_manifest(&id)?;
-                Some((id, m))
+                match self.read_manifest(&id) {
+                    Ok(manifest) => Some((id, manifest)),
+                    Err(ManifestError::Missing(_)) => None,
+                    Err(error) => {
+                        // 坏点从列表里消失要留痕：它存过的原文还在盘上，用户该知道少了一个点
+                        tracing::warn!(%error, "快照点读不出来，列表里看不到它");
+                        None
+                    }
+                }
             })
             .collect();
         out.sort_by(|a, b| b.0.cmp(&a.0));
         out
     }
 
-    /// 读某点保存的原文（恢复用）
-    fn read_stored(&self, point: &str, entry: &SnapshotEntry) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(point).join(&entry.stored)).ok()
-    }
-
     /// 把点内文件写回原路径（覆盖写回）。返回恢复的文件数
     pub fn restore(&self, point: &str) -> Result<usize, String> {
         let manifest = self
             .read_manifest(point)
-            .ok_or_else(|| format!("快照点不存在：{point}"))?;
+            .map_err(|error| error.to_string())?;
         let mut restored = 0usize;
         for entry in &manifest.files {
             if !entry.was_present {
@@ -169,21 +202,25 @@ impl SnapshotStore {
                 restored += 1;
                 continue;
             }
-            let Some(content) = self.read_stored(point, entry) else {
-                return Err(format!("快照 {point} 缺少文件 {}", entry.stored));
+            let Some(stored) = entry.stored.as_deref() else {
+                return Err(format!("快照 {point} 的 {} 没有存储文件名", entry.path));
             };
+            let content = std::fs::read(self.root.join(point).join(stored))
+                .map_err(|error| format!("快照 {point} 缺少文件 {stored}: {error}"))?;
             // 目标目录可能已不在：重建
             if let Some(parent) = Path::new(&entry.path).parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| format!("创建 {} 失败: {error}", parent.display()))?;
             }
-            std::fs::write(&entry.path, content)
+            write_atomic(Path::new(&entry.path), &content)
                 .map_err(|error| format!("恢复 {} 失败: {error}", entry.path))?;
             restored += 1;
         }
         Ok(restored)
     }
 
+    /// 恢复到一个点：先把目标文件现在的状态存进撤销点，再写意向、再把点内原文
+    /// 写回。撤销点存不下就不恢复——缺了这份，这次回退撤不回来
     pub fn begin_restore(
         &self,
         target_point: &str,
@@ -192,12 +229,21 @@ impl SnapshotStore {
     ) -> Result<(RestoreIntent, usize), String> {
         let target = self
             .read_manifest(target_point)
-            .ok_or_else(|| format!("快照点不存在：{target_point}"))?;
+            .map_err(|error| error.to_string())?;
         let Some(undo_point) = self.open_point() else {
             return Err("无法创建回退撤销点".to_string());
         };
         for entry in &target.files {
-            self.save_file_state(&undo_point, Path::new(&entry.path));
+            if self
+                .save_file_state(&undo_point, Path::new(&entry.path))
+                .is_none()
+            {
+                let _ = std::fs::remove_dir_all(self.root.join(&undo_point));
+                return Err(format!(
+                    "无法保存 {} 的当前状态，回退撤销点建不起来",
+                    entry.path
+                ));
+            }
         }
         let intent = RestoreIntent {
             target_point: target_point.to_string(),
@@ -229,6 +275,8 @@ impl SnapshotStore {
             .map_err(|error| format!("解析恢复意向失败: {error}"))
     }
 
+    /// 回退已提交（或已撤销）：删掉意向文件。intent 目前不参与判定——恢复全程在
+    /// 会话的运行锁内，不存在另一份意向被误删的窗口
     pub fn finish_restore(&self, _intent: &RestoreIntent) {
         if let Err(error) = std::fs::remove_file(self.restore_intent_path())
             && error.kind() != std::io::ErrorKind::NotFound
@@ -241,6 +289,8 @@ impl SnapshotStore {
         self.restore(&intent.undo_point)
     }
 
+    /// 装载时收尾一次没做完的恢复：committed 由消息记录里的回退事件判定
+    ///（已提交就把目标点再写一遍，没提交就把撤销点写回去），然后删意向
     pub fn recover_restore(&self, committed: bool) -> Result<usize, String> {
         let intent = self
             .pending_restore()?
@@ -259,9 +309,16 @@ impl SnapshotStore {
         self.root.join(point).join("manifest.json")
     }
 
-    fn read_manifest(&self, point: &str) -> Option<SnapshotManifest> {
-        let text = std::fs::read_to_string(self.manifest_path(point)).ok()?;
-        serde_json::from_str(&text).ok()
+    fn read_manifest(&self, point: &str) -> Result<SnapshotManifest, ManifestError> {
+        let text = std::fs::read_to_string(self.manifest_path(point)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ManifestError::Missing(point.to_string())
+            } else {
+                ManifestError::Unreadable(point.to_string(), error.to_string())
+            }
+        })?;
+        serde_json::from_str(&text)
+            .map_err(|error| ManifestError::Unreadable(point.to_string(), error.to_string()))
     }
 
     fn write_manifest(&self, point: &str, manifest: &SnapshotManifest) -> Result<(), String> {
@@ -296,20 +353,6 @@ fn new_point_id() -> Option<String> {
         "{millis}-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..4]
     ))
-}
-
-/// 原子写：同目录临时文件 + rename。临时名由 tempfile 生成（唯一）——拼一个固定
-/// 名字时，两个写者会互相踩掉对方半写的临时文件，manifest 反而坏得更彻底
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    // PersistError 里还抱着临时文件：只取 io 错误交出去，文件随它一起 drop 删掉
-    temp.persist(path).map_err(|error| error.error)?;
-    Ok(())
 }
 
 /// 全仓只有一份的快照出口：按 (scope, agent) 记本轮的开点与已存文件，落盘按
@@ -420,7 +463,6 @@ mod tests {
         );
 
         let list = store.list_points();
-        assert!(list.iter().any(|(id, _)| id == &point));
         let manifest = &list.iter().find(|(id, _)| id == &point).unwrap().1;
         assert_eq!(manifest.files.len(), 3);
         assert!(
@@ -437,6 +479,117 @@ mod tests {
         assert_eq!(n, 3);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "original-a");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "original-b");
+    }
+
+    /// 原文件不存在的条目没有存储文件：没有原文就不写空文件占位；恢复时删掉
+    /// 后来出现在那个路径上的文件
+    #[test]
+    fn absent_files_have_no_stored_file_and_are_removed_on_restore() {
+        let root = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = SnapshotStore::new(root.path(), "session");
+        let created_later = root.path().join("new.txt");
+
+        let point = store.open_point().expect("开点");
+        assert!(store.save_file(&point, &created_later));
+
+        let (_, manifest) = store
+            .list_points()
+            .into_iter()
+            .find(|(id, _)| id == &point)
+            .unwrap();
+        assert_eq!(manifest.files.len(), 1);
+        assert!(!manifest.files[0].was_present);
+        assert_eq!(manifest.files[0].stored, None, "没有原文就没有存储文件名");
+        let mut leftovers = std::fs::read_dir(store.root.join(&point))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        leftovers.sort();
+        assert_eq!(leftovers, ["manifest.json"], "点目录里只有 manifest");
+
+        std::fs::write(&created_later, "made during the run").unwrap();
+        assert_eq!(store.restore(&point).unwrap(), 1);
+        assert!(!created_later.exists(), "恢复前新建的文件要删掉");
+    }
+
+    /// manifest 读不出来的点不能再往里存：把它当空点会把之前存过的原文从索引里
+    /// 抹掉；恢复必须失败、列表里看不到它（留痕）
+    #[test]
+    fn an_unreadable_manifest_stops_saving_and_restoring_instead_of_resetting_the_index() {
+        let root = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = SnapshotStore::new(root.path(), "session");
+        let a = root.path().join("a.txt");
+        let b = root.path().join("b.txt");
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let point = store.open_point().expect("开点");
+        assert!(store.save_file(&point, &a));
+        std::fs::write(store.manifest_path(&point), "not json").unwrap();
+
+        assert!(!store.save_file(&point, &b), "坏点不收新文件");
+        assert!(store.restore(&point).is_err(), "坏点不恢复");
+        assert!(store.list_points().is_empty(), "坏点不进列表");
+        assert!(store.begin_restore(&point, 0, 0).is_err());
+    }
+
+    /// 不完整的点（开点中途崩溃：有目录没 manifest）当它不存在，不报警
+    #[test]
+    fn a_point_directory_without_a_manifest_is_not_a_point() {
+        let root = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = SnapshotStore::new(root.path(), "session");
+        std::fs::create_dir_all(store.root.join("1234-abcd")).unwrap();
+
+        assert!(store.list_points().is_empty());
+        assert!(
+            store
+                .restore("1234-abcd")
+                .unwrap_err()
+                .contains("没有 manifest")
+        );
+    }
+
+    /// 撤销点存不下当前状态就不恢复：缺了撤销点，这次回退撤不回来。
+    /// 存不下的情形：目标文件的位置现在是个目录，读不出原文
+    #[test]
+    fn begin_restore_refuses_when_the_undo_point_cannot_capture_the_current_state() {
+        let root = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = SnapshotStore::new(root.path(), "session");
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, "original").unwrap();
+        let target = store.open_point().expect("开点");
+        assert!(store.save_file(&target, &file));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+
+        let error = store.begin_restore(&target, 0, 0).unwrap_err();
+
+        assert!(error.contains("撤销点"), "{error}");
+        assert_eq!(store.list_points().len(), 1, "建了一半的撤销点要撤掉");
+        assert!(store.pending_restore().unwrap().is_none(), "没写意向");
+        assert!(file.is_dir(), "文件一个都没动");
+    }
+
+    /// 恢复走意向协议：begin 之后意向在、目标原文回来；按撤销点回滚能拿回恢复
+    /// 前的状态
+    #[test]
+    fn restore_intent_round_trips_between_the_target_and_the_undo_point() {
+        let root = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = SnapshotStore::new(root.path(), "session");
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, "before the run").unwrap();
+        let target = store.open_point().expect("开点");
+        assert!(store.save_file(&target, &file));
+        std::fs::write(&file, "edited").unwrap();
+
+        let (intent, restored) = store.begin_restore(&target, 3, 9).unwrap();
+
+        assert_eq!(restored, 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before the run");
+        assert_eq!(store.pending_restore().unwrap().unwrap().target_seq, 3);
+        assert_eq!(store.rollback_restore_intent(&intent).unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
+        store.finish_restore(&intent);
+        assert!(store.pending_restore().unwrap().is_none());
     }
 
     /// 不落盘的一份：开点、去重、关点后重开的行为面与落盘一致，不碰任何目录

@@ -3,6 +3,8 @@
 //! 搜正文、取块只读不占锁：一个正在改文档的人不该挡住别人预览。
 //! 改的请求都可以带 version（调用方读到的版本），带了这个版本已经旧了就拒绝。
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -70,66 +72,101 @@ struct SearchParams {
 }
 
 /// blocks.insert：在文档里插一个块
-pub(crate) fn insert(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn insert(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: InsertBlockParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(knowledge.insert_block(
-        &p.workspace,
-        &p.doc_id,
-        p.version.as_deref(),
-        inbound::position(p.at),
-        inbound::block_node(p.block),
-    )?))
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .insert_block(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                inbound::position(p.at),
+                inbound::block_node(p.block),
+            )
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
 }
 
 /// blocks.update：改一个块的内容或属性
-pub(crate) fn update(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn update(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: UpdateBlockParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(knowledge.update_block(
-        &p.workspace,
-        &p.doc_id,
-        p.version.as_deref(),
-        &p.block_id,
-        inbound::block_change(p.change),
-    )?))
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .update_block(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                &p.block_id,
+                inbound::block_change(p.change),
+            )
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
 }
 
-pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn r#move(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: MoveBlockParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(knowledge.move_block(
-        &p.workspace,
-        &p.doc_id,
-        p.version.as_deref(),
-        &p.block_id,
-        inbound::position(p.to),
-    )?))
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .move_block(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                &p.block_id,
+                inbound::position(p.to),
+            )
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
 }
 
 /// blocks.delete：删掉一个块
-pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn delete(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: DeleteBlockParams = decode(params)?;
-    to_value(outbound::document_snapshot_view(knowledge.delete_block(
-        &p.workspace,
-        &p.doc_id,
-        p.version.as_deref(),
-        &p.block_id,
-    )?))
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .delete_block(&p.workspace, &p.doc_id, p.version.as_deref(), &p.block_id)
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
 }
 
 /// blocks.search：搜正文（只碰索引，不等改文档的锁）
-pub(crate) fn search(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn search(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: SearchParams = decode(params)?;
-    let hits = knowledge.search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)?;
+    let knowledge = knowledge.clone();
+    let hits = crate::api::blocking(move || {
+        knowledge
+            .search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)
+            .map_err(AppError::from)
+    })
+    .await?;
     to_value(BlockSearchView {
         hits: hits.into_iter().map(outbound::search_hit_view).collect(),
     })
 }
 
 /// blocks.lookup：按块 ID 取块本身，连子块一起
-pub(crate) fn lookup(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn lookup(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: BlocksLookupParams = decode(params)?;
+    let knowledge = knowledge.clone();
+    let blocks = crate::api::blocking(move || {
+        knowledge
+            .lookup_blocks(&p.workspace, &p.block_ids)
+            .map_err(AppError::from)
+    })
+    .await?;
     to_value(BlocksLookupResult {
-        blocks: knowledge
-            .lookup_blocks(&p.workspace, &p.block_ids)?
+        blocks: blocks
             .into_iter()
             .map(outbound::block_lookup_view)
             .collect(),
@@ -167,23 +204,25 @@ mod tests {
     async fn blocks_are_inserted_by_position_and_the_new_tree_comes_back() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "笔记");
+        let doc = new_document(&fixture, "笔记").await;
 
-        let one = insert_block(&fixture, &doc, paragraph("p1", "一"), json!({}));
+        let one = insert_block(&fixture, &doc, paragraph("p1", "一"), json!({})).await;
         assert_eq!(top(&one), ["p1"]);
         let two = insert_block(
             &fixture,
             &doc,
             paragraph("p2", "二"),
             json!({ "after": "p1" }),
-        );
+        )
+        .await;
         assert_eq!(top(&two), ["p1", "p2"]);
         let with_list = insert_block(
             &fixture,
             &doc,
             json!({ "id": "l1", "type": "list" }),
             json!({}),
-        );
+        )
+        .await;
         assert_eq!(top(&with_list), ["p1", "p2", "l1"]);
         // 排进列表里，成为它的第一个孩子
         let nested = insert_block(
@@ -191,7 +230,8 @@ mod tests {
             &doc,
             json!({ "id": "i1", "type": "list_item", "content": "项" }),
             json!({ "parent": "l1" }),
-        );
+        )
+        .await;
         assert_eq!(nested["document"]["children"][2]["children"][0]["id"], "i1");
         assert_ne!(nested["version"], with_list["version"], "每改一次版本都变");
 
@@ -201,6 +241,7 @@ mod tests {
                 &fixture.with_workspace(json!({ "doc_id": doc_id })),
                 &fixture.knowledge
             )
+            .await
             .unwrap(),
             nested,
             "再打开拿到的就是最后一次改动之后的树"
@@ -211,15 +252,16 @@ mod tests {
     async fn a_block_can_be_updated_moved_and_deleted() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "笔记");
+        let doc = new_document(&fixture, "笔记").await;
         let doc_id = doc["document"]["id"].as_str().unwrap();
         insert_block(
             &fixture,
             &doc,
             json!({ "id": "h1", "type": "heading", "content": "标题", "props": { "level": 2 } }),
             json!({}),
-        );
-        let with_p = insert_block(&fixture, &doc, paragraph("p1", "正文"), json!({}));
+        )
+        .await;
+        let with_p = insert_block(&fixture, &doc, paragraph("p1", "正文"), json!({})).await;
 
         // 改属性
         let level = update(
@@ -230,6 +272,7 @@ mod tests {
             })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(level["document"]["children"][0]["props"]["level"], 3);
         // 给 null 是清掉正文
@@ -241,6 +284,7 @@ mod tests {
             })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert!(cleared["document"]["children"][1].get("content").is_none());
         // 挪到标题前面
@@ -252,6 +296,7 @@ mod tests {
             })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(top(&moved), ["p1", "h1"]);
         // 删掉
@@ -259,6 +304,7 @@ mod tests {
             &fixture.with_workspace(json!({ "doc_id": doc_id, "block_id": "p1" })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(top(&deleted), ["h1"]);
         assert_ne!(with_p["version"], deleted["version"]);
@@ -268,16 +314,17 @@ mod tests {
     async fn search_returns_hits_with_their_text() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let one = new_document(&fixture, "甲");
-        let two = new_document(&fixture, "乙");
-        insert_block(&fixture, &one, paragraph("p1", "工具系统的笔记"), json!({}));
-        insert_block(&fixture, &two, paragraph("p2", "别的内容"), json!({}));
+        let one = new_document(&fixture, "甲").await;
+        let two = new_document(&fixture, "乙").await;
+        insert_block(&fixture, &one, paragraph("p1", "工具系统的笔记"), json!({})).await;
+        insert_block(&fixture, &two, paragraph("p2", "别的内容"), json!({})).await;
         let one_id = one["document"]["id"].as_str().unwrap();
 
         let hits = search(
             &fixture.with_workspace(json!({ "query": "工具" })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(
             hits["hits"],
@@ -290,19 +337,60 @@ mod tests {
             })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(none["hits"], json!([]), "可以只搜一篇");
+    }
+
+    /// 协议文档写的上限是 200、缺省 50：要得再多也只回 200 条
+    #[tokio::test]
+    async fn search_stops_at_the_documented_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let doc = new_document(&fixture, "长文").await;
+        for i in 0..205 {
+            insert_block(
+                &fixture,
+                &doc,
+                paragraph(&format!("p{i}"), &format!("关键词 {i}")),
+                json!({}),
+            )
+            .await;
+        }
+
+        let unlimited = search(
+            &fixture.with_workspace(json!({ "query": "关键词", "limit": 1000 })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unlimited["hits"].as_array().unwrap().len(),
+            200,
+            "文档写的最多 200 条"
+        );
+        let default = search(
+            &fixture.with_workspace(json!({ "query": "关键词" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            default["hits"].as_array().unwrap().len(),
+            50,
+            "不传 limit 用缺省 50"
+        );
     }
 
     #[tokio::test]
     async fn a_stale_version_is_refused_and_nothing_changes() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "笔记");
+        let doc = new_document(&fixture, "笔记").await;
         let doc_id = doc["document"]["id"].as_str().unwrap();
         let first = doc["version"].as_str().unwrap();
 
-        let second = insert_block(&fixture, &doc, paragraph("p1", "一"), json!({}));
+        let second = insert_block(&fixture, &doc, paragraph("p1", "一"), json!({})).await;
         // 还拿着第一版的版本号来改：拒绝
         let error = insert(
             &fixture.with_workspace(json!({
@@ -312,6 +400,7 @@ mod tests {
             })),
             &fixture.knowledge,
         )
+        .await
         .unwrap_err();
         assert!(matches!(error, AppError::VersionConflict(_)), "{error}");
         assert_eq!(
@@ -319,6 +408,7 @@ mod tests {
                 &fixture.with_workspace(json!({ "doc_id": doc_id })),
                 &fixture.knowledge
             )
+            .await
             .unwrap(),
             second,
             "被拒绝的改动没有落下"
@@ -329,8 +419,8 @@ mod tests {
     async fn lookup_returns_whole_blocks_and_nulls_for_the_missing() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let one = new_document(&fixture, "甲");
-        let two = new_document(&fixture, "乙");
+        let one = new_document(&fixture, "甲").await;
+        let two = new_document(&fixture, "乙").await;
         insert_block(
             &fixture,
             &one,
@@ -338,8 +428,9 @@ mod tests {
                 { "id": "i1", "type": "list_item", "content": "项" }
             ] }),
             json!({}),
-        );
-        insert_block(&fixture, &two, paragraph("p1", "正文"), json!({}));
+        )
+        .await;
+        insert_block(&fixture, &two, paragraph("p1", "正文"), json!({})).await;
         let one_id = one["document"]["id"].as_str().unwrap();
         let two_id = two["document"]["id"].as_str().unwrap();
 
@@ -347,6 +438,7 @@ mod tests {
             &fixture.with_workspace(json!({ "block_ids": ["l1", "p1", "nope"] })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(
             looked["blocks"],

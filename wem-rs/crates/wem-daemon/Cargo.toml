@@ -50,6 +50,8 @@ futures = "0.3"
 # 配置文件监听（wem.json 热重载：变更自动生效，无感更新）
 notify = "8"
 
+# 原子写盘的临时文件（唯一文件名 + rename 覆盖）与测试用临时目录
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -60,5 +62,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-# 知识库接口的用例用临时目录当空间
-tempfile = "3"
+# tests/ 的场景用例从 WS 握手进来走完整链路（与 TUI 客户端同一个实现）
+tokio-tungstenite = "0.26"

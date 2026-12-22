@@ -327,8 +327,9 @@ impl WakeupSink for NoticeBus {
     }
 }
 
-/// 通知总线的接收端（所属 Session 的通知循环拿着它）。取走一条就销一笔「未送达」
-/// 的账——卸载门检据此知道完成通知已经有人接手
+/// 通知总线的接收端（所属 Session 的通知循环拿着它）。
+/// 取走与送到是两件事：泵取走后、注入前卸载，通知会随泵一起消失——
+/// 卸载门检要的是「还没交到 agent 手上」，所以账在注入之后才销
 pub struct NoticeReceiver {
     receiver: mpsc::UnboundedReceiver<Notice>,
     undelivered: Arc<AtomicUsize>,
@@ -336,22 +337,16 @@ pub struct NoticeReceiver {
 
 impl NoticeReceiver {
     pub async fn recv(&mut self) -> Option<Notice> {
-        let taken = self.receiver.recv().await;
-        self.settle(taken.is_some());
-        taken
+        self.receiver.recv().await
     }
 
     pub fn try_recv(&mut self) -> Result<Notice, mpsc::error::TryRecvError> {
-        let taken = self.receiver.try_recv();
-        self.settle(taken.is_ok());
-        taken
+        self.receiver.try_recv()
     }
 
-    /// 取走一条就销一笔账：总线上「还没人接手」的条数减一
-    fn settle(&self, taken: bool) {
-        if taken {
-            self.undelivered.fetch_sub(1, Ordering::AcqRel);
-        }
+    /// 这一条已经交到某个 agent 的队列（或确定送不到了）：销一笔「未送达」的账
+    pub fn settle(&self) {
+        self.undelivered.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -586,6 +581,7 @@ mod tests {
             .expect("到点应投递")
             .expect("通道开");
         assert_eq!(fired.text, "回来看构建");
+        rx.settle();
         tokio::time::timeout(Duration::from_secs(2), async {
             while bus.has_pending_notices() {
                 tokio::task::yield_now().await;
@@ -609,5 +605,25 @@ mod tests {
         .await
         .expect("会话销毁：提醒随之撤销");
         assert!(rx.try_recv().is_err(), "被撤销的提醒不投递");
+    }
+
+    /// 未送达的账销在「交给 agent」之后，不是「泵取走」之后：取走与注入之间
+    /// 卸载，通知会随泵一起消失——门检必须看得到它还在路上
+    #[tokio::test]
+    async fn a_notice_stays_pending_until_the_pump_hands_it_to_an_agent() {
+        let bus = NoticeBus::new(String::new());
+        let mut rx = bus.take_receiver().await.unwrap();
+        bus.notify(Notice::system(None, "构建完成".into()));
+        assert!(bus.has_pending_notices(), "投出去就算未送达");
+
+        let notice = rx.recv().await.expect("通道开");
+        assert_eq!(notice.text, "构建完成");
+        assert!(
+            bus.has_pending_notices(),
+            "泵取走不等于送到：注入之前仍算未送达"
+        );
+
+        rx.settle();
+        assert!(!bus.has_pending_notices(), "注入完成才销账");
     }
 }

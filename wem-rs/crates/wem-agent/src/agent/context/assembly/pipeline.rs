@@ -35,6 +35,8 @@ struct HeadInput<'a> {
     policy: &'a ContextPolicy,
     /// 子 agent 占用摘要（环境块的一行）
     roster: &'a str,
+    /// 免打扰开关（环境块的一行）：与名册一样来自请求
+    permission_bypass: bool,
 }
 
 /// 首段的两处差异，显式传，不藏在 if preview 里
@@ -73,6 +75,7 @@ async fn build_head(
             input.working_dir,
             input.user_context,
             input.roster.to_string(),
+            input.permission_bypass,
         )
         .await;
         let delta = if commit_environment {
@@ -155,6 +158,7 @@ pub(crate) async fn preview(
         context_budget_tokens,
         user_context,
         roster_summary,
+        permission_bypass,
     } = req;
 
     // 预览与组装共用同一首段；预览不提交环境基线、不冻结指南（只读）。
@@ -170,6 +174,7 @@ pub(crate) async fn preview(
             system_prompt_override: system_prompt_override.as_deref(),
             policy: &context_policy,
             roster: &roster_summary,
+            permission_bypass,
         },
         HeadMode::Preview,
     )
@@ -211,6 +216,7 @@ pub(crate) async fn assemble(
         tools,
         tool_names,
         api,
+        permission_bypass,
     } = req;
 
     // 额度与生效策略每步随请求进来：记下本步的，压缩判据与计量读的是这一份。
@@ -242,6 +248,7 @@ pub(crate) async fn assemble(
             system_prompt_override: system_prompt_override.as_deref(),
             policy: &context_policy,
             roster: &roster_summary,
+            permission_bypass,
         },
         HeadMode::Assemble { compacted },
     )
@@ -692,6 +699,7 @@ mod tests {
                     user_context: UserContext::default(),
                     roster_summary: String::new(),
                     api,
+                    permission_bypass: false,
                 },
             ),
         )
@@ -1279,6 +1287,7 @@ mod tests {
                 context_budget_tokens,
                 user_context: UserContext::default(),
                 roster_summary: String::new(),
+                permission_bypass: false,
             },
         )
         .await
@@ -1297,6 +1306,7 @@ mod tests {
                 user_context: UserContext::default(),
                 roster_summary: String::new(),
                 api: stub_api(),
+                permission_bypass: false,
             },
         )
         .await
@@ -1343,6 +1353,7 @@ mod tests {
             context_budget_tokens: BUDGET,
             user_context: UserContext::default(),
             roster_summary: roster.to_string(),
+            permission_bypass: false,
         };
         // 环境层渲染出的那段正文（初始快照与变化更新都是 Runtime 条目）
         let environment = |preview: &ContextPreview| -> String {

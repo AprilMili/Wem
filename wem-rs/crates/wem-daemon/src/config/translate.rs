@@ -23,7 +23,7 @@ use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
 use wem_agent_core::agent::runtime::ContextPolicy;
 use wem_agent_core::model::ModelApiKind;
-use wem_agent_core::model::{ModelCapabilities, ModelCost, ModelInput};
+use wem_agent_core::model::{ModelCapabilities, ModelCost, ModelInput, ThinkingLevel};
 use wem_protocol::settings;
 
 // ─── agent 段 ─────────────────────────────────────────────────
@@ -36,8 +36,7 @@ pub(crate) fn model_settings(s: &settings::AgentSettings) -> ModelSettings {
         routes,
         compaction,
         max_tokens,
-        reasoning_effort,
-        thinking_enabled,
+        thinking,
         thinking_budget,
         custom_headers,
         endpoints,
@@ -70,8 +69,7 @@ pub(crate) fn model_settings(s: &settings::AgentSettings) -> ModelSettings {
         },
         max_tokens: *max_tokens,
         temperature: *temperature,
-        reasoning_effort: reasoning_effort.clone(),
-        thinking_enabled: *thinking_enabled,
+        thinking: thinking_level(*thinking),
         thinking_budget: *thinking_budget,
         custom_headers: custom_headers.clone(),
         endpoints: endpoints.iter().map(endpoint).collect(),
@@ -89,8 +87,7 @@ pub(crate) fn session_settings(s: &settings::AgentSettings) -> SessionSettings {
         max_tokens: _,
         max_sub_agents,
         idle_timeout_secs,
-        reasoning_effort: _,
-        thinking_enabled: _,
+        thinking: _,
         thinking_budget: _,
         custom_headers: _,
         hooks,
@@ -124,8 +121,7 @@ pub(crate) fn endpoint(info: &settings::EndpointInfo) -> EndpointInfo {
         protocol,
         api_key,
         env_key,
-        reasoning_effort,
-        thinking_enabled,
+        thinking,
         thinking_budget,
         max_tokens,
         temperature,
@@ -141,8 +137,7 @@ pub(crate) fn endpoint(info: &settings::EndpointInfo) -> EndpointInfo {
         protocol: wire_api(*protocol),
         api_key: api_key.clone(),
         env_key: env_key.clone(),
-        reasoning_effort: reasoning_effort.clone(),
-        thinking_enabled: *thinking_enabled,
+        thinking: thinking.map(thinking_level),
         thinking_budget: *thinking_budget,
         max_tokens: *max_tokens,
         temperature: *temperature,
@@ -157,6 +152,7 @@ pub(crate) fn endpoint(info: &settings::EndpointInfo) -> EndpointInfo {
 fn model_info(model: &settings::ModelInfo) -> ModelInfo {
     ModelInfo {
         id: model.id.clone(),
+        thinking: model.thinking.map(thinking_level),
         capabilities: model
             .capabilities
             .as_ref()
@@ -167,13 +163,26 @@ fn model_info(model: &settings::ModelInfo) -> ModelInfo {
                     text: capabilities.input.text,
                     image: capabilities.input.image,
                 },
-                reasoning: capabilities.reasoning,
-                thinking_levels: capabilities.thinking_levels.clone(),
+                thinking_levels: capabilities
+                    .thinking_levels
+                    .iter()
+                    .map(|level| thinking_level(*level))
+                    .collect(),
                 cost: ModelCost {
                     input_per_million: capabilities.cost.input_per_million,
                     output_per_million: capabilities.cost.output_per_million,
                 },
             }),
+    }
+}
+
+/// 思考档位四档一一对应（配置文件的形状 → 内核的词汇）
+fn thinking_level(level: settings::ThinkingLevelConfig) -> ThinkingLevel {
+    match level {
+        settings::ThinkingLevelConfig::Off => ThinkingLevel::Off,
+        settings::ThinkingLevelConfig::Low => ThinkingLevel::Low,
+        settings::ThinkingLevelConfig::Medium => ThinkingLevel::Medium,
+        settings::ThinkingLevelConfig::High => ThinkingLevel::High,
     }
 }
 

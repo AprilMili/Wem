@@ -15,7 +15,9 @@ use wem_agent::agent::sessions::settings::SessionSettings;
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
 use wem_agent_core::model::ModelApiKind;
+use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
 use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
+use wem_protocol::wire::agent::model::ModelEntryView;
 use wem_protocol::wire::agent::run::{DeliveryMode, InboundSourceView};
 use wem_protocol::wire::agent::session::{
     ReadinessFindingView, ReadinessLevelView, RosterEntryView, RosterStatus, SessionRosterView,
@@ -74,11 +76,31 @@ pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntryView {
         summary: String::new(),
         status,
         model: "test".into(),
+        thinking: ThinkingLevelView::Medium,
+        thinking_source: ThinkingSourceView::Global,
+        thinking_levels: vec![
+            ThinkingLevelView::Off,
+            ThinkingLevelView::Medium,
+            ThinkingLevelView::High,
+        ],
         running_tasks: 0,
         started_at: None,
         finished_at: None,
         exit_code: None,
         readiness: Vec::new(),
+    }
+}
+
+/// 模型清单条目夹具：选择串 + 跟随下层时的生效档 + 能选的档（含 off）
+pub(crate) fn model_entry(
+    model: &str,
+    thinking: ThinkingLevelView,
+    thinking_levels: &[ThinkingLevelView],
+) -> ModelEntryView {
+    ModelEntryView {
+        model: model.into(),
+        thinking,
+        thinking_levels: thinking_levels.to_vec(),
     }
 }
 
@@ -135,8 +157,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>
         http_headers: HashMap::new(),
         temperature: None,
         default_temperature: None,
-        reasoning_effort: None,
-        thinking_enabled: None,
+        thinking: wem_agent_core::model::ThinkingLevel::Off,
         thinking_budget: None,
         vision_models: Default::default(),
         allow_empty_signature: false,
@@ -150,8 +171,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>
         protocol: ModelApiKind::Chat,
         api_key: None,
         env_key: None,
-        reasoning_effort: None,
-        thinking_enabled: None,
+        thinking: None,
         thinking_budget: None,
         max_tokens: None,
         temperature: None,
@@ -166,10 +186,10 @@ async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>
                     text: true,
                     image: false,
                 },
-                reasoning: false,
                 thinking_levels: Vec::new(),
                 cost: wem_agent_core::model::ModelCost::default(),
             }),
+            thinking: None,
         }],
         allow_empty_signature: false,
     };

@@ -51,6 +51,9 @@ pub struct AssembleRequest {
     pub tool_names: Vec<String>,
     /// 本步的模型接口（组装节里的同步压缩用它）。必填：路由不上的步进不到组装
     pub api: Arc<dyn ModelApi>,
+    /// 免打扰开关的当前值（权限引擎的 bypass）：环境块按它告诉模型「ask 规则
+    /// 会不会打断」。每步随请求进来——开关随时可切，装配时定死就成了假事实
+    pub permission_bypass: bool,
 }
 
 /// 只读预览下一次 Step 的组装输入。与 AssembleRequest 相同的前置输入，
@@ -65,6 +68,8 @@ pub struct PreviewRequest {
     pub context_budget_tokens: u32,
     pub user_context: UserContext,
     pub roster_summary: String,
+    /// 与 AssembleRequest 同义：预览等于下一步真发的那份
+    pub permission_bypass: bool,
 }
 
 /// 一次预览的产物：下一步要发的上下文与它的占用读数。

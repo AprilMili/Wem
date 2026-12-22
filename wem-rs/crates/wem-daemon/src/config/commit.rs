@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use wem_protocol::settings::{Config, McpServerConfig};
 
 use super::file::{
-    build_config, commit_config, load, read_config, read_config_value, write_config_value,
+    applied, build_config, commit_config, is_applied, read_config, read_config_value,
+    write_config_value,
 };
 use crate::DaemonState;
 
@@ -33,6 +34,7 @@ fn lock_commit() -> MutexGuard<'static, ()> {
 fn apply_locked(
     state: &DaemonState,
     cfg: Arc<Config>,
+    source: Option<serde_json::Value>,
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
     let model = super::translate::model_settings(&cfg.agent);
     let settings = super::translate::session_settings(&cfg.agent);
@@ -46,18 +48,24 @@ fn apply_locked(
     state
         .mcp_align
         .request(&super::translate::mcp_servers(&cfg.agent.mcp_servers));
-    commit_config(cfg);
+    commit_config(cfg, source);
     Ok(summary)
 }
 
 /// 从磁盘重读并落定（热重载入口）。读文件也在锁里：读到的一定是某次保存写完
 /// 之后的全文，不会和表单保存的半途状态交错
+///
+/// 交回 None = 磁盘上还是正喂着当前快照的那一份（表单保存刚落下去的内容）：监听
+/// 随即看到自己刚写的文件，不必把同一份再应用一遍
 pub(crate) fn reload_from_disk(
     state: &DaemonState,
-) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
+) -> Result<Option<wem_agent::agent::sessions::ReloadSummary>, String> {
     let _guard = lock_commit();
-    let cfg = read_config()?;
-    apply_locked(state, cfg)
+    let (source, cfg) = read_config()?;
+    if is_applied(&source) {
+        return Ok(None);
+    }
+    apply_locked(state, cfg, Some(source)).map(Some)
 }
 
 /// 配置界面写路径的唯一实现：读全文 → 改一个段 → 构建并应用 → 落盘。
@@ -92,11 +100,11 @@ where
     edit(&old, &mut new)?;
     object.insert(section.to_string(), new);
 
-    let previous = load();
+    let previous = applied();
     let cfg = build_config(&full)?;
-    let summary = apply_locked(state, cfg.clone())?;
+    let summary = apply_locked(state, cfg.clone(), Some(full.clone()))?;
     if let Err(error) = write_config_value(&full) {
-        if let Err(rollback) = apply_locked(state, previous) {
+        if let Err(rollback) = apply_locked(state, previous.config, previous.source) {
             tracing::error!("配置落盘失败后回滚运行时也失败: {rollback}");
         }
         return Err(error);
@@ -126,6 +134,12 @@ mod tests {
     use super::*;
     use crate::tests::hub_with_db;
 
+    /// 本模块的用例都改同一份 wem.json（数据根是进程级的）：串行，免得互相覆盖
+    fn lock_config_file() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     /// 提交用的状态：内存会话表 + MCP 投递端（对齐循环要 tokio 运行时）
     async fn daemon_state(home: &std::path::Path) -> Arc<DaemonState> {
         let sessions = hub_with_db(home);
@@ -142,6 +156,7 @@ mod tests {
     /// 不会出现「运行时换了一半、快照换了另一半」
     #[tokio::test]
     async fn a_save_and_a_reload_do_not_interleave() {
+        let _serial = lock_config_file();
         crate::tests::init_test_data_root();
         let path = wem_layout::config_path();
         assert!(
@@ -200,6 +215,61 @@ mod tests {
             .await
             .expect("热重载应结束")
             .expect("不 panic");
+    }
+
+    /// 表单保存先把新配置应用进运行时、再落盘；监听随即读回同一份文件，认出它
+    /// 就是正在生效的那份，不再应用一遍（否则每次保存都多跑一次完整重载）
+    #[tokio::test]
+    async fn a_reload_of_what_was_just_saved_is_skipped() {
+        let _serial = lock_config_file();
+        crate::tests::init_test_data_root();
+        let path = wem_layout::config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("建配置目录");
+        }
+        let file = serde_json::json!({
+            "agent": {
+                "model": "mock/m1",
+                "endpoints": [{
+                    "id": "mock",
+                    "name": "Mock",
+                    "base_url": "https://mock.example.com/v1",
+                    "protocol": "chat",
+                    "models": [{
+                        "id": "m1",
+                        "capabilities": {
+                            "context_window": 100_000,
+                            "max_output": 4_096,
+                            "input": { "text": true, "image": false },
+                            "thinking_levels": [],
+                            "cost": { "input_per_million": 1.0, "output_per_million": 2.0 },
+                        }
+                    }]
+                }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).expect("写测试配置");
+        let home = tempfile::tempdir().unwrap();
+        let state = daemon_state(home.path()).await;
+
+        edit_section(&state, "agent", |_, _| Ok(())).expect("保存这一份");
+        assert!(
+            reload_from_disk(&state).expect("重载不报错").is_none(),
+            "磁盘上就是刚应用的那一份：不再应用一次"
+        );
+
+        // 手改一份不一样的：热重载要真应用，应用完再读同一份又跳过
+        let mut changed = file.clone();
+        changed["agent"]["max_tokens"] = serde_json::json!(2048);
+        std::fs::write(&path, serde_json::to_string_pretty(&changed).unwrap()).expect("手改配置");
+        assert!(
+            reload_from_disk(&state).expect("重载不报错").is_some(),
+            "换了一份就要应用"
+        );
+        assert!(
+            reload_from_disk(&state).expect("重载不报错").is_none(),
+            "应用之后同一份再读还是跳过"
+        );
     }
 
     /// 写 mcp 一节只动这一节：段里别的字段原值保留

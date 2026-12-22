@@ -194,10 +194,12 @@ impl AssemblyPrompt for DefaultPrompt {
             };
             s.push_str(&format!("  git_branch: {branch}{dirty}\n"));
         }
-        s.push_str(&format!(
-            "  permission: {}（缺省放行；deny 规则会拒绝，ask 规则会打断询问）\n",
-            snapshot.permission_mode
-        ));
+        let (mode, rule) = if snapshot.permission_bypass {
+            ("bypass", "免打扰：ask 规则不再询问；deny 规则仍会拒绝")
+        } else {
+            ("default", "deny 规则会拒绝，ask 规则会打断询问")
+        };
+        s.push_str(&format!("  permission: {mode}（{rule}）\n"));
         if !snapshot.agents.is_empty() {
             s.push_str(&format!("  sub agents: {}\n", snapshot.agents));
         }
@@ -466,6 +468,7 @@ mod tests {
                 context_budget_tokens: 1_000_000,
                 user_context: Default::default(),
                 roster_summary: String::new(),
+                permission_bypass: false,
             }))
             .expect("preview assembles");
         ContextProjector.project(&preview.context).system
@@ -500,7 +503,7 @@ mod tests {
             working_dir: "/p".into(),
             git_branch: Some("main".into()),
             git_dirty_files: 3,
-            permission_mode: "bypass",
+            permission_bypass: true,
             ide_context: Some("<wem_context source=\"ide\">active_file: a.rs</wem_context>".into()),
             agents: "1/10（1 idle 2m）".into(),
         };
@@ -513,10 +516,23 @@ mod tests {
             block.contains("git_branch: main (3 uncommitted)"),
             "{block}"
         );
-        assert!(block.contains("permission: bypass"), "{block}");
+        assert!(
+            block.contains("permission: bypass（免打扰：ask 规则不再询问"),
+            "{block}"
+        );
         assert!(block.contains("sub agents: 1/10"), "{block}");
         assert!(block.contains("active_file: a.rs"), "{block}");
         assert!(block.ends_with("</environment>"), "{block}");
+
+        let plain = EnvironmentSnapshot {
+            permission_bypass: false,
+            ..snapshot
+        };
+        let block = DefaultPrompt.environment_block(&plain);
+        assert!(
+            block.contains("permission: default（deny 规则会拒绝，ask 规则会打断询问）"),
+            "开关关着时不许说免打扰: {block}"
+        );
         // 非 git 目录不渲染分支行
         let plain = EnvironmentSnapshot::default();
         let plain_block = DefaultPrompt.environment_block(&plain);

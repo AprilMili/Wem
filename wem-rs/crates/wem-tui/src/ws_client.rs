@@ -30,6 +30,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use super::daemon_api::{DaemonApi, SessionLoadError};
 use wem_protocol::wire::agent::event::AgentEvent;
 use wem_protocol::wire::agent::event::AgentStreamEvent;
+use wem_protocol::wire::agent::model::ModelListView;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::rewind::RewindPointsResponse;
 use wem_protocol::wire::agent::session::{
@@ -914,21 +915,16 @@ impl DaemonApi for AgentClient {
         .map(|_| ())
     }
 
-    async fn list_models(&self) -> Result<Vec<String>, String> {
-        let r = self
-            .rpc::<Value>(
-                wem_protocol::wire::rpc::methods::AGENT_MODEL_LIST,
-                Value::Null,
-            )
-            .await?;
-        r["models"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|m| m.as_str().map(String::from))
-                    .collect()
-            })
-            .ok_or_else(|| format!("list_models 响应缺 models: {r}"))
+    async fn list_models(
+        &self,
+    ) -> Result<Vec<wem_protocol::wire::agent::model::ModelEntryView>, String> {
+        self.rpc::<ModelListView>(
+            wem_protocol::wire::rpc::methods::AGENT_MODEL_LIST,
+            Value::Null,
+        )
+        .await
+        .map(|view| view.models)
+        .map_err(|e| format!("读取模型清单失败：{e}"))
     }
 
     async fn list_session_summaries(
@@ -1046,12 +1042,18 @@ impl DaemonApi for AgentClient {
         session_id: &str,
         agent_id: Option<&str>,
         model: &str,
+        thinking: Option<wem_protocol::wire::agent::config::ThinkingLevelView>,
     ) -> Result<(), String> {
         // agent_id 省略即主 agent：不塞 null 而让字段整体缺席，payload 读起来
         // 与 daemon 侧「缺省 = 主 agent」的语义一致
         let mut payload = json!({ "session_id": session_id, "model": model });
         if let Some(agent_id) = agent_id {
             payload["agent_id"] = json!(agent_id);
+        }
+        // 同一个字段的三态：缺席 = 不改会话档、null = 跟随下层、给档位 = 设档。
+        // 这里只在设档时带上它（跟随下层 TUI 没有入口）
+        if let Some(thinking) = thinking {
+            payload["thinking"] = json!(thinking);
         }
         self.rpc::<Value>(
             wem_protocol::wire::rpc::methods::SESSIONS_SET_MODEL,
@@ -1321,6 +1323,9 @@ mod tests {
                 summary: String::new(),
                 status,
                 model: "test".into(),
+                thinking: wem_protocol::wire::agent::config::ThinkingLevelView::Off,
+                thinking_source: wem_protocol::wire::agent::config::ThinkingSourceView::Global,
+                thinking_levels: vec![wem_protocol::wire::agent::config::ThinkingLevelView::Off],
                 running_tasks: 0,
                 started_at: None,
                 finished_at: None,

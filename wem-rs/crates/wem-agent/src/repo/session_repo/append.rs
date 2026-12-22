@@ -5,23 +5,23 @@
 //! 与写入时的意图不一致。会话索引行（sessions 的标题与消息计数）也随消息一起
 //! 维护，它和消息分两次提交会出现「列表里有会话、历史里没消息」的窗口。
 //!
-//! 事务边界：append / write_history 自带事务；append_in_transaction 与
-//! append_message_json 只写调用方交进来的事务句柄，绝不自己提交——
-//! 子 agent 出生事务（repo/agent_repo.rs 的 start_sub_agent）与认领事务
-//!（recovery.rs 的 claim_pending_queued_inputs）靠这条约定把消息写进自己那笔
-//! 事务里。
+//! 事务边界：append / write_history 自带事务；append_in_transaction 只写调用方
+//! 交进来的事务句柄，绝不自己提交——子 agent 出生事务（repo/agent_repo.rs 的
+//! start_sub_agent）与认领事务（recovery.rs 的 claim_pending_queued_inputs）靠
+//! 这条约定把消息写进自己那笔事务里。
 //!
-//! 索引行缺了要建时走 recovery.rs 的 materialize_in（幂等 INSERT）：folder 的
-//! 推导只住在那里一处，这里不再按同一套规则推第二份。
+//! 索引行由首条用户消息开启：folder 从 agent 登记配置推一次（recovery.rs 的
+//! folder_from_config，孤儿恢复也用它），随消息一起交给 wem-db 的 append_message
+//! 一次写进去。
 
 use wem_agent_core::model::vocabulary::ContentBlock;
 use wem_db::{Db, NewMessage, RepoError, Store};
 
 use crate::agent::message::{AgentMessage, MessageKind};
-use crate::agent::storage::history::{HistoryAction, HistoryWrite};
+use crate::agent::storage::history::{HistoryAction, HistoryWrite, replaced_through_seq};
 
 use super::projection::{exists, fold_entries, load_actions, load_messages};
-use super::recovery::materialize_in;
+use super::recovery::folder_from_config;
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
 
@@ -36,7 +36,9 @@ pub fn append(
     db.transaction(|tx| append_in_transaction(tx, agent_id, session_id, message, now))
 }
 
-/// 在调用方的事务内追加一条消息；出生事务用它把登记行与首条消息一起提交。
+/// 在调用方的事务内追加一条消息；出生事务与认领事务用它把登记行、消息与
+/// 销账一起提交。开启会话的消息（首条用户消息）顺带建索引行，folder 从 agent
+/// 登记配置推一次；计入索引的消息顺带派生标题
 pub(crate) fn append_in_transaction(
     store: &dyn Store,
     agent_id: &str,
@@ -45,67 +47,36 @@ pub(crate) fn append_in_transaction(
     now: &str,
 ) -> Result<i64, RepoError> {
     let kind = message.kind();
-    let payload = serde_json::to_string(message).unwrap_or_else(|_| "{}".into());
-    append_message_json(
-        store,
-        agent_id,
-        session_id,
-        &kind.to_string(),
-        &payload,
-        kind.is_history_visible(),
-        now,
-    )
-}
-
-/// 在调用方的事务内追加一条已经序列化的消息：开启会话的消息顺带物化索引行
-///（folder 从 agent 登记配置推一次），计入索引的消息顺带派生标题
-pub(crate) fn append_message_json(
-    store: &dyn Store,
-    agent_id: &str,
-    session_id: Option<&str>,
-    kind: &str,
-    payload: &str,
-    counted: bool,
-    now: &str,
-) -> Result<i64, RepoError> {
-    let title = if counted {
-        first_text(payload)
-    } else {
-        String::new()
-    };
-    let opens_session = session_id.is_some() && kind == "user";
-    let indexed = if opens_session {
-        // 物化交回 folder：索引行由 append_message 一次写进去，不再分两步
-        materialize_in(store, agent_id, session_id, now)?
+    let payload = serde_json::to_string(message)
+        .map_err(|error| RepoError::Corrupt(format!("消息序列化失败: {error}")))?;
+    let counted = kind.is_history_visible();
+    let opens_session = session_id.is_some() && kind == &MessageKind::User;
+    let folder = if opens_session {
+        folder_from_config(store, agent_id)?
     } else {
         None
     };
-    if indexed.is_none()
-        && let Some(session_id) = session_id
-        && !exists(store, session_id)?
+    // 索引行不在也不是开启会话的消息：消息照写，索引不动
+    let index_row_missing = if folder.is_none()
+        && let Some(indexed_by) = session_id
     {
-        // 索引行不在也不是开启会话的消息：消息照写，索引不动
-        return store.append_message(
-            NewMessage {
-                agent_id,
-                session_id: None,
-                kind,
-                payload,
-                title: &title,
-                folder: None,
-                counted,
-            },
-            now,
-        );
-    }
+        !exists(store, indexed_by)?
+    } else {
+        false
+    };
+    let title = if counted {
+        first_text(message)
+    } else {
+        String::new()
+    };
     store.append_message(
         NewMessage {
             agent_id,
-            session_id,
-            kind,
-            payload,
+            session_id: if index_row_missing { None } else { session_id },
+            kind: &kind.to_string(),
+            payload: &payload,
             title: &title,
-            folder: indexed.as_deref(),
+            folder: folder.as_deref(),
             counted,
         },
         now,
@@ -145,23 +116,18 @@ fn write_history_in_transaction(
             let summary_seq = append_in_transaction(store, agent_id, session_id, summary, now)?;
             // 边界 = 当前视图里被取代的最后一条的 seq。视图头不一定对齐磁盘
             // 行 0（上一版压缩消息就在最前），按行号换算从第二次压缩起就会
-            // 错位——重放视图取 seq，与读取侧同一套规则
-            let replaced_through_seq = if *replaced_messages == 0 {
-                // 只写摘要、不取代任何东西：-1 让重放全保留
-                -1
-            } else {
-                let rows = load_messages(store, agent_id)?;
-                let actions = load_actions(store, agent_id)?;
-                fold_entries(&rows, &actions)
-                    .get(*replaced_messages - 1)
-                    .map(|(seq, _)| *seq)
-                    .ok_or_else(|| {
-                        RepoError::Corrupt(format!(
-                            "压缩边界落在视图之外：视图只有 {} 条，要取代 {replaced_messages} 条",
-                            rows.len()
-                        ))
-                    })?
-            };
+            // 错位——按重放视图取 seq，与读取侧同一个折叠
+            let view = fold_entries(
+                &load_messages(store, agent_id)?,
+                &load_actions(store, agent_id)?,
+            );
+            let replaced_through_seq =
+                replaced_through_seq(&view, *replaced_messages).ok_or_else(|| {
+                    RepoError::Corrupt(format!(
+                        "压缩边界落在视图之外：视图只有 {} 条，要取代 {replaced_messages} 条",
+                        view.len()
+                    ))
+                })?;
             insert_action(
                 store,
                 agent_id,
@@ -230,15 +196,13 @@ fn insert_action(
     action: &HistoryAction,
     now: &str,
 ) -> Result<(), RepoError> {
-    let payload = serde_json::to_string(action).unwrap_or_else(|_| "{}".into());
+    let payload = serde_json::to_string(action)
+        .map_err(|error| RepoError::Corrupt(format!("历史操作序列化失败: {error}")))?;
     store.insert_history_action(agent_id, at_seq, action.type_name(), &payload, now)
 }
 
 /// 消息首块文本（title 派生：首条 user 消息截 80 字符）
-fn first_text(payload: &str) -> String {
-    let Ok(message) = serde_json::from_str::<AgentMessage>(payload) else {
-        return String::new();
-    };
+fn first_text(message: &AgentMessage) -> String {
     for block in message.content() {
         if let ContentBlock::Text { text } = block {
             let t = text.trim().replace('\n', " ");

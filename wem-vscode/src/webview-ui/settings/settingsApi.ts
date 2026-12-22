@@ -1,10 +1,10 @@
 /**
  * 设置面板与 daemon 的接口：wem.json 的 [agent] 段 ←→ 表单状态
  *
- * 三个后端方法（wem-rs：ws/agent_rpc.rs + protocol/provider.rs）：
+ * 三个后端方法（wem-rs：api/methods/agent.rs + wem-protocol/src/settings/provider.rs）：
  * - agent.config.read：读 [agent] 段，api_key 打码成 ***尾4（原文不出 daemon）
- * - agent.config.write：只覆盖 endpoints / model / max_tokens，文件里
- *   其余内容（hooks、mcp_servers 等）daemon 原样保留；打码 key 原样传回 =
+ * - agent.config.write：覆盖 endpoints / model / max_tokens / mcp_servers；本面板
+ *   只交前三个，mcp_servers 与 hooks 等其余内容 daemon 原样保留；打码 key 原样传回 =
  *   还原已存真值，空串 = 清掉明文 key；写完 daemon 热重载
  * - agent.endpoint.models：用表单当前地址与协议探测模型列表（兼作连通测试）
  */

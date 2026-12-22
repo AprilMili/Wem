@@ -148,18 +148,33 @@ impl App {
         }
     }
 
-    /// Model 浮层：导航 + 切换（选中项立即提交会话模型命令）。
-    /// 无过滤词（模型列表不接受过滤输入），导航走公共实现
+    /// Model 浮层：导航 + 切模型（Enter 一次提交模型与待生效的思考档）。
+    ///
+    /// ↑↓/jk 换行时待生效的思考档作废——那是给上一行挑的档；←/→ 在高亮模型能
+    /// 选的档里循环待生效档（会话层，子 agent 视图不动）。无过滤词（模型列表
+    /// 不接受过滤输入），导航走公共实现
     fn handle_model_picker_key(&mut self, key: KeyEvent) {
         let len = self.agent.models.len();
+        let before = self.picker.selected;
         if crate::app::overlay::list_nav_key(key, &mut self.picker.selected, len, None, &[]) {
+            if self.picker.selected != before {
+                self.picker.pending_thinking = None;
+            }
             return;
         }
         match key.code {
+            KeyCode::Left => self.cycle_picker_thinking(-1),
+            KeyCode::Right => self.cycle_picker_thinking(1),
             KeyCode::Enter => {
                 let picked = self.agent.models.get(self.picker.selected).cloned();
-                if let Some(model) = picked {
-                    self.request_session_model(model);
+                if let Some(entry) = picked {
+                    // 动过档位才带 thinking；没动过 = 不改会话档。子 agent 视图
+                    // 一定不带：daemon 不接受 agent_id 与 thinking 同现
+                    let thinking = self
+                        .picker
+                        .pending_thinking
+                        .filter(|_| self.picker_thinking_editable());
+                    self.request_session_model(entry.model, thinking);
                     self.picker.close();
                 }
             }
@@ -387,6 +402,157 @@ mod tests {
         assert!(
             !app.agent.pending_permission.as_ref().unwrap().expanded,
             "再按收起"
+        );
+    }
+
+    // ─── 模型浮层里的思考档位（←/→ 挑待生效档，Enter 与模型一起交）─────
+
+    use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
+
+    /// 一个模型的清单条目：能选的档由参数给，跟随下层的生效档是 medium
+    fn model(
+        model: &str,
+        levels: &[ThinkingLevelView],
+    ) -> wem_protocol::wire::agent::model::ModelEntryView {
+        crate::tests::model_entry(model, ThinkingLevelView::Medium, levels)
+    }
+
+    const ALL_LEVELS: [ThinkingLevelView; 4] = [
+        ThinkingLevelView::Off,
+        ThinkingLevelView::Low,
+        ThinkingLevelView::Medium,
+        ThinkingLevelView::High,
+    ];
+
+    /// ←/→ 在高亮模型能选的档里循环待生效档：从界面此刻显示的那一档起走，
+    /// 到头回到开头；动过之后来源是会话。模型不思考（只有 off）时 ←/→ 不动
+    #[tokio::test]
+    async fn left_and_right_cycle_the_pending_thinking_level() {
+        let mut app = test_app().await;
+        app.agent.models = vec![model("glm/glm-5.3", &ALL_LEVELS)];
+        app.open_model_picker();
+        assert_eq!(app.picker.pending_thinking, None, "刚打开是没动过");
+        assert_eq!(
+            app.picker_thinking().map(|row| row.level),
+            Some(ThinkingLevelView::Medium),
+            "没动过时显示的是这一条的跟随下层档"
+        );
+
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.picker.pending_thinking, Some(ThinkingLevelView::High));
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(
+            app.picker.pending_thinking,
+            Some(ThinkingLevelView::Off),
+            "最高档再往右回到 off"
+        );
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(
+            app.picker.pending_thinking,
+            Some(ThinkingLevelView::High),
+            "← 往回走一格"
+        );
+        assert_eq!(
+            app.picker_thinking().and_then(|row| row.source),
+            Some(ThinkingSourceView::Session),
+            "动过之后来源是会话"
+        );
+
+        // 换到不思考的模型：能选的只有 off，没有下一档
+        app.agent.models = vec![model("bare/bare-model", &[ThinkingLevelView::Off])];
+        app.picker.pending_thinking = None;
+        app.handle_key(key(KeyCode::Right));
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.picker.pending_thinking, None, "模型不思考：←/→ 不动");
+    }
+
+    /// 高亮换行时待生效档作废：那是给上一行挑的档，不能跟着落到下一个模型上
+    #[tokio::test]
+    async fn moving_the_highlight_resets_the_pending_thinking_level() {
+        let mut app = test_app().await;
+        app.agent.models = vec![
+            model("a/a-model", &ALL_LEVELS),
+            model("b/b-model", &ALL_LEVELS),
+        ];
+        app.open_model_picker();
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.picker.pending_thinking, Some(ThinkingLevelView::High));
+
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.picker.selected, 1);
+        assert_eq!(
+            app.picker.pending_thinking, None,
+            "换行：上一行挑的档不跟过去"
+        );
+    }
+
+    /// Enter 一次提交模型与档位：没动过档位就不带 thinking（不改会话档），
+    /// 按过 ←/→ 就与模型同一条命令发出
+    #[tokio::test]
+    async fn enter_commits_the_model_with_or_without_a_thinking_level() {
+        use crate::app::async_ops::BackendCommand;
+
+        let mut app = test_app().await;
+        app.agent.models = vec![model("glm/glm-5.3", &ALL_LEVELS)];
+
+        app.open_model_picker();
+        app.drain_backend_commands();
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::SetModel { model, agent_id: None, thinking: None, .. })
+                    if model == "glm/glm-5.3"
+            ),
+            "没动过档位：只切模型，会话档保持原样"
+        );
+
+        app.open_model_picker();
+        app.drain_backend_commands();
+        app.handle_key(key(KeyCode::Right));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::SetModel {
+                    model,
+                    agent_id: None,
+                    thinking: Some(ThinkingLevelView::High),
+                    ..
+                }) if model == "glm/glm-5.3"
+            ),
+            "动过档位：模型与档位同一条命令交出去"
+        );
+    }
+
+    /// 观察子 agent 时模型浮层只切模型：←/→ 不动档位、Enter 不带 thinking
+    ///（daemon 不接受 agent_id 与 thinking 同现）
+    #[tokio::test]
+    async fn the_model_picker_never_sets_thinking_for_a_sub_agent() {
+        use crate::app::ObserveTarget;
+        use crate::app::async_ops::BackendCommand;
+
+        let mut app = test_app().await;
+        app.agent.models = vec![model("glm/glm-5.3", &ALL_LEVELS)];
+        app.units
+            .apply_roster(crate::tests::roster_with(&["s1"], &[]));
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+
+        app.open_model_picker();
+        app.drain_backend_commands();
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(
+            app.picker.pending_thinking, None,
+            "子 agent 视图里 ←/→ 不动档位"
+        );
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::SetModel { agent_id: Some(id), thinking: None, .. })
+                    if id == "s1"
+            ),
+            "只切子 agent 的模型，不带思考档位"
         );
     }
 }

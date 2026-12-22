@@ -11,6 +11,7 @@ import type { ModelListView } from './generated/ModelListView'
 import type { QuestionReplyView } from './generated/QuestionReplyView'
 import type { SessionListView } from './generated/SessionListView'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
+import type { ThinkingLevelView } from './generated/ThinkingLevelView'
 import { rpcMethods } from './generated/rpcMethods'
 
 /**
@@ -24,7 +25,7 @@ export interface ModelChoices {
 
 export async function listModels(): Promise<ModelChoices> {
   const result = await rpc<ModelListView>('agent.model.list')
-  const models = result.models ?? []
+  const models = (result.models ?? []).map((entry) => entry.model)
   return { models, defaultModel: result.model ?? models[0] ?? '' }
 }
 
@@ -49,7 +50,7 @@ export async function listSessions(folder: string): Promise<SessionSummary[]> {
 export async function createSession(input: {
   folder: string
   model?: string
-  thinking?: string | null
+  thinking?: ThinkingLevelView | null
   enabledSources?: string[]
 }): Promise<string> {
   const result = await rpc<CreatedSession>(rpcMethods.sessions_create, {
@@ -158,7 +159,7 @@ export async function resolveQuestions(
 export async function updateSessionModel(input: {
   sessionId: string
   model?: string
-  thinking?: string | null
+  thinking?: ThinkingLevelView | null
 }): Promise<void> {
   await rpc('sessions.set_model', {
     session_id: input.sessionId,

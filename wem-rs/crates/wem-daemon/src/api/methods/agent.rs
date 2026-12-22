@@ -8,13 +8,17 @@ use serde_json::{Value, json};
 use wem_protocol::wire::ack::Ack;
 use wem_protocol::wire::agent::config::{AgentConfigSummary, AgentSectionView};
 use wem_protocol::wire::agent::mcp::McpStatus;
-use wem_protocol::wire::agent::model::{ModelListView, ProviderModelsView};
+use wem_protocol::wire::agent::model::{ModelEntryView, ModelListView, ProviderModelsView};
+use wem_protocol::wire::jsonrpc::Id;
 
 use super::secrets::{mask_secrets, restore_api_keys, restore_mcp_secrets};
-use crate::api::error::{AppError, map_snapshot_error};
+use crate::api::error::{self, AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
-use crate::api::wire::projection::outbound::{context_view, history_page_view, stats_view};
-use crate::api::wire::reply::{decode, to_value};
+use crate::api::wire::projection::outbound::{
+    context_view, history_page_view, stats_view, thinking_level_view,
+};
+use crate::api::wire::reply::{self, decode, to_value};
+use crate::api::wire::stream::WsSink;
 
 /// 从服务商拉取模型列表的探测参数（表单当前值；key 是打码值或新值）
 #[derive(Deserialize)]
@@ -88,17 +92,19 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
         agent_id: String,
         #[serde(default)]
         cursor: Option<String>,
-        #[serde(default = "default_history_limit")]
-        limit: usize,
-    }
-    fn default_history_limit() -> usize {
-        crate::api::DEFAULT_HISTORY_LIMIT as usize
+        #[serde(default)]
+        limit: Option<usize>,
     }
     let p: HistoryParams = decode(params)?;
     let page = state
         .daemon
         .session_manager
-        .agent_history(&p.session_id, &p.agent_id, p.cursor.as_deref(), p.limit)
+        .agent_history(
+            &p.session_id,
+            &p.agent_id,
+            p.cursor.as_deref(),
+            crate::api::history_limit(p.limit),
+        )
         .await
         .map_err(map_snapshot_error)?;
     to_value(history_page_view(&page))
@@ -107,7 +113,19 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
 pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
     to_value(ModelListView {
-        models: hub.list_models(),
+        models: hub
+            .model_choices()
+            .into_iter()
+            .map(|choice| ModelEntryView {
+                model: choice.model,
+                thinking_levels: choice
+                    .thinking_levels
+                    .into_iter()
+                    .map(thinking_level_view)
+                    .collect(),
+                thinking: thinking_level_view(choice.thinking),
+            })
+            .collect(),
         model: hub.model_selection(),
     })
 }
@@ -118,8 +136,11 @@ pub(crate) fn stats(state: &WsState) -> Result<Value, AppError> {
 
 /// agent.config.read：模型配置表单数据源。密钥（provider 的 api_key 与 MCP 的
 /// env / headers 值）一律打码成 ***尾4，原文不外泄
-pub(crate) fn config_read() -> Result<Value, AppError> {
-    let mut value = crate::config::file::read_config_value().map_err(AppError::BadRequest)?;
+pub(crate) async fn config_read() -> Result<Value, AppError> {
+    let mut value = crate::api::blocking(|| {
+        crate::config::file::read_config_value().map_err(AppError::Internal)
+    })
+    .await?;
     if let Some(agent) = value.get_mut("agent") {
         mask_secrets(agent);
     }
@@ -140,28 +161,33 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         agent: Value,
     }
     let p: WriteParams = decode(params)?;
-    let (_, summary) = crate::config::commit::edit_section(&state.daemon, "agent", |old, new| {
-        if let Some(endpoints) = p.agent.get("endpoints").cloned() {
-            let mut endpoints = endpoints;
-            if let Some(arr) = endpoints.as_array_mut() {
-                restore_api_keys(arr, old);
+    let daemon = state.daemon.clone();
+    // 读全文、构建、写回都是同步文件 IO：挪到阻塞线程，不占 async worker
+    let (_, summary) = crate::api::blocking(move || {
+        crate::config::commit::edit_section(&daemon, "agent", |old, new| {
+            if let Some(endpoints) = p.agent.get("endpoints").cloned() {
+                let mut endpoints = endpoints;
+                if let Some(arr) = endpoints.as_array_mut() {
+                    restore_api_keys(arr, old);
+                }
+                new["endpoints"] = endpoints;
             }
-            new["endpoints"] = endpoints;
-        }
-        if let Some(m) = p.agent.get("model") {
-            new["model"] = m.clone();
-        }
-        if let Some(t) = p.agent.get("max_tokens") {
-            new["max_tokens"] = t.clone();
-        }
-        if let Some(servers) = p.agent.get("mcp_servers") {
-            let mut servers = servers.clone();
-            restore_mcp_secrets(&mut servers, old)?;
-            crate::config::commit::set_mcp_servers(new, &servers)?;
-        }
-        Ok(())
+            if let Some(m) = p.agent.get("model") {
+                new["model"] = m.clone();
+            }
+            if let Some(t) = p.agent.get("max_tokens") {
+                new["max_tokens"] = t.clone();
+            }
+            if let Some(servers) = p.agent.get("mcp_servers") {
+                let mut servers = servers.clone();
+                restore_mcp_secrets(&mut servers, old)?;
+                crate::config::commit::set_mcp_servers(new, &servers)?;
+            }
+            Ok(())
+        })
+        .map_err(AppError::BadRequest)
     })
-    .map_err(AppError::BadRequest)?;
+    .await?;
     to_value(AgentConfigSummary {
         ok: true,
         model: summary.model,
@@ -187,23 +213,53 @@ pub(crate) fn mcp_status(state: &WsState) -> Result<Value, AppError> {
 /// agent.endpoint.models：从服务商拉取模型列表（配置界面的「拉取」按钮）。用表单
 /// 当前地址和协议探测（所见即所测），key 的打码值还原成已保存真值。拉取成功 =
 /// 地址和 key 都配对了（兼作连接测试），失败人话错误带回表单
-pub(crate) async fn endpoint_models(params: &Value) -> Result<Value, AppError> {
+///
+/// 出网最坏要 45 秒（Anthropic 系最多三个候选地址 × 每个 15 秒）：不等它。解参数
+/// 与出网都交给后台任务（参数不合形状也是那一条任务回错），答复带着同一个请求 id
+/// 经这条连接的发送队列回来（客户端按 id 配对）；读循环空出来接着收下一条
+pub(crate) fn endpoint_models(id: Id, params: &Value, sink: WsSink) {
+    let params = params.clone();
+    tokio::spawn(async move {
+        let response = match probe(params) {
+            Ok(info) => match wem_agent::agent::catalog::discovery::fetch_model_list(&info).await {
+                Ok(models) => reply::success(id, ProviderModelsView { models }),
+                Err(error) => error::to_response(id, AppError::BadRequest(error)),
+            },
+            Err(error) => error::to_response(id, error),
+        };
+        reply::send(&sink, response).await;
+    });
+}
+
+/// 探测要用的那份端点：解表单参数，再与已保存配置合流
+fn probe(params: Value) -> Result<wem_agent::agent::catalog::EndpointInfo, AppError> {
     #[derive(Deserialize)]
     struct ProbeParams {
         provider: ProbeProvider,
     }
-    let p: ProbeParams = decode(params)?;
-    let info = resolve_probe_provider(&p.provider, &crate::config::file::load().agent.endpoints);
-    let models = wem_agent::agent::catalog::discovery::fetch_model_list(&info)
-        .await
-        .map_err(AppError::BadRequest)?;
-    to_value(ProviderModelsView { models })
+    let p: ProbeParams = decode(&params)?;
+    Ok(resolve_probe_provider(
+        &p.provider,
+        &crate::config::file::load().agent.endpoints,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ProbeProvider, resolve_probe_provider};
+    use std::sync::Arc;
+
+    use super::{ProbeProvider, history, resolve_probe_provider};
     use serde_json::json;
+
+    use wem_agent::agent::SessionRegistry;
+    use wem_agent::agent::catalog::CatalogSnapshot;
+    use wem_agent::agent::sessions::SessionSettings;
+    use wem_agent::agent::tools::ToolRegistry;
+
+    use crate::api::error::AppError;
+    use crate::api::wire::connection::WsState;
+    use crate::tests::ws_state_with;
+
     fn probe(id: &str, key: &str) -> ProbeProvider {
         serde_json::from_value(json!({
             "id": id, "protocol": "responses",
@@ -249,5 +305,68 @@ mod tests {
         assert_eq!(info.id, "brand-new");
         assert_eq!(info.api_key, Some("sk-1".into()));
         assert_eq!(info.env_key, None);
+    }
+
+    /// 历史页的条数上限：库里 205 条，客户端要 10 万也只回 200 条并给 next_cursor；
+    /// 不传 limit 用缺省 100
+    #[tokio::test]
+    async fn history_pages_are_capped_and_default_to_a_hundred() {
+        let home = tempfile::tempdir().unwrap();
+        let db = wem_agent::repo::init_memory_db();
+        let sessions = Arc::new(SessionRegistry::with_db(
+            db.clone(),
+            CatalogSnapshot::default(),
+            SessionSettings::default(),
+            ToolRegistry::new(),
+            home.path(),
+            &home.path().join("assistant"),
+        ));
+        let session_id = sessions
+            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .expect("建会话");
+        for i in 0..205 {
+            wem_agent::repo::session_repo::append(
+                &db,
+                "sub-1",
+                Some(&session_id),
+                &wem_agent::agent::message::AgentMessage::user(format!("第 {i} 条")),
+                "2026-01-01T00:00:00Z",
+            )
+            .expect("追加消息");
+        }
+        let state: WsState = ws_state_with(home.path(), sessions);
+
+        let capped = history(
+            &json!({ "session_id": session_id, "agent_id": "sub-1", "limit": 100_000 }),
+            &state,
+        )
+        .await
+        .expect("历史页");
+        assert_eq!(
+            capped["entries"].as_array().unwrap().len(),
+            200,
+            "一页最多 200 条"
+        );
+        assert!(
+            capped["next_cursor"].is_string(),
+            "被截断的一页要带 next_cursor 接着往前翻"
+        );
+
+        let default = history(
+            &json!({ "session_id": session_id, "agent_id": "sub-1" }),
+            &state,
+        )
+        .await
+        .expect("历史页");
+        assert_eq!(
+            default["entries"].as_array().unwrap().len(),
+            100,
+            "不传 limit 用缺省 100"
+        );
+
+        let unknown = history(&json!({ "session_id": "s99", "agent_id": "main" }), &state)
+            .await
+            .expect_err("会话不存在要报错");
+        assert!(matches!(unknown, AppError::NotFound(_)), "{unknown}");
     }
 }

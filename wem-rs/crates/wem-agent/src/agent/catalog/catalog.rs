@@ -11,12 +11,13 @@ use std::sync::Arc;
 
 use wem_agent_core::model::ModelCapabilities;
 use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiFactory};
-use wem_agent_core::model::{ModelApiKind, build_model_api, normalize_model};
+use wem_agent_core::model::{ModelApiKind, ThinkingLevel, build_model_api, normalize_model};
 
 use super::declaration::EndpointInfo;
-use super::errors::missing_capability;
+use super::errors::{missing_capability, thinking_declaration_error};
 use super::model_settings::RouteConfig;
 use super::selection::ModelSelection;
+use crate::agent::config::{AgentConfig, EffectiveThinking, resolve_thinking};
 
 /// 默认的造法：按报文种类现造。它只是把 `build_model_api` 包成一个 `ModelApiFactory`
 fn default_factory() -> Arc<dyn ModelApiFactory> {
@@ -30,6 +31,8 @@ pub struct ModelEntry {
     pub(super) model: String,
     /// 注册时校验过的能力声明：只有声明过的值，不再从别处兜底
     pub(super) capabilities: ModelCapabilities,
+    /// 模型自己的默认思考档；None = 跟随端点、全局
+    pub(super) thinking: Option<ThinkingLevel>,
 }
 
 impl ModelEntry {
@@ -47,7 +50,32 @@ pub struct ResolvedTurn {
     pub endpoint: String,
     pub model: String,
     pub capabilities: ModelCapabilities,
+    /// 这一轮生效的思考档：要的档、来源层、夹没夹过。名册与自检按同一个合流算，
+    /// 接口照 level 发请求
+    pub thinking: EffectiveThinking,
     pub api: Arc<dyn ModelApi>,
+}
+
+/// 界面要的那一份：按配置解析出的模型、它声明的窗口、生效的思考档。名册与自检读它，
+/// 不必为了一次显示去造模型接口
+pub struct ResolvedModel<'a> {
+    pub model: &'a str,
+    pub context_window: Option<u32>,
+    pub thinking: EffectiveThinking,
+    /// 当前模型能选的档：关闭恒在，加上声明支持的
+    pub thinking_levels: Vec<ThinkingLevel>,
+}
+
+/// 模型清单的一条：选择串 + 这个模型在「会话跟随下层」时的生效档与能选的档。
+/// 生效档与取接口那一轮同一个合流（resolve_thinking）：浮层上显示「不设会话档会落哪一档」，
+/// 把会话档设成 None 时下一轮发的就是这一档
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelChoice {
+    /// 选择串 `<端点 id>/<模型>`
+    pub model: String,
+    pub thinking: ThinkingLevel,
+    /// 能选的档：关闭恒在排头，加上声明支持的
+    pub thinking_levels: Vec<ThinkingLevel>,
 }
 
 /// 目录里的模型键：端点 id + 归一模型名
@@ -64,6 +92,9 @@ pub struct Catalog {
     pub(crate) default_selection: Option<ModelSelection>,
     /// 具名路由：路由名 → 它包住的端点（按配置里的顺序）
     pub(crate) routes: BTreeMap<String, RouteConfig>,
+    /// 思考档位的全局默认（[agent].thinking）：会话、模型、端点都没指定时用它。
+    /// 直接登记端点的调用方（测试、独立装配）没给，就是 off
+    thinking_default: ThinkingLevel,
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
     fallback: Option<ModelKey>,
     pub(super) factory: Arc<dyn ModelApiFactory>,
@@ -76,6 +107,7 @@ impl Catalog {
             endpoints: Vec::new(),
             default_selection: None,
             routes: BTreeMap::new(),
+            thinking_default: ThinkingLevel::Off,
             fallback: None,
             factory: default_factory(),
         }
@@ -159,6 +191,9 @@ impl Catalog {
                         missing.join("、")
                     ));
                 }
+                if let Some(reason) = thinking_declaration_error(m) {
+                    return Err(format!("模型 '{model}'（端点 '{endpoint}'）的 {reason}"));
+                }
                 fallback.get_or_insert_with(|| (endpoint.to_string(), key.clone()));
                 models.insert(
                     key,
@@ -167,6 +202,7 @@ impl Catalog {
                         info: info.clone(),
                         model,
                         capabilities,
+                        thinking: m.thinking,
                     },
                 );
             }
@@ -176,9 +212,16 @@ impl Catalog {
             endpoints,
             default_selection: None,
             routes: BTreeMap::new(),
+            thinking_default: ThinkingLevel::Off,
             fallback,
             factory,
         })
+    }
+
+    /// 装上这一版的全局默认思考档（`[agent].thinking`）
+    pub fn with_thinking_default(mut self, thinking: ThinkingLevel) -> Self {
+        self.thinking_default = thinking;
+        self
     }
 
     /// 装上这一版的默认选择（`[agent].model` 解析出来的那一条）
@@ -273,18 +316,47 @@ impl Catalog {
             .unwrap_or("")
     }
 
-    /// 按 agent 配置解析实际使用的模型名与声明窗口：空串走这一版的默认（`[agent].model`
-    /// 的选择，没配就退第一个注册的模型），其余走与 resolve 同一条规则（`<端点>/<模型>`
-    /// 或裸模型名）。
+    /// 这一条目的生效思考档：会话给的、模型默认、端点默认、全局默认依次取，
+    /// 再按这个模型声明的支持集夹取。取接口那一轮与名册、自检都走它
+    pub(super) fn thinking_of(
+        &self,
+        entry: &ModelEntry,
+        session: Option<ThinkingLevel>,
+    ) -> EffectiveThinking {
+        resolve_thinking(
+            session,
+            entry.thinking,
+            entry.info.thinking,
+            self.thinking_default,
+            &entry.capabilities.thinking_levels,
+        )
+    }
+
+    /// 按 agent 配置解析界面要的那一份：模型名、声明窗口、生效的思考档。
+    /// 模型：空串走这一版的默认（`[agent].model` 的选择，没配就退第一个注册的模型），
+    /// 其余走与 resolve 同一条规则（`<端点>/<模型>` 或裸模型名）。
     ///
     /// 窗口取解析到的那个端点的声明（路由按首选候选的声明）。解析不了时——没注册、
     /// 或裸模型名被多个端点声明（歧义）——名字回配置里的写法、窗口为 None：界面照实
     /// 显示配置，预算退回全局额度，真正取接口那一轮（resolve_turn）会把同一句报错
-    /// 交给人。多命中的裸名不猜，要窗口就得写全名
-    pub fn resolve_window<'a>(&'a self, config_model: &'a str) -> (&'a str, Option<u32>) {
-        match self.resolve(config_model) {
-            Ok(entry) => (entry.model(), Some(entry.capabilities.context_window)),
-            Err(_) => (self.requested_name(config_model), None),
+    /// 交给人。多命中的裸名不猜，要窗口就得写全名。
+    ///
+    /// 思考档与取接口那一轮是同一个合流（resolve_thinking）：名册显示的就是本轮真用的。
+    /// 模型解不出来时没有声明可依，按「什么都不支持」夹取
+    pub fn resolve_window<'a>(&'a self, config: &'a AgentConfig) -> ResolvedModel<'a> {
+        match self.resolve(&config.model) {
+            Ok(entry) => ResolvedModel {
+                model: entry.model(),
+                context_window: Some(entry.capabilities.context_window),
+                thinking: self.thinking_of(entry, config.thinking),
+                thinking_levels: entry.capabilities.thinking_choices(),
+            },
+            Err(_) => ResolvedModel {
+                model: self.requested_name(&config.model),
+                context_window: None,
+                thinking: resolve_thinking(config.thinking, None, None, self.thinking_default, &[]),
+                thinking_levels: vec![ThinkingLevel::Off],
+            },
         }
     }
 
@@ -292,18 +364,32 @@ impl Catalog {
     /// 端点上就各占一条。按串排序，大小写不敏感——端点 id 大小写混写时，人读到的仍是
     /// 字典序
     pub fn list_models(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
+        self.model_choices()
+            .into_iter()
+            .map(|choice| choice.model)
+            .collect()
+    }
+
+    /// 模型清单（agent.model.list 的每条）：选择串、这个模型在会话跟随下层时的生效档
+    /// （模型默认 > 端点默认 > 全局默认，已按支持集夹取）、能选的档
+    pub fn model_choices(&self) -> Vec<ModelChoice> {
+        let mut choices: Vec<ModelChoice> = self
             .entries
             .values()
             .flat_map(|models| models.values())
-            .map(|entry| format!("{}/{}", entry.info.id, entry.model))
+            .map(|entry| ModelChoice {
+                model: format!("{}/{}", entry.info.id, entry.model),
+                thinking: self.thinking_of(entry, None).level,
+                thinking_levels: entry.capabilities.thinking_choices(),
+            })
             .collect();
-        names.sort_by(|a, b| {
-            a.to_lowercase()
-                .cmp(&b.to_lowercase())
-                .then_with(|| a.cmp(b))
+        choices.sort_by(|a, b| {
+            a.model
+                .to_lowercase()
+                .cmp(&b.model.to_lowercase())
+                .then_with(|| a.model.cmp(&b.model))
         });
-        names
+        choices
     }
 
     /// 一个模型的能力声明：只读注册时校验过的那一份，没有兜底。未注册、或裸模型名
@@ -328,6 +414,8 @@ mod tests {
     use super::*;
     use crate::agent::catalog::declaration::{ModelInfo, test_model};
     use crate::agent::catalog::selection::ModelSelectionPath;
+    use crate::agent::config::AgentConfig;
+    use wem_agent_core::model::ThinkingLevel::{self, High, Low, Medium, Off};
 
     /// 同名模型声明在两个端点上合法（路由 failover 的前提）：各占一条，清单里两条都
     /// 带端点前缀；裸模型名多命中是歧义，点名两家让人写全名
@@ -426,6 +514,61 @@ mod tests {
         );
     }
 
+    /// 清单每条带这个模型在会话跟随下层时的生效档（模型默认 > 端点默认 > 全局，已按
+    /// 支持集夹取）与能选的档（关闭排头 + 声明支持的）
+    #[test]
+    fn model_choices_carry_the_effective_thinking_and_the_levels_it_supports() {
+        use wem_agent_core::model::{ModelCapabilities, ModelCost, ModelInput};
+
+        let model =
+            |id: &str, thinking: Option<ThinkingLevel>, levels: Vec<ThinkingLevel>| ModelInfo {
+                id: id.into(),
+                thinking,
+                capabilities: Some(ModelCapabilities {
+                    context_window: 128_000,
+                    max_output: 8_192,
+                    input: ModelInput {
+                        text: true,
+                        image: false,
+                    },
+                    thinking_levels: levels,
+                    cost: ModelCost::default(),
+                }),
+            };
+        // 端点默认 low；全局默认 medium
+        let mut endpoint = info(
+            "glm",
+            vec![
+                // 模型自己的默认档压过端点与全局
+                model("m-full", Some(High), vec![Medium, High]),
+                // 模型没设默认：端点 low 模型不支持，向上夹到 medium
+                model("m-follow", None, vec![Medium, High]),
+                // 不思考的模型：端点 low 无处可夹，退成 off，只能选 off
+                model("m-none", None, vec![]),
+            ],
+        );
+        endpoint.thinking = Some(Low);
+        let registry = Catalog::from_endpoints(vec![(config(), endpoint)])
+            .expect("registry")
+            .with_thinking_default(Medium);
+
+        let choice = |model: &str, thinking: ThinkingLevel, thinking_levels: Vec<ThinkingLevel>| {
+            ModelChoice {
+                model: model.into(),
+                thinking,
+                thinking_levels,
+            }
+        };
+        assert_eq!(
+            registry.model_choices(),
+            vec![
+                choice("glm/m-follow", Medium, vec![Off, Medium, High]),
+                choice("glm/m-full", High, vec![Off, Medium, High]),
+                choice("glm/m-none", Off, vec![Off]),
+            ]
+        );
+    }
+
     /// 配置没点名模型时，resolve_window 与 resolve_turn 落在同一个模型上：
     /// 有默认选择（[agent].model）就跟它，哪怕它不是第一个注册的模型——
     /// roster 显示的模型名与预算分母必须是本轮真正用的那个
@@ -447,13 +590,18 @@ mod tests {
             model: "chosen-model".into(),
         }));
 
-        let (model, window) = registry.resolve_window("");
-        assert_eq!(model, "chosen-model");
-        assert_eq!(window, Some(1_000_000));
+        // 空配置 = 走这一版的默认选择。变量名不叫 config：夹具 config() 在下面还要用
+        let session = AgentConfig::default();
+        let shown = registry.resolve_window(&session);
+        assert_eq!(shown.model, "chosen-model");
+        assert_eq!(shown.context_window, Some(1_000_000));
         let resolved = registry
             .resolve_turn("", None, None, None)
             .expect("默认选择");
-        assert_eq!(resolved.model, model, "界面与预算的模型就是本轮用的模型");
+        assert_eq!(
+            resolved.model, shown.model,
+            "界面与预算的模型就是本轮用的模型"
+        );
 
         // 没配默认选择才退第一个注册模型
         let bare = Catalog::from_endpoints(vec![(
@@ -461,7 +609,54 @@ mod tests {
             info("first", vec![test_model("first-model", Some(8_192))]),
         )])
         .expect("registry");
-        assert_eq!(bare.resolve_window("").0, "first-model");
+        assert_eq!(bare.resolve_window(&session).model, "first-model");
+    }
+
+    /// 思考声明在注册时立住：off 不用写、档位不重复、模型默认档是它声明支持的；
+    /// 报错点名端点与模型
+    #[test]
+    fn malformed_thinking_declarations_are_rejected_by_name() {
+        let declared = |thinking_levels: Vec<ThinkingLevel>, thinking| ModelInfo {
+            id: "m".into(),
+            thinking,
+            capabilities: Some(ModelCapabilities {
+                context_window: 128_000,
+                max_output: 8_192,
+                input: wem_agent_core::model::ModelInput {
+                    text: true,
+                    image: false,
+                },
+                thinking_levels,
+                cost: wem_agent_core::model::ModelCost::default(),
+            }),
+        };
+        let error_of = |model: ModelInfo| {
+            registry_error(Catalog::from_endpoints(vec![(
+                config(),
+                info("GLM", vec![model]),
+            )]))
+        };
+
+        let off = error_of(declared(vec![Off, Low], None));
+        assert!(off.contains("off") && off.contains("GLM"), "{off}");
+
+        let duplicated = error_of(declared(vec![Low, Low], None));
+        assert!(duplicated.contains("low 写了两遍"), "{duplicated}");
+
+        let unsupported = error_of(declared(vec![Low], Some(High)));
+        assert!(
+            unsupported.contains("默认档是 high") && unsupported.contains("m"),
+            "{unsupported}"
+        );
+
+        // 立得住的三种：不声明档、声明档、声明档并指定默认
+        for model in [
+            declared(Vec::new(), None),
+            declared(vec![Low, High], None),
+            declared(vec![Low, High], Some(High)),
+        ] {
+            assert!(Catalog::from_endpoints(vec![(config(), info("GLM", vec![model]))]).is_ok());
+        }
     }
 
     /// 缺能力就报错：整块没写、窗口或输出上限为 0 都点名是哪个模型、缺哪一项
@@ -470,6 +665,7 @@ mod tests {
         let bare = ModelInfo {
             id: "bare-model".into(),
             capabilities: None,
+            thinking: None,
         };
         let error = registry_error(Catalog::from_endpoints(vec![(
             config(),
@@ -480,6 +676,7 @@ mod tests {
 
         let zero_window = ModelInfo {
             id: "zero-window".into(),
+            thinking: None,
             capabilities: Some(ModelCapabilities {
                 context_window: 0,
                 max_output: 8_192,
@@ -487,7 +684,6 @@ mod tests {
                     text: true,
                     image: false,
                 },
-                reasoning: false,
                 thinking_levels: Vec::new(),
                 cost: wem_agent_core::model::ModelCost::default(),
             }),
@@ -591,17 +787,22 @@ mod tests {
         ])
         .expect("registry");
 
+        let shown = |model: &str| {
+            let config = AgentConfig {
+                model: model.to_string(),
+                ..AgentConfig::default()
+            };
+            let shown = registry.resolve_window(&config);
+            (shown.model.to_string(), shown.context_window)
+        };
+        assert_eq!(shown("deepseek-v4"), ("deepseek-v4".to_string(), None));
         assert_eq!(
-            registry.resolve_window("deepseek-v4"),
-            ("deepseek-v4", None)
+            shown("official/deepseek-v4"),
+            ("deepseek-v4".to_string(), Some(1_000_000))
         );
         assert_eq!(
-            registry.resolve_window("official/deepseek-v4"),
-            ("deepseek-v4", Some(1_000_000))
-        );
-        assert_eq!(
-            registry.resolve_window("gateway/deepseek-v4"),
-            ("deepseek-v4", Some(200_000))
+            shown("gateway/deepseek-v4"),
+            ("deepseek-v4".to_string(), Some(200_000))
         );
     }
 

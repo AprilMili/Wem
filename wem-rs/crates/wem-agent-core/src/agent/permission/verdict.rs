@@ -7,6 +7,7 @@
 pub enum ToolVerdict {
     /// 硬阻断，任何规则都不能豁免。
     Forbid { reason: String },
-    /// 需要用户确认；Session allow 可按 allow_key 豁免。
+    /// 需要用户确认；Session allow 可按 allow_key 豁免——豁免键是本次调用的
+    /// 可匹配值之一，规则内容与它字面相等即命中（见 engine 的 RuleMatcher）
     Confirm { reason: String, allow_key: String },
 }

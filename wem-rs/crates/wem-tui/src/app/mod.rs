@@ -7,6 +7,7 @@
 //! async_ops（用户动作变成后台命令）。
 //!
 //! 顶层另有 tool_display.rs：工具展示语义表（ui 也从这里取，方向单一）。
+//! thinking.rs 是思考档位的三件事实（生效档 / 来源 / 可选的档）与共用的文案。
 //! 命令表在 tui 根 commands.rs。
 //!
 //! 引用一律走真路径（crate::app::root::env 这种），不另立搬家前的别名。
@@ -21,6 +22,7 @@ pub mod overlay;
 pub mod render_cache;
 pub mod root;
 pub mod session;
+pub mod thinking;
 pub mod tool_display;
 pub mod units;
 
@@ -34,4 +36,5 @@ pub use input::{InputState, split_image_refs};
 pub use overlay::{ContextSection, ContextViewState, OverlayKind, OverlayState};
 pub use root::{AgentComm, App, AppPhase, EnvInfo, Modal, PendingPermission, RetryWait};
 pub use session::{LandingScope, LandingState};
+pub use thinking::ThinkingState;
 pub use units::{ObserveTarget, UnitsState};

@@ -122,13 +122,15 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             session_id,
             agent_id,
             model,
+            thinking,
         } => {
             let result = client
-                .set_session_model(&session_id, agent_id.as_deref(), &model)
+                .set_session_model(&session_id, agent_id.as_deref(), &model, thinking)
                 .await;
             CommandOutcome::ModelSet {
                 agent_id,
                 model,
+                thinking,
                 result,
             }
         }
@@ -246,14 +248,14 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
                 && !new_default.is_empty()
                 && models
                     .as_ref()
-                    .is_some_and(|models| models.iter().any(|model| model == &new_default))
+                    .is_some_and(|models| models.iter().any(|entry| entry.model == new_default))
             {
                 Some((
                     new_default.clone(),
                     // 配置表单换的是全局默认模型：会话级跟进只对主 agent 有意义
                     //（子 agent 的模型是按 agent 独立的事，表单不管）
                     client
-                        .set_session_model(&session_id, None, &new_default)
+                        .set_session_model(&session_id, None, &new_default, None)
                         .await,
                 ))
             } else {

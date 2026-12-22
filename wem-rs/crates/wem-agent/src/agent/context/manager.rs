@@ -781,7 +781,7 @@ mod tests {
                 working_dir: "L:/CCSpace/Wem".into(),
                 git_branch: Some("master".into()),
                 git_dirty_files,
-                permission_mode: "bypass",
+                permission_bypass: true,
                 ide_context: Some("active_file=session.rs".into()),
                 agents: String::new(),
             }
@@ -992,6 +992,7 @@ mod tests {
                 context_budget_tokens: 1_000,
                 user_context: UserContext::default(),
                 roster_summary: String::new(),
+                permission_bypass: false,
             })
             .await
             .unwrap();

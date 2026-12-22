@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::model::config::normalize_model;
+use crate::model::config::{ThinkingLevel, normalize_model};
 use crate::model::vocabulary::content::ContentBlock;
 use crate::model::vocabulary::role::Role;
 
@@ -241,14 +241,13 @@ impl OpenaiCompletions {
             // 就扛得住（ChatStreamParser + AgentLoop 多槽），不依赖这个开关
             "parallel_tool_calls": true,
         });
-        // 思考强度（deepseek 档位 high/max；None = 不发，用服务端默认）
-        if let Some(effort) = &self.config.reasoning_effort {
-            body["reasoning_effort"] = json!(effort);
-        }
-        // 思考开关（deepseek/glm 格式 {"type":"enabled"/"disabled"}；None = 不发用默认）
-        if let Some(enabled) = self.config.thinking_enabled {
-            body["thinking"] = json!({ "type": if enabled { "enabled" } else { "disabled" } });
-        }
+        // 思考开关（deepseek/glm 格式 {"type":"enabled"/"disabled"}）。每一轮都明说开还是关：
+        // 不发就是服务端默认，各家不一样
+        let thinking_type = match self.config.thinking {
+            ThinkingLevel::Off => "disabled",
+            ThinkingLevel::Low | ThinkingLevel::Medium | ThinkingLevel::High => "enabled",
+        };
+        body["thinking"] = json!({ "type": thinking_type });
         // tools 仅在非空时插入字段（空时发 "tools": null 会被严格的服务商拒绝）
         if !tools.is_empty() {
             body["tools"] = Value::Array(Self::convert_tools(tools));
@@ -515,6 +514,7 @@ impl ChatStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{capture_request, request_body};
 
     #[test]
     fn parse_text_delta() {
@@ -767,36 +767,11 @@ mod tests {
     /// 会话头占位在协议层真被换掉：假服务端接住请求，头里带的是 prompt_cache_key 的值
     #[tokio::test]
     async fn session_placeholder_header_carries_the_prompt_cache_key() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("测试用的本机端口可绑定");
-        let addr = listener.local_addr().expect("已绑定的端口有地址");
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.expect("模型客户端会连上来");
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            while !request_is_complete(&request) {
-                let n = sock.read(&mut buf).await.expect("读取请求");
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..n]);
-            }
-            let body = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            sock.write_all(response.as_bytes()).await.expect("写回响应");
-            String::from_utf8_lossy(&request).into_owned()
-        });
+        let (base_url, server) =
+            capture_request(r#"{"choices":[{"message":{"content":"ok"}}]}"#).await;
 
         let config = EndpointConfig {
-            base_url: format!("http://{addr}/v1"),
+            base_url: format!("{base_url}/v1"),
             model: "test-model".into(),
             api_key: "test-key".into(),
             http_headers: std::collections::HashMap::from([(
@@ -823,19 +798,37 @@ mod tests {
         );
     }
 
-    /// 请求读全了：头部收尾的空行在，且正文长度达到 Content-Length 声明值
-    fn request_is_complete(raw: &[u8]) -> bool {
-        let Some(split) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
-            return false;
-        };
-        let head = String::from_utf8_lossy(&raw[..split]);
-        let declared = head.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if !name.eq_ignore_ascii_case("content-length") {
-                return None;
+    /// 四档在请求体里都明说开关：off 发 disabled，其余发 enabled。不发就是服务端默认，
+    /// 各家不一样，所以没有「不带这个字段」的档
+    #[tokio::test]
+    async fn every_thinking_level_states_the_chat_switch_in_the_request() {
+        const REPLY: &str =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+        for (level, expected) in [
+            (ThinkingLevel::Off, "disabled"),
+            (ThinkingLevel::Low, "enabled"),
+            (ThinkingLevel::Medium, "enabled"),
+            (ThinkingLevel::High, "enabled"),
+        ] {
+            let (base_url, server) = capture_request(REPLY).await;
+            let config = EndpointConfig {
+                base_url,
+                no_vision_text: Some("<no-vision>".into()),
+                ..EndpointConfig::default()
             }
-            value.trim().parse::<usize>().ok()
-        });
-        raw.len() - split - 4 >= declared.unwrap_or(0)
+            .for_turn("test-model".into(), None, level);
+            let stream = OpenaiCompletions::new(config)
+                .stream_generation("sys", &[], &[])
+                .await
+                .expect("建流");
+            stream.finish().await.expect("流读到尾");
+
+            let body = request_body(&server.await.expect("假服务端收到请求"));
+            assert_eq!(body["thinking"], json!({ "type": expected }), "{level:?}");
+            assert!(
+                body.get("reasoning_effort").is_none(),
+                "Chat 协议只发开关：{body}"
+            );
+        }
     }
 }

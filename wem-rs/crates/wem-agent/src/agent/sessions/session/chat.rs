@@ -187,14 +187,13 @@ impl Session {
     /// 队列一条都不动。打断是「这一轮别跑了」，不是「我排的话不要了」——
     /// 本轮退出后 run 的收尾看见队列非空会自动起下一轮（见 PreparedRun::spawn_after
     /// 的收尾段），排着的消息按序投递出去。
-    pub async fn abort(&self) -> Result<(), String> {
-        let _lease = self
-            .work_lease()
-            .await
-            .ok_or_else(|| "会话正在关闭".to_string())?;
+    ///
+    /// 不取工作租约：取消不产生新工作，却是用户最不该被挡的一件事。卸载 / 销毁
+    /// 正拿着写租约（closing 已置位）时，这一下照样要落到当前轮的令牌上——
+    /// 会话正在关，不等于这一轮可以继续跑
+    pub async fn abort(&self) {
         self.runtime().lock().await.cancel.cancel();
         self.signal_metadata();
-        Ok(())
     }
 
     // ─── 投递入口（deliver 调用侧）───────────────
@@ -323,7 +322,7 @@ mod tests {
         }
 
         // abort：队列原样保留——排着的消息由下一轮按序发出去
-        session.abort().await.unwrap();
+        session.abort().await;
         {
             let mut rt = runtime.lock().await;
             assert_eq!(
@@ -364,5 +363,23 @@ mod tests {
         assert_eq!(drained.len(), 2, "两档混排一次取尽且保序");
         assert_eq!(drained[0].input.message.text_content(), Some("steer me"));
         assert_eq!(drained[1].input.message.text_content(), Some("follow me"));
+    }
+
+    /// 取消不取工作租约：卸载 / 销毁把 closing 置上之后，这一下照样要落到令牌上
+    #[tokio::test]
+    async fn abort_is_not_blocked_while_the_session_is_closing() {
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+
+        assert!(session.begin_closing(), "测试现场：会话进入关闭流程");
+        session.abort().await;
+        assert!(
+            session.runtime().lock().await.cancel.is_cancelled(),
+            "关闭中取消仍要生效"
+        );
+        session.reopen();
     }
 }

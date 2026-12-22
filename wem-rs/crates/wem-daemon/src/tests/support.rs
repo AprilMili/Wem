@@ -2,15 +2,22 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
+use dashmap::DashMap;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use wem_agent::agent::SessionRegistry;
 use wem_agent::agent::catalog::CatalogSnapshot;
 use wem_agent::agent::sessions::SessionSettings;
-use wem_agent::agent::tools::ToolRegistry;
+use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 
 use crate::api::methods::{blocks, documents};
+use crate::api::wire::connection::{Connection, WsState};
+use crate::api::wire::stream::ConnectionSubscriptions;
+use crate::config::settings::SettingsState;
 use crate::knowledge::Knowledge;
 
 /// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
@@ -37,6 +44,9 @@ pub(crate) fn init_test_data_root() {
         }
         dir
     });
+    // 顺手把全局配置快照也在这里初始化完：它懒加载，首次访问可能正好落在某个用例
+    // 「读完盘还没写」之间——那时首启模板会把用例刚写的配置盖成空 endpoints
+    crate::config::file::load();
 }
 
 /// 一个带库的会话表：卸载之后要能从库重建，才谈得上订阅跨卸载。
@@ -50,6 +60,46 @@ pub(crate) fn hub_with_db(data_root: &std::path::Path) -> Arc<SessionRegistry> {
         data_root,
         &data_root.join("assistant"),
     ))
+}
+
+/// 空内核 + 空知识库 + 临时数据目录：只为把路由跑通，用例不看处理结果
+pub(crate) fn ws_state(home: &Path) -> WsState {
+    ws_state_with(home, Arc::new(SessionRegistry::new(home, home)))
+}
+
+/// 同 ws_state，内核换成调用方给的那一份（要在库里预置行的用例用）
+pub(crate) fn ws_state_with(home: &Path, session_manager: Arc<SessionRegistry>) -> WsState {
+    // 路由里会读配置与数据根：先把它指到进程独占的临时目录，用例不碰开发数据根
+    init_test_data_root();
+    WsState {
+        daemon: Arc::new(crate::DaemonState {
+            session_manager,
+            mcp_align: crate::mcp_align::McpAligner::spawn(
+                Arc::new(McpRegistry::new()),
+                Arc::new(ToolRegistry::new()),
+            ),
+        }),
+        knowledge: Knowledge::load(&home.join("workspaces.json")),
+        connections: Arc::new(DashMap::new()),
+        next_conn_id: Arc::new(AtomicUsize::new(0)),
+        settings: SettingsState {
+            data_dir: home.to_path_buf(),
+        },
+    }
+}
+
+/// 一条没有 socket、也没有订阅的连接：写端交回时它的接收端要活到用例结束，
+/// 否则推送会看到「连接已断」
+pub(crate) fn connection() -> (Connection, mpsc::Receiver<axum::extract::ws::Message>) {
+    let (sink, outbox) = mpsc::channel(8);
+    (
+        Connection {
+            sink,
+            subscriptions: ConnectionSubscriptions::new(),
+            closed: CancellationToken::new(),
+        },
+        outbox,
+    )
 }
 
 /// 一个建在临时目录里的知识库，那个目录自己就是一个工作空间。
@@ -77,16 +127,17 @@ impl Fixture {
 }
 
 /// 建一篇文档，交回新文档的那一版
-pub(crate) fn new_document(fixture: &Fixture, title: &str) -> Value {
+pub(crate) async fn new_document(fixture: &Fixture, title: &str) -> Value {
     documents::create(
         &fixture.with_workspace(json!({ "title": title })),
         &fixture.knowledge,
     )
+    .await
     .unwrap()
 }
 
 /// 插一个块，交回改完的树
-pub(crate) fn insert_block(fixture: &Fixture, doc: &Value, block: Value, at: Value) -> Value {
+pub(crate) async fn insert_block(fixture: &Fixture, doc: &Value, block: Value, at: Value) -> Value {
     blocks::insert(
         &fixture.with_workspace(json!({
             "doc_id": doc["document"]["id"],
@@ -95,6 +146,7 @@ pub(crate) fn insert_block(fixture: &Fixture, doc: &Value, block: Value, at: Val
         })),
         &fixture.knowledge,
     )
+    .await
     .unwrap()
 }
 

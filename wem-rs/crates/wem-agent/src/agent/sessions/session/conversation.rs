@@ -228,7 +228,7 @@ impl Session {
                     .resolve_turn(
                         &agent_config.model,
                         agent_config.temperature,
-                        agent_config.thinking.as_deref(),
+                        agent_config.thinking,
                         None,
                     )?
                     .api

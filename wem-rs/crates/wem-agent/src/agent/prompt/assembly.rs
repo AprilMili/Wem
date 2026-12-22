@@ -64,8 +64,9 @@ pub struct EnvironmentSnapshot {
     pub git_branch: Option<String>,
     /// git 未提交变更数
     pub git_dirty_files: u32,
-    /// 权限模式（恒 bypass；高敏项——变化必须即时注入）
-    pub permission_mode: &'static str,
+    /// 免打扰开关（权限引擎的 bypass）：ask 规则不再询问，deny 与 Forbid 仍生效。
+    /// 调用方每步从权限引擎快照读；它是会话的事实，切换后随环境变化注入
+    pub permission_bypass: bool,
     /// IDE 集成上下文（客户端经 update_context 传入）
     pub ide_context: Option<String>,
     /// 子 agent 占用摘要（如 3/10（2 hibernated、1 idle 12m））

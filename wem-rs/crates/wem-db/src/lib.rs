@@ -82,7 +82,8 @@ pub enum DbInitError {
 pub enum RepoError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    /// 存的是坏的：行在、但正文解析不出来，或消息记录里的位置对不上调用方的假设
+    /// 存的是坏的或存不进去的：行在但正文解析不出来、消息记录里的位置对不上
+    /// 调用方的假设、要写进去的正文序列化失败
     #[error("{0}")]
     Corrupt(String),
 }

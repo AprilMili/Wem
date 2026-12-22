@@ -26,6 +26,6 @@ pub use hook::{HookConfig, HookEvent};
 pub use mcp::McpServerConfig;
 pub use provider::{
     EndpointInfo, ModelApiKind, ModelCapabilities, ModelCost, ModelInfo, ModelInput,
-    normalize_model,
+    ThinkingLevelConfig, normalize_model,
 };
 pub use secrets::MASKED_KEY_PREFIX;

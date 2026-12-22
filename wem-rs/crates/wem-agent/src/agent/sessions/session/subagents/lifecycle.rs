@@ -119,12 +119,18 @@ impl Session {
             Some(_) => return false,
         }
         entry.last_active = std::time::Instant::now();
-        let mut rt = runtime.lock().await;
         // 续跑可能已经把状态置回 Running：覆盖它会让两轮并发写同一份上下文，只在它不忙时归位
-        if !rt.is_busy() {
-            rt.set_state(AgentRunState::Idle);
-        }
-        if let Some(db) = self.deps.db.as_ref() {
+        let idle = {
+            let mut rt = runtime.lock().await;
+            let idle = !rt.is_busy();
+            if idle {
+                rt.set_state(AgentRunState::Idle);
+            }
+            idle
+        };
+        // 落库只留 entry 锁（同 settle_member_run）：投递起轮要先拿这把锁。
+        // 续跑在跑时这一行归下一轮的收尾写——现在写 idle 会盖掉它
+        if idle && let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::update_status(
                 db,
                 agent_id,
@@ -132,7 +138,6 @@ impl Session {
                 "被主 agent 中止",
             );
         }
-        drop(rt);
         drop(entry);
         self.signal_metadata();
         true

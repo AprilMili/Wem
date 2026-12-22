@@ -11,7 +11,10 @@ use super::UseCaseError;
 use super::events::KnowledgeEvent;
 use super::workspaces::{Knowledge, OpenWorkspace};
 
+/// 搜正文缺省回多少条
 const DEFAULT_SEARCH_LIMIT: usize = 50;
+/// 最多回多少条：协议文档写的上限（docs/02-protocol/02-api-reference.md 的 blocks.search）
+const SEARCH_MAX_LIMIT: usize = 200;
 
 impl Knowledge {
     /// 按句柄要一个打开着的工作空间。句柄对不上是这个工作空间没有打开，
@@ -154,7 +157,7 @@ impl Knowledge {
         doc_id: Option<&str>,
         limit: Option<usize>,
     ) -> Result<Vec<SearchHit>, UseCaseError> {
-        let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+        let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).min(SEARCH_MAX_LIMIT);
         Ok(self
             .require(handle)?
             .read()

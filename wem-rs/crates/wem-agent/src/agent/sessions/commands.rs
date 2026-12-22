@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
+use wem_agent_core::model::ThinkingLevel;
+
 use crate::agent::permission::ApprovalDecision;
 use crate::agent::runtime::UserContext;
 
@@ -81,11 +83,12 @@ impl SessionRegistry {
     }
 
     pub async fn abort_session(&self, id: &str) -> Result<(), String> {
-        // 活现场命令：没有装载就没有可中止的轮次，不透明装载
-        if let Some(session) = self.commands().live(id) {
-            return session.abort().await;
+        // 幂等：会话不在内存里就没有在跑的轮次，中止已经成立——不装载、不报错。
+        // 装载一份空 runtime 去「中止」反而掩盖调用错误
+        if let Some(session) = self.get_session(id) {
+            session.abort().await;
         }
-        Err(format!("session {id} 不存在"))
+        Ok(())
     }
 
     /// 列出统一回退点（session.rewind_points RPC）
@@ -352,11 +355,11 @@ impl SessionRegistry {
         session.set_agent_model(agent_id, model).await
     }
 
-    /// 会话级思考档位（运行时覆盖；daemon 重启后回到 meta 快照值）
+    /// 会话级思考档位，落库（重启后保持）；None = 跟随下层（模型 > 端点 > 全局）
     pub async fn set_session_thinking(
         &self,
         id: &str,
-        thinking: Option<String>,
+        thinking: Option<ThinkingLevel>,
     ) -> Result<(), String> {
         let session = self
             .commands()
@@ -417,5 +420,42 @@ impl SessionRegistry {
             .agent_stream(agent_id)
             .await?
             .replay_since(epoch, seq)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agent::config::AgentConfig;
+    use crate::agent::runtime::AgentRunState;
+
+    /// 没装载的会话没有在跑的轮次：中止幂等成立，不报「会话不存在」
+    #[tokio::test]
+    async fn aborting_a_session_that_is_not_loaded_succeeds() {
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+        mgr.abort_session("never-loaded")
+            .await
+            .expect("没在跑也该成功");
+    }
+
+    /// 装载着的会话：中止落到当前轮的令牌上
+    #[tokio::test]
+    async fn aborting_a_loaded_session_cancels_its_current_turn() {
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+        session
+            .runtime()
+            .lock()
+            .await
+            .set_state(AgentRunState::Running);
+
+        mgr.abort_session(&id).await.expect("中止应成功");
+
+        assert!(
+            session.runtime().lock().await.cancel.is_cancelled(),
+            "当前轮的令牌应被取消"
+        );
     }
 }

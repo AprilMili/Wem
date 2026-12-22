@@ -2,6 +2,6 @@
 import type { PermissionRuleView } from "./PermissionRuleView";
 
 /**
- * 决策原因 — 供 UI 呈现"为什么问/为什么允许"，也用于审计与排查
+ * 决策原因 — 供 UI 呈现「为什么问 / 为什么拒绝 / 为什么放行」，也用于审计与排查
  */
-export type DecisionReasonView = { "type": "rule", rule: PermissionRuleView, } | { "type": "safety_check", reason: string, } | { "type": "hook", reason: string, } | { "type": "bypass" } | { "type": "default" };
+export type DecisionReasonView = { "type": "rule", rule: PermissionRuleView, } | { "type": "safety_check", reason: string, } | { "type": "hook", reason: string, } | { "type": "config_error", detail: string, } | { "type": "forbid", reason: string, } | { "type": "bypass" } | { "type": "default" };

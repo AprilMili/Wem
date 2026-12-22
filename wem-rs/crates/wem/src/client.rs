@@ -40,7 +40,7 @@ pub async fn run_tui(
     // 兼容判据只有协议版本：daemon 是常驻进程，改完代码不重启就会连上旧版。
     // 构建哈希只管「你跑的是哪一版」，两边重编时间不同不该拦住连接
     if let Ok(server_protocol) = client.server_protocol_version().await {
-        if let Some(message) = protocol_mismatch(server_protocol) {
+        if let Some(message) = super::env::protocol_mismatch(server_protocol) {
             eprintln!("{message}");
             std::process::exit(1);
         }
@@ -66,38 +66,4 @@ pub async fn run_tui(
     // 进入终端 UI 主循环（阻塞直到用户退出）
     wem_tui::run(client, model, working_dir, trace_input).await?;
     Ok(())
-}
-
-/// 协议版本对不上就不许连：提示用户重启 daemon（它是常驻进程，编译完不重启
-/// 就一直跑旧协议）。相同则返回 None——构建哈希不参与这个判定
-fn protocol_mismatch(server_protocol: u32) -> Option<String> {
-    let client_protocol = wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
-    (server_protocol != client_protocol).then(|| {
-        format!(
-            "daemon 的协议版本 {server_protocol} 与客户端 {client_protocol} 不一致：\
-             那是没重启的旧 daemon，请重启 daemon 后再连"
-        )
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::protocol_mismatch;
-
-    /// 协议版本相同、构建哈希不同 → 放行（前端重编不该拦住连接）
-    #[test]
-    fn the_same_protocol_version_is_compatible_whatever_the_build() {
-        assert_eq!(
-            protocol_mismatch(wem_protocol::wire::jsonrpc::PROTOCOL_VERSION),
-            None
-        );
-    }
-
-    /// 协议版本不同 → 拒绝，并提示重启 daemon
-    #[test]
-    fn a_different_protocol_version_is_refused_with_a_restart_hint() {
-        let message = protocol_mismatch(wem_protocol::wire::jsonrpc::PROTOCOL_VERSION + 1)
-            .expect("协议不一致必须拒绝");
-        assert!(message.contains("重启"), "{message}");
-    }
 }

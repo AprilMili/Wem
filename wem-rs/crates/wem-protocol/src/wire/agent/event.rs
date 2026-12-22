@@ -161,6 +161,28 @@ mod tests {
         assert!(json.get("report").is_none(), "{json}");
     }
 
+    /// 重试事件的线上名与字段就是文档里那四个：attempt / max_attempts / delay_ms / reason
+    #[test]
+    fn retry_serializes_with_the_documented_fields() {
+        let json = serde_json::to_value(AgentEvent::Retry {
+            attempt: 2,
+            max_attempts: 5,
+            delay_ms: 4_000,
+            reason: "API error (status 503)".into(),
+        })
+        .expect("serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "retry",
+                "attempt": 2,
+                "max_attempts": 5,
+                "delay_ms": 4000,
+                "reason": "API error (status 503)",
+            })
+        );
+    }
+
     #[test]
     fn usage_carries_the_report_when_there_is_one() {
         let json = usage_json(Some(UsageReport {

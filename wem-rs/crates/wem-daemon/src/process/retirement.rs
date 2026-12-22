@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::api::WsSink;
 
 /// 退休宽限：客户端全部断开后连续空置这么久就退出。10 秒只遮重连抖动
@@ -18,7 +20,7 @@ const RETIRE_TICK: Duration = Duration::from_secs(2);
 pub(crate) async fn retirement_watchdog(
     connections: Arc<dashmap::DashMap<usize, WsSink>>,
     sessions: Arc<wem_agent::agent::SessionRegistry>,
-    shutdown: tokio::sync::oneshot::Sender<()>,
+    shutdown: CancellationToken,
 ) {
     let mut clock = RetirementClock::new(RETIRE_GRACE);
     let mut tick = tokio::time::interval(RETIRE_TICK);
@@ -33,7 +35,7 @@ pub(crate) async fn retirement_watchdog(
                 tracing::info!("退休前已为 {noted} 个进行中的后台任务留下中断说明");
             }
             tracing::info!("无客户端连接超过 {}s，daemon 退休", RETIRE_GRACE.as_secs());
-            let _ = shutdown.send(());
+            shutdown.cancel();
             return;
         }
     }

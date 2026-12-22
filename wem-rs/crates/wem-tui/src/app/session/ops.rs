@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use wem_protocol::ContentBlockView;
 use wem_protocol::wire::agent::message::{MessageKind, MessageView};
-use wem_protocol::wire::agent::model::model_part;
+use wem_protocol::wire::agent::model::{ModelEntryView, model_part};
 use wem_protocol::wire::agent::session::SessionSnapshot;
 use wem_protocol::wire::agent::snapshot::{AgentHistoryEntryView, AgentHistoryPageView};
 
@@ -174,6 +174,8 @@ impl App {
     /// 话手改配置加的端点永远进不了这张表。清单到达时保住高亮（见 apply_model_list）
     pub(crate) fn open_model_picker(&mut self) {
         self.picker.selected = self.current_model_index().unwrap_or(0);
+        // 上一次浮层里没提交的档位不跟到这一次（每次打开都是「没动过」）
+        self.picker.pending_thinking = None;
         self.picker.open(crate::app::OverlayKind::Model);
         let _ = self.request_backend(BackendCommand::ListModels);
     }
@@ -186,7 +188,12 @@ impl App {
     /// 报的都是它）。裸名只在清单里恰好一条的模型部分对得上时才算指到那一家
     /// ——多家声明同名时它指哪家无从得知，不能挑第一条，也不能把几条都当成当前
     pub(crate) fn model_entry_index(&self, model: &str) -> Option<usize> {
-        if let Some(index) = self.agent.models.iter().position(|entry| entry == model) {
+        if let Some(index) = self
+            .agent
+            .models
+            .iter()
+            .position(|entry| entry.model == model)
+        {
             return Some(index);
         }
         let mut same = self
@@ -194,7 +201,7 @@ impl App {
             .models
             .iter()
             .enumerate()
-            .filter(|(_, entry)| model_part(entry) == model);
+            .filter(|(_, entry)| model_part(&entry.model) == model);
         match (same.next(), same.next()) {
             (Some((index, _)), None) => Some(index),
             _ => None,
@@ -213,14 +220,15 @@ impl App {
     /// 判据取清单（同名条目有几条）——界面只看得见清单
     pub(crate) fn model_reference(&self, entry: &str) -> String {
         let bare = model_part(entry);
-        let same: Vec<&String> = self
+        let same: Vec<&str> = self
             .agent
             .models
             .iter()
+            .map(|other| other.model.as_str())
             .filter(|other| model_part(other) == bare)
             .collect();
         match same.as_slice() {
-            [only] if only.as_str() == entry => bare.to_string(),
+            [only] if *only == entry => bare.to_string(),
             _ => entry.to_string(),
         }
     }
@@ -230,14 +238,14 @@ impl App {
     /// 错了端点的模型
     pub(crate) fn resolve_model_selection(&self, name: &str) -> Result<String, String> {
         if let Some(index) = self.model_entry_index(name) {
-            return Ok(self.agent.models[index].clone());
+            return Ok(self.agent.models[index].model.clone());
         }
         let same: Vec<&str> = self
             .agent
             .models
             .iter()
-            .filter(|entry| model_part(entry) == name)
-            .map(String::as_str)
+            .filter(|entry| model_part(&entry.model) == name)
+            .map(|entry| entry.model.as_str())
             .collect();
         if same.len() > 1 {
             return Err(format!(
@@ -252,10 +260,10 @@ impl App {
     /// 打开 /model 的刷新与保存配置后的回读都走它）。浮层开着时保住高亮——原来选中
     /// 的条目还在就还选它，不在就退到当前视角的模型（同一条解析：全名直接对条目，
     /// 裸名只在清单里恰好一条对得上时算数），再不行第一项；用户正在移动的高亮
-    /// 不能被重置到 0。拉不到（离线）时
+    /// 不能被重置到 0。高亮换行时上一行挑的待生效思考档作废。拉不到（离线）时
     /// 缓存照旧、浮层照常开着并给一条 toast；缓存也是空的话没有东西可显示，关掉
     /// 空浮层并说明。daemon 说没有模型同理
-    pub(crate) fn apply_model_list(&mut self, result: Result<Vec<String>, String>) {
+    pub(crate) fn apply_model_list(&mut self, result: Result<Vec<ModelEntryView>, String>) {
         let models = match result {
             Ok(models) => models,
             Err(e) => {
@@ -275,7 +283,11 @@ impl App {
                 return;
             }
         };
-        let highlighted = self.agent.models.get(self.picker.selected).cloned();
+        let highlighted = self
+            .agent
+            .models
+            .get(self.picker.selected)
+            .map(|entry| entry.model.clone());
         self.agent.models = models;
         if self.picker.open && self.picker.kind == crate::app::OverlayKind::Model {
             if self.agent.models.is_empty() {
@@ -287,9 +299,20 @@ impl App {
             }
             let current = self.current_model_index();
             self.picker.selected = highlighted
-                .and_then(|m| self.agent.models.iter().position(|x| *x == m))
+                .as_deref()
+                .and_then(|m| self.agent.models.iter().position(|x| x.model == m))
                 .or(current)
                 .unwrap_or(0);
+            // 高亮换了行（原来选中的条目不在清单里了，或退到了当前模型）：上
+            // 一行挑的待生效档不能跟到这一行去
+            let now = self
+                .agent
+                .models
+                .get(self.picker.selected)
+                .map(|entry| entry.model.clone());
+            if now != highlighted {
+                self.picker.pending_thinking = None;
+            }
         }
     }
 
@@ -810,9 +833,25 @@ mod tests {
     use crate::app::ChatEntry;
     use crate::app::ObserveTarget;
     use crate::app::async_ops::{BackendCommand, CommandBus};
-    use crate::tests::{test_app, test_app_with_daemon};
+    use crate::tests::{model_entry, test_app, test_app_with_daemon};
+    use wem_protocol::wire::agent::config::ThinkingLevelView;
     use wem_protocol::wire::agent::message::MessageView;
     use wem_protocol::wire::agent::session::CreateSessionRequest;
+
+    /// 模型清单条目夹具：全档模型（off / low / medium / high 都能选），跟随下层
+    /// 的生效档是 medium
+    fn entry(model: &str) -> wem_protocol::wire::agent::model::ModelEntryView {
+        model_entry(
+            model,
+            ThinkingLevelView::Medium,
+            &[
+                ThinkingLevelView::Off,
+                ThinkingLevelView::Low,
+                ThinkingLevelView::Medium,
+                ThinkingLevelView::High,
+            ],
+        )
+    }
 
     #[tokio::test]
     async fn context_request_uses_the_observed_agent() {
@@ -996,9 +1035,9 @@ mod tests {
     async fn a_refreshed_model_list_keeps_the_highlighted_model() {
         let mut app = test_app().await;
         app.agent.models = vec![
-            "GLM/glm-4.6".into(),
-            "GLM/glm-5.3".into(),
-            "qwen/qwen4".into(),
+            entry("GLM/glm-4.6"),
+            entry("GLM/glm-5.3"),
+            entry("qwen/qwen4"),
         ];
         app.env.model = "glm-5.3".into();
         app.open_model_picker();
@@ -1006,21 +1045,48 @@ mod tests {
         app.picker.selected = 2;
         // 顺序变了但 qwen/qwen4 还在：高亮跟着它走
         app.apply_model_list(Ok(vec![
-            "qwen/qwen4".into(),
-            "GLM/glm-4.6".into(),
-            "GLM/glm-5.3".into(),
+            entry("qwen/qwen4"),
+            entry("GLM/glm-4.6"),
+            entry("GLM/glm-5.3"),
         ]));
         assert_eq!(app.picker.selected, 0, "高亮跟着原选中的 qwen/qwen4");
         // 原选中的没了：退到当前视角的模型 glm-5.3（清单里是 GLM/glm-5.3）
-        app.apply_model_list(Ok(vec!["GLM/glm-4.6".into(), "GLM/glm-5.3".into()]));
+        app.apply_model_list(Ok(vec![entry("GLM/glm-4.6"), entry("GLM/glm-5.3")]));
         assert_eq!(app.picker.selected, 1, "退到当前视角的模型");
         // 当前模型也没了：第一项
-        app.apply_model_list(Ok(vec!["qwen/qwen4".into(), "qwen/qwen3".into()]));
+        app.apply_model_list(Ok(vec![entry("qwen/qwen4"), entry("qwen/qwen3")]));
         assert_eq!(app.picker.selected, 0, "再不行第一项");
         assert_eq!(
             app.agent.models,
-            vec!["qwen/qwen4".to_string(), "qwen/qwen3".to_string()],
+            vec![entry("qwen/qwen4"), entry("qwen/qwen3")],
             "缓存以 daemon 的清单为准"
+        );
+    }
+
+    /// 清单刷新后高亮落到了别的模型上：给上一行挑的待生效档跟着作废；高亮没
+    /// 换行就留着——用户刚挑的那一档不能悄悄丢掉
+    #[tokio::test]
+    async fn a_refreshed_list_drops_the_pending_thinking_only_when_the_highlight_moves() {
+        let mut app = test_app().await;
+        app.agent.models = vec![entry("a/a-model"), entry("b/b-model")];
+        app.env.model = "a-model".into();
+        app.open_model_picker();
+        app.picker.pending_thinking = Some(ThinkingLevelView::High);
+
+        // 同一行还在（顺序变了）：高亮跟着条目走，挑好的档还在
+        app.apply_model_list(Ok(vec![entry("b/b-model"), entry("a/a-model")]));
+        assert_eq!(app.picker.selected, 1, "高亮跟着 a/a-model");
+        assert_eq!(
+            app.picker.pending_thinking,
+            Some(ThinkingLevelView::High),
+            "高亮没换行：挑好的档留着"
+        );
+
+        // 原来那一行没了：高亮退到当前模型之外的另一条，挑好的档作废
+        app.apply_model_list(Ok(vec![entry("c/c-model")]));
+        assert_eq!(
+            app.picker.pending_thinking, None,
+            "换行了：挑好的档不跟过去"
         );
     }
 
@@ -1030,7 +1096,7 @@ mod tests {
     async fn a_model_declared_by_one_endpoint_is_written_bare_into_env_model() {
         let (mut app, _daemon) = test_app_with_daemon().await;
         app.drain_backend_commands();
-        app.request_session_model("test/test".into());
+        app.request_session_model("test/test".into(), None);
         let mut bus = CommandBus::spawn(app.agent.client.clone());
         for envelope in app.drain_backend_commands() {
             bus.send(envelope).expect("总线刚起跑，send 不会失败");
@@ -1046,7 +1112,7 @@ mod tests {
     #[tokio::test]
     async fn a_model_shared_by_two_endpoints_points_at_its_own_entry() {
         let mut app = test_app().await;
-        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+        app.agent.models = vec![entry("gateway/deepseek-v4"), entry("official/deepseek-v4")];
         app.env.model = "official/deepseek-v4".into();
 
         app.open_model_picker();
@@ -1069,7 +1135,7 @@ mod tests {
     #[tokio::test]
     async fn a_model_shared_by_two_endpoints_is_written_with_its_endpoint() {
         let mut app = test_app().await;
-        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+        app.agent.models = vec![entry("gateway/deepseek-v4"), entry("official/deepseek-v4")];
 
         assert_eq!(
             app.model_reference("gateway/deepseek-v4"),
@@ -1081,7 +1147,7 @@ mod tests {
             "official/deepseek-v4",
             "另一家同样是全名"
         );
-        app.agent.models = vec!["qwen/qwen4".into(), "GLM/glm-4.6".into()];
+        app.agent.models = vec![entry("qwen/qwen4"), entry("GLM/glm-4.6")];
         assert_eq!(
             app.model_reference("qwen/qwen4"),
             "qwen4",
@@ -1139,7 +1205,7 @@ mod tests {
         let cached = app.agent.models.clone();
         assert!(!cached.is_empty(), "前提：启动时拉到过清单");
         let mut fresh = cached.clone();
-        fresh.push("new/model".into());
+        fresh.push(entry("new/model"));
         daemon.set_models(fresh.clone());
 
         app.open_model_picker();

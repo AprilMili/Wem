@@ -45,11 +45,11 @@ pub(crate) fn answer(id: Id, result: Result<Value, AppError>) -> Response {
     }
 }
 
-/// 把一帧应答投进本连接的发送队列。序列化失败也给客户端一帧可读的错误，
-/// 不静默丢弃——请求没有回音比报错更难查
+/// 把一帧应答投进本连接的发送队列。投不进去（写端已关）就到此为止：连接已经
+/// 没了，没有收件人
 pub(crate) async fn send(sink: &WsSink, resp: Response) {
-    let text = serde_json::to_string(&resp).unwrap_or_else(|_| {
-        r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32603,"message":"响应序列化失败"}}"#.to_string()
-    });
+    // Response 只由协议类型与 serde_json::Value 组成：Value 的键是字符串、数字非有限值
+    // 在构造时就被挡掉，序列化不出错
+    let text = serde_json::to_string(&resp).expect("Response 的字段都可序列化，序列化不会失败");
     let _ = sink.send(Message::Text(text.into())).await;
 }

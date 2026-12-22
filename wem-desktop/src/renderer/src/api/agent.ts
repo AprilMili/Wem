@@ -22,6 +22,7 @@ import type { QuestionReplyView } from './generated/QuestionReplyView'
 import type { ProviderModelsView } from './generated/ProviderModelsView'
 import type { SessionListView } from './generated/SessionListView'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
+import type { ThinkingLevelView } from './generated/ThinkingLevelView'
 import { rpcMethods } from './generated/rpcMethods'
 import { adoptSnapshot, cursorOf } from './resume'
 
@@ -102,7 +103,7 @@ export async function readMcpStatus(): Promise<Record<string, string>> {
 
 export async function listModels(): Promise<string[]> {
   const r = await wsClient.rpc<ModelListView>(rpcMethods.agent_model_list)
-  return r.models ?? []
+  return (r.models ?? []).map((entry) => entry.model)
 }
 
 /** 模型清单条目（`<端点 id>/<模型>`）的模型部分：按第一个 `/` 切开取后半；裸名原样返回 */
@@ -130,12 +131,12 @@ export async function listProviderModels(
 
 /**
  * 更新会话模型设置（一个 RPC 两个可选维度：模型与思考档位，
- * 至少传一个）。thinking 传 null = 恢复端点默认。运行时覆盖，
+ * 至少传一个）。thinking 传 null = 跟随下层（模型 > 端点 > 全局）。运行时覆盖，
  * daemon 重启后回到会话创建快照。
  */
 export async function setSessionModel(
   sessionId: string,
-  settings: { model?: string; thinking?: string | null },
+  settings: { model?: string; thinking?: ThinkingLevelView | null },
 ): Promise<void> {
   await wsClient.rpc(rpcMethods.sessions_set_model, { session_id: sessionId, ...settings })
 }
@@ -148,8 +149,8 @@ export interface CreateSessionOpts {
   folder?: string
   /** true = 全局助手会话（folder 归 NULL；锚点由 daemon 填 ~/.wem/workspace） */
   global?: boolean
-  /** 思考档位（off/low/medium/high；缺省 = 端点默认） */
-  thinking?: string
+  /** 思考档位（off/low/medium/high；缺省 = 跟随下层） */
+  thinking?: ThinkingLevelView
 }
 
 /** 创建会话；后端返回 session_id（权限模式恒为 bypass，没有可下发的字段） */

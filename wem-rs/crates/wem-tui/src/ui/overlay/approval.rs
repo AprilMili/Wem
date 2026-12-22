@@ -7,8 +7,10 @@
 //! 参数猜风险——服务端的安全检查客户端看不到，猜出来的标注与引擎判定相反
 //! 时，用户按标注做判断就是被误导：
 //! - SafetyCheck → 红色「⚠ 高危」，附引擎给的原因
+//! - Hook        → 警告色「钩子要求确认」
 //! - Rule        → 警告色「规则要求确认」，附命中的规则
-//! - Default     → 强调色「需确认」（没有规则命中，引擎的缺省询问）
+//! - Default     → 强调色「需确认」：引擎没有缺省询问（缺省是放行），这档只兜底穷尽
+//! - ConfigError / Forbid → 红色：拒绝的原因，到不了审批浮层，这里只兜底
 //!
 //! 键位由 hints::APPROVAL_* 定义、卡片自身渲染：允许一次 / 始终允许 /
 //! 始终拒绝 / 拒绝 / Ctrl+O 完整参数 / Ctrl+C 中止整个 loop。
@@ -73,6 +75,12 @@ fn risk_of(
             theme::warning(),
             reason.clone(),
         ),
+        DecisionReasonView::ConfigError { detail } => {
+            (theme::error(), "配置错误", theme::error(), detail.clone())
+        }
+        DecisionReasonView::Forbid { reason } => {
+            (theme::error(), "工具禁止", theme::error(), reason.clone())
+        }
         DecisionReasonView::Rule { rule } => (
             theme::warning(),
             "规则要求确认",
@@ -89,12 +97,12 @@ fn risk_of(
             theme::accent(),
             "免打扰开关放行".to_string(),
         ),
-        // 无规则命中的兜底询问：这不是「常规」，只是引擎没意见
+        // 引擎没有缺省询问（缺省是放行）：这档到不了审批浮层，留着只为穷尽
         DecisionReasonView::Default => (
             theme::accent(),
             "需确认",
             theme::accent(),
-            "没有规则命中，缺省询问".to_string(),
+            "没有规则命中".to_string(),
         ),
     }
 }

@@ -202,10 +202,10 @@ pub fn mock_catalog_with_windows(provider: Arc<MockProtocol>, models: &[(&str, u
                         text: true,
                         image: false,
                     },
-                    reasoning: false,
                     thinking_levels: Vec::new(),
                     cost: wem_agent_core::model::ModelCost::default(),
                 }),
+                thinking: None,
             },
         )
         .collect();

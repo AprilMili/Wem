@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 // ─── 协议族 ───────────────────────────────────────────────────
 
@@ -47,9 +48,45 @@ impl ModelApiKind {
 
 // ─── 模型条目（models 列表元素）──────────────────────────────
 
+/// 思考档位，由低到高。配置文件里写小写的线上名：off / low / medium / high
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevelConfig {
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl ThinkingLevelConfig {
+    pub const ALL: [ThinkingLevelConfig; 4] = [
+        ThinkingLevelConfig::Off,
+        ThinkingLevelConfig::Low,
+        ThinkingLevelConfig::Medium,
+        ThinkingLevelConfig::High,
+    ];
+
+    /// 线上的名字（= serde 名）
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThinkingLevelConfig::Off => "off",
+            ThinkingLevelConfig::Low => "low",
+            ThinkingLevelConfig::Medium => "medium",
+            ThinkingLevelConfig::High => "high",
+        }
+    }
+
+    /// 名字 → 变体（表单把文本解析成档位时用）
+    pub fn from_str_name(name: &str) -> Option<Self> {
+        ThinkingLevelConfig::ALL
+            .into_iter()
+            .find(|w| w.as_str() == name)
+    }
+}
+
 /// 一个模型的声明：id + 能力。
 ///
-/// 能力整份必填（六项缺一项就是配置错，serde 会在那项上报缺）——
+/// 能力整份必填（五项缺一项就是配置错，serde 会在那项上报缺）——
 /// 「没声明」不许冒充成某档默认能力。发现接口拉回来的名单不含能力，
 /// 只能当可选名字用，保存前必须在表单里把能力补齐
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -58,6 +95,10 @@ pub struct ModelInfo {
     /// 能力声明；整块没写时是 None（装配时按模型点名报错）
     #[serde(default)]
     pub capabilities: Option<ModelCapabilities>,
+    /// 这个模型默认用哪一档思考；没写 = 跟随端点、全局。写了就必须是它自己声明的
+    /// thinking_levels 之一，注册时校验
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevelConfig>,
 }
 
 impl ModelInfo {
@@ -66,7 +107,7 @@ impl ModelInfo {
     }
 }
 
-/// 模型能力声明（wem.json 里写的形状，六项都要写）
+/// 模型能力声明（wem.json 里写的形状，五项都要写）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelCapabilities {
     /// 上下文窗口（token）：压缩阈值与截断按它算
@@ -75,10 +116,8 @@ pub struct ModelCapabilities {
     pub max_output: u32,
     /// 能接收的输入模态
     pub input: ModelInput,
-    /// 是否支持推理 / 思考
-    pub reasoning: bool,
-    /// 支持的思考档位（空 = 不开放档位选择）
-    pub thinking_levels: Vec<String>,
+    /// 支持的思考档：空 = 这个模型不思考。关闭（off）恒可选，不用写进来
+    pub thinking_levels: Vec<ThinkingLevelConfig>,
     /// 价格（每百万 token 的计费单位）
     pub cost: ModelCost,
 }
@@ -128,15 +167,10 @@ pub struct EndpointInfo {
     /// API key 的环境变量名（不直接存 key，学 Codex env_key，敏感信息不进 config）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_key: Option<String>,
-    /// 思考强度（"high"/"max" 等，deepseek 官方档位；低档会被映射到 high）。
-    /// None = 不发参数，用服务端默认（deepseek 普通请求默认 high，Agent 类请求自动 max）
+    /// 这个端点的模型默认用哪一档思考；没写 = 跟随全局。模型不支持的档在生效时
+    /// 向上夹到最近的可用档，夹过的事实进名册与装配自检
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    /// 思考模式开关（None = 不发参数，用服务端默认）。
-    /// Chat 协议投影为 {"thinking":{"type":"enabled"/"disabled"}}（deepseek/glm 格式）；
-    /// Anthropic 协议投影为发/不发 thinking 参数；Responses 协议无开关（由 effort 控制）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking_enabled: Option<bool>,
+    pub thinking: Option<ThinkingLevelConfig>,
     /// 思考预算 token（Anthropic 协议 thinking.budget_tokens；deepseek 端点忽略此值）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<u32>,
@@ -173,8 +207,7 @@ impl EndpointInfo {
             protocol: ModelApiKind::Chat,
             api_key: None,
             env_key: None,
-            reasoning_effort: None,
-            thinking_enabled: None,
+            thinking: None,
             thinking_budget: None,
             max_tokens: None,
             temperature: None,
@@ -249,47 +282,85 @@ mod tests {
         EndpointInfo::blank("x")
     }
 
+    /// 档位只在文件边界解析：端点与模型的 thinking、能力里的 thinking_levels 都落成
+    /// 枚举，非法字符串过不了解析；全局缺省是 medium，端点不写就是跟随
     #[test]
-    fn local_overrides_global() {
-        // 两级配置合并：局域（provider）优先于全局（agent 段默认）
-        let mut local = info();
-        local.reasoning_effort = Some("max".into());
-        local.temperature = Some(0.7);
-        let global = crate::settings::AgentSettings {
-            reasoning_effort: Some("high".into()),
-            temperature: 0.3,
-            ..Default::default()
-        };
-        // 局域有值 → 局域赢；局域 None → 全局兜底
+    fn thinking_levels_are_parsed_at_the_file_boundary() {
+        let endpoint: EndpointInfo = serde_json::from_value(serde_json::json!({
+            "id": "glm",
+            "name": "GLM",
+            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+            "protocol": "chat",
+            "thinking": "high",
+            "models": [{
+                "id": "glm-5.3",
+                "thinking": "medium",
+                "capabilities": {
+                    "context_window": 128000,
+                    "max_output": 8192,
+                    "input": { "text": true, "image": false },
+                    "thinking_levels": ["low", "medium"],
+                    "cost": { "input_per_million": 0.0, "output_per_million": 0.0 }
+                }
+            }]
+        }))
+        .expect("合法档位");
+        assert_eq!(endpoint.thinking, Some(ThinkingLevelConfig::High));
         assert_eq!(
-            local
-                .reasoning_effort
-                .or(global.reasoning_effort.clone())
-                .as_deref(),
-            Some("max")
+            endpoint.models[0].thinking,
+            Some(ThinkingLevelConfig::Medium)
         );
-        let no_local = info();
         assert_eq!(
-            no_local
-                .reasoning_effort
-                .or(global.reasoning_effort.clone())
-                .as_deref(),
-            Some("high")
+            endpoint.models[0]
+                .capabilities
+                .as_ref()
+                .expect("能力")
+                .thinking_levels,
+            vec![ThinkingLevelConfig::Low, ThinkingLevelConfig::Medium]
         );
-        // max_tokens：局域覆盖，None 用全局
-        assert_eq!(Some(8192u32), Some(8192).or(Some(global.max_tokens)));
-        assert_eq!(None.or(Some(global.max_tokens)), Some(global.max_tokens));
+        // 名字表与 serde 名逐字一致：表单按名字认档位，线上按 serde 名收发
+        for level in ThinkingLevelConfig::ALL {
+            assert_eq!(
+                serde_json::to_value(level).unwrap(),
+                serde_json::json!(level.as_str()),
+                "{level:?}"
+            );
+            assert_eq!(
+                ThinkingLevelConfig::from_str_name(level.as_str()),
+                Some(level)
+            );
+        }
+        assert_eq!(ThinkingLevelConfig::from_str_name("max"), None);
+        // 端点没写 = 跟随全局
+        assert_eq!(info().thinking, None);
+
+        let config: crate::settings::Config = serde_json::from_str("{}").expect("空配置");
+        assert_eq!(config.agent.thinking, ThinkingLevelConfig::Medium);
+
+        // 非法档位：解析当场失败，不落成任意字符串往下传
+        let bad_endpoint = serde_json::from_value::<EndpointInfo>(serde_json::json!({
+            "id": "glm", "name": "GLM", "base_url": "u", "protocol": "chat",
+            "thinking": "max"
+        }))
+        .expect_err("max 不是档位");
+        assert!(bad_endpoint.to_string().contains("max"), "{bad_endpoint}");
+        let bad_level = serde_json::from_str::<ModelCapabilities>(
+            r#"{"context_window":1,"max_output":1,"input":{"text":true,"image":false},"thinking_levels":["max"],"cost":{"input_per_million":0.0,"output_per_million":0.0}}"#,
+        )
+        .expect_err("能力里的非法档位");
+        assert!(bad_level.to_string().contains("max"), "{bad_level}");
     }
 
     /// 模型条目的能力必须整块写：缺一项 serde 就在那项上报错，不给默认值
     #[test]
     fn model_info_requires_the_whole_capability_block() {
         let full: ModelInfo = serde_json::from_str(
-            r#"{"id":"gpt-4o","capabilities":{"context_window":128000,"max_output":8192,"input":{"text":true,"image":true},"reasoning":false,"thinking_levels":[],"cost":{"input_per_million":0.0,"output_per_million":0.0}}}"#,
+            r#"{"id":"gpt-4o","capabilities":{"context_window":128000,"max_output":8192,"input":{"text":true,"image":true},"thinking_levels":[],"cost":{"input_per_million":0.0,"output_per_million":0.0}}}"#,
         )
         .unwrap();
         assert_eq!(full.id(), "gpt-4o");
         assert!(full.capabilities.as_ref().expect("能力").input.image);
+        assert_eq!(full.thinking, None, "没写默认档 = 跟随");
         // 整块没写：能反序列化但 capabilities 是 None，装配时按模型点名报错
         let bare: ModelInfo = serde_json::from_str(r#"{"id":"glm-4v"}"#).unwrap();
         assert!(bare.capabilities.is_none());
@@ -314,17 +385,18 @@ mod tests {
                         text: true,
                         image: true,
                     },
-                    reasoning: false,
                     thinking_levels: Vec::new(),
                     cost: ModelCost {
                         input_per_million: 0.0,
                         output_per_million: 0.0,
                     },
                 }),
+                thinking: None,
             },
             ModelInfo {
                 id: "deepseek-v4-flash".into(),
                 capabilities: None,
+                thinking: None,
             },
         ];
         let vision_set = p.vision_models();

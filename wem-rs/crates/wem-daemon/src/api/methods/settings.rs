@@ -10,17 +10,23 @@ use crate::api::wire::reply::{decode, to_value};
 use crate::config::settings::SettingsState;
 
 /// settings.get：整份设置原样交回（schema 由前端负责）
-pub(crate) fn get(state: &SettingsState) -> Result<Value, AppError> {
-    Ok(crate::config::settings::get(state))
+pub(crate) async fn get(state: &SettingsState) -> Result<Value, AppError> {
+    let state = state.clone();
+    crate::api::blocking(move || crate::config::settings::get(&state).map_err(AppError::Internal))
+        .await
 }
 
 /// settings.set：整份替换，原子落盘
-pub(crate) fn set(params: &Value, state: &SettingsState) -> Result<Value, AppError> {
+pub(crate) async fn set(params: &Value, state: &SettingsState) -> Result<Value, AppError> {
     #[derive(serde::Deserialize)]
     struct SetParams {
         settings: Value,
     }
     let p: SetParams = decode(params)?;
-    crate::config::settings::set(state, p.settings).map_err(AppError::BadRequest)?;
+    let state = state.clone();
+    crate::api::blocking(move || {
+        crate::config::settings::set(&state, p.settings).map_err(AppError::Internal)
+    })
+    .await?;
     to_value(Ack::DONE)
 }

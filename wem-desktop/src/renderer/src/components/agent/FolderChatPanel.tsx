@@ -20,6 +20,7 @@ import { TaskCard } from './TaskCard'
 import { emptyContext, type Entry, type ThinkingLevel } from '@/stores/chat-kit'
 import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
 import type { RosterEntryView } from '@/api/generated/RosterEntryView'
+import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
 import type { ReactNode } from 'react'
 
 const FOLDER_COMMANDS: ChatCommand[] = [
@@ -32,6 +33,7 @@ const FOLDER_COMMANDS: ChatCommand[] = [
 
 /** 分片还没建好（刚挂上那一瞬）时用的空上下文：稳定引用，不让 ChatView 每次渲染换身份 */
 const NO_CTX = emptyContext()
+const NO_READINESS: ReadinessFindingView[] = []
 
 export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; sessionId: string | null }) {
   // 只订阅渲染要用的切片：整个 store 订阅会让每个 token 都重渲染整个面板
@@ -41,6 +43,8 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
   const thinking = shard?.thinking ?? 'default'
   const tasks = shard?.tasks ?? EMPTY_TASKS
   const selectedAgent = shard?.selectedAgent ?? 'main'
+  const readiness =
+    shard?.agents.find((agent) => agent.id === selectedAgent)?.readiness ?? NO_READINESS
 
   const models = useModelStore((s) => s.models)
   const dir = useFolderStore((s) => s.dir)
@@ -138,6 +142,7 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
       models={models}
       model={model}
       thinking={thinking}
+      readiness={readiness}
       commands={FOLDER_COMMANDS}
       placeholder="发送消息…（/ 命令 · @ 引用）"
       emptyTitle="开始对话"

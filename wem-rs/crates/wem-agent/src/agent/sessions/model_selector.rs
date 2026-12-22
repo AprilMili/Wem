@@ -35,7 +35,7 @@ pub struct ConfigSelector {
     resolved: Mutex<HashMap<String, ResolvedOnce>>,
 }
 
-/// 逐 agent 的活配置表：会话创建/派发时写入，`/model`、`/thinking` 与配置
+/// 逐 agent 的活配置表：会话创建/派发时写入，`/model`（含思考档）与配置
 /// 更新处改写；路由与界面投影都读它。会话与路由器共享同一份
 #[derive(Clone, Default)]
 pub struct AgentConfigTable(Arc<RwLock<HashMap<String, AgentConfig>>>);

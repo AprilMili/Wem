@@ -20,7 +20,7 @@ mod recovery;
 use wem_db::Db;
 
 pub use append::append;
-pub(crate) use append::{append_message_json, write_history};
+pub(crate) use append::{append_in_transaction, write_history};
 pub(crate) use projection::tool_pairs_complete;
 pub use projection::{
     HistoryEntry, HistoryPage, LoadedMessage, RewindCandidate, RewindPoint, RewindPointKind,

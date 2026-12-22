@@ -122,10 +122,10 @@ fn build_hub_with_two_providers(
                     text: true,
                     image: false,
                 },
-                reasoning: false,
                 thinking_levels: Vec::new(),
                 cost: wem_agent_core::model::ModelCost::default(),
             }),
+            thinking: None,
         }]
     };
     let main_info = wem_agent::agent::catalog::EndpointInfo {
@@ -1781,8 +1781,15 @@ async fn queued_next_turn_input_is_delivered_after_abort() {
         .start_chat("第一条".into(), None, None, Vec::new())
         .await
         .expect("起第一轮");
-    // 让第一轮先跑起来（run 任务已 spawn 并进入模型调用）
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // 等第一轮真的进到模型调用再排队：靠 sleep 排顺序在满负载下不可靠——第一轮
+    // 还没发出去就被中断的话，之后接力那一轮就是唯一一次调用，次数断言会误报
+    for _ in 0..200 {
+        if provider.call_count() >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.call_count(), 1, "前提：第一轮已进入模型调用");
     session
         .start_chat("排队消息".into(), None, None, Vec::new())
         .await
@@ -1793,7 +1800,7 @@ async fn queued_next_turn_input_is_delivered_after_abort() {
         "忙碌时第二条应入队（等本轮结束）"
     );
 
-    session.abort().await.expect("中断");
+    session.abort().await;
 
     // 中断后：异常出口把排队消息交给新一轮投递 → 第二次模型调用
     for _ in 0..200 {

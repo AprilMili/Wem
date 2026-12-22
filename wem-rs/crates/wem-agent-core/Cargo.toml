@@ -3,6 +3,10 @@ name = "wem-agent-core"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# 测试专用通道（Clearance::for_test）：只在依赖方的测试构建里打开，正式构建里不存在
+test-support = []
+
 [dependencies]
 # 内核不认识接口层（wem-protocol）：两端共用的形状各留一份，由 daemon 投影。
 # 依赖清单里出现 wem-protocol，说明接口对象住进了内核（tests/dependencies.rs 钉着）

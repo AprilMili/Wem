@@ -23,8 +23,7 @@ pub mod vocabulary;
 
 pub use api::ModelApi;
 pub use capabilities::{ModelCapabilities, ModelCost, ModelInput};
-pub use config::EndpointConfig;
-pub use config::normalize_model;
+pub use config::{EndpointConfig, ThinkingLevel, normalize_model};
 pub use error::{
     ModelApiError, api_error, api_error_with_retry_after, network_error, rate_limit_error,
     response_retry_after,

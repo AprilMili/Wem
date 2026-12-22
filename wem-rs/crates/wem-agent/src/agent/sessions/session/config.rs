@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use wem_agent_core::model::ThinkingLevel;
+
 use crate::agent::config::AgentConfig;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::agent::tools::ToolSurface;
@@ -117,8 +119,9 @@ impl Session {
 
     // ─── 会话级档位 ─────────────────────────────
 
-    /// 会话级思考档位（变更入流，重启后保持）
-    pub async fn set_thinking(&self, thinking: Option<String>) -> Result<(), String> {
+    /// 会话级思考档位，落库（重启后保持）；None = 跟随下层（模型 > 端点 > 全局）。
+    /// 下一轮生效。名册行带的就是这一档的合流结果：推一次元数据，界面跟着变
+    pub async fn set_thinking(&self, thinking: Option<ThinkingLevel>) -> Result<(), String> {
         let _lease = self
             .work_lease()
             .await
@@ -134,6 +137,7 @@ impl Session {
             return Err(error);
         }
         self.remember_config(&main_agent_key(&self.id), &new_config);
+        self.signal_metadata();
         Ok(())
     }
 
@@ -319,6 +323,7 @@ impl Session {
 mod tests {
     use crate::agent::config::AgentConfig;
     use crate::repo::agent_repo::main_agent_key;
+    use wem_agent_core::model::ThinkingLevel::High;
 
     use crate::agent::catalog::snapshot::CatalogSnapshot;
     use crate::agent::sessions::registry::SessionRegistry;
@@ -403,9 +408,7 @@ mod tests {
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        mgr.set_session_thinking(&id, Some("high".into()))
-            .await
-            .unwrap();
+        mgr.set_session_thinking(&id, Some(High)).await.unwrap();
 
         let session = mgr.get_session(&id).unwrap();
         assert!(
@@ -416,7 +419,8 @@ mod tests {
                 .is_empty()
         );
         let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
-        assert_eq!(config.thinking.as_deref(), Some("high"));
+        // 配置经 JSON 落库再读回：档位是枚举，存的就是线上名
+        assert_eq!(config.thinking, Some(High));
     }
 
     /// 切模型收带端点前缀的选择串（清单里的那一条），会话配置里落的仍是裸模型名

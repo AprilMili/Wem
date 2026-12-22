@@ -26,12 +26,16 @@ pub(crate) struct MemoryDaemon {
     runtime: Arc<SessionRegistry>,
     /// agent.model.list 的返回值：建时取注册表目录的一份，测试可改它模拟 daemon
     /// 热重载后清单变了（注册表的目录在测试里换不了）
-    models: std::sync::Mutex<Vec<String>>,
+    models: std::sync::Mutex<Vec<wem_protocol::wire::agent::model::ModelEntryView>>,
 }
 
 impl MemoryDaemon {
     pub(crate) fn new(runtime: Arc<SessionRegistry>) -> Self {
-        let models = runtime.list_models();
+        let models = runtime
+            .model_choices()
+            .iter()
+            .map(super::wire_view::model_entry_view)
+            .collect();
         Self {
             runtime,
             models: std::sync::Mutex::new(models),
@@ -39,7 +43,7 @@ impl MemoryDaemon {
     }
 
     /// 模拟 daemon 热重载后的清单变化：下一次 agent.model.list 返回它
-    pub(crate) fn set_models(&self, models: Vec<String>) {
+    pub(crate) fn set_models(&self, models: Vec<wem_protocol::wire::agent::model::ModelEntryView>) {
         *self.models.lock().unwrap_or_else(|e| e.into_inner()) = models;
     }
 }
@@ -209,7 +213,9 @@ impl DaemonApi for MemoryDaemon {
         self.runtime.abort_session(session_id).await
     }
 
-    async fn list_models(&self) -> Result<Vec<String>, String> {
+    async fn list_models(
+        &self,
+    ) -> Result<Vec<wem_protocol::wire::agent::model::ModelEntryView>, String> {
         Ok(self
             .models
             .lock()
@@ -293,10 +299,22 @@ impl DaemonApi for MemoryDaemon {
         session_id: &str,
         agent_id: Option<&str>,
         model: &str,
+        thinking: Option<wem_protocol::wire::agent::config::ThinkingLevelView>,
     ) -> Result<(), String> {
+        // 与 daemon 的 sessions.set_model 同一条规则：模型与档位可以一起给，
+        // 但档位不许与 agent_id 同现（档位是会话级的）
+        if thinking.is_some() && agent_id.is_some() {
+            return Err("thinking 是会话级档位，不能与 agent_id 同时使用".into());
+        }
         self.runtime
             .set_session_model(session_id, agent_id, model.to_string())
-            .await
+            .await?;
+        if let Some(level) = thinking {
+            self.runtime
+                .set_session_thinking(session_id, Some(super::wire_view::thinking_level(level)))
+                .await?;
+        }
+        Ok(())
     }
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {

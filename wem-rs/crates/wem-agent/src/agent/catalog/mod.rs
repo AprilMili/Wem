@@ -23,7 +23,7 @@ mod test_support;
 
 pub use build::build_catalog;
 pub use by_name::ByNameSelector;
-pub use catalog::{Catalog, ModelEntry, ResolvedTurn};
+pub use catalog::{Catalog, ModelChoice, ModelEntry, ResolvedTurn};
 pub use declaration::{EndpointInfo, ModelInfo};
 pub use model_settings::{CompactionConfig, ModelSettings, RouteConfig};
 pub use route::{Credential, Endpoint};

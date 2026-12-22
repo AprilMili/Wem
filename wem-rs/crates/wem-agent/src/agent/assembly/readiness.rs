@@ -1,12 +1,13 @@
 //! 装配自检：一台 agent 装完之后，能不能跑、第一次用到哪一块会碰壁。
 //!
-//! 只算现成能算的：模型在目录里解不解得出来、凭据拿不拿得到、工作目录在不在、
-//! 工具来源刚才有没有连上。不发请求、不试钩子——那些要跑起来才知道。全部现算
-//! 不缓存（内存判断加一次 stat）：roster 每次推送都会重算。
+//! 只算现成能算的：模型在目录里解不解得出来、凭据拿不拿得到、思考档有没有被夹、
+//! 工作目录在不在、工具来源刚才有没有连上。不发请求、不试钩子——那些要跑起来才知道。
+//! 全部现算不缓存（内存判断加一次 stat）：roster 每次推送都会重算。
 
 use crate::agent::catalog::CatalogSnapshot;
-use crate::agent::config::AgentConfig;
+use crate::agent::config::{AgentConfig, ThinkingLayer};
 use crate::agent::tools::ToolRegistry;
+use wem_agent_core::model::ThinkingLevel;
 
 /// 发现的一档：Error = 跑不起来；Warning = 跑得起来，第一次用到那一块才会碰壁
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub fn readiness(
     let mut findings = Vec::new();
     check_model(config, catalog, &mut findings);
     check_credential(config, catalog, &mut findings);
+    check_thinking(config, catalog, &mut findings);
     check_working_dir(config, &mut findings);
     check_tool_sources(tools, &mut findings);
     findings
@@ -85,6 +87,43 @@ fn check_credential(config: &AgentConfig, catalog: &CatalogSnapshot, findings: &
     }
 }
 
+/// 思考档：显式设的档（会话、模型、端点）模型不支持、被夹到了别的档。请求照常发得
+/// 出去，但发出去的与配置写的不是同一档，得点名：哪个模型、它支持哪些、请求的哪一档、
+/// 实际按哪一档。
+///
+/// 全局默认（[agent].thinking）被模型适配成能用的档不算配置错，不报——用户什么都没设，
+/// 只是默认按能力落在了这一档。夹没夹过照实进名册的 source（clamped）。
+/// 模型解不出来时 check_model 已经报过，那一档没有声明可依，不算夹取
+fn check_thinking(config: &AgentConfig, catalog: &CatalogSnapshot, findings: &mut Vec<Finding>) {
+    let shown = catalog.catalog.resolve_window(config);
+    let thinking = shown.thinking;
+    if shown.context_window.is_none()
+        || !thinking.is_clamped()
+        || thinking.layer == ThinkingLayer::Global
+    {
+        return;
+    }
+    let support = if shown.thinking_levels == [ThinkingLevel::Off] {
+        format!("模型 {} 不支持思考", shown.model)
+    } else {
+        let levels = shown
+            .thinking_levels
+            .iter()
+            .map(|level| level.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        format!("模型 {} 只支持 {levels}", shown.model)
+    };
+    findings.push(Finding {
+        level: Level::Warning,
+        message: format!(
+            "{support}，请求的思考档 {} 按 {} 生效",
+            thinking.requested.as_str(),
+            thinking.level.as_str()
+        ),
+    });
+}
+
 /// 工作目录得在：不在（或不是目录）的话 shell 与文件工具第一次调用就会失败
 fn check_working_dir(config: &AgentConfig, findings: &mut Vec<Finding>) {
     let dir = &config.working_dir;
@@ -122,9 +161,25 @@ mod tests {
     use crate::agent::catalog::model_settings::ModelSettings;
     use crate::agent::tools::tool_source::ToolSource;
     use wem_agent_core::model::ModelApiKind;
+    use wem_agent_core::model::ThinkingLevel::{High, Low, Medium, Off};
 
-    /// 一个能建出目录的端点：明文 key、声明一个模型
+    /// 一个能建出目录的端点：明文 key、声明一个模型。模型支持全部思考档——
+    /// 全局默认 medium 落在支持集里，「都过了」的用例才不会被夹取的警告搅了
     fn endpoint(id: &str) -> EndpointInfo {
+        let mut info = EndpointInfo::new(id, "https://api.example.com/v1", ModelApiKind::Chat)
+            .key("sk-inline".to_string())
+            .model("glm-5.3", 128_000, 8_192);
+        // model() 刚写入了完整的能力声明，取得到
+        info.models[0]
+            .capabilities
+            .as_mut()
+            .expect("model() 写入了完整能力")
+            .thinking_levels = vec![Low, Medium, High];
+        info
+    }
+
+    /// 一个不声明思考档的模型：全局默认撞上它就会被夹
+    fn thinking_free(id: &str) -> EndpointInfo {
         EndpointInfo::new(id, "https://api.example.com/v1", ModelApiKind::Chat)
             .key("sk-inline".to_string())
             .model("glm-5.3", 128_000, 8_192)
@@ -148,7 +203,8 @@ mod tests {
         }
     }
 
-    /// 都过了就是空清单：目录解得出模型、明文 key 在手、工作目录在、没有失败来源
+    /// 都过了就是空清单：目录解得出模型、明文 key 在手、思考档没被夹、工作目录在、
+    /// 没有失败来源
     #[test]
     fn a_ready_agent_reports_no_findings() {
         let dir = tempfile::tempdir().expect("临时工作目录");
@@ -255,6 +311,90 @@ mod tests {
         assert!(
             findings[0].message.contains("WEM_TEST_READINESS_ROUTE_KEY"),
             "{findings:?}"
+        );
+    }
+
+    /// 全局默认 medium 撞上不声明思考档的模型：默认按能力适配成 off，不是配置错，
+    /// 不报自检；合流照算（层是全局、被夹过），名册据此出线 clamped
+    #[test]
+    fn a_global_default_adapted_to_the_model_is_not_a_warning() {
+        let dir = tempfile::tempdir().expect("临时工作目录");
+        let catalog = catalog_with(vec![thinking_free("glm")], "glm/glm-5.3");
+        let agent = config(dir.path(), "glm-5.3");
+        let findings = readiness(&agent, &ToolRegistry::new(), &catalog);
+        assert!(findings.is_empty(), "{findings:?}");
+        let shown = catalog.catalog.resolve_window(&agent).thinking;
+        assert_eq!(
+            (shown.requested, shown.level, shown.layer),
+            (Medium, Off, ThinkingLayer::Global)
+        );
+        assert!(shown.is_clamped(), "被适配过：出线的来源照实标 clamped");
+    }
+
+    /// 模型自己的默认档与会话显式设的档被夹：都是显式配置没落到，报 Warning，
+    /// 点名模型、请求的档与实际生效的档
+    #[test]
+    fn an_explicit_level_clamped_by_the_model_is_a_warning() {
+        let dir = tempfile::tempdir().expect("临时工作目录");
+        // 模型级默认 low：模型不声明思考档，夹成 off
+        let mut model_default = thinking_free("glm");
+        model_default.thinking = Some(Low);
+        let catalog = catalog_with(vec![model_default], "glm/glm-5.3");
+        let findings = readiness(
+            &config(dir.path(), "glm-5.3"),
+            &ToolRegistry::new(),
+            &catalog,
+        );
+        assert_eq!(
+            findings,
+            vec![Finding {
+                level: Level::Warning,
+                message: "模型 glm-5.3 不支持思考，请求的思考档 low 按 off 生效".to_string(),
+            }]
+        );
+
+        // 会话显式设 high：同一句，档是会话给的
+        let catalog = catalog_with(vec![thinking_free("glm")], "glm/glm-5.3");
+        let agent = AgentConfig {
+            thinking: Some(High),
+            ..config(dir.path(), "glm-5.3")
+        };
+        let findings = readiness(&agent, &ToolRegistry::new(), &catalog);
+        assert_eq!(
+            findings,
+            vec![Finding {
+                level: Level::Warning,
+                message: "模型 glm-5.3 不支持思考，请求的思考档 high 按 off 生效".to_string(),
+            }]
+        );
+    }
+
+    /// 只支持一部分档：端点显式写 low 而 low 不在支持集里，夹到 medium，
+    /// 报错里列出支持哪些
+    #[test]
+    fn a_partly_supported_model_names_the_levels_it_supports() {
+        let dir = tempfile::tempdir().expect("临时工作目录");
+        let mut partial = endpoint("glm");
+        partial.thinking = Some(Low);
+        partial.models[0]
+            .capabilities
+            .as_mut()
+            .expect("endpoint() 写入了完整能力")
+            .thinking_levels = vec![Medium, High];
+        let catalog = catalog_with(vec![partial], "glm/glm-5.3");
+
+        let findings = readiness(
+            &config(dir.path(), "glm-5.3"),
+            &ToolRegistry::new(),
+            &catalog,
+        );
+        assert_eq!(
+            findings,
+            vec![Finding {
+                level: Level::Warning,
+                message: "模型 glm-5.3 只支持 off / medium / high，请求的思考档 low 按 medium 生效"
+                    .to_string(),
+            }]
         );
     }
 

@@ -37,10 +37,12 @@
 
 | 模块 | 放什么 |
 | --- | --- |
-| agent/session | 会话：摘要、完整快照、会话元数据通知、创建请求、会话清单、会话级错误通知 |
-| agent/event | 事件目录（AgentEvent）、通知包装（AgentStreamEvent）、会话状态、阶段 |
+| agent/session | 会话：摘要、完整快照、会话元数据通知、创建请求、会话清单、会话级错误通知、执行单元名册与装配自检 |
+| agent/event | 事件目录（AgentEvent）、通知包装（AgentStreamEvent）、会话状态、阶段、用量、提问 |
+| agent/content | 内容块（ContentBlockView）与工具结果引用（ToolArtifactRefView） |
 | agent/message | 消息、消息类别 |
-| agent/context | 上下文策略、上下文快照、上下文额度、用户环境 |
+| agent/sender | 消息发送者（MessageSenderView：标准短名与带命名空间的来源 id） |
+| agent/context | 上下文快照（下一次 Step 的观测结果）、压缩状态、用户上下文 |
 | agent/permission | 权限规则、以及「要不要先问用户」的那几种决定 |
 | agent/run | 排队输入、一轮的收尾信号与结局 |
 | agent/pending | 挂起的审批与提问快照 |
@@ -70,7 +72,6 @@
 | hooks | 生命周期钩子的配置 |
 | context | 上下文策略与额度 |
 | audio | 语音配置 |
-| agent | 主 Agent 的键名规则 |
 | secrets | 打码值的前缀（`MASKED_KEY_PREFIX`） |
 
 两份都不出的东西：发给模型的消息投影在 `wem-agent-core` 的 `model` 层，注入片段的渲染在 `wem-tui`。
@@ -79,7 +80,7 @@
 
 一个方法收下什么、交回什么，都是接口对象。`{"ok": true}`、`{"snapshots": [...]}`、`{"failures": {...}}` 这些形状如果写在 daemon 的处理函数里，它们就活在类型系统之外：可达性测试看不见，改协议时编译器不提醒，前端那边还得再手抄一份 TS interface。所以每个方法的返回体在这里都有一个类型，daemon 用 `to_value` 把它交出去，前端从生成的 TS 里取。
 
-返回体按内容取名，不按方法取名：`SessionFiles`、`SessionSnapshots`、`McpStatus`、`ModelList`。同一份形状被两个方法交回时（`{ok, cancelled}` 之于两个退订，`{ok, ...}` 之于二十来个没有别的话要说的方法）只有一个类型——形状相同就是同一个东西。
+返回体按内容取名，不按方法取名：`DocumentList`、`SessionListView`、`McpStatus`、`ModelListView`。同一份形状被两个方法交回时（`UnsubscribeAck` 之于两个退订，`Ack` 之于二十来个没有别的话要说的方法）只有一个类型——形状相同就是同一个东西。
 
 例外只有一处，并且是有意的：`settings.get` / `settings.set` 交回和收下的整份 `settings.json` 由前端自己定义 schema，daemon 原样存取，所以它是 `Value`，不进类型系统。
 

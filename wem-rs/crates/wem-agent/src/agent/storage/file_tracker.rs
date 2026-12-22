@@ -162,60 +162,6 @@ impl FileReadTracker {
         }
     }
 
-    /// 记录文件最后一次被 agent 读过 / 写时的内容指纹。
-    pub(crate) fn touch(
-        &self,
-        agent_id: &str,
-        path: &Path,
-        working_dir: &Path,
-        size: u64,
-        hash: u64,
-    ) {
-        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
-        files.insert(
-            (agent_id.to_string(), path_key(path, working_dir)),
-            (hash, size),
-        );
-        self.save(&files);
-    }
-
-    /// 删除成功后清掉追踪条目：留下的指纹描述的是已不存在的文件，
-    /// 同路径被重建后它会把「从未读过」误判成「被外部改过」。
-    pub(crate) fn clear(&self, agent_id: &str, path: &Path, working_dir: &Path) {
-        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
-        files.remove(&(agent_id.to_string(), path_key(path, working_dir)));
-        self.save(&files);
-    }
-
-    /// 验证文件自上次这个 agent 操作后是否未被外部修改。
-    ///
-    /// 返回 Ok(()) = 安全，可以编辑。
-    /// 返回 Err(VerifyError) = 从未读过 / 被外部改过——两种要区别对待：
-    /// 整文件覆盖（write_file）一律拒绝；按上下文匹配的 apply_patch 只需刷新
-    pub(crate) fn verify(
-        &self,
-        agent_id: &str,
-        path: &Path,
-        working_dir: &Path,
-        current_size: u64,
-        current_hash: u64,
-    ) -> Result<(), VerifyError> {
-        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
-        match files.get_mut(&(agent_id.to_string(), path_key(path, working_dir))) {
-            None => Err(VerifyError::NotRead),
-            // 内容指纹一致：放行并刷新字节数（大小变了、内容没变的情况不存在，
-            // 这里只是让报错信息里的基线保持最新）
-            Some(entry) if entry.0 == current_hash => {
-                *entry = (current_hash, current_size);
-                Ok(())
-            }
-            Some((_, recorded_size)) => Err(VerifyError::Modified {
-                recorded: *recorded_size,
-                current: current_size,
-            }),
-        }
-    }
-
     /// 写穿（best-effort）：持久化只是省一次重读，失败不能反过来挡编辑
     fn save(&self, files: &HashMap<(String, PathBuf), (u64, u64)>) {
         let Some(store) = &self.store else {
@@ -236,13 +182,24 @@ impl FileReadTracker {
 
 impl ReadTracker for FileReadTracker {
     fn touch(&self, agent_id: &str, path: &Path, working_dir: &Path, size: u64, hash: u64) {
-        Self::touch(self, agent_id, path, working_dir, size, hash);
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        files.insert(
+            (agent_id.to_string(), path_key(path, working_dir)),
+            (hash, size),
+        );
+        self.save(&files);
     }
 
+    /// 删除成功后清掉追踪条目：留下的指纹描述的是已不存在的文件，
+    /// 同路径被重建后它会把「从未读过」误判成「被外部改过」。
     fn clear(&self, agent_id: &str, path: &Path, working_dir: &Path) {
-        Self::clear(self, agent_id, path, working_dir);
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        files.remove(&(agent_id.to_string(), path_key(path, working_dir)));
+        self.save(&files);
     }
 
+    /// 判据只有内容指纹：指纹一致就是没被改过（内容没变，字节数也不会变，
+    /// 不必刷新）；不一致报 Modified，带上记录的与现在的字节数
     fn verify(
         &self,
         agent_id: &str,
@@ -251,14 +208,15 @@ impl ReadTracker for FileReadTracker {
         current_size: u64,
         current_hash: u64,
     ) -> Result<(), VerifyError> {
-        Self::verify(
-            self,
-            agent_id,
-            path,
-            working_dir,
-            current_size,
-            current_hash,
-        )
+        let files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        match files.get(&(agent_id.to_string(), path_key(path, working_dir))) {
+            None => Err(VerifyError::NotRead),
+            Some((recorded_hash, _)) if *recorded_hash == current_hash => Ok(()),
+            Some((_, recorded_size)) => Err(VerifyError::Modified {
+                recorded: *recorded_size,
+                current: current_size,
+            }),
+        }
     }
 }
 

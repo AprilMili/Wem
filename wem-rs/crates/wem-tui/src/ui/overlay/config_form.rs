@@ -450,19 +450,10 @@ fn render_edit(f: &mut Frame, app: &mut App) {
             &mut lines,
             &mut cursor,
             4,
-            Some("推理"),
-            FieldRow::ModelReasoning(i),
-            if m.reasoning { "是" } else { "否" },
-            noted("空格切换"),
-        );
-        labeled(
-            &mut lines,
-            &mut cursor,
-            4,
             Some("思考档位"),
             FieldRow::ModelLevels(i),
             &m.thinking_levels,
-            noted("Enter 输入，逗号分隔；空=不开放"),
+            noted("Enter 输入，逗号分隔；空=不思考"),
         );
         labeled(
             &mut lines,

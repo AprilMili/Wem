@@ -4,9 +4,11 @@
 //!（`ToolName(content)` 的转义语法）是配置文件的语义，住在业务侧的
 //! agent::permission；内核只收解析好的 RuleValue 并做匹配判定。
 //!
-//! 两类匹配语义（按工具性质区分，由调用方 match_rule 选择）：
-//! - 路径匹配（read_file/write/edit）：rule_content 是路径模式 → globset glob 匹配
-//! - 命令匹配（shell_exec）：rule_content 是命令模式 → 前缀语义（prefix:*）或精确
+//! 带内容的规则对本次调用的三个可匹配值各按各的语义比，命中任一即命中
+//!（挑哪个值由 engine 的 RuleMatcher 决定）：
+//! - 路径（read_file/write_file/apply_patch）：rule_content 是路径模式 → globset glob 匹配
+//! - 命令（shell_exec）：rule_content 是命令模式 → 前缀语义（prefix:*）或精确
+//! - 来源提示的豁免键（MCP 等工具的 Confirm）：字面相等
 //!
 //! globset（ripgrep 同源）负责路径模式的高性能编译式匹配；
 //! 命令前缀语义不适用 glob，用专门的 token 边界检查实现。
@@ -16,11 +18,9 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::Glob;
 
-use serde::{Deserialize, Serialize};
-
 // ─── 规则的词 ─────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Behavior {
     Allow,
     Deny,
@@ -28,7 +28,7 @@ pub enum Behavior {
 }
 
 /// 规则来源 — 决定优先级与落盘位置。优先级：Session > Folder > Global
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuleSource {
     Global,
     Folder,
@@ -46,10 +46,9 @@ impl RuleSource {
 }
 
 /// 规则值 — ToolName 或 ToolName(content)
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RuleValue {
     pub tool_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_content: Option<String>,
 }
 
@@ -69,7 +68,7 @@ impl RuleValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionRule {
     pub source: RuleSource,
     pub behavior: Behavior,

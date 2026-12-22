@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use wem_agent_core::model::ThinkingLevel;
+
 use crate::agent::catalog::EndpointInfo;
 
 /// 一条具名路由：包住哪些端点、按什么顺序试（数组顺序就是试的顺序）
@@ -35,8 +37,9 @@ pub struct ModelSettings {
     pub max_tokens: u32,
     /// 采样温度的全局默认：端点写死的、会话创建时显式给的都比它优先
     pub temperature: f32,
-    pub reasoning_effort: Option<String>,
-    pub thinking_enabled: Option<bool>,
+    /// 思考档位的全局默认（[agent].thinking）：会话、模型、端点都没指定时用它
+    pub thinking: ThinkingLevel,
+    /// 思考预算的全局默认（Anthropic 协议用；端点同名覆盖）
     pub thinking_budget: Option<u32>,
     /// 全局 HTTP headers（端点的 http_headers 同名字段优先）
     pub custom_headers: HashMap<String, String>,
@@ -55,8 +58,7 @@ impl Default for ModelSettings {
             compaction: CompactionConfig::default(),
             max_tokens: 16_384,
             temperature: 0.3,
-            reasoning_effort: None,
-            thinking_enabled: None,
+            thinking: ThinkingLevel::Medium,
             thinking_budget: None,
             custom_headers: HashMap::new(),
             endpoints: Vec::new(),

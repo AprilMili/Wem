@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyEvent, emptyContext, entriesOf, type Entry } from './chat-kit.ts'
+import { applyEvent, emptyContext, entriesOf, readinessLine, type Entry } from './chat-kit.ts'
 import type { AgentEvent } from '../api/generated/AgentEvent.ts'
 import type { AgentHistoryPageView } from '../api/generated/AgentHistoryPageView.ts'
 import type { ContentBlockView } from '../api/generated/ContentBlockView.ts'
@@ -339,4 +339,54 @@ test('工具失败默认展开；历史回填带上 task_id（协议 ToolResult.
   }).find((entry) => entry.kind === 'tool')
   assert.ok(backgrounded?.kind === 'tool')
   assert.equal(backgrounded.taskId, 'task-7', '任务卡凭 task_id 锚定，不搜正文')
+})
+
+test('retry 事件在状态行说明第几次重试、等多久、原因；成功后的增量结束它', () => {
+  const retried = applyEvent(emptyContext(), {
+    type: 'retry',
+    attempt: 2,
+    max_attempts: 5,
+    delay_ms: 4000,
+    reason: 'API error (status 503)',
+  })
+  assert.match(retried.activity ?? '', /2\/5/)
+  assert.match(retried.activity ?? '', /4s/)
+  assert.match(retried.activity ?? '', /503/)
+
+  // 队列记账不是重试的结果：不擦状态行
+  const queued = applyEvent(retried, {
+    type: 'input_queued',
+    id: 'q1',
+    text: '补充一句',
+    source: { type: 'user' },
+    delivery: 'follow_up',
+  })
+  assert.equal(queued.activity, retried.activity)
+
+  // 成功后的第一个增量把重试提示换掉
+  const answered = applyEvent(queued, { type: 'text_delta', text: '好' })
+  assert.equal(answered.activity, null)
+})
+
+test('phase_changed 只展示取消中：其余阶段没有状态行的位置', () => {
+  const cancelling = applyEvent(emptyContext(), { type: 'phase_changed', phase: 'cancelling' })
+  assert.equal(cancelling.activity, '取消中…')
+
+  for (const phase of [
+    'initializing',
+    'preparing_step',
+    'streaming_model',
+    'executing_tools',
+    'completed',
+    'cancelled',
+    'failed',
+  ] as const) {
+    const next = applyEvent(emptyContext(), { type: 'phase_changed', phase })
+    assert.equal(next.activity, null, `${phase} 不写状态行`)
+  }
+})
+
+test('装配自检发现按档位带 [错误] / [警告] 前缀', () => {
+  assert.equal(readinessLine({ level: 'error', message: '工作目录不存在' }), '[错误] 工作目录不存在')
+  assert.equal(readinessLine({ level: 'warning', message: '缺少 GITHUB_TOKEN' }), '[警告] 缺少 GITHUB_TOKEN')
 })

@@ -22,6 +22,7 @@ import {
 } from '@/api/agent'
 import type { AgentErrorNotification } from '@/api/types'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
+import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
 import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
 import { useModelStore } from '@/stores/modelStore'
@@ -51,6 +52,7 @@ function withSnapshot(chats: Record<string, ChatShard>, key: string, id: string,
   return patchShard(chats, key, (shard) => ({
     ctx: { ...emptyContext(), sessionId: id, entries: entriesOf(snapshot.main_agent.history) },
     model: snapshot.main_agent.config.model || shard.model,
+    agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
   }))
 }
 
@@ -94,6 +96,20 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
         for (const [key, shard] of Object.entries(chats)) {
           if (shard.ctx.sessionId === n.session_id) {
             next = { ...next, [key]: { ...shard, ctx: applyEvent(shard.ctx, errorToEvent(n)) } }
+          }
+        }
+        if (next !== chats) set({ chats: next })
+      })
+      wsClient.onNotification(rpcNotifications.session_metadata, (raw) => {
+        const n = raw as SessionMetadataNotification
+        const chats = get().chats
+        let next = chats
+        for (const [key, shard] of Object.entries(chats)) {
+          if (shard.ctx.sessionId === n.session_id) {
+            next = {
+              ...next,
+              [key]: { ...shard, agents: [n.roster.main_agent, ...n.roster.sub_agents] },
+            }
           }
         }
         if (next !== chats) set({ chats: next })
@@ -170,8 +186,13 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
             model: shard.model || undefined,
             thinking: thinkingToRpc(shard.thinking) ?? undefined,
           })
-          await subscribeSession(sessionId, { resume: false })
-          set({ chats: patchShard(get().chats, key, (s) => ({ ctx: { ...s.ctx, sessionId } })) })
+          const snapshot = await subscribeSession(sessionId, { resume: false })
+          set({
+            chats: patchShard(get().chats, key, (s) => ({
+              ctx: { ...s.ctx, sessionId },
+              agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
+            })),
+          })
         } catch (e) {
           console.error('[assistant] create session', e)
           return

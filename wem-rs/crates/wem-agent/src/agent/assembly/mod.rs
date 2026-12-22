@@ -7,8 +7,8 @@
 //! - 校验也在调用方、在 create_agent 之前（模型注册没有、工具是不是子集、预算有没有超）；
 //! - 产品的配方在这里：create_agent 把配置与出生事实翻成出生档案，压缩策略按名字取实现；
 //!   独立使用的默认组件集在 standalone（自己控制每一步），常见几项的链式写法在 AgentBuilder。
-//! - 装完自检在 readiness：模型解不解得出来、凭据拿不拿得到、工作目录在不在、
-//!   工具来源刚才有没有连上。装配点留一条 warn，roster 行带同一份发现
+//! - 装完自检在 readiness：模型解不解得出来、凭据拿不拿得到、思考档有没有被夹、
+//!   工作目录在不在、工具来源刚才有没有连上。装配点留一条 warn，roster 行带同一份发现
 //!
 //! 两类调用方：产品的 SessionRegistry 与子 agent 池造齐组件集后调 create_agent；没有产品
 //! 的调用方用 AgentBuilder 或 standalone。独立使用的最短样子（可运行的在 examples/hello.rs）：

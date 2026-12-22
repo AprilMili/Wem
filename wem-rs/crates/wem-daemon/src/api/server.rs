@@ -10,11 +10,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use dashmap::DashMap;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
-use super::{WsSink, WsState, spawn_knowledge_broadcaster, ws_handler};
+use super::{AppError, WsSink, WsState, blocking, spawn_knowledge_broadcaster, ws_handler};
 use crate::config::settings;
 use crate::init::DaemonContext;
-use crate::knowledge::{Knowledge, UseCaseError};
+use crate::knowledge::Knowledge;
 use crate::process::retirement::retirement_watchdog;
 use wem_layout::discovery::{self, DaemonRecord};
 
@@ -66,9 +68,16 @@ async fn asset(
     State(knowledge): State<Arc<Knowledge>>,
     Path((workspace, doc_id, asset_id)): Path<(String, String, String)>,
 ) -> Response {
-    match knowledge.asset(&workspace, &doc_id, &asset_id) {
+    // 读资源是同步文件与 sqlite：挪到阻塞线程，不占 async worker
+    let loaded = blocking(move || {
+        knowledge
+            .asset(&workspace, &doc_id, &asset_id)
+            .map_err(AppError::from)
+    })
+    .await;
+    match loaded {
         Ok((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
-        Err(UseCaseError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
+        Err(AppError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
         Err(other) => {
             tracing::warn!(%other, "读资源失败");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -76,31 +85,98 @@ async fn asset(
     }
 }
 
-/// 启动 daemon 服务。生命周期由客户端驱动：无客户端连接且无活干连续
-/// 宽限时长后优雅退出（见 retirement_watchdog），不独立存在
-pub(crate) async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std::io::Error> {
+/// 一个在服务的 daemon：绑到的地址、连接注册表与停机开关。
+///
+/// 常驻进程（`run_server`）与集成测试（`daemon_main::serve`）共用这一份装配；
+/// 发现文件与退休看门狗属于常驻进程的生命周期，由拿到句柄的那一侧装
+pub struct ServingDaemon {
+    addr: SocketAddr,
+    connections: Arc<DashMap<usize, WsSink>>,
+    shutdown: CancellationToken,
+    task: tokio::task::JoinHandle<Result<(), std::io::Error>>,
+}
+
+impl ServingDaemon {
+    /// 实际绑上的地址（bind 传 :0 时端口由系统分配）
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub(crate) fn connections(&self) -> Arc<DashMap<usize, WsSink>> {
+        self.connections.clone()
+    }
+
+    pub(crate) fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+
+    /// 停服务并等它收场
+    pub async fn stop(self) -> Result<(), std::io::Error> {
+        self.shutdown.cancel();
+        self.finish().await
+    }
+
+    /// 等服务自己收场（退休看门狗触发，或监听出错）
+    pub(crate) async fn wait(self) -> Result<(), std::io::Error> {
+        self.finish().await
+    }
+
+    async fn finish(self) -> Result<(), std::io::Error> {
+        self.task.await.unwrap_or_else(|error| {
+            Err(std::io::Error::other(format!("服务任务异常退出: {error}")))
+        })
+    }
+}
+
+/// 在已绑定的监听上开始服务：新建连接注册表、装配应用、起 axum::serve。
+pub(crate) async fn serve_bound(
+    listener: TcpListener,
+    ctx: DaemonContext,
+) -> Result<ServingDaemon, std::io::Error> {
+    let addr = listener.local_addr()?;
     // WS 连接注册表（知识库变更广播 + ws_handler 共享）
     let connections: Arc<DashMap<usize, WsSink>> = Arc::new(DashMap::new());
     let app = build_app(&ctx, connections.clone());
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let shutdown = CancellationToken::new();
+    let signal = shutdown.clone();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { signal.cancelled().await })
+            .await
+    });
+    Ok(ServingDaemon {
+        addr,
+        connections,
+        shutdown,
+        task,
+    })
+}
+
+/// 启动 daemon 服务。生命周期由客户端驱动：无客户端连接且无活干连续
+/// 宽限时长后优雅退出（见 retirement_watchdog），不独立存在
+pub(crate) async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std::io::Error> {
+    let listener = TcpListener::bind(addr).await?;
+    let sessions = ctx.daemon_state.session_manager.clone();
+    let daemon = serve_bound(listener, ctx).await?;
     // 监听成功之后才写发现文件：客户端只该看见已经能连的 daemon。
     // 端口取实际绑上的那个（addr 里可能是 0，由系统分配）。这份东西活到这个函数
     // 结束——服务停了，Drop 把文件收走
-    let _announcement = DiscoveryFile::announce(discovery::path(), listener.local_addr()?)?;
-    println!("Wem daemon serving on {addr}");
+    let _announcement = match DiscoveryFile::announce(discovery::path(), daemon.addr()) {
+        Ok(file) => file,
+        Err(error) => {
+            // 发现文件写不下去就把刚起的服务停掉再报错：axum 不能留在后台没人管
+            let _ = daemon.stop().await;
+            return Err(error);
+        }
+    };
+    println!("Wem daemon serving on {}", daemon.addr());
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(retirement_watchdog(
-        connections.clone(),
-        ctx.daemon_state.session_manager.clone(),
-        shutdown_tx,
+        daemon.connections(),
+        sessions,
+        daemon.shutdown_token(),
     ));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = shutdown_rx.await;
-        })
-        .await?;
-    Ok(())
+    daemon.wait().await
 }
 
 /// 发现文件的生命周期：写成功就活到 Drop（正常退出即删）。

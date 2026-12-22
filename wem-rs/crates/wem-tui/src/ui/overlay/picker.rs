@@ -14,6 +14,7 @@ use ratatui::{
 };
 
 use crate::app::{App, LandingScope, OverlayKind};
+use wem_protocol::wire::agent::config::ThinkingLevelView;
 
 /// 列表窗口起点：选中项居中并夹进 [0, total-rows]。
 /// 选中行会移出可视区，Enter/d 作用在看不见的行上
@@ -396,7 +397,7 @@ fn render_model(f: &mut Frame, app: &mut App) {
         };
         let mut spans = vec![
             Span::styled(marker, Style::default().fg(theme::accent())),
-            Span::styled(entry.clone(), style),
+            Span::styled(entry.model.clone(), style),
         ];
         if current {
             spans.push(Span::styled(
@@ -407,12 +408,64 @@ fn render_model(f: &mut Frame, app: &mut App) {
         lines.push(Line::from(spans));
     }
 
+    lines.extend(model_thinking_lines(app));
     lines.push(Line::raw(""));
     lines.push(crate::ui::shell::hints::line(
         crate::ui::shell::hints::overlay(app),
     ));
 
     app.page.show(f, area, inner, 0, lines);
+}
+
+/// 模型列表下方那块思考档：第一行是高亮模型能选的档（按 Enter 会生效的那一
+/// 档带方括号），第二行是来源词与 ←/→ 切换提示；模型不思考（能选的只有 off）
+/// 就只说它不支持思考，也不摆一个按了没反应的 ←/→；子 agent 视图不画这块
+///（档位是会话级的，那一视图只切模型）。
+///
+/// 分两行是因为四档全列出来再加来源和切换提示是 56 列，标准 80 列终端里框内
+/// 只有 38 列，挤一行会把来源词和切换提示裁掉半截
+fn model_thinking_lines(app: &App) -> Vec<Line<'static>> {
+    if !app.picker_thinking_editable() {
+        return Vec::new();
+    }
+    let Some(row) = app.picker_thinking() else {
+        return Vec::new();
+    };
+    let subtle = Style::default().fg(theme::subtle());
+    let mut spans = vec![Span::styled(" 思考  ", subtle)];
+    if row
+        .levels
+        .iter()
+        .all(|level| *level == ThinkingLevelView::Off)
+    {
+        spans.push(Span::styled("该模型不支持思考", subtle));
+        return vec![Line::from(spans)];
+    }
+    let chosen = Style::default()
+        .fg(theme::accent())
+        .add_modifier(Modifier::BOLD);
+    for (i, level) in row.levels.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" · ", subtle));
+        }
+        let word = crate::app::thinking::level_word(*level);
+        if *level == row.level {
+            spans.push(Span::styled(format!("[{word}]"), chosen));
+        } else {
+            spans.push(Span::styled(word.to_string(), subtle));
+        }
+    }
+    // 第二行缩进到第一行的档位列表下面（「 思考  」是 7 列）
+    let mut rest = vec![Span::raw("       ")];
+    if let Some(source) = row.source {
+        rest.push(Span::styled(
+            format!("来源：{}", crate::app::thinking::source_word(source)),
+            subtle,
+        ));
+        rest.push(Span::raw("  "));
+    }
+    rest.push(Span::styled("←/→ 切换", subtle));
+    vec![Line::from(spans), Line::from(rest)]
 }
 
 /// Help：按键速查 + 命令列表（只读；与 hints 表同源对齐）
@@ -630,8 +683,18 @@ mod startup_tests {
     /// 两条都标就是分不清此刻用的是哪一家
     #[tokio::test]
     async fn the_current_marker_lands_on_one_entry_when_two_endpoints_share_a_model() {
+        use wem_protocol::wire::agent::config::ThinkingLevelView;
+
         let mut app = crate::tests::test_app().await;
-        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+        let levels = [
+            ThinkingLevelView::Off,
+            ThinkingLevelView::Medium,
+            ThinkingLevelView::High,
+        ];
+        app.agent.models = vec![
+            crate::tests::model_entry("gateway/deepseek-v4", ThinkingLevelView::Medium, &levels),
+            crate::tests::model_entry("official/deepseek-v4", ThinkingLevelView::Medium, &levels),
+        ];
         app.env.model = "official/deepseek-v4".into();
         app.open_model_picker();
 
@@ -744,5 +807,117 @@ mod startup_tests {
             col_of(second, "条"),
             "条数/时间列未对齐（第 {first} 行 vs 第 {second} 行）"
         );
+    }
+
+    /// 渲染模型浮层并把整屏文字拼成一串（空白去掉；宽字符的续格照旧）
+    fn model_picker_screen(app: &mut crate::app::App) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| super::render(f, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol())
+            .filter(|c| !c.chars().all(char::is_whitespace))
+            .collect()
+    }
+
+    /// 模型列表下方画出思考档一行：能选的档逐个列出、按 Enter 会生效的那一档
+    /// 带方括号，后面跟来源词与切换提示；按过 ←/→ 之后那一档与来源词跟着变
+    #[tokio::test]
+    async fn the_model_picker_shows_the_thinking_levels_below_the_models() {
+        use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
+        use wem_protocol::wire::agent::session::{RosterStatus, SessionRosterView};
+
+        let mut app = crate::tests::test_app().await;
+        app.agent.models = vec![crate::tests::model_entry(
+            "glm/glm-5.3",
+            ThinkingLevelView::Medium,
+            &[
+                ThinkingLevelView::Off,
+                ThinkingLevelView::Medium,
+                ThinkingLevelView::High,
+            ],
+        )];
+        app.env.model = "glm-5.3".into();
+        let mut main = crate::tests::roster_entry("main", RosterStatus::Idle);
+        main.model = "glm-5.3".into();
+        main.thinking = ThinkingLevelView::Medium;
+        main.thinking_source = ThinkingSourceView::Model;
+        main.thinking_levels = vec![
+            ThinkingLevelView::Off,
+            ThinkingLevelView::Medium,
+            ThinkingLevelView::High,
+        ];
+        app.units.apply_roster(SessionRosterView {
+            main_agent: main,
+            sub_agents: Vec::new(),
+            tasks: Vec::new(),
+        });
+        app.open_model_picker();
+
+        let screen = model_picker_screen(&mut app);
+        assert!(
+            screen.contains("思考off·[medium]·high") && screen.contains("来源：模型默认←/→切换"),
+            "没动过档位：方括号里是按 Enter 会生效的那一档，来源照名册: {screen}"
+        );
+
+        app.handle_key(crate::tests::key(crossterm::event::KeyCode::Right));
+        let screen = model_picker_screen(&mut app);
+        assert!(
+            screen.contains("思考off·medium·[high]") && screen.contains("来源：会话←/→切换"),
+            "动过档位：那一档跟着走，来源换成会话: {screen}"
+        );
+    }
+
+    /// 不思考的模型：思考行写「该模型不支持思考」，不摆一个按了没反应的 ←/→
+    #[tokio::test]
+    async fn a_model_that_does_not_think_says_so_instead_of_listing_levels() {
+        use wem_protocol::wire::agent::config::ThinkingLevelView;
+
+        let mut app = crate::tests::test_app().await;
+        app.agent.models = vec![crate::tests::model_entry(
+            "bare/bare-model",
+            ThinkingLevelView::Off,
+            &[ThinkingLevelView::Off],
+        )];
+        app.open_model_picker();
+
+        let screen = model_picker_screen(&mut app);
+        assert!(screen.contains("该模型不支持思考"), "{screen}");
+        assert!(
+            !screen.contains("←/→"),
+            "没有可切换的档就不摆切换提示: {screen}"
+        );
+    }
+
+    /// 观察子 agent 时浮层里不画思考行：那一视图的 /model 只切模型
+    #[tokio::test]
+    async fn the_model_picker_hides_the_thinking_row_for_a_sub_agent() {
+        use wem_protocol::wire::agent::config::ThinkingLevelView;
+
+        let mut app = crate::tests::test_app().await;
+        app.agent.models = vec![crate::tests::model_entry(
+            "glm/glm-5.3",
+            ThinkingLevelView::Medium,
+            &[
+                ThinkingLevelView::Off,
+                ThinkingLevelView::Medium,
+                ThinkingLevelView::High,
+            ],
+        )];
+        app.units
+            .apply_roster(crate::tests::roster_with(&["s1"], &[]));
+        app.units
+            .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
+        app.open_model_picker();
+
+        let screen = model_picker_screen(&mut app);
+        assert!(screen.contains("glm/glm-5.3"), "模型列表照常画: {screen}");
+        assert!(
+            !screen.contains("思考"),
+            "子 agent 视图不画思考行: {screen}"
+        );
+        assert!(!screen.contains("←/→"), "{screen}");
     }
 }

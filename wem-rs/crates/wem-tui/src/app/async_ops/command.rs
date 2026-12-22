@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
+use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::event::QuestionReplyView;
+use wem_protocol::wire::agent::model::ModelEntryView;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::rewind::RewindPointView;
 use wem_protocol::wire::agent::session::{CreateSessionRequest, SessionSnapshot, SessionSummary};
@@ -107,6 +109,9 @@ pub(crate) enum BackendCommand {
         /// 目标 agent：None = 主 agent；Some = 观察中的子 agent
         agent_id: Option<String>,
         model: String,
+        /// 同一次请求里要设的会话级思考档位（模型浮层里按过 ←/→ 才有）：
+        /// None = 不改会话档。带 agent_id 时一定是 None——daemon 不接受两者同现
+        thinking: Option<ThinkingLevelView>,
     },
     SetDefaultModel {
         model: String,
@@ -403,11 +408,13 @@ pub(crate) enum CommandOutcome {
         result: Result<Vec<SessionSummary>, String>,
     },
     /// agent.model.list 的清单
-    ModelsListed(Result<Vec<String>, String>),
+    ModelsListed(Result<Vec<ModelEntryView>, String>),
     ModelSet {
         /// 目标 agent（None = 主 agent）；回执按它点名，不说「切了」却不说给谁
         agent_id: Option<String>,
         model: String,
+        /// 同一次请求里设的会话级思考档位（None = 没动档位）
+        thinking: Option<ThinkingLevelView>,
         result: Result<(), String>,
     },
     DefaultModelSet {
@@ -438,7 +445,7 @@ pub(crate) enum CommandOutcome {
     ConfigSaved {
         write: Result<(), String>,
         refreshed: Option<serde_json::Value>,
-        models: Option<Vec<String>>,
+        models: Option<Vec<ModelEntryView>>,
         switched: Option<(String, Result<(), String>)>,
     },
     ProviderModelsLoaded(Result<Vec<String>, String>),

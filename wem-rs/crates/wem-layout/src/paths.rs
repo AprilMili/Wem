@@ -17,7 +17,8 @@
 //! - WEM_DATA_ROOT：数据根目录整个搬家（优先级最高）
 //! - WEM_CONFIG：直接指定配置文件，跳过下面的查找
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 /// 配置文件名（各级查找共用）
 pub const CONFIG_FILE_NAME: &str = "wem.json";
@@ -98,34 +99,76 @@ pub fn session_dir(session_id: &str) -> PathBuf {
     sessions_root().join(session_id)
 }
 
-/// 把请求路径收进 `base` 之内：相对路径按 `base` 解析，绝对路径原样但同样要在
-/// `base` 内。纯词法判断，不碰文件系统（目标文件可能还不存在）。
+/// 把请求路径按 `base` 解析成规范形态：相对路径按 `base` 补全，绝对路径原样；
+/// 去掉 `\\?\` 长路径前缀，`.` 丢掉，`..` 与前一段抵消。纯词法，不碰文件系统
+///（目标文件可能还不存在），也不判越界——越界判定在 contained_path；只要形态
+/// 不判边界的调用方（权限判定记的事实时）直接用它。
 ///
-/// 这是越界的**第一道**（调用方入口处）；权限引擎的路径规则是第二道网，
-/// 它不该是唯一防线
-///
-/// 同一个目录在 Windows 上会写出好几种形态：带 `\\?\` 长路径前缀（canonicalize
-/// 的产物）、盘符或目录大小写不同、尾部多一个分隔符。前缀判定若不按这些形态
-/// 归一，合法的目录内路径会被判成越界——这里统一处理，输出的路径也不带 `\\?\`
-pub fn contained_path(
-    base: &std::path::Path,
-    requested: &std::path::Path,
-) -> Result<PathBuf, String> {
-    let base = strip_verbatim(base);
+/// 折叠之后拿去打开的路径里没有 `..`：内核不会再沿 `..` 穿过任何符号链接，
+/// 符号链接指向哪里由调用方按真实位置另判（工具层在执行前展开，见
+/// wem-agent 的 tools/shared/paths）
+pub fn resolve_path(base: &Path, requested: &Path) -> PathBuf {
     let joined = if requested.is_absolute() {
         strip_verbatim(requested)
     } else {
-        base.join(requested)
+        strip_verbatim(base).join(requested)
     };
-    let joined = strip_verbatim(&joined);
-    if joined
-        .components()
-        .any(|component| component == std::path::Component::ParentDir)
-        || !within(&base, &joined)
-    {
+    fold(&joined)
+}
+
+/// 把请求路径收进 `base` 之内：resolve_path 之后，结果必须以 `base` 为前缀。
+/// `src/../a.rs` 这种折完还在目录里的路径照常通过；`../x` 与指向目录外的绝对
+/// 路径都拒绝。
+///
+/// 这是越界的**第一道**（调用方入口处）；符号链接指向目录外的情形它看不见，
+/// 调用方对已存在的目标 canonicalize 之后再判一次；权限引擎的路径规则是第三道
+pub fn contained_path(base: &Path, requested: &Path) -> Result<PathBuf, String> {
+    let base = strip_verbatim(base);
+    let resolved = resolve_path(&base, requested);
+    if !within(&base, &resolved) {
         return Err("路径在工作目录之外".to_string());
     }
-    Ok(joined)
+    Ok(resolved)
+}
+
+/// 折叠 `.` 与 `..`。相对路径开头的 `.` 留着：它是「相对于基准」的标记，丢了
+/// 就判不出还不在基准内；折不掉的 `..`（往上爬出了起点）原样留在开头，交给
+/// 前缀判定去拒
+fn fold(path: &Path) -> PathBuf {
+    let mut prefix = PathBuf::new();
+    let mut parts: Vec<OsString> = Vec::new();
+    let mut leading_parents = 0usize;
+    let mut leading_dot = false;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => prefix.push(component.as_os_str()),
+            Component::CurDir => {
+                if prefix.as_os_str().is_empty() && parts.is_empty() && leading_parents == 0 {
+                    leading_dot = true;
+                }
+            }
+            Component::ParentDir => {
+                // 有根的路径，根上的 `..` 留在根（/../etc 与 /etc 同一处；Windows 的
+                // \..\etc 同理，它没有盘符前缀，is_absolute 是 false 但有根）
+                if parts.pop().is_none() && !path.has_root() {
+                    leading_parents += 1;
+                    leading_dot = false;
+                }
+            }
+            Component::Normal(part) => parts.push(part.to_os_string()),
+        }
+    }
+    let mut out = prefix;
+    for _ in 0..leading_parents {
+        out.push("..");
+    }
+    if leading_dot {
+        out.push(".");
+    }
+    for part in parts {
+        out.push(part);
+    }
+    out
 }
 
 /// 前缀判定按平台语义：Windows 的路径不区分大小写，而字符串前缀比较是敏感的
@@ -149,8 +192,9 @@ fn within(base: &std::path::Path, joined: &std::path::Path) -> bool {
 }
 
 /// 去掉 Windows 的长路径 / 设备前缀（`\\?\`、`\\.\`）：它不是路径的一部分，
-/// 只是 canonicalize 的一种写法
-pub(super) fn strip_verbatim(path: &std::path::Path) -> PathBuf {
+/// 只是 canonicalize 的一种写法。权限规则按普通绝对路径匹配，带前缀的路径
+/// 到了引擎那里一条规则都对不上
+pub fn strip_verbatim(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     match text
         .strip_prefix(r"\\?\")
@@ -214,7 +258,7 @@ fn home_dir() -> PathBuf {
 }
 
 /// 全局助手的默认工作区（~/.wem/workspace；相对路径的草稿/临时产物落点，
-/// 绝对路径仍可自由触达任意位置——工具层无目录硬限制）
+/// 也是它的文件工具的边界：模型给的路径越出它就被拒，与文件夹会话同一条规矩）
 pub fn assistant_working_dir() -> PathBuf {
     wem_home().join("workspace")
 }
@@ -336,14 +380,14 @@ mod tests {
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
     }
 
-    /// 越界判定：`..` 组件与落在工作目录之外的绝对路径都要拒绝，目录内原样通过
+    /// 越界判定：爬出目录的 `..` 与落在工作目录之外的绝对路径都要拒绝，目录内原样通过
     #[test]
     fn contained_path_rejects_parent_dir_and_outside_absolute_paths() {
         let base = std::path::Path::new("/work/session");
         assert!(contained_path(base, std::path::Path::new("a/b")).is_ok());
         assert!(
             contained_path(base, std::path::Path::new("../escape")).is_err(),
-            ".. 组件必须拒"
+            "爬出目录的 .. 必须拒"
         );
         assert!(
             contained_path(base, std::path::Path::new("/etc/passwd")).is_err(),
@@ -353,10 +397,56 @@ mod tests {
             contained_path(base, std::path::Path::new("/work/session/x")).is_ok(),
             "目录内的绝对路径照常通过"
         );
+        assert!(
+            contained_path(base, std::path::Path::new("a/../../escape")).is_err(),
+            "先下再上、净效果爬出目录的也要拒"
+        );
+    }
+
+    /// `..` 折叠而不是一律拒：折完还在目录里的（src/../a.rs）通过并交回折叠后的
+    /// 形态——拿去打开的路径里没有 `..`，符号链接穿不过去
+    #[test]
+    fn parent_dirs_are_folded_when_they_stay_inside() {
+        let base = std::path::Path::new("/work/session");
+        assert_eq!(
+            resolve_path(base, std::path::Path::new("src/../a.rs")),
+            PathBuf::from("/work/session/a.rs")
+        );
+        assert_eq!(
+            resolve_path(base, std::path::Path::new("./src/./b/../c.rs")),
+            PathBuf::from("/work/session/src/c.rs")
+        );
+        assert_eq!(
+            resolve_path(base, std::path::Path::new("src")),
+            PathBuf::from("/work/session/src"),
+            "目录内的 .. 折叠后通过"
+        );
+        // 绝对路径根上的 .. 留在根：/../etc 与 /etc 同一处，不会拼出 ../etc 这种怪形态
+        assert_eq!(
+            resolve_path(base, std::path::Path::new("/../etc")),
+            PathBuf::from("/etc")
+        );
+        // 相对基准 + 爬出起点的 ..：折不掉的 .. 留在开头，前缀判定据此拒
+        assert_eq!(
+            resolve_path(Path::new("."), Path::new("../x")),
+            PathBuf::from("../x")
+        );
+        assert_eq!(
+            resolve_path(Path::new("."), Path::new("../..")),
+            PathBuf::from("../.."),
+            "两层 .. 不能折成一层"
+        );
+        assert_eq!(
+            resolve_path(Path::new("."), Path::new("a.rs")),
+            PathBuf::from("./a.rs"),
+            "相对基准开头的 . 留着，不然判不出还在基准内"
+        );
+        assert!(contained_path(Path::new("."), Path::new("a.rs")).is_ok());
+        assert!(contained_path(Path::new("."), Path::new("../a.rs")).is_err());
     }
 
     /// 同一个目录的几种写法都算在目录内：带 `\\?\` 长路径前缀、尾部多一个分隔符；
-    /// 输出不带前缀。带 `..` 的相对路径仍然拒
+    /// 输出不带前缀
     #[test]
     fn contained_path_normalizes_the_shapes_of_the_same_directory() {
         let base = std::path::Path::new(r"L:\CCSpace\Wem");
@@ -387,10 +477,10 @@ mod tests {
             "尾部斜杠不是另一个目录"
         );
 
-        // 带 `..` 的相对路径无论怎么绕都拒
-        assert!(
-            contained_path(base, std::path::Path::new("src/../a.rs")).is_err(),
-            ".. 组件必须拒"
+        // 折完还在目录内的 .. 通过，并交回折叠后的形态
+        assert_eq!(
+            contained_path(base, std::path::Path::new("src/../a.rs")),
+            Ok(PathBuf::from(r"L:\CCSpace\Wem\a.rs"))
         );
     }
 

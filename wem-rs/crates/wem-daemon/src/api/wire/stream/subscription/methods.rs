@@ -11,7 +11,6 @@ use wem_protocol::wire::jsonrpc::{Id, Response};
 
 use super::forward::{forward_agent_events, forward_session_metadata};
 use super::watermark::resume_or_snapshot;
-use crate::api::DEFAULT_HISTORY_LIMIT;
 use crate::api::error::{AppError, map_snapshot_error, to_response};
 use crate::api::wire::connection::{Connection, WsState};
 use crate::api::wire::projection::outbound::{agent_view, session_view};
@@ -217,10 +216,12 @@ pub(crate) async fn agent_subscribe(
             session_id,
             agent_id,
             params.get("cursor").and_then(Value::as_str),
-            params
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_HISTORY_LIMIT) as usize,
+            crate::api::history_limit(
+                params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as usize),
+            ),
         )
         .await
     {

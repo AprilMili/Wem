@@ -1,11 +1,8 @@
 //! 判决与回执 — 为什么这么判，以及用户怎么答。
 //!
-//! 三种词各说一件事：DecisionReason（这次为什么问 / 为什么放行）、RuleUpdate
-//! （用户选「始终允许/始终拒绝」时产生的一条规则变更）、ApprovalDecision（弹窗
-//! 四态的选择）。都出线：出线的那一份在 wem-protocol 的 wire/agent/permission，
-//! 由 daemon 投影。
-
-use serde::{Deserialize, Serialize};
+//! 三种词各说一件事：DecisionReason（这次为什么问 / 为什么拒绝 / 为什么放行）、
+//! RuleUpdate（引擎随 Ask 给出的规则建议）、ApprovalDecision（弹窗四态的选择）。
+//! 都出线：出线的那一份在 wem-protocol 的 wire/agent/permission，由 daemon 投影。
 
 use super::rule::{Behavior, PermissionRule, RuleSource, RuleValue};
 
@@ -20,7 +17,7 @@ use super::rule::{Behavior, PermissionRule, RuleSource, RuleValue};
 ///
 /// 这条路让「执行必须先过权限门」成为类型事实，而不是执行链上某个调用点的
 /// 自觉。行为面由 runtime 的 tool_gate 测试钉住。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clearance(());
 
 impl Clearance {
@@ -29,24 +26,36 @@ impl Clearance {
         Self(())
     }
 
-    /// 测试用凭据：用例直接驱动工具本体时用（生产代码里没有这条通道）
+    /// 测试用凭据：用例直接驱动工具本体时用。只在依赖方的测试构建里存在
+    ///（wem-agent 的 dev-dependency 打开 test-support）——正式构建里签发凭据
+    /// 的路只有 grant 一条，不变量不靠自觉守
+    #[cfg(feature = "test-support")]
     pub fn for_test() -> Self {
         Self(())
     }
 }
 
-/// 决策原因 — 供界面呈现「为什么问 / 为什么允许」，也用于审计与排查
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 决策原因 — 供界面呈现「为什么问 / 为什么拒绝 / 为什么放行」，也用于审计与排查
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecisionReason {
     Rule {
         rule: PermissionRule,
     },
+    /// 来源提示的 Confirm 要求确认（内置危险识别或工具自声明的破坏性）
     SafetyCheck {
         reason: String,
     },
     /// 进程式钩子要求确认（PreToolUse 的 ask）：与安全检查区分开——界面
     /// 显示的原因不同，排查时也要能看出是脚本在问而不是内置的危险识别
     Hook {
+        reason: String,
+    },
+    /// 权限配置读不出来或解析失败：引擎 fail-closed，拒绝全部调用
+    ConfigError {
+        detail: String,
+    },
+    /// 工具级硬阻断（ToolVerdict::Forbid），任何规则豁免不了
+    Forbid {
         reason: String,
     },
     /// 免打扰（bypass）开关放行——与「无规则命中」可区分，日志/界面
@@ -56,8 +65,9 @@ pub enum DecisionReason {
     Default,
 }
 
-/// 用户在弹窗选「始终允许/始终拒绝」时产生
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 引擎随 Ask 给出的规则建议：用户选「始终允许 / 始终拒绝」时落的就是这条值，
+/// 客户端按按键决定方向（a 落 allow、d 落 deny）
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleUpdate {
     AddRules {
         destination: RuleSource,
@@ -71,7 +81,8 @@ pub enum RuleUpdate {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 用户在弹窗的选择（四态）
+#[derive(Debug, Clone)]
 pub enum ApprovalDecision {
     AllowOnce,
     AllowAlways { rule: RuleValue },

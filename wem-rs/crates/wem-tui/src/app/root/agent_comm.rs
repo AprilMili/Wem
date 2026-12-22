@@ -269,7 +269,8 @@ impl Outgoing {
 
 pub struct AgentComm {
     pub client: Arc<dyn DaemonApi>,
-    pub models: Vec<String>,
+    /// 模型清单（每条带选择串、能选的思考档、跟随下层时的生效档）
+    pub models: Vec<wem_protocol::wire::agent::model::ModelEntryView>,
     pub session_id: String,
     /// 主 agent 事件订阅（启动即订、常驻不释放——后台任务完成等异步通知在
     /// 空闲时也要收；事件按会话 focus 过滤，切会话无需重订阅）
@@ -305,7 +306,11 @@ pub struct AgentComm {
 }
 
 impl AgentComm {
-    pub fn new(client: Arc<dyn DaemonApi>, models: Vec<String>, session_id: String) -> Self {
+    pub fn new(
+        client: Arc<dyn DaemonApi>,
+        models: Vec<wem_protocol::wire::agent::model::ModelEntryView>,
+        session_id: String,
+    ) -> Self {
         // 三条事件流一次性订阅（broadcast receiver 常驻，不随 loop 重建）。
         // 主事件流必须在这里订上：空闲期的系统通知 / 用量 / 待审批不经过
         // 「用户先发一条消息」，等 ChatStarted 才订阅就会整段收不到

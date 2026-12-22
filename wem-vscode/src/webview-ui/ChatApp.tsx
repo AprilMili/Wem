@@ -48,8 +48,10 @@ import type {
 } from './types'
 import type { AgentStreamEvent } from './generated/AgentStreamEvent'
 import type { CompactStatus } from './generated/CompactStatus'
+import type { ReadinessLevelView } from './generated/ReadinessLevelView'
 import type { RosterEntryView } from './generated/RosterEntryView'
 import type { SessionMetadataNotification } from './generated/SessionMetadataNotification'
+import type { ThinkingLevelView } from './generated/ThinkingLevelView'
 import { rpcNotifications } from './generated/rpcMethods'
 
 const THINKING_OPTIONS = [
@@ -322,7 +324,7 @@ export function ChatApp(): React.ReactElement {
     settingsSyncRef.current = Promise.resolve(true)
     resetChatIds()
     setChat(emptyChatState(sessionId))
-    setAgents(snapshot.roster.sub_agents)
+    setAgents([snapshot.roster.main_agent, ...snapshot.roster.sub_agents])
     setSelectedAgent('main')
     await refreshSessions(folder)
     setScreen('chat')
@@ -388,7 +390,7 @@ export function ChatApp(): React.ReactElement {
   function syncSessionSettings(input: {
     sessionId: string
     model?: string
-    thinking?: string | null
+    thinking?: ThinkingLevelView | null
   }): Promise<boolean> {
     const operation = updateSessionModel(input)
       .then(() => true)
@@ -436,6 +438,8 @@ export function ChatApp(): React.ReactElement {
   )
   // 当前模型在会话配置里是裸名、清单条目是选择串：下拉值与标题按模型部分对到条目
   const currentModelEntry = models.find((entry) => modelMatches(entry, model)) ?? ''
+  const selectedAgentView = agents.find((agent) => agent.id === selectedAgent)
+  const readiness = selectedAgentView?.readiness ?? []
 
   if (error) return <div className="state-page error">初始化失败：{error}</div>
   if (!ready) {
@@ -480,6 +484,7 @@ export function ChatApp(): React.ReactElement {
               {agent.id === 'main'
                 ? '主 Agent'
                 : agent.name || agent.summary || agent.id.slice(0, 8)}
+              {agent.readiness.length > 0 ? ' ⚠' : ''}
             </option>
           ))}
         </select>
@@ -599,6 +604,23 @@ export function ChatApp(): React.ReactElement {
             setChat((current) => ({ ...current, pendingQuestions: [] }))
           }
         />
+      )}
+
+      {/* 装配自检：跑不起来或第一次用到那一块才会碰壁的原因，挂在输入区上方 */}
+      {readiness.length > 0 && (
+        <div className="readiness" role="status">
+          <strong className="readiness-head">
+            <span aria-hidden>⚠</span> 装配自检有发现
+          </strong>
+          {readiness.map((finding, index) => (
+            <span
+              key={index}
+              className={finding.level === 'error' ? 'readiness-error' : undefined}
+            >
+              {readinessLabel(finding.level)} {finding.message}
+            </span>
+          ))}
+        </div>
       )}
 
       <footer className="composer">
@@ -816,6 +838,21 @@ function compactBadge(compact: CompactStatus): React.ReactElement | null {
       {compact === 'running' ? '压缩中' : '待应用'}
     </span>
   )
+}
+
+/** 装配自检发现的一档：档位词与 TUI 的 /status 同一套 */
+function readinessLabel(level: ReadinessLevelView): string {
+  switch (level) {
+    case 'error':
+      return '[错误]'
+    case 'warning':
+      return '[警告]'
+    default: {
+      // 档位表新增一档而这里没跟上：编译期报错；运行期如实写下陌生档位
+      const unknown: never = level
+      return `[${String(unknown)}]`
+    }
+  }
 }
 
 function EntryView({ entry }: { entry: Entry }): React.ReactElement {

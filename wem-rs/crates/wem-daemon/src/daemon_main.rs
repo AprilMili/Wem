@@ -16,3 +16,14 @@ pub async fn run_daemon(host: &str, port: u16) -> Result<(), std::io::Error> {
     let addr = format!("{host}:{port}");
     crate::api::run_server(&addr, ctx).await
 }
+
+/// 启动一个服务中的 daemon：完整初始化（配置、数据库、内核、知识库）后在 bind 上
+/// 监听，交回地址与停机开关。
+///
+/// 发现文件与退休看门狗是常驻进程的生命周期，在 run_daemon 那一侧；这里只把服务
+/// 起起来，供集成测试从公开入口走完整链路（WS 握手 → RPC → 落库/落盘）
+pub async fn serve(bind: &str) -> Result<crate::ServingDaemon, std::io::Error> {
+    let ctx = crate::init::init().await;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    crate::api::server::serve_bound(listener, ctx).await
+}

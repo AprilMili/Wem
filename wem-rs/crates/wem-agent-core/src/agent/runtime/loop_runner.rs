@@ -636,6 +636,8 @@ impl AgentLoop {
     async fn prepare_step(&self, turn: &Turn) -> Result<StepInput, AgentError> {
         let model = turn.model.model.clone();
         let api = turn.model.api.clone();
+        // 权限引擎的锁只包这一次读取，不与运行时锁嵌套
+        let permission_bypass = turn.components.permission.lock().await.snapshot().bypass;
 
         let request = {
             let rt = self.runtime.lock().await;
@@ -660,6 +662,7 @@ impl AgentLoop {
                 tools: turn.components.tools.clone(),
                 tool_names,
                 api: api.clone(),
+                permission_bypass,
             }
         };
         // 上下文只有一个出口：统一走组装器

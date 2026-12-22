@@ -21,9 +21,11 @@ import {
   type ThinkingLevel,
   THINKING_OPTIONS,
   blocksText,
+  readinessLine,
   thinkingText,
 } from '@/stores/chat-kit'
 import type { ApprovalDecision, QuestionAnswerView, UserQuestionView } from '@/api/types'
+import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 import { useFolderStore } from '@/stores/folderStore'
@@ -60,6 +62,8 @@ export interface ChatViewProps {
   models: string[]
   model: string
   thinking: ThinkingLevel
+  /** 当前观察成员的装配自检发现：非空时在输入区上方列出「档位 + 原因」 */
+  readiness: ReadinessFindingView[]
   placeholder: string
   emptyTitle: string
   /** 空态补充说明；没有有用信息就不给（别写「开始你的第一次对话吧」这类） */
@@ -80,7 +84,7 @@ export interface ChatViewProps {
 // ─── 主组件 ────────────────────────────────────────────────────
 
 export function ChatView(props: ChatViewProps) {
-  const { ctx, variant, header, commands, thinking, model, models } = props
+  const { ctx, variant, header, commands, thinking, model, models, readiness } = props
   const { entries, streaming, pendingApproval, pendingQuestions, activity, lastNotice, usage } = ctx
   const currentModelEntry = models.find((entry) => modelMatches(entry, model)) ?? ''
   const [input, setInput] = useState('')
@@ -429,6 +433,27 @@ export function ChatView(props: ChatViewProps) {
           questions={pendingQuestions}
           onAnswer={props.onAnswerQuestions}
         />
+      )}
+
+      {/* 装配自检：跑不起来或第一次用到那一块才会碰壁的原因，挂在输入区上方 */}
+      {readiness.length > 0 && (
+        <div
+          role="status"
+          className="shrink-0 border-t border-border px-6 py-2 text-xs space-y-1 bg-amber-500/10"
+        >
+          <div className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
+            <span aria-hidden>⚠</span>
+            <span>装配自检有发现</span>
+          </div>
+          {readiness.map((finding, index) => (
+            <p
+              key={index}
+              className={finding.level === 'error' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'}
+            >
+              {readinessLine(finding)}
+            </p>
+          ))}
+        </div>
       )}
 
       {/* 输入区 */}

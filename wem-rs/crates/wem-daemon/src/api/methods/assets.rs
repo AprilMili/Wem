@@ -1,5 +1,7 @@
 //! assets.*：资源（图片等）进文档的包。
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use wem_protocol::wire::knowledge::AssetsPutParams;
@@ -10,17 +12,24 @@ use crate::api::wire::reply::{decode, decode_base64, to_value};
 use crate::knowledge::Knowledge;
 
 /// 进包要改文件，和改文档一样走工作空间的锁
-pub(crate) fn put(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) async fn put(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: AssetsPutParams = decode(params)?;
     let bytes = decode_base64(&p.data)
         .map_err(|error| AppError::BadRequest(format!("data 解不开 base64: {error}")))?;
-    to_value(outbound::assets_put_result_view(knowledge.put_asset(
-        &p.workspace,
-        &p.doc_id,
-        p.version.as_deref(),
-        bytes,
-        p.mime.as_deref(),
-    )?))
+    let knowledge = knowledge.clone();
+    let put = crate::api::blocking(move || {
+        knowledge
+            .put_asset(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                bytes,
+                p.mime.as_deref(),
+            )
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::assets_put_result_view(put))
 }
 
 #[cfg(test)]
@@ -38,7 +47,7 @@ mod tests {
     async fn an_asset_can_be_put_into_a_document_and_read_back() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "笔记");
+        let doc = new_document(&fixture, "笔记").await;
         let doc_id = doc["document"]["id"].as_str().unwrap();
         let mut events = fixture.knowledge.subscribe();
 
@@ -47,6 +56,7 @@ mod tests {
             &fixture.with_workspace(json!({ "doc_id": doc_id, "mime": "image/png", "data": data })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         let asset_id = uploaded["asset_id"].as_str().unwrap();
         assert_eq!(asset_id.len(), 32);
@@ -73,6 +83,7 @@ mod tests {
             &fixture.with_workspace(json!({ "doc_id": doc_id, "data": data })),
             &fixture.knowledge,
         )
+        .await
         .unwrap();
         assert_eq!(again["asset_id"], uploaded["asset_id"]);
 
@@ -80,6 +91,7 @@ mod tests {
             &fixture.with_workspace(json!({ "doc_id": doc_id, "data": "***" })),
             &fixture.knowledge,
         )
+        .await
         .unwrap_err();
         assert!(matches!(bad, AppError::BadRequest(_)), "{bad}");
     }

@@ -1,13 +1,12 @@
 //! PermissionEngine — 权限引擎实现
 //!
 //! 判定链（check 方法，顺序是不变量）：
-//! 合并风险结论中的 Forbid → deny → 免打扰短路放行 → Session allow → ask →
-//! 合并风险结论中的 Confirm → 默认放行。
-//!
+//! 配置错误全拒 → 工具 Forbid → deny 规则 → 免打扰放行 → Session allow 豁免 →
+//! ask 规则 → 来源提示的 Confirm → 缺省放行。
+//! 前三步是拒绝段，命中即返回；之后的放行只有两种来由——豁免（免打扰、Session
+//! allow）与链尾缺省。豁免只在第 4 步判一次：后面的两个询问点不再各自找豁免。
 
 use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
 
 use super::decision::{ApprovalDecision, Clearance, DecisionReason, RuleUpdate};
 use super::rule::{Behavior, PermissionRule, RuleSource, RuleValue, command_matches, path_matches};
@@ -16,7 +15,7 @@ use super::verdict::ToolVerdict;
 /// 权限配置无法读取或解析。引擎保留错误并 fail-closed，不能把损坏文件
 /// 当成“没有规则”；否则 deny/ask 会静默消失。加载与解析在业务侧
 ///（permissions.json 的形状与文件位置是业务的事），这里只收事实。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionConfigError {
     pub path: PathBuf,
     pub message: String,
@@ -46,20 +45,16 @@ pub struct PermissionSnapshot {
 /// 引擎 check() 的返回值：这次调用放不放行、为什么。出线的是它携带的
 /// DecisionReason 与 RuleUpdate（随 PermissionRequired 事件与审批快照走），
 /// 决策本身只在进程内传递
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "behavior", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow {
         reason: DecisionReason,
-        /// 放行凭据：执行上下文（ToolContext）的构造前提，只有本引擎能签发。
-        /// 出线不需要它，所以序列化时跳过
-        #[serde(skip)]
+        /// 放行凭据：执行上下文（ToolContext）的构造前提，只有本引擎能签发
         clearance: Clearance,
     },
     Ask {
         message: String,
         reason: DecisionReason,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         suggestions: Vec<RuleUpdate>,
     },
     Deny {
@@ -85,39 +80,67 @@ pub struct ToolFacts<'a> {
     pub paths: &'a [PathBuf],
     /// 要跑的命令（ShellTool::command_target）
     pub command: Option<&'a str>,
-    /// 外部来源给出的风险提示；只能收紧，不能放宽规则
+    /// 外部来源给出的风险提示；只能收紧，不能放宽规则。Confirm 的豁免键是
+    /// 本次调用的第三个可匹配值——MCP 这类既无命令也无路径的工具，规则靠它落
     pub provider_verdict: Option<ToolVerdict>,
 }
 
-// ─── RuleSet ───────────────────────────────────────────────────
+// ─── 匹配 ─────────────────────────────────────────────────────
 
-/// 规则匹配器（持有本次调用的 path/command，供 RuleSet 匹配判断）
+/// 规则匹配器：一次调用的全部可匹配值，规则集拿它判断一条规则命中没有。
+///
+/// 带内容的规则命中任一可匹配值即命中（收紧方向取并集）：命令按命令语义
+///（前缀 / 精确）、路径按 glob、来源提示的豁免键按字面相等。豁免键是「以后都
+/// 允许」落规则时的值，既无命令也无路径的调用只能靠它豁免
 struct RuleMatcher<'a> {
     tool_name: &'a str,
     paths: &'a [PathBuf],
     command: Option<&'a str>,
+    allow_key: Option<&'a str>,
     working_dir: &'a Path,
 }
 
 impl<'a> RuleMatcher<'a> {
+    fn new(call: &'a ToolFacts<'a>, working_dir: &'a Path) -> Self {
+        Self {
+            tool_name: call.name,
+            paths: call.paths,
+            command: call.command,
+            allow_key: match &call.provider_verdict {
+                Some(ToolVerdict::Confirm { allow_key, .. }) => Some(allow_key.as_str()),
+                _ => None,
+            },
+            working_dir,
+        }
+    }
+
+    /// 只看一条路径：多路径调用逐路径判覆盖用，其余事实照带
+    fn for_path(&self, path: &'a PathBuf) -> Self {
+        Self {
+            tool_name: self.tool_name,
+            paths: std::slice::from_ref(path),
+            command: self.command,
+            allow_key: self.allow_key,
+            working_dir: self.working_dir,
+        }
+    }
+
     fn matches(&self, rule: &PermissionRule) -> bool {
         if rule.value.tool_name != self.tool_name {
             return false;
         }
-        match &rule.value.rule_content {
-            None => true, // tool-wide 匹配所有
-            Some(content) => {
-                if let Some(cmd) = self.command {
-                    command_matches(content, cmd)
-                } else if !self.paths.is_empty() {
-                    self.paths
-                        .iter()
-                        .any(|path| path_matches(content, path.as_path(), self.working_dir))
-                } else {
-                    false
-                }
-            }
-        }
+        let Some(content) = &rule.value.rule_content else {
+            return true; // tool-wide 匹配所有
+        };
+        self.command
+            .is_some_and(|command| command_matches(content, command))
+            || self
+                .paths
+                .iter()
+                .any(|path| path_matches(content, path, self.working_dir))
+            || self
+                .allow_key
+                .is_some_and(|allow_key| allow_key == content.as_str())
     }
 
     /// 本次调用对应某条规则的具体值（「以后都允许」建议的载体）。
@@ -127,7 +150,7 @@ impl<'a> RuleMatcher<'a> {
         } else if let Some(content) = &rule.value.rule_content {
             self.paths
                 .iter()
-                .find(|path| path_matches(content, path.as_path(), self.working_dir))
+                .find(|path| path_matches(content, path, self.working_dir))
                 .map(|path| RuleValue::with_content(self.tool_name, path.to_string_lossy()))
                 .unwrap_or_else(|| rule.value.clone())
         } else {
@@ -136,10 +159,10 @@ impl<'a> RuleMatcher<'a> {
     }
 }
 
-/// 规则集 — deny / ask / allow 三组。
-/// allow 组豁免合并风险结论中的 Confirm 档（「以后都允许」落的规则），
-/// 不豁免 deny 与 ask 规则。组内按 source 优先级降序（Session 在前）。
-#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+/// 规则集 — deny / ask / allow 三组。allow 组是豁免档（「以后都允许」落的规则）：
+/// 豁免 ask 规则与来源提示的 Confirm，不豁免 deny 与工具 Forbid。
+/// 组内按 source 优先级降序（Session 在前）。
+#[derive(Debug, Default, Clone)]
 pub struct RuleSet {
     deny: Vec<PermissionRule>,
     ask: Vec<PermissionRule>,
@@ -185,33 +208,29 @@ impl RuleSet {
         self.group(behavior).iter().find(|r| m.matches(r))
     }
 
-    /// 本次调用的全部路径都被同一组运行时 allow 规则覆盖才返回规则。
-    /// 无路径调用（命令/普通工具）退化为普通单次匹配。
-    fn find_full_runtime_allow(&self, call: &RuleMatcher<'_>) -> Option<&PermissionRule> {
+    /// Session allow 的豁免判定——allow 豁免的唯一判据，ask 规则与来源提示的
+    /// Confirm 都只认这里。带路径的调用要每条路径都被某条 Session allow 覆盖：
+    /// 一部分放行、另一部分该问，整体只能问；无路径调用就是一次普通匹配。
+    /// 多条路径由不同规则覆盖时，返回第一条路径命中的那条
+    fn find_covering_session_allow(&self, call: &RuleMatcher<'_>) -> Option<&PermissionRule> {
         if call.paths.is_empty() {
-            return self
-                .group(Behavior::Allow)
-                .iter()
-                .find(|rule| rule.source == RuleSource::Session && call.matches(rule));
+            return self.find_session_allow(call);
         }
         let mut covering = None;
         for path in call.paths {
-            let one = RuleMatcher {
-                tool_name: call.tool_name,
-                paths: std::slice::from_ref(path),
-                command: call.command,
-                working_dir: call.working_dir,
-            };
-            let rule = self
-                .group(Behavior::Allow)
-                .iter()
-                .find(|rule| rule.source == RuleSource::Session && one.matches(rule))?;
+            let rule = self.find_session_allow(&call.for_path(path))?;
             covering.get_or_insert(rule);
         }
         covering
     }
 
-    /// 追加运行时规则（审批沉淀，最高优先级，插组首；去重）
+    fn find_session_allow(&self, m: &RuleMatcher<'_>) -> Option<&PermissionRule> {
+        self.group(Behavior::Allow)
+            .iter()
+            .find(|rule| rule.source == RuleSource::Session && m.matches(rule))
+    }
+
+    /// 追加会话规则（审批沉淀，最高优先级，插组首；去重）
     pub fn add_runtime(&mut self, value: RuleValue, behavior: Behavior) {
         let group = self.group_mut(behavior);
         group.retain(|r| r.value != value);
@@ -223,11 +242,6 @@ impl RuleSet {
                 value,
             },
         );
-    }
-
-    pub fn remove(&mut self, source: RuleSource, value: &RuleValue, behavior: Behavior) {
-        self.group_mut(behavior)
-            .retain(|r| !(r.source == source && r.value == *value));
     }
 
     /// 全部规则快照（deny、ask、allow 组依次；组内 source 优先级降序）。
@@ -245,20 +259,19 @@ impl RuleSet {
 // ─── PermissionEngine ──────────────────────────────────────────
 
 /// 权限引擎 — 持有规则集与免打扰开关。模型是「缺省放行」：没命中任何
-/// 收紧项就放行；收紧项 = deny 规则 / ask 规则 / 来源提示的 Confirm，
-/// 免打扰开关跳过其中 ask 规则的询问（deny 与工具级 Forbid 不受影响）
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// 收紧项就放行；收紧项 = deny 规则 / ask 规则 / 来源提示的 Confirm。
+/// 免打扰开关跳过其中 ask 规则的询问（deny 与工具级 Forbid 不受影响）；
+/// 配置加载失败时拒绝一切
+#[derive(Debug, Clone)]
 pub struct PermissionEngine {
     rules: RuleSet,
     /// 路径规则和工具事实共享的规范工作空间。工具给出的是按此目录解析后的
     /// 绝对路径；相对规则必须在这里先转成同一工作空间再匹配。
     working_dir: PathBuf,
     /// 加载失败的配置。非空时引擎 fail-closed，拒绝所有工具调用。
-    #[serde(default)]
     config_errors: Vec<PermissionConfigError>,
     /// 免打扰：true 时跳过 ask 规则的询问，deny 与 Forbid 仍生效。
     /// Global/Folder 配置任一处为 true 即生效
-    #[serde(default)]
     bypass: bool,
 }
 
@@ -298,18 +311,13 @@ impl PermissionEngine {
         &self.config_errors
     }
 
-    /// 核心决策入口。链序见模块注释；每一步只能收紧，没有「放行并跳过」。
-    pub fn check(&mut self, call: &ToolFacts<'_>) -> Decision {
-        let matcher = RuleMatcher {
-            tool_name: call.name,
-            paths: call.paths,
-            command: call.command,
-            working_dir: &self.working_dir,
-        };
-        let verdict = call.provider_verdict.clone();
+    /// 核心决策入口。链序见模块注释
+    pub fn check(&self, call: &ToolFacts<'_>) -> Decision {
+        let matcher = RuleMatcher::new(call, &self.working_dir);
+        let verdict = call.provider_verdict.as_ref();
 
-        // 配置损坏时无法证明 deny/ask 名单完整，必须拒绝全部工具调用。
-        // 错误留在引擎里供 /permissions 或启动日志展示，不静默降级为空规则。
+        // 0. 配置损坏时无法证明 deny/ask 名单完整，拒绝全部工具调用。
+        // 错误留在引擎里供 /permissions 或启动日志展示，不静默降级为空规则
         if !self.config_errors.is_empty() {
             let detail = self
                 .config_errors
@@ -319,15 +327,17 @@ impl PermissionEngine {
                 .join("; ");
             return Decision::Deny {
                 message: format!("权限配置加载失败，已拒绝全部工具调用：{detail}"),
-                reason: DecisionReason::Default,
+                reason: DecisionReason::ConfigError { detail },
             };
         }
 
         // 1. 工具 Forbid：硬阻断，任何规则豁免不了
-        if let Some(ToolVerdict::Forbid { reason }) = &verdict {
+        if let Some(ToolVerdict::Forbid { reason }) = verdict {
             return Decision::Deny {
                 message: reason.clone(),
-                reason: DecisionReason::Default,
+                reason: DecisionReason::Forbid {
+                    reason: reason.clone(),
+                },
             };
         }
 
@@ -339,9 +349,9 @@ impl PermissionEngine {
             };
         }
 
-        // 2.5 免打扰（bypass）：跳过 ask 规则，
-        // 直接放行。deny 与 Forbid 在上面已经生效——bypass 解决「被打扰」，
-        // 不是「无约束」；放行原因单列 Bypass，日志里能与「没命中规则」区分
+        // 3. 免打扰（bypass）：跳过下面所有询问。deny 与 Forbid 在上面已经生效——
+        // bypass 解决「被打扰」，不是「无约束」；放行原因单列 Bypass，日志里能
+        // 与「没命中规则」区分
         if self.bypass {
             return Decision::Allow {
                 reason: DecisionReason::Bypass,
@@ -349,18 +359,17 @@ impl PermissionEngine {
             };
         }
 
-        // 3. 运行时 allow 豁免：allow 压在 ask 之前——只认
-        // 运行时层（Global/Folder 的 allow 加载时已丢弃：缺省放行模型下
-        // 没有「常驻 allow」的意义）。用户对某命令/某路径「以后都允许」一次，
-        // 本作用域内不再打扰
-        if let Some(rule) = self.rules.find_full_runtime_allow(&matcher) {
+        // 4. Session allow 豁免——allow 豁免的唯一判据，ask 规则与来源提示的
+        // Confirm 都只认这里。只认 Session 层：allow 规则唯一的来源是审批沉淀，
+        // 配置文件的形状里没有 allow（缺省放行模型下没有「常驻 allow」的意义）
+        if let Some(rule) = self.rules.find_covering_session_allow(&matcher) {
             return Decision::Allow {
                 reason: DecisionReason::Rule { rule: rule.clone() },
                 clearance: Clearance::grant(),
             };
         }
 
-        // 4. ask 规则 → Ask（带「以后都允许」建议——审批浮层的 a 键由此可用）
+        // 5. ask 规则 → Ask（带「以后都允许」建议——审批浮层的 a 键由此可用）
         if let Some(rule) = self.rules.find_match(&matcher, Behavior::Ask) {
             return Decision::Ask {
                 message: format!("{} 匹配 ask 规则，需确认", call.name),
@@ -373,25 +382,8 @@ impl PermissionEngine {
             };
         }
 
-        // 5. 合并风险结论的 Confirm（来源提示）：allow 规则命中其豁免键则
-        // 跳过，否则询问
-        if let Some(ToolVerdict::Confirm { reason, allow_key }) = &verdict {
-            let allow_rule = PermissionRule {
-                source: RuleSource::Session, // 占位：匹配只看 value
-                behavior: Behavior::Allow,
-                value: RuleValue::with_content(call.name, allow_key),
-            };
-            if matcher.matches(&allow_rule)
-                && self
-                    .rules
-                    .find_match(&matcher, Behavior::Allow)
-                    .is_some_and(|r| r.value == allow_rule.value)
-            {
-                return Decision::Allow {
-                    reason: DecisionReason::Rule { rule: allow_rule },
-                    clearance: Clearance::grant(),
-                };
-            }
+        // 6. 来源提示的 Confirm → 没被第 4 步豁免就问；建议落的就是豁免键
+        if let Some(ToolVerdict::Confirm { reason, allow_key }) = verdict {
             return Decision::Ask {
                 message: format!("⚠ 该操作需确认：{reason}"),
                 reason: DecisionReason::SafetyCheck {
@@ -405,7 +397,7 @@ impl PermissionEngine {
             };
         }
 
-        // 6. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
+        // 7. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
         Decision::Allow {
             reason: DecisionReason::Default,
             clearance: Clearance::grant(),
@@ -413,10 +405,11 @@ impl PermissionEngine {
     }
 
     /// 应用用户审批决定（弹窗选择）。
-    /// DenyAlways 落 Session deny；AllowAlways 落 Session allow（豁免同键 Confirm）。
+    /// DenyAlways 落 Session deny；AllowAlways 落 Session allow（豁免 ask 规则与
+    /// 同键的 Confirm）。
     ///
     /// 返回值是放行凭据：用户点头就是一次放行，凭据同样由本引擎签发（见
-    /// Clearance）。拒绝的四种档里只有允许的两档给出凭据。
+    /// Clearance）。拒绝的两种档里只有允许的两档给出凭据。
     pub fn apply_approval(&mut self, dec: &ApprovalDecision) -> Option<Clearance> {
         match dec {
             ApprovalDecision::DenyAlways { rule } => {
@@ -431,38 +424,7 @@ impl PermissionEngine {
             ApprovalDecision::Deny => None,
         }
     }
-
-    /// 应用规则更新（SetMode / AddRules / RemoveRules）
-    /// 注：Session 规则即时生效；Global/Folder 落盘为 P2（规则管理 UI）
-    pub fn apply_rule_update(&mut self, update: &RuleUpdate) {
-        match update {
-            RuleUpdate::AddRules {
-                destination,
-                rules,
-                behavior,
-            } => {
-                if *destination == RuleSource::Session {
-                    for r in rules {
-                        self.rules.add_runtime(r.clone(), *behavior);
-                    }
-                }
-            }
-            RuleUpdate::RemoveRules {
-                destination,
-                rules,
-                behavior,
-            } => {
-                if *destination == RuleSource::Session {
-                    for r in rules {
-                        self.rules.remove(RuleSource::Session, r, *behavior);
-                    }
-                }
-            }
-        }
-    }
 }
-
-// Tests
 
 #[cfg(test)]
 mod tests {
@@ -520,11 +482,37 @@ mod tests {
         }
     }
 
+    /// MCP 工具的调用事实：既无命令也无路径，只有来源提示的豁免键
+    fn call_mcp<'a>(name: &'a str, allow_key: &'a str) -> ToolFacts<'a> {
+        ToolFacts {
+            name,
+            paths: &[],
+            command: None,
+            provider_verdict: confirm(allow_key),
+        }
+    }
+
     fn confirm(key: &str) -> Option<ToolVerdict> {
         Some(ToolVerdict::Confirm {
             reason: "来源提示要确认".into(),
             allow_key: key.into(),
         })
+    }
+
+    fn session_rule(behavior: Behavior, value: RuleValue) -> PermissionRule {
+        PermissionRule {
+            source: RuleSource::Session,
+            behavior,
+            value,
+        }
+    }
+
+    fn always(value: RuleValue) -> Vec<RuleUpdate> {
+        vec![RuleUpdate::AddRules {
+            destination: RuleSource::Session,
+            rules: vec![value],
+            behavior: Behavior::Allow,
+        }]
     }
 
     #[test]
@@ -534,15 +522,15 @@ mod tests {
             RuleValue::with_content("shell_exec", "rm -rf:*"),
             Behavior::Deny,
         );
-        let mut eng = PermissionEngine::with_rules(rules, false);
+        let engine = PermissionEngine::with_rules(rules, false);
         // rm -rf 被 deny（且优先于 Confirm 询问）
         assert!(matches!(
-            eng.check(&call_bash("rm -rf /tmp/x", confirm("rm -rf:*"))),
+            engine.check(&call_bash("rm -rf /tmp/x", confirm("rm -rf:*"))),
             Decision::Deny { .. }
         ));
-        // 非 rm 命令在 bypass 下 Allow
+        // 非 rm 命令放行
         assert!(matches!(
-            eng.check(&call_bash("ls", None)),
+            engine.check(&call_bash("ls", None)),
             Decision::Allow { .. }
         ));
     }
@@ -550,16 +538,21 @@ mod tests {
     #[test]
     fn forbid_cannot_be_allowed() {
         let mut rules = RuleSet::default();
-        // 即使落了 tool-wide allow 规则，Forbid 仍拒绝（硬阻断）
+        // 即使落了 tool-wide allow 规则，Forbid 仍拒绝（硬阻断），原因记 Forbid
         rules.add_runtime(RuleValue::tool("shell_exec"), Behavior::Allow);
-        let mut eng = PermissionEngine::with_rules(rules, false);
+        let engine = PermissionEngine::with_rules(rules, false);
         let v = Some(ToolVerdict::Forbid {
             reason: "禁止".into(),
         });
-        assert!(matches!(
-            eng.check(&call_bash("anything", v)),
-            Decision::Deny { .. }
-        ));
+        assert_eq!(
+            engine.check(&call_bash("anything", v)),
+            Decision::Deny {
+                message: "禁止".into(),
+                reason: DecisionReason::Forbid {
+                    reason: "禁止".into()
+                },
+            }
+        );
     }
 
     #[test]
@@ -568,17 +561,22 @@ mod tests {
             path: PathBuf::from(".wem/permissions.json"),
             message: "解析失败".into(),
         };
-        let mut engine = PermissionEngine::from_parts(
+        let engine = PermissionEngine::from_parts(
             RuleSet::default(),
             Path::new("."),
             vec![error.clone()],
             false,
         );
         assert_eq!(engine.config_errors(), std::slice::from_ref(&error));
-        assert!(matches!(
+        assert_eq!(
             engine.check(&call_bash("cargo build", None)),
-            Decision::Deny { message, .. } if message.contains("权限配置加载失败")
-        ));
+            Decision::Deny {
+                message: format!("权限配置加载失败，已拒绝全部工具调用：{error}"),
+                reason: DecisionReason::ConfigError {
+                    detail: error.to_string()
+                },
+            }
+        );
     }
 
     #[test]
@@ -591,21 +589,21 @@ mod tests {
             RuleValue::with_content("shell_exec", "rm -rf:*"),
             Behavior::Deny,
         );
-        let mut eng = PermissionEngine::from_parts(rules, Path::new("."), Vec::new(), true);
+        let engine = PermissionEngine::from_parts(rules, Path::new("."), Vec::new(), true);
 
         // ask 规则命中 → 放行（非 bypass 下会是 Ask）
         assert!(matches!(
-            eng.check(&call_bash("cargo build", None)),
+            engine.check(&call_bash("cargo build", None)),
             Decision::Allow { .. }
         ));
         // 来源提示的 Confirm → 放行
         assert!(matches!(
-            eng.check(&call_bash("git push origin main", confirm("git push:*"))),
+            engine.check(&call_bash("git push origin main", confirm("git push:*"))),
             Decision::Allow { .. }
         ));
         // deny 仍然拒绝
         assert!(matches!(
-            eng.check(&call_bash("rm -rf /tmp/x", None)),
+            engine.check(&call_bash("rm -rf /tmp/x", None)),
             Decision::Deny { .. }
         ));
         // 工具 Forbid 仍然拒绝
@@ -613,7 +611,7 @@ mod tests {
             reason: "禁止".into(),
         });
         assert!(matches!(
-            eng.check(&call_bash("anything", forbid)),
+            engine.check(&call_bash("anything", forbid)),
             Decision::Deny { .. }
         ));
     }
@@ -629,7 +627,7 @@ mod tests {
             RuleValue::with_content("read_file", p2.to_string_lossy()),
             Behavior::Deny,
         );
-        let mut engine = PermissionEngine::with_rules(rules, false);
+        let engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
             engine.check(&call_read(&paths)),
             Decision::Deny { .. }
@@ -644,7 +642,7 @@ mod tests {
             RuleValue::with_content("read_file", p2.to_string_lossy()),
             Behavior::Ask,
         );
-        let mut engine = PermissionEngine::with_rules(rules, false);
+        let engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
             engine.check(&call_read(&paths)),
             Decision::Ask { .. }
@@ -657,115 +655,210 @@ mod tests {
                 Behavior::Allow,
             );
         }
-        let mut engine = PermissionEngine::with_rules(rules, false);
+        let engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
             engine.check(&call_read(&paths)),
             Decision::Allow { .. }
         ));
     }
 
+    /// MCP 破坏性工具：「以后都允许」落下的是豁免键规则，下次凭它放行（原因记
+    /// Rule）；豁免按键不按 server——另一个工具的键照问
     #[test]
-    fn provider_confirm_asks_for_tool_without_command_fact() {
-        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
-        let facts = ToolFacts {
-            name: "mcp__github__delete_issue",
-            paths: &[],
+    fn mcp_destructive_tool_asks_once_then_allow_always_exempts_by_allow_key() {
+        let key = "mcp__gh__delete_issue:*";
+        let rule = RuleValue::with_content("mcp__gh__delete_issue", key);
+        let mut engine = PermissionEngine::with_rules(RuleSet::default(), false);
+
+        // 1. 问一次：原因是 SafetyCheck，建议落的正是豁免键
+        assert_eq!(
+            engine.check(&call_mcp("mcp__gh__delete_issue", key)),
+            Decision::Ask {
+                message: "⚠ 该操作需确认：来源提示要确认".into(),
+                reason: DecisionReason::SafetyCheck {
+                    reason: "来源提示要确认".into()
+                },
+                suggestions: always(rule.clone()),
+            }
+        );
+
+        // 2. 用户「以后都允许」→ 同键的下一次调用放行，原因记那条 Session allow
+        engine.apply_approval(&ApprovalDecision::AllowAlways { rule: rule.clone() });
+        assert_eq!(
+            engine.check(&call_mcp("mcp__gh__delete_issue", key)),
+            Decision::Allow {
+                reason: DecisionReason::Rule {
+                    rule: session_rule(Behavior::Allow, rule)
+                },
+                clearance: Clearance::grant(),
+            }
+        );
+
+        // 3. 另一个破坏性工具的键不吃这份豁免
+        assert!(matches!(
+            engine.check(&call_mcp("mcp__gh__delete_repo", "mcp__gh__delete_repo:*")),
+            Decision::Ask { .. }
+        ));
+    }
+
+    #[test]
+    fn deny_always_on_an_mcp_tool_lands_a_rule_that_rejects_the_next_call() {
+        let key = "mcp__gh__delete_repo:*";
+        let mut engine = PermissionEngine::with_rules(RuleSet::default(), false);
+        engine.apply_approval(&ApprovalDecision::DenyAlways {
+            rule: RuleValue::with_content("mcp__gh__delete_repo", key),
+        });
+        assert_eq!(
+            engine.check(&call_mcp("mcp__gh__delete_repo", key)),
+            Decision::Deny {
+                message: "mcp__gh__delete_repo 被 deny 规则拒绝".into(),
+                reason: DecisionReason::Rule {
+                    rule: session_rule(
+                        Behavior::Deny,
+                        RuleValue::with_content("mcp__gh__delete_repo", key)
+                    )
+                },
+            }
+        );
+    }
+
+    /// 带路径的 Confirm：豁免只在 Session allow 覆盖全部路径时成立——只放行
+    /// 其中一条，另一条没人点头，整体还是问
+    #[test]
+    fn confirm_on_a_multi_path_call_is_exempted_only_when_every_path_is_allowed() {
+        let p1 = PathBuf::from("src/one.rs");
+        let p2 = PathBuf::from("src/two.rs");
+        let paths = vec![p1.clone(), p2.clone()];
+        let call = ToolFacts {
+            name: "write_file",
+            paths: &paths,
             command: None,
-            provider_verdict: confirm("issue:12"),
+            provider_verdict: confirm("write_file:bulk:*"),
         };
-        assert!(matches!(eng.check(&facts), Decision::Ask { .. }));
+
+        let mut rules = RuleSet::default();
+        rules.add_runtime(
+            RuleValue::with_content("write_file", p1.to_string_lossy()),
+            Behavior::Allow,
+        );
+        let engine = PermissionEngine::with_rules(rules, false);
+        assert!(matches!(engine.check(&call), Decision::Ask { .. }));
+
+        let mut rules = RuleSet::default();
+        for path in [&p1, &p2] {
+            rules.add_runtime(
+                RuleValue::with_content("write_file", path.to_string_lossy()),
+                Behavior::Allow,
+            );
+        }
+        let engine = PermissionEngine::with_rules(rules, false);
+        assert_eq!(
+            engine.check(&call),
+            Decision::Allow {
+                reason: DecisionReason::Rule {
+                    rule: session_rule(
+                        Behavior::Allow,
+                        RuleValue::with_content("write_file", p1.to_string_lossy())
+                    )
+                },
+                clearance: Clearance::grant(),
+            }
+        );
     }
 
     #[test]
     fn confirm_asks_then_allow_rule_exempts() {
-        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
+        let mut engine = PermissionEngine::with_rules(RuleSet::default(), false);
         // 1. 无规则时 Confirm → Ask，且带落规则的 suggestion
-        let d = eng.check(&call_bash("rm -rf build", confirm("rm -rf:*")));
+        let d = engine.check(&call_bash("rm -rf build", confirm("rm -rf:*")));
         let Decision::Ask { suggestions, .. } = d else {
             panic!("Confirm 应询问, got: {d:?}");
         };
         assert_eq!(suggestions.len(), 1);
 
-        // 2. 用户「以后都允许」落 allow 规则 → 同键 Confirm 不再问
-        eng.apply_approval(&ApprovalDecision::AllowAlways {
+        // 2. 用户「以后都允许」落 allow 规则 → 同键 Confirm 不再问，原因记 Rule
+        let rule = RuleValue::with_content("shell_exec", "rm -rf:*");
+        engine.apply_approval(&ApprovalDecision::AllowAlways { rule: rule.clone() });
+        assert_eq!(
+            engine.check(&call_bash("rm -rf build", confirm("rm -rf:*"))),
+            Decision::Allow {
+                reason: DecisionReason::Rule {
+                    rule: session_rule(Behavior::Allow, rule)
+                },
+                clearance: Clearance::grant(),
+            }
+        );
+        // 3. 但不同键的 Confirm 仍问（豁免按豁免键，不按工具）
+        assert!(matches!(
+            engine.check(&call_bash("git push -f", confirm("git push --force:*"))),
+            Decision::Ask { .. }
+        ));
+        // 4. allow 豁免不碰 deny（红线在链首）
+        engine.apply_approval(&ApprovalDecision::DenyAlways {
             rule: RuleValue::with_content("shell_exec", "rm -rf:*"),
         });
         assert!(matches!(
-            eng.check(&call_bash("rm -rf build", confirm("rm -rf:*"))),
-            Decision::Allow { .. }
-        ));
-        // 3. 但不同键的 Confirm 仍问（豁免按豁免键，不按工具）
-        assert!(matches!(
-            eng.check(&call_bash("git push -f", confirm("git push --force:*"))),
-            Decision::Ask { .. }
-        ));
-        // 4. allow 豁免不碰 deny（红线在链首）；ask 则被运行时 allow 规则
-        // 豁免定序（见下一个测试）
-        eng.apply_rule_update(&RuleUpdate::AddRules {
-            destination: RuleSource::Session,
-            rules: vec![RuleValue::with_content("shell_exec", "rm -rf:*")],
-            behavior: Behavior::Deny,
-        });
-        assert!(matches!(
-            eng.check(&call_bash("rm -rf build", confirm("rm -rf:*"))),
+            engine.check(&call_bash("rm -rf build", confirm("rm -rf:*"))),
             Decision::Deny { .. }
         ));
     }
 
-    /// 定序：运行时 allow 规则压在 ask 规则之前——用户「以后都允许」一次，
-    /// 本作用域内同类调用不再弹窗；建议精确到本次调用的目标（命令整条 /
-    /// 命中路径）
+    /// 定序：Session allow 压在 ask 规则之前——用户「以后都允许」一次，本作用域内
+    /// 同类调用不再弹窗；建议精确到本次调用的目标（命令整条 / 命中路径）
     #[test]
-    fn runtime_allow_exempts_ask_rules() {
+    fn session_allow_exempts_ask_rules() {
         // ask 规则（文件夹层）命中且带建议
         let mut rules = RuleSet::from_rules(vec![PermissionRule {
             source: RuleSource::Folder,
             behavior: Behavior::Ask,
             value: RuleValue::with_content("shell_exec", "git push:*"),
         }]);
-        let mut eng = PermissionEngine::with_rules(rules.clone(), false);
-        let d = eng.check(&call_bash("git push origin main", None));
+        let mut engine = PermissionEngine::with_rules(rules.clone(), false);
+        let d = engine.check(&call_bash("git push origin main", None));
         let Decision::Ask { suggestions, .. } = d else {
             panic!("ask 规则应询问: {d:?}");
         };
         assert_eq!(suggestions.len(), 1, "ask 规则 Ask 也带建议");
 
-        // 落同目标的运行时 allow → 豁免不再问
+        // 落同目标的 Session allow → 豁免不再问
         rules.add_runtime(
             RuleValue::with_content("shell_exec", "git push:*"),
             Behavior::Allow,
         );
-        let mut eng = PermissionEngine::with_rules(rules, false);
+        engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
-            eng.check(&call_bash("git push origin main", None)),
+            engine.check(&call_bash("git push origin main", None)),
             Decision::Allow { .. }
         ));
     }
 
     #[test]
-    fn unmatched_defaults_to_allow() {
-        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
-        // Bypass：无规则匹配 → 直接 Allow（不弹确认）
-        assert!(matches!(
-            eng.check(&call_read(&[PathBuf::from("/tmp/proj/src/main.rs")])),
-            Decision::Allow { .. }
-        ));
+    fn unmatched_call_is_allowed_with_default_reason() {
+        let engine = PermissionEngine::with_rules(RuleSet::default(), false);
+        assert_eq!(
+            engine.check(&call_read(&[PathBuf::from("/tmp/proj/src/main.rs")])),
+            Decision::Allow {
+                reason: DecisionReason::Default,
+                clearance: Clearance::grant(),
+            }
+        );
     }
 
     #[test]
-    fn ask_rule_intercepts() {
-        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
+    fn session_ask_rule_makes_the_call_ask() {
+        let engine = PermissionEngine::with_rules(RuleSet::default(), false);
         assert!(matches!(
-            eng.check(&call_bash("npm run dev", None)),
+            engine.check(&call_bash("npm run dev", None)),
             Decision::Allow { .. }
         ));
-        eng.apply_rule_update(&RuleUpdate::AddRules {
-            destination: RuleSource::Session,
-            rules: vec![RuleValue::with_content("shell_exec", "npm run:*")],
-            behavior: Behavior::Ask,
-        });
+        let mut rules = RuleSet::default();
+        rules.add_runtime(
+            RuleValue::with_content("shell_exec", "npm run:*"),
+            Behavior::Ask,
+        );
+        let engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
-            eng.check(&call_bash("npm run dev", None)),
+            engine.check(&call_bash("npm run dev", None)),
             Decision::Ask { .. }
         ));
     }

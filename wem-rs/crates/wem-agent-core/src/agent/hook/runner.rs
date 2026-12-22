@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use super::decision::{HookDecision, HookOutcome, classify_output, failure_outcome};
+use super::decision::{
+    HookDecision, HookOutcome, classify_output, failure_outcome, protocol_exit_code,
+};
 use super::event::HookEvent;
 use super::hook::Hook;
 
@@ -73,9 +75,10 @@ impl HookEngine {
                 }
                 Err(e) => {
                     tracing::warn!(command = %h.command, error = %e, "hook 执行失败");
-                    // 把关事件到此为止：检查没跑成，这次调用就不能算通过
+                    // 把关事件到此为止：检查没跑成，这次调用就不能算通过。
+                    // 旁听事件继续跑剩下的 hook：它们互不依赖，缺的只是附加信息
                     if event.gates_execution() {
-                        return failure_outcome(event, format!("{e}"));
+                        return failure_outcome(format!("{e}"));
                     }
                 }
             }
@@ -89,8 +92,8 @@ impl HookEngine {
 }
 
 /// 执行单个 hook 命令：stdin 喂 JSON payload；退出码三级 + stdout JSON 决策。
-/// 超时与 spawn 失败一样按执行失败返回 Err——该放行还是该拒绝由事件的把关性
-/// 决定（failure_outcome），执行器不替调用方做主
+/// 超时、spawn 失败、协议外退出码一样按执行失败返回 Err——该放行还是该拒绝
+/// 由事件的把关性决定（failure_outcome），执行器不替调用方做主
 async fn run_hook(command: &str, payload: &serde_json::Value) -> std::io::Result<HookOutcome> {
     run_hook_with_timeout(command, payload, HOOK_TIMEOUT).await
 }
@@ -152,7 +155,8 @@ async fn run_hook_with_timeout(
             let stdout = String::from_utf8_lossy(&reader.await.unwrap_or_default())
                 .trim()
                 .to_string();
-            Ok(classify_output(&stdout, status.code()))
+            let code = protocol_exit_code(status.code())?;
+            Ok(classify_output(&stdout, code))
         }
         Err(_) => {
             // 超时：杀整棵树。
@@ -214,5 +218,43 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(15),
             "超时应立即生效，且不能留下占着管道的子进程"
         );
+    }
+
+    /// 协议外退出码（127：脚本找不到，检查根本没跑）是执行失败：把关事件拒绝，
+    /// 旁听事件留痕后继续跑剩下的 hook
+    #[tokio::test]
+    async fn exit_code_outside_the_protocol_blocks_gating_events_and_only_logs_on_observers() {
+        let missing = || Hook {
+            event: HookEvent::PostToolUse,
+            command: "exit 127".into(),
+            applies: None,
+        };
+        let mut gating = missing();
+        gating.event = HookEvent::PreToolUse;
+        let gated = HookEngine::new(vec![gating])
+            .run(HookEvent::PreToolUse, None, &serde_json::json!({}))
+            .await;
+        assert!(
+            matches!(
+                &gated.decision,
+                HookDecision::Block(message) if message.contains("hook 执行失败：退出码 127")
+            ),
+            "{:?}",
+            gated.decision
+        );
+
+        let observers = HookEngine::new(vec![
+            missing(),
+            Hook {
+                event: HookEvent::PostToolUse,
+                command: "echo second".into(),
+                applies: None,
+            },
+        ]);
+        let post = observers
+            .run(HookEvent::PostToolUse, None, &serde_json::json!({}))
+            .await;
+        assert!(matches!(post.decision, HookDecision::Pass));
+        assert_eq!(post.output.as_deref(), Some("second"));
     }
 }

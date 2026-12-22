@@ -18,7 +18,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 两个要知道的边界：
 
-- **文件缺失或写坏时 daemon 照旧启动，但没有模型可用。** 启动时读不到或解析失败会回落到全默认值（只记一条 warn）；默认配置里 `endpoints` 是空的，`init.rs` 的启动装配只记一条 warn、以空的 `Catalog` 启动（没有内置端点表，模型端点必须写在配置里）。所以首次使用需要一份手写的 `wem.json`，没有任何代码会替你生成它；真去调模型时才会拿到「未配置 [agent].endpoints」的错误。
+- **文件缺失或写坏时 daemon 照旧启动，但没有模型可用。** 文件不存在时启动会写一份空模板（`{"agent":{"endpoints":[]}}`），解析失败则只记一条 warn；两条路都回落到全默认值。默认配置里 `endpoints` 是空的，`init.rs` 的启动装配只记一条 warn、以空的 `Catalog` 启动（没有内置端点表，模型端点必须写在配置里或经设置界面加上）；真去调模型时才会拿到「未配置 [agent].endpoints」的错误。
 - 相对路径（如 `database.path`）按 daemon 的启动目录解析。
 
 ## 文件长什么样
@@ -41,7 +41,8 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `endpoints` | 端点列表（见下一节）。**空 = 没有可用模型**：daemon 照常启动，只是没有模型可调；界面保存空列表会被拒 | 空 | 热重载 |
 | `routes` | 具名路由：`[routes.auto] = { "endpoints": ["deepseek", "openai"] }`（数组顺序 = 试的顺序，一家失败换下一家） | 空 | 热重载 |
 | `compaction` | 压缩这一路：`compaction.model` 与 `model` 同一种写法（含裸模型名）；写错与 `model` 同一档，注册当场报 `[agent].compaction.model = "…" 无效：…`；缺省或空串才是沿用会话模型 | 空 | 热重载 |
-| `reasoning_effort` / `thinking_enabled` / `thinking_budget` | 思考参数的全局默认（端点同名覆盖） | 无（用服务端默认） | 热重载 |
+| `thinking` | 思考档位的全局默认：会话、模型、端点都没指定时用它（off / low / medium / high，规则见 `agent-service/03-model-endpoints/01-endpoints-and-selection.md`「思考档位」） | `medium` | 热重载，下一步生效 |
+| `thinking_budget` | 思考预算 token 的全局默认（Anthropic 协议用；端点同名覆盖）。不写按档位取默认表：low 2048、medium 8192、high 16384 | 按档位 | 热重载 |
 | `custom_headers` | 全局静态 HTTP 头；端点的 headers 先占位，同名时全局只补缺、不覆盖 | 空 | 热重载 |
 | `hooks` | 生命周期钩子（`event` / `command` / `matcher`） | 空 | 热重载（整个引擎替换） |
 | `max_sub_agents` | 子 agent 池上限 | 10 | 热重载 |
@@ -92,16 +93,17 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 |---|---|
 | `api_key` / `env_key` | key 的两种给法：明文直接写；或写存 key 的环境变量名。读取顺序：明文 > 环境变量 > 都没有（本地无鉴权端点，如 ollama、vLLM）。两个都不给是合法配置 |
 | `models` | 该端点可用的模型列表 |
-| `reasoning_effort` / `thinking_enabled` / `thinking_budget` | 局域思考参数，覆盖 agent 段全局值 |
+| `thinking` | 这个端点的模型默认用哪一档思考（off / low / medium / high）；不写 = 跟随 `[agent].thinking` |
+| `thinking_budget` | 覆盖 agent 段的思考预算 |
 | `max_tokens` / `temperature` | 局域请求默认，覆盖全局 |
 | `http_headers` / `env_http_headers` | 额外 HTTP 头；后者写「header 名 → 环境变量名」，值运行时读，敏感头不进配置文件。值里可以写 `${session_id}`，发请求时换成这一轮的会话标识（主 agent 是 `main-<会话 id>`，子 agent 是它的 id，与前缀缓存的 `prompt_cache_key` 同一个值）；拿不到这个标识时，带占位的那一条头整条不发。头名不参与替换，也没有别的占位。其中带 `Authorization` 时视为用户接管鉴权，daemon 不再自动加 `Bearer` |
 | `allow_empty_signature` | Anthropic 系思考回传的兼容开关（默认 false）：无签名的思考块投影成普通文本块；置 true 则按空签名形态回传——给接受空签名的兼容端点用（对齐 Pi 的 `compat.allowEmptySignature`） |
 
 **客户端身份**：发往模型的请求统一带 `User-Agent: wem/<版本>`——网关按 UA 认客户端，HTTP 库的默认库名会被当成通用 SDK。
 
-**models 的写法**：每项是 `{ "id": "...", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "reasoning": false, "thinking_levels": [], "cost": { ... } } }`——**能力必填**，缺 `capabilities` 或 `context_window` / `max_output` 为 0 都在解析时按模型点名报错（没有默认值）；`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
+**models 的写法**：每项是 `{ "id": "...", "thinking": "medium", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "thinking_levels": ["low", "medium", "high"], "cost": { ... } } }`——**能力必填**，缺 `capabilities` 或 `context_window` / `max_output` 为 0 都在解析时按模型点名报错（没有默认值）；`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）；`thinking_levels` = 这个模型支持哪些思考档，空数组就是不思考（`off` 恒可选，不用写进去）。条目的 `thinking` 可省，是这个模型自己的默认档，写了就必须落在它的 `thinking_levels` 里，注册时报错点名。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
 
-**两级怎么合流**：局域（端点条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。合流在装配时做，见下文「装配链」。
+**两级怎么合流**：局域（端点条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。思考档位是四层（会话 > 模型 > 端点 > 全局），不算在两层里，缺省 `medium`，模型不支持时向上夹到最近的可用档并在名册里标 `clamped`。合流在装配时做，见下文「装配链」。
 
 ### 模型与路由的选择串
 
@@ -111,15 +113,15 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 路由名不能与端点 id 同名（撞了的话选择串只会认路由，那个端点就选不到），也不能含 `/`；`[routes.<名字>].endpoints` 至少列一个、列的都得是已配置的端点 id。这几条与选择本身的校验都在注册时查（启动装配、写盘、热重载三处同一个入口）：端点没声明、路由里没人声明、裸模型名多命中都报 `[agent].model = "…" 无效：…` 并点名具体是谁，不拖到第一轮。
 
-客户端读到的模型清单（`agent.model.list` 的 `models`）与 `/model` 浮层、模型下拉显示的是同一种选择串 `"<端点 id>/<模型>"`（带端点前缀，区分同名模型，同名模型在多个端点上就各占一条）；切模型与建会话（`sessions.create` 的 `model`）都认这个串，原样发回即可。daemon 落到会话配置里的是能唯一指到那个模型的最短写法：全目录只有一家声明它时是裸模型名，多家声明同一模型时是 `<端点 id>/<模型>`（roster 与界面照它显示）。
+客户端读到的模型清单（`agent.model.list` 的 `models`，每条一个对象，`model` 字段是选择串，另带这个模型能选的思考档与跟随下层时的生效档）与 `/model` 浮层、模型下拉显示的是同一种选择串 `"<端点 id>/<模型>"`（带端点前缀，区分同名模型，同名模型在多个端点上就各占一条）；切模型与建会话（`sessions.create` 的 `model`）都认这个串，原样发回即可。daemon 落到会话配置里的是能唯一指到那个模型的最短写法：全目录只有一家声明它时是裸模型名，多家声明同一模型时是 `<端点 id>/<模型>`（roster 与界面照它显示）。
 
 ```json
 {
   "agent": {
     "model": "auto/gpt-4o",
     "endpoints": [
-      { "id": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "protocol": "responses", "env_key": "OPENAI_API_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": true }, "reasoning": false, "thinking_levels": [], "cost": {} } }] },
-      { "id": "gateway", "name": "Gateway", "base_url": "https://gw.example.com/v1", "protocol": "chat", "env_key": "GW_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": false }, "reasoning": false, "thinking_levels": [], "cost": {} } }] }
+      { "id": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "protocol": "responses", "env_key": "OPENAI_API_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": true }, "thinking_levels": [], "cost": {} } }] },
+      { "id": "gateway", "name": "Gateway", "base_url": "https://gw.example.com/v1", "protocol": "chat", "env_key": "GW_KEY", "models": [{ "id": "gpt-4o", "capabilities": { "context_window": 128000, "max_output": 16384, "input": { "text": true, "image": false }, "thinking_levels": [], "cost": {} } }] }
     ],
     "routes": { "auto": { "endpoints": ["openai", "gateway"] } },
     "compaction": { "model": "gateway/gpt-4o" }
@@ -129,7 +131,9 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 ### 报错与迁移（旧键不再被接受）
 
-`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
+`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）、`thinking_enabled` / `reasoning_effort`（[agent] 与端点条目都一样，→ `thinking`，值写一个档位，例：`"thinking": "medium"`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
+
+模型能力里的 `reasoning` 是唯一的例外：老配置每个模型都带着它，报错等于让 daemon 起不来，所以读的时候在内存里换成 `thinking_levels`——`true` 当作 `["low", "medium", "high"]`，`false` 当作 `[]`，已经写了 `thinking_levels` 的以它为准——并记一条 warn 点名换过哪些模型，提醒改写文件。两个键对不上（写了不思考却列了档）才算错，报错点名那个模型。界面读到、写回的都已是新写法，经界面保存一次就落盘。
 
 ### mcp_servers 列表
 
@@ -174,7 +178,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 - `agent.config.read` 读的是**文件当前的内容**（不是运行中的状态）：保留未知字段，密钥（`api_key` 与 MCP 的 `env` / `headers` 值）打码成 `***` 加尾四位，原文不出 daemon。表单没展示的字段（hooks、手写注释等）保存时原样保留；
 - `agent.config.write` 只覆盖 `endpoints` / `model` / `max_tokens` / `mcp_servers` 四个字段。打码值原样回传 = 未修改（端点按 id、MCP 按 server 名 + 键名找回旧真值），回传空串 = 清除该 key。`mcp_servers` 先按 mcp_servers 的字段规则校验（名字空/重名/含 `__` 或 `:`、既没 `url` 也没 `command`、`url` 不是 http(s)、头名或 env 名不合法都在落盘前拒），再把打码值还原成旧真值（找不到旧值就拒），非法输入退回表单，磁盘和运行时都没动过。写盘先校验（JSON 要能解析、`endpoints` 不能为空），再临时文件 + rename 原子落盘；
 - 桌面端的「设置 → MCP」编的就是 `mcp_servers` 这一节，同一个 RPC；每个 server 最近一次没连上的原因由 `agent.mcp.status` 读（键是 server 名），与 `source_get` 目录里看到的是同一份事实；
-- 保存成功后立刻走一次完整重载（不等 watcher 的防抖），有错当场显示在表单里；
+- 保存时先构建并应用、再落盘（不等 watcher 的防抖），有错当场显示在表单里；监听 300ms 后读回刚写的这份，认出它就是正在生效的那份（`config/file.rs` 的 `Applied` 记着喂出当前快照的文件原文），不再应用第二遍；
 - 表单里的「从服务商拉取」调 `agent.endpoint.models`：拿表单当前填的地址与协议去探测 `GET {base_url}/models`（key 若是打码值，daemon 用已保存的真 key）。**拉取成功 = 地址和 key 都配对了**，兼作一次连接测试；拉到的模型要再保存一次才落盘。Anthropic 兼容端点的 `base_url` 有几种写法，探测按候选顺序试：`{base_url}/models`、不带 `/v1` 时再试 `{base_url}/v1/models`（智谱只认带 v1 的）、再兜底同一主机的 `{origin}/models`（OpenAI 兼容面，Bearer 认证——DeepSeek 的 `/anthropic` 路径没有列表接口，根路径有）；全部 404 时错误里点明「该地址没有模型列表接口，模型 id 按服务商文档手工填写」，不是地址或 key 配错。
 
 ## 改完怎么生效

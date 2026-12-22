@@ -31,6 +31,14 @@ pub async fn run_headless(prompt: String, working_dir: PathBuf) -> i32 {
             return 1;
         }
     };
+    // 与终端客户端同一道兼容判据：旧 daemon 不重启就一直是旧协议，与其让脚本
+    // 撞上一串看不懂的 RPC 错误，不如在这里说清原因
+    if let Ok(server_protocol) = client.server_protocol_version().await
+        && let Some(message) = super::env::protocol_mismatch(server_protocol)
+    {
+        eprintln!("{message}");
+        return 1;
+    }
 
     let req = wem_protocol::wire::agent::session::CreateSessionRequest {
         folder: Some(working_dir.to_string_lossy().into_owned()),

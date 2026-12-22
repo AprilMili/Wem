@@ -3,10 +3,10 @@
 //! 文案是产品的一部分：点名写的是什么、点名列可用的清单、点名缺的是哪一项，只在这里
 //! 写一次。判断「有没有」不在这里（在 catalog 的索引与 resolve 的规则里）。
 
-use wem_agent_core::model::{EndpointConfig, ModelCapabilities};
+use wem_agent_core::model::{EndpointConfig, ModelCapabilities, ThinkingLevel};
 
 use super::catalog::Catalog;
-use super::declaration::EndpointInfo;
+use super::declaration::{EndpointInfo, ModelInfo};
 
 impl Catalog {
     /// 模型名查不到时的报错：点名输入并列出可用的模型；一个模型都没有时说清下一步
@@ -86,6 +86,32 @@ pub(super) fn missing_capability(capabilities: &ModelCapabilities) -> Vec<&'stat
         missing.push("max_output");
     }
     missing
+}
+
+/// 思考声明立不立得住。关掉恒可选，所以 thinking_levels 里不用写 off；同一个档写两遍
+/// 是笔误；模型自己的默认档必须是它声明支持的。返回第一处不对的说法，都对就是 None
+pub(super) fn thinking_declaration_error(model: &ModelInfo) -> Option<String> {
+    let levels = &model.capabilities.as_ref()?.thinking_levels;
+    if levels.contains(&ThinkingLevel::Off) {
+        return Some("thinking_levels 里写了 off：关闭恒可选，这里只列支持的思考档".to_string());
+    }
+    if let Some(duplicated) = levels
+        .iter()
+        .enumerate()
+        .find_map(|(index, level)| levels[..index].contains(level).then_some(*level))
+    {
+        return Some(format!(
+            "thinking_levels 里 {} 写了两遍",
+            duplicated.as_str()
+        ));
+    }
+    let thinking = model.thinking?;
+    (!levels.contains(&thinking)).then(|| {
+        format!(
+            "thinking 默认档是 {}，可它声明的 thinking_levels 里没有这一档",
+            thinking.as_str()
+        )
+    })
 }
 
 #[cfg(test)]

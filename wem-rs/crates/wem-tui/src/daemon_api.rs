@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
+use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::event::AgentEvent;
+use wem_protocol::wire::agent::model::ModelEntryView;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::rewind::RewindPointView;
 use wem_protocol::wire::agent::run::DeliveryMode;
@@ -139,7 +141,8 @@ pub trait DaemonApi: Send + Sync {
     /// 删除会话（会话选择器的 d 键）
     async fn destroy_session(&self, session_id: &str) -> Result<(), String>;
 
-    async fn list_models(&self) -> Result<Vec<String>, String>;
+    /// agent.model.list：每条带选择串、能选的思考档、跟随下层时的生效档
+    async fn list_models(&self) -> Result<Vec<ModelEntryView>, String>;
 
     /// 会话摘要列表（folder 过滤：None = 全部；Some = 文件夹目录）
     async fn list_session_summaries(
@@ -167,13 +170,15 @@ pub trait DaemonApi: Send + Sync {
         agent_id: &str,
     ) -> Result<wem_protocol::wire::agent::context::ContextSnapshot, String>;
 
-    /// 切换模型。agent_id = None 是主 agent；Some(子 agent id) 只换那个子
-    /// agent 的模型（下一步生效，不打断正在进行的这次模型调用）
+    /// 切换模型；thinking 同一次请求里设会话级思考档（None = 不改，一次 RPC
+    /// 同时提交模型与档位）。agent_id = None 是主 agent；Some(子 agent id) 只
+    /// 换那个子 agent 的模型（这时 thinking 必须是 None：daemon 不接受两者同现）
     async fn set_session_model(
         &self,
         session_id: &str,
         agent_id: Option<&str>,
         model: &str,
+        thinking: Option<ThinkingLevelView>,
     ) -> Result<(), String>;
 
     /// 更新用户上下文（打开的文档 / IDE 状态；ContextManager 环境层消费）

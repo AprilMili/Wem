@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use ts_rs::TS;
-use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig};
+use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig, ThinkingLevelConfig};
 use wem_protocol::wire::agent::audio::AudioSectionView;
 use wem_protocol::wire::agent::config::AgentSectionView;
 use wem_protocol::wire::agent::context::ContextSnapshot;
@@ -101,6 +101,8 @@ fn main() {
         export::<BlocksFromMarkdownResult>(&dir);
         export::<WorkspaceInfoView>(&dir);
         export::<McpServerConfig>(&dir);
+        // 思考档位：配置文件里的写法与线上的是同一个词，前端的档位选择器按它渲染
+        export::<ThinkingLevelConfig>(&dir);
         let method_entries = methods::ALL
             .iter()
             .map(|value| format!("  {}: {:?},", ts_ident(value), value))

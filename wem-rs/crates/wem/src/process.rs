@@ -255,8 +255,10 @@ mod tests {
         assert_eq!(decide(&path, default_port).await, Target::Spawn);
     }
 
-    /// 端口被占着却不答健康检查：快速失败，别去拉一个同样绑不上的 daemon
-    #[tokio::test]
+    /// 端口被占着却不答健康检查：等满一个探测窗口就判「被占」，别去拉一个同样
+    /// 绑不上的 daemon。时钟是虚拟的：探测窗口（3 秒）在运行时空闲时自动走完，
+    /// 用例既不真等 3 秒，也不拿墙钟当判据——满载时真等会超过任何写死的上限
+    #[tokio::test(start_paused = true)]
     async fn an_occupied_port_that_does_not_answer_health_fails_fast() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(discovery::DAEMON_FILE_NAME);
@@ -265,13 +267,12 @@ mod tests {
         // 模拟「端口可连接但健康检查无响应」的残留句柄
         tokio::spawn(async move {
             let (_stream, _) = listener.accept().await.unwrap();
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            // 永不应答：连接挂到运行时关掉为止
+            std::future::pending::<()>().await;
         });
 
-        let started = Instant::now();
         assert_eq!(decide(&path, port).await, Target::Occupied { port });
         assert!(unhealthy_port_error(port).contains("健康检查失败"));
-        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

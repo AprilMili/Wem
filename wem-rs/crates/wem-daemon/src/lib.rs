@@ -10,9 +10,11 @@
 
 #![warn(unreachable_pub)]
 
-// 库的唯一外部消费者是 wem 主二进制（只调 daemon_main::run_daemon）；
+// 库的外部消费者：wem 主二进制（daemon_main::run_daemon）与集成测试
+//（daemon_main::serve 起一个真实服务，从 WS 握手走完整链路）；
 // 其余模块都是服务模式的内部构件，不进公共 API 面
 pub mod daemon_main;
+pub use api::ServingDaemon;
 
 mod api;
 mod config;

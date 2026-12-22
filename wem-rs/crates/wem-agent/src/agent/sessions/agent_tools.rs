@@ -116,35 +116,15 @@ impl Tool for SpawnAgent {
             Err(e) => return ToolResult::error(e),
         };
         let ctrl = &self.control;
-        // 三条业务规则先判，再建成员：给具体原因，别让模型面对哑谜
+        // 派发归属主 agent：子 agent 的工具面里没有 spawn（tool_surface），
+        // 这里是那条约束能被读到的最后一道说明
         if ctx.ident.agent_id != crate::agent::sessions::MAIN_AGENT_ID {
             return ToolResult::error(
                 "只有主 agent 能派发子 agent；你已经是子 agent——把任务做完，用 send_to_main 交回结果",
             );
         }
-        match ctrl.agent_pool_usage(&ctx.ident.scope_id).await {
-            Ok((used, limit)) if used >= limit => {
-                return ToolResult::error(format!(
-                    "子 agent 池已满（{used}/{limit}）：先用 release_agent 释放一个不再需要的，再派新的"
-                ));
-            }
-            Ok(_) => {}
-            Err(error) => return ToolResult::error(error),
-        }
-        // 防的是「派一个与本会话主 agent 同 id 的成员，把主 agent 顶掉」：
-        // 名字就是寻址键（send_to_sub_agent / release_agent 都按名字找），
-        // 撞上就是同名两个成员，之后按名字找谁都不确定。子 agent 派不了活
-        // （上一条已挡），这里挡的是名字撞上主 agent / 调用方自己
-        if let Some(name) = a.name.as_deref() {
-            let name = name.trim();
-            if !name.is_empty()
-                && (name == crate::agent::sessions::MAIN_AGENT_ID || name == ctx.ident.agent_id)
-            {
-                return ToolResult::error(format!(
-                    "不能派发自己：成员名字「{name}」与本会话主 agent 同 id，会把它顶掉；换一个名字"
-                ));
-            }
-        }
+        // 池容量与名字唯一性由造人路径（spawn_sub_agent_with）判：同一份规则只留
+        // 那一处，报错还带着可释放候选清单，不在这里另写一套较短的
         // 名字标签先算好（a.name 随后被移进 spawn 调用）
         let label = a
             .name

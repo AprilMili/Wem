@@ -11,11 +11,12 @@ use tokio::sync::{Mutex, broadcast};
 
 use crate::agent::AgentKind;
 use crate::agent::assembly::Finding;
-use crate::agent::config::AgentConfig;
+use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::RunEnded;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
+use wem_agent_core::model::ThinkingLevel;
 
 use crate::agent::context::{ContextStats, ContextView};
 use crate::agent::runtime::{
@@ -47,6 +48,9 @@ pub struct AgentView {
     /// 运行状态；None = 休眠（运行时已释放，无状态可读）
     pub run_state: Option<AgentRunState>,
     pub config: AgentConfig,
+    /// 生效的思考档（与取接口那一轮同一个合流）与当前模型能选的档
+    pub thinking: EffectiveThinking,
+    pub thinking_levels: Vec<ThinkingLevel>,
     pub history: HistoryPage,
     pub stream_epoch: String,
     pub last_seq: u64,
@@ -152,6 +156,10 @@ pub struct RosterEntry {
     pub status: RosterStatus,
     /// agent 行实际生效的模型名；任务行留空——后台命令不跑模型
     pub model: String,
+    /// agent 行实际生效的思考档（要的档、来源层、夹没夹过）与当前模型能选的档。
+    /// 任务行不跑模型：记 off（全局、未夹），能选的只有 off
+    pub thinking: EffectiveThinking,
+    pub thinking_levels: Vec<ThinkingLevel>,
     /// 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
     /// 是两种状态：后者不该被休眠掉
     pub running_tasks: u32,
@@ -362,7 +370,14 @@ impl Session {
                 .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?;
             (runtime, crate::agent::AgentKind::Sub)
         };
-        let (agent_config, context_manager, context_policy, user_context, roster_summary) = {
+        let (
+            agent_config,
+            context_manager,
+            context_policy,
+            user_context,
+            roster_summary,
+            permission,
+        ) = {
             let runtime = runtime.lock().await;
             (
                 self.config_of(agent_id).unwrap_or_default(),
@@ -370,16 +385,17 @@ impl Session {
                 runtime.context_policy.clone(),
                 runtime.user_context.clone(),
                 runtime.roster_summary.clone(),
+                runtime.permission(),
             )
         };
+        // 免打扰开关的事实取权限引擎的快照；引擎锁在运行时锁之外再拿——
+        // 引擎改规则时会与审批写同一条账，嵌着锁等它会让运行时上的投递一起卡住
+        let permission_bypass = permission.lock().await.snapshot().bypass;
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-        let (model, model_window) = {
-            let (model, model_window) = current.catalog.resolve_window(&agent_config.model);
-            (model.to_string(), model_window)
-        };
+        let shown = current.catalog.resolve_window(&agent_config);
         let limits = crate::agent::sessions::settings::load(&self.deps.settings).context_limits;
         let context_budget_tokens =
-            effective_context_budget_tokens(model_window, limits.max_tokens_for(kind));
+            effective_context_budget_tokens(shown.context_window, limits.max_tokens_for(kind));
         let tool_names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
             self.enabled_sources.clone(),
             kind,
@@ -396,6 +412,7 @@ impl Session {
                 context_budget_tokens,
                 user_context,
                 roster_summary,
+                permission_bypass,
             })
             .await?;
         // 统计口径与条目同源：环境项按条目分类数，消息按索引数（kind / sender 两轴）
@@ -416,7 +433,7 @@ impl Session {
             + 2;
         let index = crate::agent::message_index::MessageIndex::from_messages(&messages);
         Ok(ContextView {
-            model,
+            model: shown.model.to_string(),
             context,
             stats: ContextStats {
                 environment_count,
@@ -509,6 +526,9 @@ impl Session {
             HistoryEntry::RunEnded { run, .. } => Some(run.clone()),
             _ => None,
         });
+        let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+        let shown = current.catalog.resolve_window(&config);
+        let (thinking, thinking_levels) = (shown.thinking, shown.thinking_levels);
         Ok(AgentView {
             session_id: self.id.clone(),
             agent_id: agent_id.to_string(),
@@ -519,6 +539,8 @@ impl Session {
             // 休眠就是这个字段为 None：运行时一释放，就没有状态可读
             run_state: runtime.is_some().then_some(run_state),
             config,
+            thinking,
+            thinking_levels,
             history,
             stream_epoch: stream.epoch().to_string(),
             last_seq: stream.last_seq(),
@@ -544,32 +566,31 @@ impl Session {
                 *running_tasks.entry(task.agent_id.clone()).or_default() += 1;
             }
         }
-        let (main_status, main_config_model) = {
-            let rt = main_runtime.lock().await;
+        // 模型、窗口与思考档按同一个合流算（空串落默认的判据只在 catalog 的
+        // resolve_window 一处）：名册显示的就是本轮真正用的，不是可能为空的原始配置值
+        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+        let shown_of = |agent_id: &str| {
+            let config = self.member_config(agent_id).unwrap_or_default();
+            let shown = catalog.catalog.resolve_window(&config);
             (
-                roster_status_of(rt.state()),
-                self.config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
-                    .map(|c| c.model)
-                    .unwrap_or_default(),
+                shown.model.to_string(),
+                shown.thinking,
+                shown.thinking_levels,
             )
         };
-        let main_model = self.effective_model(&main_config_model);
+        let main_status = roster_status_of(main_runtime.lock().await.state());
+        let (main_model, main_thinking, main_thinking_levels) = shown_of(MAIN_AGENT_ID);
         let main_readiness = self.readiness_of(MAIN_AGENT_ID);
         let mut sub_agents = Vec::new();
         for m in snapshot {
-            // 状态与模型同源：有运行时在 rt 锁内一次取齐；休眠成员（runtime
-            // 已销毁）状态由 None 直接表达，模型从持久层读——唤醒路径读的
-            // 也是这份配置，界面显示与真正生效必须是同一份
-            let (runtime_status, config_model) = match &m.runtime {
-                Some(rt) => {
-                    let rt = rt.lock().await;
-                    (
-                        roster_status_of(rt.state()),
-                        self.config_of(&m.id).map(|c| c.model).unwrap_or_default(),
-                    )
-                }
-                None => (RosterStatus::Hibernated, self.stored_agent_model(&m.id)),
+            // 有运行时的在 rt 锁内读状态；休眠成员（runtime 已销毁）状态由 None
+            // 直接表达，配置从持久层读——唤醒路径读的也是这份配置
+            let runtime_status = match &m.runtime {
+                Some(rt) => roster_status_of(rt.lock().await.state()),
+                None => RosterStatus::Hibernated,
             };
+            let shown = shown_of(&m.id);
+            let (model, thinking, thinking_levels) = shown;
             // 在途的取消/释放压过运行时状态：它描述的正是「即将结束」
             let status = match m.transition {
                 Some(AgentTransition::Cancel) | Some(AgentTransition::Release) => {
@@ -585,7 +606,9 @@ impl Session {
                 name: m.name,
                 summary: m.summary,
                 status,
-                model: self.effective_model(&config_model),
+                model,
+                thinking,
+                thinking_levels,
                 running_tasks: owned,
                 started_at: None,
                 finished_at: None,
@@ -601,6 +624,8 @@ impl Session {
                 summary: String::new(),
                 status: main_status,
                 model: main_model,
+                thinking: main_thinking,
+                thinking_levels: main_thinking_levels,
                 running_tasks: running_tasks.get(MAIN_AGENT_ID).copied().unwrap_or(0),
                 started_at: None,
                 finished_at: None,
@@ -646,19 +671,8 @@ impl Session {
         roster
     }
 
-    /// 配置里的 model 字段 → 实际生效的模型名。空串落默认的判据只在
-    /// registry::resolve_window 一处；roster 交给界面的是真实模型名，
-    /// 不是可能为空的原始配置值
-    fn effective_model(&self, config_model: &str) -> String {
-        crate::agent::catalog::snapshot::load(&self.deps.catalog)
-            .catalog
-            .resolve_window(config_model)
-            .0
-            .to_string()
-    }
-
     /// 某个成员的装配自检（roster 行与装配点共用同一份判据）。休眠成员也照算：
-    /// 四项检查只读配置、目录快照与会话级工具箱，没有运行时也算得出来
+    /// 五项检查只读配置、目录快照与会话级工具箱，没有运行时也算得出来
     pub fn readiness_of(&self, agent_id: &str) -> Vec<Finding> {
         let Some(config) = self.member_config(agent_id) else {
             return Vec::new();
@@ -681,17 +695,6 @@ impl Session {
             .db
             .as_ref()
             .and_then(|db| crate::repo::agent_repo::get_config(db, &key))
-    }
-
-    /// 休眠成员的模型从持久层读：runtime 已销毁，agents 表里的配置就是它的
-    /// 全部状态（唤醒路径读的也是这同一份）
-    fn stored_agent_model(&self, agent_id: &str) -> String {
-        self.deps
-            .db
-            .as_ref()
-            .and_then(|db| crate::repo::agent_repo::get_config(db, agent_id))
-            .map(|config| config.model)
-            .unwrap_or_default()
     }
 
     /// 完整会话快照：Session 元数据 + 主 Agent 的原子快照。
@@ -718,9 +721,10 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
 
     use crate::agent::sessions::settings::SessionSettings;
+    use wem_agent_core::model::ThinkingLevel::{High, Low, Medium, Off};
 
     /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
     /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
@@ -944,8 +948,8 @@ mod tests {
         );
     }
 
-    /// 名册行带上装配自检的发现：目录解得出模型、只有工作目录不存在 → 主 agent 那一行
-    /// 正好一条工作目录的 Error；任务行与还没派子 agent 的子表不带自检
+    /// 名册行带上生效的思考档与装配自检的发现：目录解得出模型、只有工作目录不存在 →
+    /// 主 agent 那一行一条工作目录的 Error；任务行与还没派子 agent 的子表不带自检
     #[tokio::test]
     async fn a_roster_row_carries_the_assembly_findings() {
         use crate::agent::catalog::declaration::EndpointInfo;
@@ -956,13 +960,20 @@ mod tests {
         use wem_agent_core::model::ModelApiKind;
 
         let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        // 模型声明支持 medium / high（不含 low）：全局默认 medium 落在支持集里，
+        // 会话要 low 才会被夹
+        let mut glm = EndpointInfo::new("glm", "https://api.example.com/v1", ModelApiKind::Chat)
+            .key("sk-inline".to_string())
+            .model("glm-5.3", 128_000, 8_192);
+        // model() 刚写入了完整的能力声明，取得到
+        glm.models[0]
+            .capabilities
+            .as_mut()
+            .expect("model() 写入了完整能力")
+            .thinking_levels = vec![Medium, High];
         let catalog = CatalogSnapshot::build(&ModelSettings {
             model: "glm/glm-5.3".to_string(),
-            endpoints: vec![
-                EndpointInfo::new("glm", "https://api.example.com/v1", ModelApiKind::Chat)
-                    .key("sk-inline".to_string())
-                    .model("glm-5.3", 128_000, 8_192),
-            ],
+            endpoints: vec![glm],
             ..ModelSettings::default()
         })
         .expect("测试目录应能建出来");
@@ -983,7 +994,8 @@ mod tests {
             })
             .expect("create session");
 
-        let roster = mgr.get_session(&id).expect("会话在表里").roster().await;
+        let session = mgr.get_session(&id).expect("会话在表里");
+        let roster = session.roster().await;
         let readiness = &roster.main_agent.readiness;
         assert_eq!(readiness.len(), 1, "{readiness:?}");
         assert_eq!(readiness[0].level, crate::agent::assembly::Level::Error);
@@ -993,10 +1005,68 @@ mod tests {
                 .contains(&missing.display().to_string()),
             "{readiness:?}"
         );
+        // 档位是合流之后的样子：没设会话档就是全局默认 medium，模型声明支持它
+        assert_eq!(roster.main_agent.model, "glm-5.3");
+        assert_eq!(
+            roster.main_agent.thinking,
+            EffectiveThinking {
+                requested: Medium,
+                level: Medium,
+                layer: ThinkingLayer::Global
+            }
+        );
+        assert!(!roster.main_agent.thinking.is_clamped());
+        assert_eq!(
+            roster.main_agent.thinking_levels,
+            vec![Off, Medium, High],
+            "能选的档：关闭加上模型声明支持的"
+        );
         assert!(roster.sub_agents.iter().all(|row| row.readiness.is_empty()));
         assert!(
             roster.tasks.iter().all(|row| row.readiness.is_empty()),
             "任务行不装 agent，自检恒空"
+        );
+
+        // 设了会话档：名册行跟着变，并且推一次元数据（界面不用等下一轮）
+        let mut metadata = session.subscribe_metadata();
+        session.set_thinking(Some(High)).await.expect("设档");
+        metadata
+            .try_recv()
+            .expect("设档要推一次元数据，名册才跟得上");
+        let roster = session.roster().await;
+        assert_eq!(
+            roster.main_agent.thinking,
+            EffectiveThinking {
+                requested: High,
+                level: High,
+                layer: ThinkingLayer::Session
+            }
+        );
+        // 会话要 low，模型不支持：夹到 medium 并标出来，不静默换成别的档
+        session.set_thinking(Some(Low)).await.expect("设档");
+        let roster = session.roster().await;
+        assert_eq!(
+            roster.main_agent.thinking,
+            EffectiveThinking {
+                requested: Low,
+                level: Medium,
+                layer: ThinkingLayer::Session
+            }
+        );
+        assert!(roster.main_agent.thinking.is_clamped());
+
+        // 任务行不跑模型：档位如实记 off，能选的只有 off
+        assert!(
+            roster.tasks.iter().all(|row| {
+                row.thinking
+                    == EffectiveThinking {
+                        requested: Off,
+                        level: Off,
+                        layer: ThinkingLayer::Global,
+                    }
+                    && row.thinking_levels == [Off]
+            }),
+            "任务行不跑模型"
         );
     }
 }
@@ -1032,6 +1102,12 @@ fn task_row(r: &wem_agent_core::agent::background::BackgroundTask) -> RosterEntr
         summary: r.summary.clone(),
         // 后台命令不跑模型：这里是「这一行没有模型」的如实留空
         model: String::new(),
+        thinking: EffectiveThinking {
+            requested: ThinkingLevel::Off,
+            level: ThinkingLevel::Off,
+            layer: ThinkingLayer::Global,
+        },
+        thinking_levels: vec![ThinkingLevel::Off],
         running_tasks: 0,
         started_at: Some(r.started_at.clone()),
         // 终态时间取 updated_at：进终态那一刻它就被写成完成时间

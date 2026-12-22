@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::model::config::normalize_model;
+use crate::model::config::{ThinkingLevel, normalize_model};
 use crate::model::vocabulary::content::ContentBlock;
 use crate::model::vocabulary::role::Role;
 
@@ -202,9 +202,9 @@ impl OpenaiResponses {
             // 按 item_id 分槽本来就扛得住
             "parallel_tool_calls": true,
         });
-        // 思考强度投影为 reasoning.effort（deepseek 支持 effort；summary 不支持不生成）
-        if let Some(effort) = &self.config.reasoning_effort {
-            body["reasoning"] = json!({ "effort": effort });
+        // 思考档位 → reasoning.effort。关着不发：effort 没有「关闭」这个值
+        if self.config.thinking != ThinkingLevel::Off {
+            body["reasoning"] = json!({ "effort": self.config.thinking.as_str() });
         }
         if !tools.is_empty() {
             body["tools"] = Value::Array(Self::convert_tools(tools));
@@ -513,9 +513,47 @@ fn response_usage(event: &Value) -> Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{capture_request, request_body};
 
     fn parse(data: &str) -> Vec<Result<GenerationEvent, ModelApiError>> {
         ResponseStreamState::default().parse(data)
+    }
+
+    /// 关着不发 reasoning（effort 没有「关闭」这个值），开着发 reasoning.effort = 档位名
+    #[tokio::test]
+    async fn thinking_level_is_sent_as_reasoning_effort_unless_off() {
+        const REPLY: &str =
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{}}}\n\n";
+        for (level, effort) in [
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::Low, Some("low")),
+            (ThinkingLevel::Medium, Some("medium")),
+            (ThinkingLevel::High, Some("high")),
+        ] {
+            let (base_url, server) = capture_request(REPLY).await;
+            let config = EndpointConfig {
+                base_url,
+                no_vision_text: Some("<no-vision>".into()),
+                ..EndpointConfig::default()
+            }
+            .for_turn("test-model".into(), None, level);
+            let stream = OpenaiResponses::new(config)
+                .stream_generation("sys", &[], &[])
+                .await
+                .expect("建流");
+            stream.finish().await.expect("流读到尾");
+
+            let body = request_body(&server.await.expect("假服务端收到请求"));
+            match effort {
+                Some(effort) => {
+                    assert_eq!(body["reasoning"], json!({ "effort": effort }), "{level:?}")
+                }
+                None => assert!(
+                    body.get("reasoning").is_none(),
+                    "关着不发 reasoning：{body}"
+                ),
+            }
+        }
     }
 
     #[test]

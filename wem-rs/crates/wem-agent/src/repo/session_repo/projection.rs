@@ -18,7 +18,7 @@ use wem_agent_core::model::vocabulary::ContentBlock;
 
 use crate::agent::message::{AgentMessage, MessageKind};
 use crate::agent::runtime::RunEnded;
-use crate::agent::storage::history::HistoryAction;
+use crate::agent::storage::history::{HistoryAction, HistoryActionEntry};
 
 /// 一条从日志里读出来的消息及其存储位置。
 #[derive(Clone)]
@@ -29,14 +29,6 @@ pub struct LoadedMessage {
     /// 写入时刻（UTC Unix 毫秒）：时间范围筛选与检索回报用
     pub created_at_ms: i64,
     pub message: AgentMessage,
-}
-
-/// 一条读出来的历史操作及其落点：在哪个消息序号处生效。
-#[derive(Debug, Clone)]
-pub struct HistoryActionEntry {
-    pub seq: i64,
-    pub at_seq: i64,
-    pub action: HistoryAction,
 }
 
 // ─── 日志读取 ────────────────────────────────────────────────────
@@ -247,83 +239,15 @@ fn fold_messages(rows: &[LoadedMessage], actions: &[HistoryActionEntry]) -> Vec<
         .collect()
 }
 
-/// 折叠成有效视图，条目带 seq：压缩要按 seq 判边界，不能靠条数数——
-/// 回退（rewind）过的会话里，行还在消息记录上但已经不在视图里，数条数会把它们算回来。
-///
-/// 写入路径也用它（append.rs 的压缩边界换算），所以对兄弟模块可见。
+/// 折叠成有效视图，条目带 seq。折叠规则只有一份（storage::history），写入路径
+///（append.rs 的压缩边界换算）与它共用，所以对兄弟模块可见。
 pub(super) fn fold_entries(
     rows: &[LoadedMessage],
     actions: &[HistoryActionEntry],
 ) -> Vec<(i64, AgentMessage)> {
-    let summaries = rows
-        .iter()
-        .filter(|row| row.message.kind() == &MessageKind::Compact)
-        .map(|row| (row.seq, row.message.clone()))
-        .collect::<std::collections::HashMap<_, _>>();
-    let mut out: Vec<(i64, AgentMessage)> = Vec::new();
-    let mut action_idx = 0;
-    let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
-    while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
-        apply_action_to_view(&mut out, rows, actions, action_idx, &summaries);
-        action_idx += 1;
-    }
-    for row in rows {
-        if row.message.kind() != &MessageKind::Environment
-            && row.message.kind() != &MessageKind::Compact
-        {
-            out.push((row.seq, row.message.clone()));
-        }
-        while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {
-            apply_action_to_view(&mut out, rows, actions, action_idx, &summaries);
-            action_idx += 1;
-        }
-    }
-    while action_idx < actions.len() {
-        apply_action_to_view(&mut out, rows, actions, action_idx, &summaries);
-        action_idx += 1;
-    }
-    out
-}
-
-fn apply_action_to_view(
-    out: &mut Vec<(i64, AgentMessage)>,
-    rows: &[LoadedMessage],
-    actions: &[HistoryActionEntry],
-    action_idx: usize,
-    summaries: &std::collections::HashMap<i64, AgentMessage>,
-) {
-    match &actions[action_idx].action {
-        HistoryAction::Compact {
-            summary_seq,
-            replaced_through_seq,
-        } => {
-            let Some(summary) = summaries.get(summary_seq) else {
-                return;
-            };
-            // 上下文 = 压缩消息 + 边界之后的消息。旧压缩消息的 seq 在日志
-            // 尾部、位置却在视图头——按 seq 过滤永远删不掉它（尾部很小被
-            // 整段换掉时会复活），取代范围按视图位置解释：旧压缩消息随
-            // 下一次压缩一律消隐
-            out.retain(|(seq, message)| {
-                message.kind() != &MessageKind::Compact && seq > replaced_through_seq
-            });
-            out.insert(0, (*summary_seq, summary.clone()));
-        }
-        HistoryAction::Clear => out.clear(),
-        HistoryAction::Rewind { target_seq, .. } => {
-            let Some(row_idx) = rows.iter().position(|row| row.seq == *target_seq) else {
-                out.clear();
-                return;
-            };
-            let scoped = actions[..action_idx]
-                .iter()
-                .filter(|action| action.at_seq <= *target_seq)
-                .cloned()
-                .collect::<Vec<_>>();
-            *out = fold_entries(&rows[..=row_idx], &scoped);
-        }
-        HistoryAction::RunEnded { .. } => {}
-    }
+    let borrowed: Vec<(i64, &AgentMessage)> =
+        rows.iter().map(|row| (row.seq, &row.message)).collect();
+    crate::agent::storage::history::fold_entries(&borrowed, actions)
 }
 
 // ─── 重放：展示视图（界面时间线）────────────────────────────────
