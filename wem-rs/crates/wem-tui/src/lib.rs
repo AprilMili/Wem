@@ -13,13 +13,15 @@
 //!   光标落点、滚动 offset）给 app。这两条都是明说的约定，不是分层的漏洞——
 //!   依赖方向是 app ⇄ ui 的类型级互引，改动这两处要一起看
 //!
-//! daemon_api 与 ws_client 是 daemon 连接抽象与 WS 实现，commands 与 ide_context
-//! 是输入辅助与上下文。
+//! daemon_api 与 ws_client 是 daemon 连接抽象与 WS 实现，commands 与
+//! custom_command 是斜杠命令（表与分派 / 自定义命令文件），ide_context 是输入
+//! 上下文。
 
 #![warn(unreachable_pub)]
 
 pub mod app;
 pub mod commands;
+mod custom_command;
 pub mod daemon_api;
 pub mod ide_context;
 pub mod run;
@@ -34,5 +36,5 @@ pub use run::run;
 /// 读主题偏好（tui-state.json 的 theme 字段；无文件 = 空 = 默认）。
 /// main 在 App 构造前需要它（App 还没建，load_tui_state 是 pub(crate)）
 pub fn load_theme_preference() -> String {
-    app::session::ops::load_tui_state().theme
+    app::session::load_tui_state().theme
 }

@@ -13,12 +13,12 @@
 //! 接口的每个方法在这里有一个用例入口：解参数和翻译错误在接入层，锁、块操作、
 //! 索引和变更事件都在这里。
 
-mod errors;
-mod events;
+mod knowledge_event;
+mod use_case_error;
 mod use_cases;
 mod watch;
 mod workspaces;
 
-pub(crate) use errors::UseCaseError;
-pub(crate) use events::KnowledgeEvent;
+pub(crate) use knowledge_event::KnowledgeEvent;
+pub(crate) use use_case_error::UseCaseError;
 pub(crate) use workspaces::{Knowledge, OpenError};

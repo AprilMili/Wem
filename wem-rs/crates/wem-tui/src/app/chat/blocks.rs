@@ -2,8 +2,8 @@
 
 use ratatui::text::Line;
 
+use super::chat_state::ChatState;
 use super::entry::{ChatEntry, ThinkingKey, ToolCallStatus, group_is_edit, tool_groups};
-use super::state::ChatState;
 use crate::app::render_cache::{CacheKey, Layout};
 
 // ─── 逐块渲染缓存（entries 部分的渲染产物）────────────────────

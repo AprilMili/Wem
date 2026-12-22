@@ -1,4 +1,4 @@
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 
 /**
  * 未知块类型降级渲染

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { mediaUrl } from '@/api/assets'
 import { useEditorSession } from '../core/session'
 import { Music } from 'lucide-react'

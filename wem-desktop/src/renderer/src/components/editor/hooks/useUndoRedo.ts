@@ -4,7 +4,7 @@
  * 栈只在内存里：后端还没有撤销历史，换一篇文档或者重新打开就没有了。
  */
 import { useCallback } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { findBlockById, flattenTree, updateBlockInTree } from '../core/BlockOperations'
 import { syncBlockContent, focusBlock } from '../core/SelectionManager'
 import type { UndoResult, UndoStack } from '../core/undo/UndoStack'

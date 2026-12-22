@@ -7,9 +7,9 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 
-use super::context::ToolContext;
 use super::result::ToolResult;
 use super::spec::ToolSpec;
+use super::tool_context::ToolContext;
 
 /// 所有 Agent 工具的基座。身份方法（name/description/input_schema）给模型看，
 /// summary 给人看（无默认实现，每个工具必须写），其余可选方法全部保守默认。

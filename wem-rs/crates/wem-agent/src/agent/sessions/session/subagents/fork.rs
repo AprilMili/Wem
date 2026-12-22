@@ -1,6 +1,6 @@
 //! fork：克隆主 agent 成子 agent，主 agent 让出前台。
 
-use super::lifecycle::run_detached;
+use super::subagent_lifecycle::run_detached;
 use super::*;
 
 impl Session {

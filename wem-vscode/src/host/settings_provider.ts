@@ -6,7 +6,7 @@
  */
 import * as vscode from 'vscode'
 import type { RpcClient } from '../rpc'
-import { webviewHtml } from './html'
+import { webviewHtml } from './webviewHtml'
 import { forwardRpc, hostState, type RpcMessage } from './webview_message'
 
 const VIEW_TITLE = 'Wem 设置'

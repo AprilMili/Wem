@@ -4,7 +4,7 @@
  * 选区记成两个下标（锚点和当前端点），中间的顶层块都算选中；复制时把这些块在原文里的 Markdown
  * 用空行接起来。没有选中时复制整条回复。
  */
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { blockSource } from '../block/markdownToBlocks.ts'
 
 export interface BlockSelection {

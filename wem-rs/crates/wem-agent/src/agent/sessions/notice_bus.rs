@@ -15,7 +15,8 @@ use tokio_util::task::TaskTracker;
 use wem_agent_core::agent::background::{BackgroundNotice, BackgroundNotify, BackgroundTask};
 use wem_agent_core::agent::message::AgentMessage;
 
-use crate::agent::tools::capabilities::WakeupSink;
+use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::tools::tool_capabilities::WakeupSink;
 
 use super::MAIN_AGENT_ID;
 use super::inbound_source::InboundSource;
@@ -70,26 +71,26 @@ impl Notice {
         }
     }
 
-    /// 子 agent 的一次状态变化：正文与叫醒规则都在 SubAgentState 里，这里只路由
-    pub fn sub_agent_state(agent_id: &str, name: String, state: SubAgentState) -> Self {
+    /// 子 agent 的一次状态变化：正文由调用方从文案出口取来，这里只管路由与叫醒
+    pub fn sub_agent_state(agent_id: &str, name: String, text: String) -> Self {
         Self {
             target_agent_id: Some(MAIN_AGENT_ID.to_string()),
-            text: state.text(),
+            text,
             source: InboundSource::SubAgent {
                 id: agent_id.to_string(),
                 name,
             },
-            wakes: state.wakes(),
+            wakes: true,
         }
     }
 
     /// 作业周期进度：同样回给发起该作业的 agent（主 agent 记 None）。
     /// 与完成通知的区别只在 source——它不唤醒空闲 agent（见 Notice::wakes），
     /// 所以内容会留在队列里，等下一次本来就要动起来时在边界被看到
-    pub fn task_progress(owner: &str, task_id: &str, elapsed: &str, tail: &str) -> Self {
+    pub fn task_progress(owner: &str, task_id: &str, text: String) -> Self {
         Self {
             target_agent_id: (owner != MAIN_AGENT_ID).then(|| owner.to_string()),
-            text: format!("已运行 {elapsed}：{tail}"),
+            text,
             source: InboundSource::TaskProgress {
                 id: task_id.to_string(),
             },
@@ -100,27 +101,15 @@ impl Notice {
     /// 作业长时间没有进度到达：仍按进度消息记录，但主动唤醒 agent。
     /// 周期进度若也唤醒，会把任务通知变成自激循环；静默保底提醒每次只隔
     /// 30 分钟，目的正是让模型发现“任务还活着但可能卡住了”。
-    pub fn task_attention(owner: &str, task_id: &str, elapsed: &str, tail: &str) -> Self {
+    pub fn task_attention(owner: &str, task_id: &str, text: String) -> Self {
         Self {
             target_agent_id: (owner != MAIN_AGENT_ID).then(|| owner.to_string()),
-            text: format!(
-                "已运行 {elapsed}，仍无通知送达。最后几行输出：{tail}\n\
-                 （任务还在跑，看一眼要不要停）"
-            ),
+            text,
             source: InboundSource::TaskProgress {
                 id: task_id.to_string(),
             },
             wakes: true,
         }
-    }
-
-    /// 作业超过时限被框架停下：回给发起者并唤醒。停法是执行器给的，这里只说结果
-    pub fn task_timed_out(owner: &str, task_id: &str, summary: &str) -> Self {
-        Self::task(
-            owner,
-            task_id,
-            format!("Background task timed out: {summary}\n\n（超过时限，已按执行器的停法停下）"),
-        )
     }
 
     pub fn timer(target_agent_id: Option<String>, text: String) -> Self {
@@ -160,53 +149,11 @@ impl Notice {
     }
 }
 
-/// 子 agent 的一次状态变化（发给主 agent）。措辞与叫醒规则只在这里写一份。
-/// 回待机是常态，只记录不叫醒：结果本身经 send_to_main 到达，再叫一次就是两次；
-/// 失败没交回结果、被打断、被释放都得叫醒——不叫，主 agent 就一直等一个不会来的回报
-#[derive(Debug, Clone)]
-pub enum SubAgentState {
-    /// 一轮跑完回待机，结果已交回（或本就没有要交的）
-    Standby { summary: String },
-    /// 一轮失败，结果没有交回
-    Failed { reason: String, summary: String },
-    /// 当前这一轮被主 agent 打断
-    Interrupted,
-    /// 被主 agent 释放，不再是本会话的成员
-    Released,
-}
-
-impl SubAgentState {
-    fn text(&self) -> String {
-        match self {
-            Self::Standby { summary } => format!("这一轮跑完，已回待机：{summary}"),
-            Self::Failed { reason, summary } => format!(
-                "子 agent run 失败，任务未完成：{reason}\n最后的输出：{summary}\n\
-                 它已回待机；需要的话用 send_to_sub_agent 唤醒它继续，或 release_agent 释放。"
-            ),
-            Self::Interrupted => {
-                "当前这一轮已被主 agent 打断（未回报结果）。它已回待机、上下文保留：\
-                 要它继续就再派活（send_to_sub_agent），不要了就 release_agent 释放。"
-                    .to_string()
-            }
-            Self::Released => {
-                "已被主 agent 释放，不再是本会话的成员：上下文与它名下的后台任务一并收走，\
-                 之后不能再给它派活。"
-                    .to_string()
-            }
-        }
-    }
-
-    fn wakes(&self) -> bool {
-        match self {
-            Self::Standby { .. } => false,
-            Self::Failed { .. } | Self::Interrupted | Self::Released => true,
-        }
-    }
-}
-
 /// 会话的收件箱：一条通道、一笔「未送达」的账、一串没到点的定时提醒
 pub struct NoticeBus {
     owner_session_id: String,
+    /// 模型可见文案出口：作业进度/提醒/超时的正文从这里取
+    prompt: Arc<dyn AssemblyPrompt>,
     notify_tx: mpsc::UnboundedSender<Notice>,
     receiver: tokio::sync::Mutex<Option<NoticeReceiver>>,
     /// 已投递、通知循环还没取走的条数。通道自己不暴露队列长度，而卸载门检
@@ -218,11 +165,12 @@ pub struct NoticeBus {
 }
 
 impl NoticeBus {
-    pub fn new(owner_session_id: String) -> Self {
+    pub fn new(owner_session_id: String, prompt: Arc<dyn AssemblyPrompt>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let undelivered = Arc::new(AtomicUsize::new(0));
         Self {
             owner_session_id,
+            prompt,
             notify_tx: tx,
             receiver: tokio::sync::Mutex::new(Some(NoticeReceiver {
                 receiver: rx,
@@ -295,18 +243,24 @@ impl BackgroundNotify for NoticeBus {
                 task_id,
                 elapsed,
                 tail,
-            } => Notice::task_progress(&owner, &task_id, &elapsed, &tail),
+            } => {
+                Notice::task_progress(&owner, &task_id, self.prompt.task_progress(&elapsed, &tail))
+            }
             BackgroundNotice::Attention {
                 owner,
                 task_id,
                 elapsed,
                 tail,
-            } => Notice::task_attention(&owner, &task_id, &elapsed, &tail),
+            } => Notice::task_attention(
+                &owner,
+                &task_id,
+                self.prompt.task_attention(&elapsed, &tail),
+            ),
             BackgroundNotice::TimedOut {
                 owner,
                 task_id,
                 summary,
-            } => Notice::task_timed_out(&owner, &task_id, &summary),
+            } => Notice::task(&owner, &task_id, self.prompt.task_timed_out(&summary)),
         };
         NoticeBus::notify(self, notice);
     }
@@ -409,7 +363,10 @@ mod tests {
     };
 
     fn test_bus() -> (Arc<BackgroundRegistry>, Arc<NoticeBus>) {
-        let bus = Arc::new(NoticeBus::new(String::new()));
+        let bus = Arc::new(NoticeBus::new(
+            String::new(),
+            Arc::new(crate::agent::prompt::DefaultPrompt),
+        ));
         let registry = Arc::new(BackgroundRegistry::new(Arc::new(|| {}), bus.clone()));
         (registry, bus)
     }
@@ -440,6 +397,7 @@ mod tests {
             Some("sub-1"),
             "通知应回给发起它的子 agent"
         );
+        assert_eq!(notice.text, "done", "完成文案来自执行器，原样投递");
 
         let main_guard = registry.clone().spawn(spawn_spec("main", "cargo build"));
         main_guard.finish(BackgroundStatus::Done { exit: Some(0) }, "done".into());
@@ -447,7 +405,8 @@ mod tests {
         assert_eq!(notice.target_agent_id, None, "主 agent 的作业用 None 路由");
     }
 
-    /// 框架的三种事实各走各的来源：进度不唤醒、静默提醒唤醒、完成唤醒
+    /// 框架的四类通知各走各的来源与唤醒位：进度不唤醒、静默提醒/超时唤醒；
+    /// 正文从文案出口取
     #[tokio::test]
     async fn notice_kinds_map_to_sources_and_wake_rules() {
         let (_registry, bus) = test_bus();
@@ -470,6 +429,14 @@ mod tests {
                 tail: "还活着".into(),
             },
         );
+        BackgroundNotify::notify(
+            bus.as_ref(),
+            BackgroundNotice::TimedOut {
+                owner: "main".into(),
+                task_id: "t".into(),
+                summary: "慢命令".into(),
+            },
+        );
         let progress = rx.recv().await.unwrap();
         assert!(!progress.wakes(), "周期进度不唤醒空闲 agent");
         assert!(
@@ -483,37 +450,39 @@ mod tests {
         ));
         let attention = rx.recv().await.unwrap();
         assert!(attention.wakes(), "静默保底提醒必须唤醒");
+        assert!(
+            attention.text.contains("仍无通知送达"),
+            "{}",
+            attention.text
+        );
         assert!(matches!(
             attention.source,
             InboundSource::TaskProgress { .. }
         ));
+        let timed_out = rx.recv().await.unwrap();
+        assert!(timed_out.wakes(), "超时通知唤醒");
+        assert!(
+            timed_out.text.contains("Background task timed out: 慢命令"),
+            "{}",
+            timed_out.text
+        );
+        assert!(matches!(timed_out.source, InboundSource::Task { .. }));
     }
 
-    /// 子 agent 的四种状态变化各走各的叫醒规则：回待机只记录，失败 / 打断 / 释放叫醒；
+    /// 子 agent 的四种状态变化都叫醒主 agent；通知只报状态。
     /// 来源都是 SubAgent（带它的 id 与名字），目标都是主 agent
     #[test]
     fn sub_agent_states_map_to_sources_and_wake_rules() {
-        let states = [
-            (
-                SubAgentState::Standby {
-                    summary: "干完了".into(),
-                },
-                false,
-                "已回待机：干完了",
-            ),
-            (
-                SubAgentState::Failed {
-                    reason: "provider 400".into(),
-                    summary: "干了一半".into(),
-                },
-                true,
-                "run 失败，任务未完成：provider 400",
-            ),
-            (SubAgentState::Interrupted, true, "已被主 agent 打断"),
-            (SubAgentState::Released, true, "已被主 agent 释放"),
-        ];
-        for (state, wakes, expected) in states {
-            let notice = Notice::sub_agent_state("sub-1", "worker".into(), state);
+        use crate::agent::prompt::{AssemblyPrompt as _, DefaultPrompt, SubAgentState};
+
+        for state in [
+            SubAgentState::Standby,
+            SubAgentState::Failed,
+            SubAgentState::Interrupted,
+            SubAgentState::Released,
+        ] {
+            let text = DefaultPrompt.sub_agent_state(state);
+            let notice = Notice::sub_agent_state("sub-1", "worker".into(), text.clone());
             assert_eq!(
                 notice.target_agent_id.as_deref(),
                 Some(MAIN_AGENT_ID),
@@ -527,12 +496,8 @@ mod tests {
                 "来源带成员的 id 与名字：{:?}",
                 notice.source
             );
-            assert_eq!(notice.wakes(), wakes, "叫醒规则：{expected}");
-            assert!(
-                notice.text.contains(expected),
-                "正文应含「{expected}」：{}",
-                notice.text
-            );
+            assert!(notice.wakes(), "状态变化都叫醒主 agent：{state:?}");
+            assert_eq!(notice.text, text, "正文原样取自文案出口");
         }
     }
 
@@ -565,7 +530,7 @@ mod tests {
     /// 会话销毁（cancel）则不投。卸载门检靠它才知道「还有提醒没到点」
     #[tokio::test]
     async fn scheduled_wakeup_is_pending_until_it_fires_or_is_cancelled() {
-        let bus = NoticeBus::new(String::new());
+        let bus = NoticeBus::new(String::new(), Arc::new(crate::agent::prompt::DefaultPrompt));
         let mut rx = bus.take_receiver().await.unwrap();
         assert!(!bus.has_pending_notices(), "空总线没有未送达的东西");
 
@@ -611,7 +576,7 @@ mod tests {
     /// 卸载，通知会随泵一起消失——门检必须看得到它还在路上
     #[tokio::test]
     async fn a_notice_stays_pending_until_the_pump_hands_it_to_an_agent() {
-        let bus = NoticeBus::new(String::new());
+        let bus = NoticeBus::new(String::new(), Arc::new(crate::agent::prompt::DefaultPrompt));
         let mut rx = bus.take_receiver().await.unwrap();
         bus.notify(Notice::system(None, "构建完成".into()));
         assert!(bus.has_pending_notices(), "投出去就算未送达");

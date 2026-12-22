@@ -11,8 +11,8 @@
 //! - chat — 输入侧：起轮、排队撤回、打断、投递入口
 //! - notify — 任务侧：通知泵、任务终止与输出、退休前的交代
 //! - roster — 对外视图：成员表查询与寻址、全景 / 快照 / 元数据投影
-//! - permission — 审批与提问：权限快照、决定路由、用户上下文
-//! - config — 配置落库：模型、思考档位、来源开关与持久化
+//! - session_interaction — 审批与提问：权限快照、决定路由、用户上下文
+//! - session_config — 配置落库：模型、思考档位、来源开关与持久化
 //! - conversation — 对话事实：清空、回退、压缩、历史
 //! - files — 工作目录的只读视图：列目录、读文件、取元信息（边界与权限只有一份）
 //! - subagents — 子 agent 池：出生、生命周期、通信、休眠与唤醒
@@ -21,12 +21,12 @@
 //! agents 和 sessions 表；集合与生命周期在 registry/。
 
 mod chat;
-mod config;
 mod conversation;
 pub mod files;
 mod notify;
-mod permission;
 mod roster;
+mod session_config;
+mod session_interaction;
 mod state;
 mod subagents;
 

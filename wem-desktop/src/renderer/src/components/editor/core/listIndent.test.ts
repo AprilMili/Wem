@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { planListItemIndent, planListItemOutdent } from './listIndent.ts'
 
 function item(id: string, content: string, children: BlockNodeView[] = []): BlockNodeView {

@@ -15,7 +15,8 @@ use wem_agent::agent::sessions::settings::SessionSettings;
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
 use wem_agent_core::model::ModelApiKind;
-use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
+use wem_protocol::settings::ThinkingLevelConfig;
+use wem_protocol::wire::agent::config::ThinkingSourceView;
 use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
 use wem_protocol::wire::agent::model::ModelEntryView;
 use wem_protocol::wire::agent::run::{DeliveryMode, InboundSourceView};
@@ -76,12 +77,12 @@ pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntryView {
         summary: String::new(),
         status,
         model: "test".into(),
-        thinking: ThinkingLevelView::Medium,
+        thinking: ThinkingLevelConfig::Medium,
         thinking_source: ThinkingSourceView::Global,
         thinking_levels: vec![
-            ThinkingLevelView::Off,
-            ThinkingLevelView::Medium,
-            ThinkingLevelView::High,
+            ThinkingLevelConfig::Off,
+            ThinkingLevelConfig::Medium,
+            ThinkingLevelConfig::High,
         ],
         running_tasks: 0,
         started_at: None,
@@ -94,8 +95,8 @@ pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntryView {
 /// 模型清单条目夹具：选择串 + 跟随下层时的生效档 + 能选的档（含 off）
 pub(crate) fn model_entry(
     model: &str,
-    thinking: ThinkingLevelView,
-    thinking_levels: &[ThinkingLevelView],
+    thinking: ThinkingLevelConfig,
+    thinking_levels: &[ThinkingLevelConfig],
 ) -> ModelEntryView {
     ModelEntryView {
         model: model.into(),
@@ -402,4 +403,33 @@ pub(crate) fn find_text_cell(buffer: &ratatui::buffer::Buffer, needle: &str) -> 
         }
     }
     panic!("缓冲里找不到 {needle:?}");
+}
+
+/// agent.config.read 的样例：一个端点两个模型（一个不思考、一个带思考档与
+/// 价格），默认模型取后一个——配置表单的读写与校验测试共用这一份
+pub(crate) fn agent_config_json() -> serde_json::Value {
+    serde_json::json!({
+        "model": "deepseek/mv",
+        "endpoints": [
+            {
+                "id": "deepseek", "name": "DeepSeek", "protocol": "responses",
+                "base_url": "https://api.deepseek.com", "api_key": "***3456",
+                "env_key": "DEEPSEEK_API_KEY",
+                "models": [
+                    { "id": "m1", "capabilities": {
+                        "context_window": 128000, "max_output": 8192,
+                        "input": { "text": true, "image": false },
+                        "thinking_levels": [],
+                        "cost": { "input_per_million": 0.0, "output_per_million": 0.0 }
+                    } },
+                    { "id": "mv", "capabilities": {
+                        "context_window": 128000, "max_output": 16384,
+                        "input": { "text": true, "image": true },
+                        "thinking_levels": ["low", "high"],
+                        "cost": { "input_per_million": 1.5, "output_per_million": 2.0 }
+                    } }
+                ]
+            }
+        ]
+    })
 }

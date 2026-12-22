@@ -114,48 +114,30 @@ pub(crate) fn exists(db: &Db, id: &str) -> bool {
     db.agent_exists(id).unwrap_or(false)
 }
 
-/// 更新运行态（idle / hibernated / running 等；池语义下状态是持续的，非终态）。
-/// outcome_summary 记最近一轮的结果尾部
-pub(crate) fn update_status(db: &Db, id: &str, status: &str, outcome_summary: &str) {
-    if let Err(error) = update_status_checked(db, id, status, outcome_summary) {
+/// 只更新运行态（idle / hibernated / running 等；池语义下状态是持续的，非终态）
+pub(crate) fn update_status(db: &Db, id: &str, status: &str) {
+    if let Err(error) = update_status_checked(db, id, status) {
         tracing::warn!("子 agent 状态更新失败: {error}");
     }
 }
 
-/// 更新任务摘要和运行态。子 agent 在收到新一轮任务时使用。
-pub(crate) fn update_summary_and_status(
-    db: &Db,
-    id: &str,
-    status: &str,
-    summary: &str,
-    outcome_summary: &str,
-) {
-    if let Err(error) = db.update_agent_summary(
-        id,
-        status,
-        summary,
-        outcome_summary,
-        &crate::time::now_iso(),
-    ) {
-        tracing::warn!("子 agent 任务摘要更新失败: {error}");
+/// 更新展示摘要（与内存里的 AgentEntry.summary 同一份事实）和运行态
+pub(crate) fn update_summary_and_status(db: &Db, id: &str, status: &str, summary: &str) {
+    if let Err(error) = db.update_agent_summary(id, status, summary, &crate::time::now_iso()) {
+        tracing::warn!("子 agent 展示摘要更新失败: {error}");
     }
 }
 
 /// 与 update_status 相同的单行状态迁移，但把错误交回事务调用方。
 /// 启动/投递回滚需要知道持久状态是否真的退回。
-pub(crate) fn update_status_checked(
-    db: &Db,
-    id: &str,
-    status: &str,
-    outcome_summary: &str,
-) -> Result<(), String> {
-    db.update_agent_status(id, status, outcome_summary, &crate::time::now_iso())
+pub(crate) fn update_status_checked(db: &Db, id: &str, status: &str) -> Result<(), String> {
+    db.update_agent_status(id, status, &crate::time::now_iso())
         .map_err(|e| format!("子 agent 状态更新失败: {e}"))
 }
 
 /// 释放子 agent：只更新当前状态，不写消息历史。日志保留为归档。
-pub(crate) fn release_agent(db: &Db, id: &str, summary: &str) -> Result<(), String> {
-    db.release_agent(id, summary, &crate::time::now_iso())
+pub(crate) fn release_agent(db: &Db, id: &str) -> Result<(), String> {
+    db.release_agent(id, &crate::time::now_iso())
         .map_err(|e| format!("释放子 agent 失败: {e}"))
 }
 
@@ -213,13 +195,13 @@ mod tests {
         start_sub(&db, "a2", "s1", "", "整理文档", &config, "10:01:00");
         start_sub(&db, "a3", "s2", "", "别的会话", &config, "10:02:00");
 
-        update_status(&db, "a1", "idle", "找到了 3 个候选库");
+        update_summary_and_status(&db, "a1", "idle", "找到了 3 个候选库");
 
         let rows = list_by_session(&db, "s1").unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "a2", "启动时间倒序");
         assert_eq!(rows[1].status, "idle");
-        assert_eq!(rows[1].summary, "调研依赖");
+        assert_eq!(rows[1].summary, "找到了 3 个候选库");
         assert_eq!(rows[1].name, "依赖调研");
         assert_eq!(list_by_session(&db, "s2").unwrap().len(), 1);
     }
@@ -230,7 +212,7 @@ mod tests {
         let config = AgentConfig::default();
         start_sub(&db, "a1", "s1", "", "跑着", &config, "10:00:00");
         start_sub(&db, "a2", "s1", "", "干完", &config, "10:00:30");
-        update_status(&db, "a2", "idle", "ok");
+        update_status(&db, "a2", "idle");
 
         assert_eq!(recover_interrupted(&db), 1);
         let rows = list_by_session(&db, "s1").unwrap();
@@ -276,7 +258,7 @@ mod tests {
             .append(&crate::agent::message::AgentMessage::user("调查过程"))
             .unwrap();
 
-        release_agent(&db, "a1", "调查完成").unwrap();
+        release_agent(&db, "a1").unwrap();
 
         let row = list_by_session(&db, "s1")
             .unwrap()
@@ -284,7 +266,7 @@ mod tests {
             .find(|row| row.id == "a1")
             .unwrap();
         assert_eq!(row.status, "released");
-        assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
+        assert_eq!(row.summary, "调查依赖", "释放不改展示摘要");
 
         let messages: Vec<crate::agent::message::AgentMessage> =
             crate::repo::session_repo::load_messages(&db, "a1")

@@ -36,7 +36,7 @@ pub struct DaemonRecord {
 impl DaemonRecord {
     /// 客户端连的地址
     pub fn ws_url(&self) -> String {
-        format!("ws://{}:{}/ws", self.host, self.port)
+        crate::port::ws_url(&self.host, self.port)
     }
 }
 

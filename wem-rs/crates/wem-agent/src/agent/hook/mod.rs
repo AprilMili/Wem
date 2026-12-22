@@ -5,7 +5,7 @@
 //! matcher 怎么算「命中」（glob 整名锚定）是本产品对配置的解释，内核只调
 //! 判定，不认识 glob。
 
-mod config;
+mod hook_config;
 
-pub use config::HookConfig;
+pub use hook_config::HookConfig;
 pub use wem_agent_core::agent::hook::{HookDecision, HookEngine, HookEvent, HookOutcome};

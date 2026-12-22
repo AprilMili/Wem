@@ -7,13 +7,9 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { BlockNodeView } from "@/types/knowledge";
-import type {
-  BlockAction,
-  DragHandlers,
-  DragState,
-  DropTarget,
-} from "../core/types";
+import type { BlockNodeView } from "@/api/generated/BlockNodeView";
+import type { BlockAction } from "../core/actions";
+import type { DragHandlers, DragState, DropTarget } from "../core/drag";
 import { flattenTree } from "../core/BlockOperations";
 
 // ─── Hook 参数 ───

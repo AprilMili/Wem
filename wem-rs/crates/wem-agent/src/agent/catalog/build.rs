@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::agent::catalog::catalog::Catalog;
 use crate::agent::catalog::declaration::EndpointInfo;
 use crate::agent::catalog::errors::route_without_endpoints;
+use crate::agent::catalog::model_catalog::Catalog;
 use crate::agent::catalog::model_settings::{ModelSettings, RouteConfig};
 
 use crate::agent::config::AgentConfig;

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::agent::tools::tool_source::ToolSource;
 use crate::model::ToolDef;
 
-use super::registry::{ToolEntry, ToolRegistry};
+use super::tool_registry::{ToolEntry, ToolRegistry};
 
 /// 某个 Agent 在某一步的工具名单（业务装配：哪些工具给谁）。
 ///
@@ -160,7 +160,7 @@ impl AgentToolSet {
     /// 快照里就不映射，走「未知工具」。命中别名时带一句说明，执行后回灌给模型
     pub(crate) fn resolve_name(&self, name: &str) -> Option<(String, Option<String>)> {
         let available: Vec<String> = self.entries.keys().cloned().collect();
-        super::args::resolve_tool_name(name, &available, &self.aliases)
+        super::tool_args::resolve_tool_name(name, &available, &self.aliases)
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&ToolEntry> {

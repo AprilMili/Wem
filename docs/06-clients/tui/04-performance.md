@@ -85,7 +85,7 @@ if !cache.matches(&key) { rebuild_everything(); }   // ← 整段历史从头算
 **怎么修**：把缓存的判断范围**缩小到「块」**。给**每一条**一个自己的版本号，缓存判断的时候看「这一块覆盖的那几条的版本号」：
 
 ```rust
-// app/chat/state.rs —— 每条消息一个版本号（Revs，定义在 app/render_cache.rs）
+// app/chat/chat_state.rs —— 每条消息一个版本号（Revs，定义在 app/render_cache.rs）
 pub(crate) revs: Revs,     // 每一条都有一个版本号
 
 // app/render_cache.rs —— 块的标记（CacheKey）里放进「这一块内各条目的版本号」，

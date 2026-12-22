@@ -16,7 +16,6 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::agent::events::{AgentUpdate, tool_call_end_summary};
-use crate::agent::tools::EventSink;
 
 const EVENT_BUFFER_MAX_EVENTS: usize = 256;
 
@@ -315,13 +314,6 @@ impl AgentEventStream {
     }
 }
 
-#[async_trait::async_trait]
-impl EventSink for AgentEventStream {
-    async fn emit(&self, update: AgentUpdate) {
-        self.send(update);
-    }
-}
-
 impl EventStreamState {
     fn sequenced(&self, seq: u64, update: AgentUpdate) -> SequencedUpdate {
         SequencedUpdate {
@@ -423,7 +415,7 @@ impl std::fmt::Debug for AgentEventStream {
 mod tests {
     use super::*;
     use crate::agent::runtime::RunOutcome;
-    use crate::agent::tools::args::model_input;
+    use crate::agent::tools::tool_args::model_input;
     use serde_json::json;
 
     #[tokio::test]

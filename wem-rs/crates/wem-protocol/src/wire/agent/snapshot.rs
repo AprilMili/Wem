@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::wire::agent::kind::AgentKind;
+use crate::wire::agent::agent_kind::AgentKind;
 
 use super::config::AgentConfigView;
 use super::event::AgentRunStateView;

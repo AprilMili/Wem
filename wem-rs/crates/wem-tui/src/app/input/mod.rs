@@ -4,11 +4,11 @@
 
 mod edit_buffer;
 mod image_refs;
-mod state;
+mod input_state;
 
 pub use edit_buffer::EditBuffer;
 pub use image_refs::split_image_refs;
-pub use state::{
+pub use input_state::{
     INPUT_FRAME_ROWS, InputState, byte_at_display_width, char_end_at, char_start_before,
     display_col, visual_row_of, wrap_rows,
 };

@@ -5,8 +5,8 @@
 
 use wem_agent_core::model::{EndpointConfig, ModelCapabilities, ThinkingLevel};
 
-use super::catalog::Catalog;
 use super::declaration::{EndpointInfo, ModelInfo};
+use super::model_catalog::Catalog;
 
 impl Catalog {
     /// 模型名查不到时的报错：点名输入并列出可用的模型；一个模型都没有时说清下一步

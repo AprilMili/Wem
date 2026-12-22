@@ -18,7 +18,7 @@ const MAX_STEM_CHARS: usize = 120;
 
 /// 标题里能当文件名用的那部分。文件名不许用的字符换成下划线，首尾的点和空格去掉，
 /// 太长的截短，Windows 的设备名后面加下划线，空标题叫「未命名」。
-pub(crate) fn file_stem(title: &str) -> String {
+fn file_stem(title: &str) -> String {
     let cleaned: String = title
         .chars()
         .map(|character| {
@@ -89,7 +89,7 @@ pub(crate) fn file_name(root: &Path, folder: &Path, title: &str, doc_id: &str) -
 
 /// 调用方给的文件夹，换成相对工作空间根的路径。
 ///
-/// 只接受工作空间里的相对路径：不能往上走，不能是绝对路径，也不能落在三个保留目录里。
+/// 只接受工作空间里的相对路径：不能往上走，不能是绝对路径，也不能以点开头。
 /// 以点开头的目录扫描时不扫，放进去的文档没有人看得见，所以也不收。
 /// 每一段都不能是 Windows 的设备名，那种文件夹在 Windows 上建不出来。
 /// 也不能以点和空格结尾：Windows 建出来的目录会把结尾这几位去掉，索引里记的路径就和

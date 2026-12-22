@@ -6,9 +6,16 @@
  * 提供「从 DOM 解析」「计算被选中的块」「生成复制文本」等纯函数。
  */
 
-import type { BlockNodeView } from '@/types/knowledge'
-import type { EditorSelection } from './types'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { flattenTree } from './BlockOperations'
+
+/** 跨块选区：锚点 + 焦点，均以 { blockId, offset } 定位 */
+export interface EditorSelection {
+  anchorBlockId: string
+  anchorOffset: number
+  focusBlockId: string
+  focusOffset: number
+}
 
 /**
  * 获取选区覆盖的所有块 ID（DFS 前序）

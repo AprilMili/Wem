@@ -51,6 +51,24 @@ impl ConnectionSubscriptions {
 
 // ─── 订阅方法 ─────────────────────────────────────────────────────
 
+/// 一个必填的非空字符串参数：缺了或空串都算没给
+fn required<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+/// 会话元数据转发在订阅表里的键（退订按同一个键找）
+fn session_key(session_id: &str) -> String {
+    format!("session:{session_id}")
+}
+
+/// 单个 agent 事件转发在订阅表里的键。与元数据那条分开记：退掉一个不动另一个
+fn agent_key(session_id: &str, agent_id: &str) -> String {
+    format!("agent:{session_id}:{agent_id}")
+}
+
 /// session.subscribe：会话全景快照，加主 Agent 事件与会话元数据两条转发。
 pub(crate) async fn session_subscribe(
     id: Id,
@@ -58,11 +76,7 @@ pub(crate) async fn session_subscribe(
     state: &WsState,
     conn: &Connection,
 ) -> Response {
-    let Some(session_id) = params
-        .get("session_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    else {
+    let Some(session_id) = required(params, "session_id") else {
         return to_response(
             id,
             AppError::BadRequest("session.subscribe 需要 session_id".to_string()),
@@ -117,14 +131,11 @@ pub(crate) async fn session_subscribe(
     let metadata_token = conn.closed.child_token();
     let events_token = conn.closed.child_token();
     conn.subscriptions
-        .replace(format!("session:{session_id}"), metadata_token.clone())
+        .replace(session_key(session_id), metadata_token.clone())
         .await;
     conn.subscriptions
         .replace(
-            format!(
-                "agent:{session_id}:{}",
-                wem_agent::agent::sessions::MAIN_AGENT_ID
-            ),
+            agent_key(session_id, wem_agent::agent::sessions::MAIN_AGENT_ID),
             events_token.clone(),
         )
         .await;
@@ -149,25 +160,18 @@ pub(crate) async fn session_subscribe(
 
 /// session.unsubscribe：停掉这个会话的两条转发。
 pub(crate) async fn session_unsubscribe(id: Id, params: &Value, conn: &Connection) -> Response {
-    let Some(session_id) = params
-        .get("session_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    else {
+    let Some(session_id) = required(params, "session_id") else {
         return to_response(
             id,
             AppError::BadRequest("session.unsubscribe 需要 session_id".to_string()),
         );
     };
-    let cancelled = conn
-        .subscriptions
-        .cancel(&format!("session:{session_id}"))
-        .await;
+    let cancelled = conn.subscriptions.cancel(&session_key(session_id)).await;
     let agent_cancelled = conn
         .subscriptions
-        .cancel(&format!(
-            "agent:{session_id}:{}",
-            wem_agent::agent::sessions::MAIN_AGENT_ID
+        .cancel(&agent_key(
+            session_id,
+            wem_agent::agent::sessions::MAIN_AGENT_ID,
         ))
         .await;
     reply::success(
@@ -186,14 +190,8 @@ pub(crate) async fn agent_subscribe(
     state: &WsState,
     conn: &Connection,
 ) -> Response {
-    let session_id = params
-        .get("session_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
-    let agent_id = params
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
+    let session_id = required(params, "session_id");
+    let agent_id = required(params, "agent_id");
     let (Some(session_id), Some(agent_id)) = (session_id, agent_id) else {
         return to_response(
             id,
@@ -216,7 +214,7 @@ pub(crate) async fn agent_subscribe(
             session_id,
             agent_id,
             params.get("cursor").and_then(Value::as_str),
-            crate::api::history_limit(
+            crate::api::methods::agent::history_limit(
                 params
                     .get("limit")
                     .and_then(Value::as_u64)
@@ -240,7 +238,7 @@ pub(crate) async fn agent_subscribe(
     let mut snapshot = agent_view(&view);
     snapshot.resumed_from = resumed;
     let token = conn.closed.child_token();
-    let key = format!("agent:{session_id}:{agent_id}");
+    let key = agent_key(session_id, agent_id);
     conn.subscriptions.replace(key, token.clone()).await;
     tokio::spawn(forward_agent_events(
         events,
@@ -256,14 +254,8 @@ pub(crate) async fn agent_subscribe(
 
 /// agent.unsubscribe：停掉单个成员的转发。
 pub(crate) async fn agent_unsubscribe(id: Id, params: &Value, conn: &Connection) -> Response {
-    let session_id = params
-        .get("session_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
-    let agent_id = params
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
+    let session_id = required(params, "session_id");
+    let agent_id = required(params, "agent_id");
     let (Some(session_id), Some(agent_id)) = (session_id, agent_id) else {
         return to_response(
             id,
@@ -272,7 +264,7 @@ pub(crate) async fn agent_unsubscribe(id: Id, params: &Value, conn: &Connection)
     };
     let cancelled = conn
         .subscriptions
-        .cancel(&format!("agent:{session_id}:{agent_id}"))
+        .cancel(&agent_key(session_id, agent_id))
         .await;
     reply::success(
         id,
@@ -291,7 +283,7 @@ mod tests {
 
     use super::super::forward::forward_agent_events;
     use super::super::watermark::SnapshotWatermark;
-    use super::ConnectionSubscriptions;
+    use super::{ConnectionSubscriptions, agent_key};
     use crate::tests::hub_with_db;
 
     /// 退订停的是订阅表里那把令牌：cancel 之后转发任务退出，这条连接订过的事件
@@ -311,7 +303,7 @@ mod tests {
         let (sink, mut outbox) = mpsc::channel(8);
         let subscriptions = ConnectionSubscriptions::new();
         let token = CancellationToken::new();
-        let key = format!("agent:{id}:main");
+        let key = agent_key(&id, "main");
         subscriptions.replace(key.clone(), token.clone()).await;
         let task = tokio::spawn(forward_agent_events(
             events,

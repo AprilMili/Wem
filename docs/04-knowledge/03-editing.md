@@ -19,7 +19,7 @@
 
 改标题会换文件名，换文件夹会挪文件。都是新文件写好、索引更新之后，才删旧文件。旧文件删不掉不算失败，比如它正被别的程序开着，日志里记一条。下一次扫描会把它认成这一篇的副本，不进索引。
 
-实现放在 `wem-knowledge/src/workspace/` 的 `documents.rs`（`edit`）和 `lifecycle.rs`（`write`、`delete`）。
+实现放在 `wem-knowledge/src/workspace/` 的 `documents.rs`（`edit`、`write`）。
 
 ## 二、一步操作怎么说
 

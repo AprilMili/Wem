@@ -41,7 +41,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `endpoints` | 端点列表（见下一节）。**空 = 没有可用模型**：daemon 照常启动，只是没有模型可调；界面保存空列表会被拒 | 空 | 热重载 |
 | `routes` | 具名路由：`[routes.auto] = { "endpoints": ["deepseek", "openai"] }`（数组顺序 = 试的顺序，一家失败换下一家） | 空 | 热重载 |
 | `compaction` | 压缩这一路：`compaction.model` 与 `model` 同一种写法（含裸模型名）；写错与 `model` 同一档，注册当场报 `[agent].compaction.model = "…" 无效：…`；缺省或空串才是沿用会话模型 | 空 | 热重载 |
-| `thinking` | 思考档位的全局默认（四档之一）；不写就是 `medium`。四层与夹取规则在 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md) | `medium` | 热重载，下一步生效 |
+| `thinking` | 思考档位的全局默认（四档之一）；不写就是 `medium`。四层与夹取规则在 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md) | `medium` | 热重载，下一步生效 |
 | `thinking_budget` | 思考预算 token 的全局默认（Anthropic 协议用；端点同名覆盖）。不写按档位取默认表，见 [模型这一层](../03-agent-core/02-model/01-模型这一层.md) | 按档位 | 热重载 |
 | `custom_headers` | 全局静态 HTTP 头；端点的 headers 先占位，同名时全局只补缺、不覆盖 | 空 | 热重载 |
 | `hooks` | 生命周期钩子（`event` / `command` / `matcher`） | 空 | 热重载（整个引擎替换） |
@@ -101,21 +101,21 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 **客户端身份**：发往模型的请求统一带 `User-Agent: wem/<版本>`——网关按 UA 认客户端，HTTP 库的默认库名会被当成通用 SDK。
 
-**models 的写法**：每项是 `{ "id": "...", "thinking": "medium", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "thinking_levels": ["low", "medium", "high"], "cost": { ... } } }`。`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。能力为什么必填、`thinking_levels` 与条目 `thinking` 的含义和校验，都在 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)；模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
+**models 的写法**：每项是 `{ "id": "...", "thinking": "medium", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "thinking_levels": ["low", "medium", "high"], "cost": { ... } } }`。`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。能力为什么必填、`thinking_levels` 与条目 `thinking` 的含义和校验，都在 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)；模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
 
 **两级怎么合流**：局域（端点条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。合流在装配时做，见下文「装配链」。思考档位不是这两层，见上表 `thinking` 那一行。
 
 ### 模型与路由的选择串
 
-`[agent].model` 与 `[agent].compaction.model` 有哪几种写法、怎么解析、报什么错，规则在 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)（那一篇也有完整的示例）。这里只记配置文件自己的几条约束：路由名不能与端点 id 同名（撞了的话选择串只会认路由，那个端点就选不到），也不能含 `/`；`[routes.<名字>].endpoints` 至少列一个、列的都得是已配置的端点 id。这几条与选择本身的校验都在注册时查：启动装配、写盘、热重载三处同一个入口，不拖到第一轮。写盘被拒时报错带 `[agent].model = "…" 无效：…` 前缀并点名具体是谁。
+`[agent].model` 与 `[agent].compaction.model` 有哪几种写法、怎么解析、报什么错，规则在 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)（那一篇也有完整的示例）。这里只记配置文件自己的几条约束：路由名不能与端点 id 同名（撞了的话选择串只会认路由，那个端点就选不到），也不能含 `/`；`[routes.<名字>].endpoints` 至少列一个、列的都得是已配置的端点 id。这几条与选择本身的校验都在注册时查：启动装配、写盘、热重载三处同一个入口，不拖到第一轮。写盘被拒时报错带 `[agent].model = "…" 无效：…` 前缀并点名具体是谁。
 
-客户端读到的模型清单（`agent.model.list`）与切模型、建会话用同一种选择串，形状见 [API 参考](../02-protocol/02-api-reference.md)；daemon 落到会话配置里的是能唯一指到那个模型的最短写法（见 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)「会话与 harness 里写哪个模型」）。
+客户端读到的模型清单（`agent.model.list`）与切模型、建会话用同一种选择串，形状见 [API 参考](../02-protocol/02-api-reference.md)；daemon 落到会话配置里的是能唯一指到那个模型的最短写法（见 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)「会话与 harness 里写哪个模型」）。
 
 ### 报错与迁移（旧键不再被接受）
 
 `providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
 
-思考那一组的旧键（`thinking_enabled` / `reasoning_effort`，以及模型能力里的 `reasoning`）怎么换、打到哪一层，见 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)。
+思考那一组的旧键（`thinking_enabled` / `reasoning_effort`，以及模型能力里的 `reasoning`）怎么换、打到哪一层，见 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)。
 
 ### mcp_servers 列表
 

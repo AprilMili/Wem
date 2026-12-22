@@ -10,18 +10,12 @@ import { Sparkles } from 'lucide-react'
 import { useAssistantStore } from '@/stores/assistantStore'
 import { useModelStore } from '@/stores/modelStore'
 import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
-import { ChatView, type ChatCommand } from './ChatView'
-import { emptyContext, type ThinkingLevel } from '@/stores/chat-kit'
-import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
+import { ChatView } from './ChatView'
+import { COMMON_COMMANDS } from './slashCommands'
+import { emptyContext, type ThinkingLevel } from '@/stores/chat'
+import type { ApprovalDecision } from '@/api/agent'
+import type { QuestionAnswerView } from '@/api/generated/QuestionAnswerView'
 import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
-
-/** 助手无 /new（单会话，不新建） */
-const ASSISTANT_COMMANDS: ChatCommand[] = [
-  { name: '/model', desc: '切换模型 / 思考' },
-  { name: '/compact', desc: '压缩上下文' },
-  { name: '/permissions', desc: '查看权限规则' },
-  { name: '/clear', desc: '清空当前对话' },
-]
 
 /** 分片还没建好（刚挂上那一瞬）时用的空上下文：稳定引用 */
 const NO_CTX = emptyContext()
@@ -60,14 +54,7 @@ export function AssistantPanel() {
   const onToggleEntry = useCallback((id: string) => actions.toggleEntry(KEY, id), [actions])
   const onSetModel = useCallback((next: string) => void actions.setModel(KEY, next), [actions])
   const onSetThinking = useCallback((level: ThinkingLevel) => void actions.setThinking(KEY, level), [actions])
-  const onCommand = useCallback(
-    (name: string) => {
-      if (name === '/compact') void actions.compact(KEY)
-      else if (name === '/permissions') void actions.showPermissions(KEY)
-      else if (name === '/clear') actions.clearEntries(KEY)
-    },
-    [actions],
-  )
+  const onCommand = useCallback((name: string) => actions.runCommand(KEY, name), [actions])
 
   return (
     <ChatView
@@ -77,7 +64,7 @@ export function AssistantPanel() {
       model={model}
       thinking={thinking}
       readiness={readiness}
-      commands={ASSISTANT_COMMANDS}
+      commands={COMMON_COMMANDS}
       placeholder="和助手聊聊…（/ 命令 · @ 引用）"
       emptyTitle="和助手聊点什么"
 

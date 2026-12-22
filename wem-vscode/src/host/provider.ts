@@ -12,7 +12,7 @@
  */
 import * as vscode from 'vscode'
 import { RpcClient } from '../rpc'
-import { webviewHtml } from './html'
+import { webviewHtml } from './webviewHtml'
 import { forwardRpc, hostState } from './webview_message'
 import { rpcMethods } from '../webview-ui/generated/rpcMethods'
 

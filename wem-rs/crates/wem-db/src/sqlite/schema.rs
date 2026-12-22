@@ -137,10 +137,9 @@ CREATE TABLE IF NOT EXISTS agents (
     parent         TEXT NOT NULL,             -- 启动者 agent id；main 为空串
     kind           TEXT NOT NULL DEFAULT 'sub', -- main / sub
     name           TEXT NOT NULL DEFAULT '',  -- 主 agent 派发时给的名字（展示标签；空 = 无）
-    summary        TEXT NOT NULL,             -- 任务摘要（列表展示）
+    summary        TEXT NOT NULL,             -- 展示摘要（最新任务或最近一轮结果）
     status         TEXT NOT NULL,             -- active / idle / hibernated / interrupted / released
     config         TEXT NOT NULL DEFAULT '{}',-- 当前 AgentConfig JSON
-    outcome_summary TEXT,                     -- 落定摘要（结果尾部）
     started_at     TEXT NOT NULL,             -- ISO 8601
     updated_at     TEXT NOT NULL,             -- ISO 8601
     settled_at     TEXT                       -- ISO 8601

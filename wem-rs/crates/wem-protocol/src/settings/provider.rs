@@ -46,12 +46,16 @@ impl ModelApiKind {
     }
 }
 
-// ─── 模型条目（models 列表元素）──────────────────────────────
+// ─── 思考档位（配置文件与报文共用一份词表）─────────────────────
 
-/// 思考档位，由低到高。配置文件里写小写的线上名：off / low / medium / high
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+/// 思考档位，由低到高。配置文件里写的与报文里传的是同一份词表（serde 名就是线上名：
+/// off / low / medium / high），所以只有这一个枚举：它住 settings，wire 里的字段直接
+/// 引用它。内核那一份（ThinkingLevel）是领域对象，由 daemon 在投影里翻过去
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingLevelConfig {
+    /// 不思考。不跑模型的名册行（后台任务）也记这一档
+    #[default]
     Off,
     Low,
     Medium,
@@ -83,6 +87,8 @@ impl ThinkingLevelConfig {
             .find(|w| w.as_str() == name)
     }
 }
+
+// ─── 模型条目（models 列表元素）──────────────────────────────
 
 /// 一个模型的声明：id + 能力。
 ///
@@ -331,6 +337,8 @@ mod tests {
             );
         }
         assert_eq!(ThinkingLevelConfig::from_str_name("max"), None);
+        // 配置与名册行的 serde 缺省落到「不思考」
+        assert_eq!(ThinkingLevelConfig::default(), ThinkingLevelConfig::Off);
         // 端点没写 = 跟随全局
         assert_eq!(info().thinking, None);
 

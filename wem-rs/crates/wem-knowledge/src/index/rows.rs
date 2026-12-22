@@ -9,12 +9,11 @@
 
 use std::collections::BTreeSet;
 
-use sha2::{Digest, Sha256};
-
 use wem_db::{BlockRow, DocRows, RefKind, RefRow, SearchRow};
 
-use crate::tree::{BlockNode, BlockType, DocTree};
-use crate::wemd::{BodyError, Package, canonical};
+use crate::transform::markdown_options;
+use crate::tree::{BlockNode, BlockType, DocTree, LinkKind};
+use crate::wemd::{AssetId, BodyError, Package, canonical};
 
 // ─── 从包算出行 ──────────────────────────────────────────────────
 
@@ -41,7 +40,8 @@ pub fn of(package: &Package) -> Result<DocRows, BodyError> {
 
 /// 正文规范形式的哈希，也就是文档的版本号。只用它的时候不必把整篇的索引行都算出来。
 pub fn content_hash(tree: &DocTree) -> Result<String, BodyError> {
-    Ok(short_hash(&canonical(tree)?))
+    // 版本号和资源 ID 是同一种内容哈希：SHA-256 的前 128 位，写成 32 个小写十六进制字符
+    Ok(AssetId::of(canonical(tree)?.as_bytes()).hex())
 }
 
 struct Rows {
@@ -95,8 +95,8 @@ fn reference_of(node: &BlockNode, block_type: Option<BlockType>) -> Option<(RefK
             (RefKind::Asset, target.to_string())
         }
         BlockType::DocumentRef => (RefKind::Doc, target.to_string()),
-        BlockType::Embed => match parse_target(target) {
-            Some(found) => found,
+        BlockType::Embed => match LinkKind::parse(target) {
+            Some((kind, id)) => (ref_kind(kind), id.to_string()),
             // 不带协议的当作块 ID
             None if !target.contains("://") => (RefKind::Block, target.to_string()),
             None => return None,
@@ -106,41 +106,24 @@ fn reference_of(node: &BlockNode, block_type: Option<BlockType>) -> Option<(RefK
     })
 }
 
+/// 索引里记的引用种类：一条 wem 地址指向什么。
+fn ref_kind(kind: LinkKind) -> RefKind {
+    match kind {
+        LinkKind::Doc => RefKind::Doc,
+        LinkKind::Block => RefKind::Block,
+        LinkKind::Asset => RefKind::Asset,
+    }
+}
+
 /// 从一段行内 Markdown 里取出链接和图片的目标。
 fn links(body: &str) -> impl Iterator<Item = (RefKind, String)> + '_ {
-    pulldown_cmark::Parser::new_ext(body, pulldown_cmark::Options::ENABLE_TABLES).filter_map(
-        |event| match event {
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. })
-            | pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) => {
-                parse_target(&dest_url)
-            }
-            _ => None,
-        },
-    )
-}
-
-/// wem 协议的地址：wem://doc/<id>、wem://block/<id>、wem://asset/<id>。
-fn parse_target(url: &str) -> Option<(RefKind, String)> {
-    let rest = url.strip_prefix("wem://")?;
-    let (kind, id) = rest.split_once('/')?;
-    let kind = match kind {
-        "doc" => RefKind::Doc,
-        "block" => RefKind::Block,
-        "asset" => RefKind::Asset,
-        _ => return None,
-    };
-    if id.is_empty() || id.contains('/') {
-        return None;
-    }
-    Some((kind, id.to_string()))
-}
-
-/// 正文哈希取前 128 位，写成 32 个十六进制字符。
-fn short_hash(text: &str) -> String {
-    Sha256::digest(text.as_bytes())[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    pulldown_cmark::Parser::new_ext(body, markdown_options()).filter_map(|event| match event {
+        pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. })
+        | pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) => {
+            LinkKind::parse(&dest_url).map(|(kind, id)| (ref_kind(kind), id.to_string()))
+        }
+        _ => None,
+    })
 }
 
 #[cfg(test)]

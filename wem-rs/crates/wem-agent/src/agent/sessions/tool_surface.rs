@@ -11,9 +11,8 @@ use crate::agent::tools::{ToolRegistry, ToolSurface};
 /// 为什么是这些：读 / 写 / 改 / 搜 / 跑命令是执行任务的四肢；current_time 与
 /// timer 是它自己控制节奏的手段（timer 替代反复读 task_output 的轮询）；
 /// task_* 是它自己起的后台命令的出口；source_list / source_get 是自省（看有
-/// 哪些能力、某个来源为什么不可用）；send_to_main 是交回结果的唯一通道——
-/// 没有它，子 agent 跑完也交不回结果；source_set_enabled 让它在需要时打开
-/// 可选来源（渐进披露）。
+/// 哪些能力、某个来源为什么不可用）；send_to_main 是主动给主 agent 发消息的
+/// 通道；source_set_enabled 让它在需要时打开可选来源（渐进披露）。
 ///
 /// 为什么不含这些：spawn_agent / fork_current / release_agent /
 /// stop_sub_agent / send_to_sub_agent / agent_list 是派发、打断与池管理，只属于
@@ -38,12 +37,11 @@ const SUB_AGENT_TOOLS: &[&str] = &[
     RETURN_CHANNEL,
 ];
 
-/// 子 → 主的回传通道：子 agent 的白名单裁不掉它（裁掉就跑完也交不回结果）；
+/// 子 → 主的消息通道：子 agent 的白名单裁不掉它（裁掉就没法主动发消息）；
 /// 主 agent 没有上级，所以反过来不给主 agent
 ///
 /// 名字的措辞归 AssemblyPrompt::report_channel_name（模型看得见），这里只是工具
-/// 注册用的数据——const 里不能调 trait 方法，两者的一致性由下面的用例钉住。
-/// 成员的观察任务（subagents/observe.rs）按这个名字认「这一轮汇报过了」
+/// 注册用的数据——const 里不能调 trait 方法，两者的一致性由下面的用例钉住
 pub(crate) const RETURN_CHANNEL: &str = "send_to_main";
 const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &[RETURN_CHANNEL];
 
@@ -121,7 +119,7 @@ impl ToolSurface for SessionToolSurface {
                     .into_iter()
                     .filter(|name| allowed_canonical.iter().any(|candidate| candidate == name))
                     .collect();
-                // 回传通道不受白名单裁剪（见 RETURN_CHANNEL）
+                // 消息通道不受白名单裁剪（见 RETURN_CHANNEL）
                 if all.iter().any(|registered| registered == RETURN_CHANNEL)
                     && !names.iter().any(|present| present == RETURN_CHANNEL)
                 {
@@ -152,7 +150,7 @@ mod tests {
     use crate::agent::prompt::AssemblyPrompt as _;
     use crate::agent::tools::AgentToolSet;
 
-    /// 回传通道名在工具注册（数据）与提示词（措辞）之间只许有一份拼写
+    /// 消息通道名在工具注册（数据）与提示词（措辞）之间只许有一份拼写
     #[test]
     fn return_channel_matches_the_prompt_text_name() {
         assert_eq!(

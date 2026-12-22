@@ -11,9 +11,7 @@
 
 pub mod agent_key;
 pub mod agent_tools;
-pub(crate) mod catalog;
 pub(crate) mod channels;
-pub mod commands;
 pub mod control;
 pub mod harness;
 pub mod inbound_source;
@@ -22,6 +20,8 @@ pub mod model_selector;
 pub mod notice_bus;
 pub mod registry;
 pub mod session;
+pub(crate) mod session_catalog;
+pub mod session_commands;
 pub mod session_deps;
 pub mod settings;
 pub(crate) mod tool_surface;

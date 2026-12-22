@@ -1,6 +1,6 @@
 //! Shell facts — 提供给权限引擎的命令事实。
 
-use super::args::{ShellInvocation, parse_invocation};
+use super::shell_args::{ShellInvocation, parse_invocation};
 
 pub(crate) fn command_target(args: &serde_json::Value) -> Option<String> {
     let invocation = parse_invocation(args.clone()).ok()?;

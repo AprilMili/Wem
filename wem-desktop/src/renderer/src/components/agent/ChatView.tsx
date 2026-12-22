@@ -1,18 +1,19 @@
 /**
- * ChatView — 对话共享渲染层（纯展示，props 驱动）
+ * ChatView — 对话共享渲染层的外壳与输入区（纯展示，props 驱动）
  *
- * 助手面板与文件夹面板的对话 UI 是同一套：消息流（D1 密度层次）、进行时
- * 状态行（D3）、一体输入卡（@ 引用 / ↑ 历史 / 命令浮层 + 底栏的模型、
- * 思考档位选择器与上下文用量）。会话生命周期的差异（单会话 vs 多会话）
- * 由容器组件（AssistantPanel / FolderChatPanel）通过 header 与回调注入。
+ * 助手面板与文件夹面板的对话 UI 是同一套：消息流容器（跟随滚动）、一体输入卡
+ * （@ 引用 / ↑ 历史 / 命令浮层 + 底栏的模型与思考档位）。一条消息的渲染在
+ * EntryView.tsx，审批卡、提问面板、上下文用量条各在自己的文件。
+ * 会话生命周期的差异（单会话 vs 多会话）由容器组件（AssistantPanel /
+ * FolderChatPanel）通过 header 与回调注入。
  *
  * 状态全部在容器侧的 store（卸载/切 tab 不丢）；本组件只持输入态。
  */
-import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
+import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import {
-  ChevronRight, ChevronDown, Check, X, Loader2, Wrench,
-  Square, Copy, FileText, AtSign, Brain, Cpu, Gauge, Sparkles, History,
+  Check, Loader2,
+  Square, FileText, AtSign, Brain, Cpu, Sparkles, History,
   Plus, ShieldCheck, ArrowUp, ArrowDown,
 } from 'lucide-react'
 import {
@@ -20,11 +21,15 @@ import {
   type Entry,
   type ThinkingLevel,
   THINKING_OPTIONS,
-  blocksText,
   readinessLine,
-  thinkingText,
-} from '@/stores/chat-kit'
-import type { ApprovalDecision, QuestionAnswerView, UserQuestionView } from '@/api/types'
+} from '@/stores/chat'
+import { ApprovalCard } from './ApprovalCard'
+import { ContextMeter } from './ContextMeter'
+import { EntryView } from './EntryView'
+import { QuestionPanel } from './QuestionPanel'
+import type { ChatCommand } from './slashCommands'
+import type { ApprovalDecision } from '@/api/agent'
+import type { QuestionAnswerView } from '@/api/generated/QuestionAnswerView'
 import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
@@ -33,7 +38,7 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { listDocuments } from '@/api/knowledge'
 import { listDir, showOpenDialog, isElectron } from '@/api/fs'
 import { modelMatches } from '@/api/agent'
-import type { DocumentSummary } from '@/types/knowledge'
+import type { DocumentSummary } from '@/api/generated/DocumentSummary'
 import {
   type FollowSignal,
   isOwnWrite,
@@ -41,15 +46,7 @@ import {
   scrollGeometry,
   stickScrollTop,
 } from './followIntent'
-import { BlockView } from './chatBlocks'
-import { toolCardFor } from './toolCards'
-
 // ─── Props ─────────────────────────────────────────────────────
-
-export interface ChatCommand {
-  name: string
-  desc: string
-}
 
 export interface ChatViewProps {
   ctx: SessionContext
@@ -66,8 +63,6 @@ export interface ChatViewProps {
   readiness: ReadinessFindingView[]
   placeholder: string
   emptyTitle: string
-  /** 空态补充说明；没有有用信息就不给（别写「开始你的第一次对话吧」这类） */
-  emptyHint?: string
   onSend(text: string): void
   onAbort(): void
   onApprove(decision: ApprovalDecision): void
@@ -358,9 +353,6 @@ export function ChatView(props: ChatViewProps) {
               </div>
               <div>
                 <p className="text-sm font-medium text-foreground">{props.emptyTitle}</p>
-                {props.emptyHint !== undefined && (
-                  <p className="text-xs text-muted-foreground mt-1 max-w-[260px]">{props.emptyHint}</p>
-                )}
               </div>
             </div>
           )}
@@ -402,29 +394,7 @@ export function ChatView(props: ChatViewProps) {
       </div>
 
       {/* 审批卡 */}
-      {pendingApproval && (
-        <div className="shrink-0 border-t border-border p-3 bg-muted/30">
-          <div className="flex items-center gap-2 mb-1">
-            <Wrench className="h-4 w-4 text-primary shrink-0" />
-            <span className="text-sm font-medium">{pendingApproval.toolName}</span>
-          </div>
-          <p className="text-xs text-muted-foreground mb-2 ml-6">{pendingApproval.message}</p>
-          <div className="flex gap-2 ml-6">
-            <button
-              onClick={() => props.onApprove({ action: 'allow_once' })}
-              className="flex items-center gap-1 px-3 py-1 rounded-md bg-primary text-primary-foreground text-xs cursor-pointer hover:opacity-90 transition-opacity"
-            >
-              <Check className="h-3 w-3" /> 允许
-            </button>
-            <button
-              onClick={() => props.onApprove({ action: 'deny' })}
-              className="flex items-center gap-1 px-3 py-1 rounded-md bg-destructive/10 text-destructive text-xs cursor-pointer hover:bg-destructive/20 transition-colors"
-            >
-              <X className="h-3 w-3" /> 拒绝
-            </button>
-          </div>
-        </div>
-      )}
+      {pendingApproval && <ApprovalCard approval={pendingApproval} onApprove={props.onApprove} />}
 
       {pendingQuestions.length > 0 && (
         <QuestionPanel
@@ -650,250 +620,3 @@ export function ChatView(props: ChatViewProps) {
     </div>
   )
 }
-
-// ─── 上下文用量（每次模型调用后 Usage 事件刷新） ─────────────────
-
-function ContextMeter({ used, max }: { used: number; max: number }) {
-  const pct = Math.min(100, Math.round((used / max) * 100))
-  const fmt = (n: number) => n.toLocaleString()
-  // 阈值对齐自动压缩策略的节奏：临近压缩变黄，超过即红
-  const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500'
-  return (
-    <div
-      className="ml-auto flex items-center gap-2"
-      title={`上下文 ${fmt(used)} / ${fmt(max)} tokens（自动压缩阈值内）`}
-    >
-      <Gauge className="h-3 w-3 text-muted-foreground" />
-      <span className="text-xs text-muted-foreground tabular-nums">{pct}%</span>
-      <div className="w-12 h-1 rounded-full bg-muted overflow-hidden">
-        <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  )
-}
-
-// ─── 消息渲染（缩进块用户消息 / 全宽 assistant / 折叠 thinking） ──
-
-function QuestionPanel({
-  questions,
-  onAnswer,
-}: {
-  questions: UserQuestionView[]
-  onAnswer(answers: QuestionAnswerView[] | null): void
-}) {
-  const [selected, setSelected] = useState<Record<string, number[]>>({})
-  const [custom, setCustom] = useState<Record<string, string>>({})
-
-  const choose = (question: UserQuestionView, index: number) => {
-    setSelected((current) => ({
-      ...current,
-      [question.id]: question.multi_select
-        ? current[question.id]?.includes(index)
-          ? current[question.id].filter((item) => item !== index)
-          : [...(current[question.id] ?? []), index].sort((a, b) => a - b)
-        : [index],
-    }))
-  }
-
-  const complete = questions.every((question) => {
-    const picked = selected[question.id]?.length ?? 0
-    return picked > 0 || (custom[question.id]?.trim().length ?? 0) > 0
-  })
-
-  const submit = () => {
-    onAnswer(
-      questions.map((question) => ({
-        id: question.id,
-        selected: selected[question.id] ?? [],
-        custom: custom[question.id]?.trim() || null,
-      })),
-    )
-  }
-
-  return (
-    <div className="shrink-0 border-t border-border p-3 bg-muted/30 space-y-3">
-      {questions.map((question) => (
-        <div key={question.id} className="space-y-2">
-          <div className="flex items-center gap-2">
-            <Brain className="h-4 w-4 text-primary shrink-0" />
-            <span className="text-sm font-medium">{question.header}</span>
-            <span className="text-xs text-muted-foreground">{question.question}</span>
-          </div>
-          {question.detail && (
-            <p className="text-xs text-muted-foreground ml-6">{question.detail}</p>
-          )}
-          <div className="ml-6 flex flex-col gap-2">
-            {question.options.map((option, index) => {
-              const active = selected[question.id]?.includes(index) ?? false
-              return (
-                <button
-                  key={`${question.id}-${index}`}
-                  onClick={() => choose(question, index)}
-                  className={`text-left px-3 py-2 rounded-md border text-xs transition-colors cursor-pointer ${
-                    active
-                      ? 'border-primary/60 bg-primary/10 text-foreground'
-                      : 'border-border bg-background text-muted-foreground hover:bg-accent/40'
-                  }`}
-                >
-                  <span className="font-medium">{option.label}</span>
-                  {option.description && (
-                    <span className="block text-xs text-muted-foreground">{option.description}</span>
-                  )}
-                </button>
-              )
-            })}
-            <input
-              value={custom[question.id] ?? ''}
-              onChange={(event) =>
-                setCustom((current) => ({ ...current, [question.id]: event.target.value }))
-              }
-              placeholder="其它答案（可选）"
-              className="px-3 py-2 rounded-md border border-border bg-background text-xs outline-none focus:border-primary/60"
-            />
-          </div>
-        </div>
-      ))}
-      <div className="flex justify-end gap-2">
-        <button
-          onClick={() => onAnswer(null)}
-          className="px-3 py-1 rounded-md text-xs text-muted-foreground hover:bg-accent cursor-pointer"
-        >
-          跳过
-        </button>
-        <button
-          disabled={!complete}
-          onClick={submit}
-          className="flex items-center gap-1 px-3 py-1 rounded-md bg-primary text-primary-foreground text-xs cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          <Check className="h-3 w-3" /> 提交
-        </button>
-      </div>
-    </div>
-  )
-}
-
-/**
- * 一条消息。memo：流式时只有末尾那条的 entry 身份会变（chat-kit 的归约只替换
- * 最后一条，其余条目原样返回），历史消息的 ReactMarkdown 不必重解析。
- * active 只给「流式中的最后一条 assistant」，光标不会跑到历史消息上。
- */
-const EntryView = memo(function EntryViewImpl({
-  entry, active, onToggle,
-}: {
-  entry: Entry
-  active: boolean
-  onToggle: (id: string) => void
-}) {
-  switch (entry.kind) {
-    case 'user': {
-      const text = blocksText(entry.blocks)
-      // ZCode 桌面式：右对齐圆角气泡，hover 出复制
-      return (
-        <div className="group chat-user flex items-start justify-end gap-2">
-          <div className="max-w-[78%] rounded-lg rounded-br-md border border-primary/15 bg-primary/10 px-4 py-2 space-y-1">
-            {entry.blocks.map((block, index) => (
-              <BlockView key={index} block={block} mode="plain" />
-            ))}
-          </div>
-          {text && <CopyButton text={text} />}
-        </div>
-      )
-    }
-    case 'assistant': {
-      const thinking = thinkingText(entry.blocks)
-      const text = blocksText(entry.blocks)
-      return (
-        <div className="group flex gap-3">
-          <div className="flex-1 min-w-0 pt-1">
-            {thinking && (
-              <button
-                onClick={() => onToggle(entry.id)}
-                className="flex items-center gap-2 text-xs text-muted-foreground/80 hover:text-foreground cursor-pointer mb-1"
-              >
-                {entry.thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                {active ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Brain className="h-3 w-3" />
-                )}
-                <span>{active ? '思考中…' : '思考'}</span>
-              </button>
-            )}
-            {entry.thinkingOpen && thinking && (
-              <ThinkingBody text={thinking} active={active} />
-            )}
-            <div className="text-sm text-foreground leading-relaxed space-y-1">
-              {/* 思考已抽到上面统一折叠，这里按块顺序排剩下的内容 */}
-              {entry.blocks.map((block, index) =>
-                block.kind === 'thinking' ? null : (
-                  // 流式中的那条还走 ReactMarkdown；落定的换成块树渲染
-                  <BlockView key={index} block={block} mode={active ? 'markdown' : 'blocks'} />
-                ),
-              )}
-              {active && text && (
-                <span className="inline-block w-2 h-4 -mb-1 bg-primary animate-pulse rounded-sm" />
-              )}
-            </div>
-          </div>
-          {text && <CopyButton text={text} />}
-        </div>
-      )
-    }
-    case 'tool': {
-      // 名字 → 卡片：表在 toolCards.tsx，没注册的工具名吃默认卡
-      const ToolCard = toolCardFor(entry.name)
-      // 表里存的是模块级组件，引用恒定，remount 不会发生；规则看不见表的内容
-      // eslint-disable-next-line react-hooks/static-components
-      return <ToolCard tool={entry} onToggle={onToggle} />
-    }
-    case 'notice':
-      return (
-        <div className="ml-6 text-xs text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
-          {entry.text}
-        </div>
-      )
-    case 'error':
-      return (
-        <div className="ml-6 rounded-md px-3 py-2 text-xs bg-destructive/10 text-destructive border border-destructive/20">
-          {entry.message}
-        </div>
-      )
-  }
-})
-
-/** hover 复制按钮（消息右缘） */
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false)
-  const onCopy = useCallback(async () => {
-    await navigator.clipboard.writeText(text).catch(() => {})
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1200)
-  }, [text])
-  return (
-    <button
-      onClick={onCopy}
-      title="复制"
-      className="self-start mt-1 opacity-0 group-hover:opacity-100 shrink-0 w-6 h-6 flex items-center justify-center rounded text-muted-foreground hover:text-foreground transition-all cursor-pointer"
-    >
-      {copied ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
-    </button>
-  )
-}
-
-
-/** 展开的思考正文：左侧一道淡竖线，行高比正文松一档；流式思考时跟着滚到底 */
-const ThinkingBody = memo(function ThinkingBody({ text, active }: { text: string; active: boolean }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const el = ref.current
-    if (active && el) el.scrollTop = el.scrollHeight
-  }, [text, active])
-  return (
-    <div
-      ref={ref}
-      className="text-xs leading-6 text-muted-foreground border-l-2 border-border pl-3 mb-2 whitespace-pre-wrap max-h-72 overflow-y-auto"
-    >
-      {text}
-    </div>
-  )
-})

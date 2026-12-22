@@ -3,10 +3,11 @@
 use crate::agent::events::AgentUpdate;
 use crate::agent::permission::{Decision, DecisionReason, ToolFacts};
 use crate::agent::runtime::tool_batch::PendingToolCall;
-use crate::agent::tools::{AgentToolSet, EventSink, ToolEntry};
+use crate::agent::tools::{AgentToolSet, ToolEntry};
 
-use super::ToolGate;
-use super::{ClearedCall, ToolFootprint, merge_notes, usage_hint_for};
+use super::cleared_call::ClearedCall;
+use super::gate::ToolGate;
+use super::outcome::{ToolFootprint, merge_notes, usage_hint_for};
 
 /// 参数用不了的拒绝：说清楚哪里不对，再附这个工具的正确用法——校验不过最
 /// 常见的原因就是参数形状不对，模型下一轮自己改对
@@ -118,7 +119,8 @@ impl ToolGate {
         for call in tool_calls {
             // 先救能救的（双编码、尾巴脏、空参）。救不回来的是半截 JSON，输出被截断，
             // 结果不可预期，判错回传让模型重发
-            let (mut args, mut note) = match crate::agent::tools::args::parse(&call.args_json) {
+            let (mut args, mut note) = match crate::agent::tools::tool_args::parse(&call.args_json)
+            {
                 Ok(parsed) => (
                     parsed.value,
                     merge_notes(
@@ -138,8 +140,7 @@ impl ToolGate {
                     );
                     self.components
                         .sink
-                        .emit(tool_call_begin(call, serde_json::Value::Null))
-                        .await;
+                        .send(tool_call_begin(call, serde_json::Value::Null));
                     scheduled.push(invalid(
                         call,
                         tool_set,
@@ -152,7 +153,7 @@ impl ToolGate {
             // JSON 对象」是交给任何工具之前的契约，执行门自己守住它——上游怎么调
             // 都到不了工具本体
             if !args.is_object() {
-                self.components.sink.emit(tool_call_begin(call, args)).await;
+                self.components.sink.send(tool_call_begin(call, args));
                 scheduled.push(invalid(
                     call,
                     tool_set,
@@ -171,8 +172,7 @@ impl ToolGate {
 
             self.components
                 .sink
-                .emit(tool_call_begin(call, args.clone()))
-                .await;
+                .send(tool_call_begin(call, args.clone()));
 
             let Some(entry) = known else {
                 let available: Vec<String> =

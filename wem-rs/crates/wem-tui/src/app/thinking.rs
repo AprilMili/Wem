@@ -4,17 +4,18 @@
 //! 与换模型都会推一次）。浮层要在提交前让用户看见「按 Enter 会得到什么」，
 //! 那里另有一份按清单条目算出来的预览行。
 
-use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
+use wem_protocol::settings::ThinkingLevelConfig;
+use wem_protocol::wire::agent::config::ThinkingSourceView;
 use wem_protocol::wire::agent::session::RosterEntryView;
 
 use crate::app::App;
 
 /// 档位由低到高（夹取时从要的那一档往上找）
-const ASCENDING: [ThinkingLevelView; 4] = [
-    ThinkingLevelView::Off,
-    ThinkingLevelView::Low,
-    ThinkingLevelView::Medium,
-    ThinkingLevelView::High,
+const ASCENDING: [ThinkingLevelConfig; 4] = [
+    ThinkingLevelConfig::Off,
+    ThinkingLevelConfig::Low,
+    ThinkingLevelConfig::Medium,
+    ThinkingLevelConfig::High,
 ];
 
 /// 「生效档（来源）」——/status 的当前档行。被夹取时点明模型只支持哪些档、按
@@ -41,25 +42,25 @@ pub(crate) fn describe(row: &RosterEntryView) -> String {
 /// 下：要 high 而模型只有 low，悄悄换成 low 等于替用户改了主意。与内核的
 /// resolve_thinking 同一条规则，浮层要在提交前把结果算给用户看
 pub(crate) fn clamp_level(
-    requested: ThinkingLevelView,
-    levels: &[ThinkingLevelView],
-) -> ThinkingLevelView {
-    if requested == ThinkingLevelView::Off {
-        return ThinkingLevelView::Off;
+    requested: ThinkingLevelConfig,
+    levels: &[ThinkingLevelConfig],
+) -> ThinkingLevelConfig {
+    if requested == ThinkingLevelConfig::Off {
+        return ThinkingLevelConfig::Off;
     }
     ASCENDING
         .iter()
         .copied()
         .skip_while(|level| *level != requested)
         .find(|level| levels.contains(level))
-        .unwrap_or(ThinkingLevelView::Off)
+        .unwrap_or(ThinkingLevelConfig::Off)
 }
 
 /// 模型浮层里高亮那一行的思考档。来源为 None = 清单里查不到层（换到别的模型
 /// 时，这一档来自模型默认、端点默认还是全局默认只有 daemon 知道），界面不编
 pub(crate) struct PickerThinking {
-    pub levels: Vec<ThinkingLevelView>,
-    pub level: ThinkingLevelView,
+    pub levels: Vec<ThinkingLevelConfig>,
+    pub level: ThinkingLevelConfig,
     pub source: Option<ThinkingSourceView>,
 }
 
@@ -73,7 +74,7 @@ impl App {
     /// 会话层设的档：名册主 agent 行说来源是「会话」就是它设的那一档（没被夹，
     /// 行上写的就是它）。来源是夹取时不知道会话原本要的是哪一档（行上已经是
     /// 夹取后的结果），不当成它设过
-    fn session_thinking_level(&self) -> Option<ThinkingLevelView> {
+    fn session_thinking_level(&self) -> Option<ThinkingLevelConfig> {
         let row = &self.units.roster.as_ref()?.main_agent;
         (row.thinking_source == ThinkingSourceView::Session).then_some(row.thinking)
     }
@@ -126,7 +127,7 @@ impl App {
         if row
             .levels
             .iter()
-            .all(|level| *level == ThinkingLevelView::Off)
+            .all(|level| *level == ThinkingLevelConfig::Off)
         {
             return;
         }
@@ -144,17 +145,17 @@ impl App {
 }
 
 /// 「档位（来源词）」：/status 的当前档与切模型回执同一形状
-pub(crate) fn level_with_source(level: ThinkingLevelView, source: ThinkingSourceView) -> String {
+pub(crate) fn level_with_source(level: ThinkingLevelConfig, source: ThinkingSourceView) -> String {
     format!("{}（{}）", level_word(level), source_word(source))
 }
 
 /// 档位词：浮层那一行、/status 与切模型回执都用它（线上小写名）
-pub(crate) fn level_word(level: ThinkingLevelView) -> &'static str {
+pub(crate) fn level_word(level: ThinkingLevelConfig) -> &'static str {
     match level {
-        ThinkingLevelView::Off => "off",
-        ThinkingLevelView::Low => "low",
-        ThinkingLevelView::Medium => "medium",
-        ThinkingLevelView::High => "high",
+        ThinkingLevelConfig::Off => "off",
+        ThinkingLevelConfig::Low => "low",
+        ThinkingLevelConfig::Medium => "medium",
+        ThinkingLevelConfig::High => "high",
     }
 }
 
@@ -171,14 +172,14 @@ pub(crate) fn source_word(source: ThinkingSourceView) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ThinkingLevelView, ThinkingSourceView, clamp_level, level_word};
+    use super::{ThinkingLevelConfig, ThinkingSourceView, clamp_level, level_word};
     use crate::tests::roster_entry;
     use wem_protocol::wire::agent::session::RosterStatus;
 
     fn describe_row(
-        level: ThinkingLevelView,
+        level: ThinkingLevelConfig,
         source: ThinkingSourceView,
-        levels: Vec<ThinkingLevelView>,
+        levels: Vec<ThinkingLevelConfig>,
     ) -> String {
         let mut row = roster_entry("main", RosterStatus::Idle);
         row.thinking = level;
@@ -191,15 +192,15 @@ mod tests {
     #[test]
     fn a_roster_row_carries_the_three_thinking_facts() {
         let current = describe_row(
-            ThinkingLevelView::Low,
+            ThinkingLevelConfig::Low,
             ThinkingSourceView::Endpoint,
-            vec![ThinkingLevelView::Off, ThinkingLevelView::Low],
+            vec![ThinkingLevelConfig::Off, ThinkingLevelConfig::Low],
         );
         assert_eq!(current, "low（端点默认）");
-        assert_eq!(level_word(ThinkingLevelView::Low), "low");
-        assert_eq!(level_word(ThinkingLevelView::Off), "off");
-        assert_eq!(level_word(ThinkingLevelView::Medium), "medium");
-        assert_eq!(level_word(ThinkingLevelView::High), "high");
+        assert_eq!(level_word(ThinkingLevelConfig::Low), "low");
+        assert_eq!(level_word(ThinkingLevelConfig::Off), "off");
+        assert_eq!(level_word(ThinkingLevelConfig::Medium), "medium");
+        assert_eq!(level_word(ThinkingLevelConfig::High), "high");
     }
 
     /// 五种来源各说各的话；被夹取时点明模型只支持哪些档、按哪一档生效
@@ -207,9 +208,9 @@ mod tests {
     fn describe_words_every_source_and_spells_out_clamping() {
         let with_source = |source| {
             describe_row(
-                ThinkingLevelView::Medium,
+                ThinkingLevelConfig::Medium,
                 source,
-                vec![ThinkingLevelView::Off, ThinkingLevelView::Medium],
+                vec![ThinkingLevelConfig::Off, ThinkingLevelConfig::Medium],
             )
         };
         assert_eq!(with_source(ThinkingSourceView::Session), "medium（会话）");
@@ -231,7 +232,7 @@ mod tests {
     /// 夹取只向上：要的那一档不在支持集里就找更高的最近一档，往上没有退回 off
     #[test]
     fn clamping_moves_up_to_the_nearest_supported_level_or_off() {
-        use ThinkingLevelView::{High, Low, Medium, Off};
+        use ThinkingLevelConfig::{High, Low, Medium, Off};
         let all = [Off, Low, Medium, High];
         assert_eq!(clamp_level(Low, &all), Low, "支持集里有就直接用");
         let partial = [Off, Medium, High];
@@ -258,32 +259,32 @@ mod tests {
         app.agent.models = vec![
             model_entry(
                 "a/a-model",
-                ThinkingLevelView::Medium,
+                ThinkingLevelConfig::Medium,
                 &[
-                    ThinkingLevelView::Off,
-                    ThinkingLevelView::Low,
-                    ThinkingLevelView::High,
+                    ThinkingLevelConfig::Off,
+                    ThinkingLevelConfig::Low,
+                    ThinkingLevelConfig::High,
                 ],
             ),
             model_entry(
                 "b/b-model",
-                ThinkingLevelView::High,
+                ThinkingLevelConfig::High,
                 &[
-                    ThinkingLevelView::Off,
-                    ThinkingLevelView::Medium,
-                    ThinkingLevelView::High,
+                    ThinkingLevelConfig::Off,
+                    ThinkingLevelConfig::Medium,
+                    ThinkingLevelConfig::High,
                 ],
             ),
         ];
         app.env.model = "a-model".into();
         let mut main = roster_entry("main", RosterStatus::Idle);
         main.model = "a-model".into();
-        main.thinking = ThinkingLevelView::Low;
+        main.thinking = ThinkingLevelConfig::Low;
         main.thinking_source = ThinkingSourceView::Session;
         main.thinking_levels = vec![
-            ThinkingLevelView::Off,
-            ThinkingLevelView::Low,
-            ThinkingLevelView::High,
+            ThinkingLevelConfig::Off,
+            ThinkingLevelConfig::Low,
+            ThinkingLevelConfig::High,
         ];
         app.units.apply_roster(SessionRosterView {
             main_agent: main,
@@ -295,7 +296,7 @@ mod tests {
         let row = app.picker_thinking().expect("高亮的是第一条");
         assert_eq!(
             (row.level, row.source),
-            (ThinkingLevelView::Low, Some(ThinkingSourceView::Session)),
+            (ThinkingLevelConfig::Low, Some(ThinkingSourceView::Session)),
             "当前模型支持会话设的 low"
         );
 
@@ -304,7 +305,10 @@ mod tests {
         let row = app.picker_thinking().expect("高亮的是第二条");
         assert_eq!(
             (row.level, row.source),
-            (ThinkingLevelView::Medium, Some(ThinkingSourceView::Clamped)),
+            (
+                ThinkingLevelConfig::Medium,
+                Some(ThinkingSourceView::Clamped)
+            ),
             "夹过了要标夹取"
         );
     }
@@ -321,32 +325,32 @@ mod tests {
         app.agent.models = vec![
             model_entry(
                 "a/a-model",
-                ThinkingLevelView::Medium,
+                ThinkingLevelConfig::Medium,
                 &[
-                    ThinkingLevelView::Off,
-                    ThinkingLevelView::Medium,
-                    ThinkingLevelView::High,
+                    ThinkingLevelConfig::Off,
+                    ThinkingLevelConfig::Medium,
+                    ThinkingLevelConfig::High,
                 ],
             ),
             model_entry(
                 "b/b-model",
-                ThinkingLevelView::High,
+                ThinkingLevelConfig::High,
                 &[
-                    ThinkingLevelView::Off,
-                    ThinkingLevelView::Medium,
-                    ThinkingLevelView::High,
+                    ThinkingLevelConfig::Off,
+                    ThinkingLevelConfig::Medium,
+                    ThinkingLevelConfig::High,
                 ],
             ),
         ];
         app.env.model = "a-model".into();
         let mut main = roster_entry("main", RosterStatus::Idle);
         main.model = "a-model".into();
-        main.thinking = ThinkingLevelView::Medium;
+        main.thinking = ThinkingLevelConfig::Medium;
         main.thinking_source = ThinkingSourceView::Endpoint;
         main.thinking_levels = vec![
-            ThinkingLevelView::Off,
-            ThinkingLevelView::Medium,
-            ThinkingLevelView::High,
+            ThinkingLevelConfig::Off,
+            ThinkingLevelConfig::Medium,
+            ThinkingLevelConfig::High,
         ];
         app.units.apply_roster(SessionRosterView {
             main_agent: main,
@@ -359,7 +363,7 @@ mod tests {
         assert_eq!(
             (row.level, row.source),
             (
-                ThinkingLevelView::Medium,
+                ThinkingLevelConfig::Medium,
                 Some(ThinkingSourceView::Endpoint)
             ),
             "当前模型：来源照名册行"
@@ -369,7 +373,7 @@ mod tests {
         let row = app.picker_thinking().expect("高亮的是第二条");
         assert_eq!(
             (row.level, row.source),
-            (ThinkingLevelView::High, None),
+            (ThinkingLevelConfig::High, None),
             "别的模型：它自己的跟随下层档，来源不编"
         );
     }

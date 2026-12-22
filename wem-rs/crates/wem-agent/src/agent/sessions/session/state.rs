@@ -33,7 +33,7 @@ pub(crate) struct AgentEntry {
     pub runtime: Option<Arc<Mutex<AgentRuntime>>>,
     /// 主 agent 派发时给的展示名字（可用于寻址；空 = 无名，主 agent 恒空）
     pub name: String,
-    /// 任务摘要（list_agents / roster 展示）
+    /// 展示摘要（list_agents / roster）：最近的任务或最近一轮结果，与库里 agents.summary 同一份
     pub summary: String,
     /// 成员身份绑定的实时事件流；Runtime 休眠时仍保留
     pub event_tx: AgentEventStream,

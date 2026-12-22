@@ -13,7 +13,7 @@ import { ChatViewProvider } from './host/provider'
 import { SettingsPanel } from './host/settings_provider'
 import { IdeContextCollector } from './editor/context'
 import { IdeIpcServer } from './editor/ipc_server'
-import { selectionMessage } from './editor/actions'
+import { selectionMessage } from './editor/selectionMessage'
 
 let rpc: RpcClient | undefined
 let ipcServer: IdeIpcServer | undefined

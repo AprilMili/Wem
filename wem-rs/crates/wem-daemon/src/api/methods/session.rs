@@ -236,7 +236,7 @@ pub(crate) async fn resolve_question(params: &Value, state: &WsState) -> Result<
     state
         .daemon
         .session_manager
-        .resolve_question(&p.session_id, question_reply(&p.reply))
+        .resolve_question(&p.session_id, inbound::question_reply(&p.reply))
         .await
         // 同审批：会话不在内存、没有挂起的提问、等待端已关，都是这次回执来晚了
         .map_err(|error| match error {
@@ -251,32 +251,6 @@ pub(crate) async fn resolve_question(params: &Value, state: &WsState) -> Result<
             }
         })?;
     to_value(Ack::DONE)
-}
-
-/// 回执的内核形状：答案与结束原因逐档翻（内核那一份是 ask_user 的词汇）。
-/// 线上叫法不进内核——边界的参数翻译只在这一处发生
-fn question_reply(
-    reply: &wem_protocol::wire::agent::event::QuestionReplyView,
-) -> wem_agent::agent::tools::question::QuestionReply {
-    use wem_agent::agent::tools::question::QuestionResolution;
-    use wem_protocol::wire::agent::event::QuestionResolutionView as WireResolution;
-
-    wem_agent::agent::tools::question::QuestionReply {
-        answers: reply
-            .answers
-            .iter()
-            .map(|answer| wem_agent::agent::tools::question::QuestionAnswer {
-                id: answer.id.clone(),
-                selected: answer.selected.clone(),
-                custom: answer.custom.clone(),
-            })
-            .collect(),
-        resolution: match reply.resolution {
-            WireResolution::Answered => QuestionResolution::Answered,
-            WireResolution::Auto => QuestionResolution::Auto,
-            WireResolution::Dismissed => QuestionResolution::Dismissed,
-        },
-    }
 }
 
 /// session.rewind_points：统一回退点列表（有效消息边界 + 可绑定的编辑快照）

@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
+use super::background_registry::BackgroundRegistry;
 use super::output::OutputChannel;
-use super::registry::BackgroundRegistry;
 use super::task::BackgroundNotice;
 
 /// 保底提醒间隔：作业连续这么久没有任何通知送达 agent，就唤醒它一次。

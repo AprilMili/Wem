@@ -17,25 +17,20 @@ import { ModelSettings } from './ModelSettings'
 import { McpSettings } from './McpSettings'
 import { AudioSettings } from './AudioSettings'
 
-// ─── 分类定义 ───
+// ─── 分类定义：名字、图标、面板就在这一条里 ──────────────────────
 
-type Category = 'editor' | 'agent' | 'mcp' | 'audio' | 'appearance' | 'space' | 'about'
+/** 加一个设置分类 = 在这张表里加一行（导航项与面板都从它来） */
+const CATEGORIES = [
+  { id: 'editor', label: '编辑器', icon: Settings, panel: <EditorPanel /> },
+  { id: 'agent', label: 'Agent', icon: Bot, panel: <ModelSettings /> },
+  { id: 'mcp', label: 'MCP', icon: Server, panel: <McpSettings /> },
+  { id: 'audio', label: '语音', icon: Mic, panel: <AudioSettings /> },
+  { id: 'appearance', label: '外观', icon: Paintbrush, panel: <AppearancePanel /> },
+  { id: 'space', label: '个人空间', icon: UserRound, panel: <PersonalSpacePanel /> },
+  { id: 'about', label: '关于', icon: Info, panel: <AboutPanel /> },
+] as const
 
-interface CategoryDef {
-  id: Category
-  label: string
-  icon: typeof Settings
-}
-
-const CATEGORIES: CategoryDef[] = [
-  { id: 'editor', label: '编辑器', icon: Settings },
-  { id: 'agent', label: 'Agent', icon: Bot },
-  { id: 'mcp', label: 'MCP', icon: Server },
-  { id: 'audio', label: '语音', icon: Mic },
-  { id: 'appearance', label: '外观', icon: Paintbrush },
-  { id: 'space', label: '个人空间', icon: UserRound },
-  { id: 'about', label: '关于', icon: Info },
-]
+type Category = (typeof CATEGORIES)[number]['id']
 
 // ─── 分类面板 ───
 
@@ -73,16 +68,6 @@ function EditorPanel() {
       </div>
     </div>
   )
-}
-
-/** Agent 分类 = 模型管理（读写 wem.json 的 providers，保存即热重载）。 */
-function AgentPanel() {
-  return <ModelSettings />
-}
-
-/** MCP 分类 = MCP server 列表（读写 wem.json 的 agent.mcp_servers）。 */
-function McpPanel() {
-  return <McpSettings />
 }
 
 function AppearancePanel() {
@@ -249,16 +234,7 @@ interface SettingsDialogProps {
 /** 设置的内容本体：分类导航 + 当前分类 */
 function SettingsBody() {
   const [active, setActive] = useState<Category>('editor')
-
-  const panel = {
-    editor: <EditorPanel />,
-    agent: <AgentPanel />,
-    mcp: <McpPanel />,
-    audio: <AudioSettings />,
-    appearance: <AppearancePanel />,
-    space: <PersonalSpacePanel />,
-    about: <AboutPanel />,
-  }[active]
+  const shown = CATEGORIES.find((category) => category.id === active) ?? CATEGORIES[0]
 
   return (
     <div className="flex h-full min-h-0">
@@ -289,8 +265,8 @@ function SettingsBody() {
 
       {/* 右侧设置内容 */}
       <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        <h2 className="text-lg font-semibold mb-4">{CATEGORIES.find((c) => c.id === active)?.label}</h2>
-        {panel}
+        <h2 className="text-lg font-semibold mb-4">{shown.label}</h2>
+        {shown.panel}
       </div>
     </div>
   )

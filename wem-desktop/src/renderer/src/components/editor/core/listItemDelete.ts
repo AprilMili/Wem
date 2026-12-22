@@ -7,7 +7,7 @@
  * - 嵌套列表里唯一的一项：连同那个子列表一起删，光标落到装它的父项末尾；
  * - 其余：删掉它，往前删光标到前一块末尾（前面没有块就到后一块开头），往后删到后一块开头。
  */
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { findBlockById, findNextBlock, findPrevBlock, parentOf } from './BlockOperations.ts'
 
 export type ListItemDeletePlan =

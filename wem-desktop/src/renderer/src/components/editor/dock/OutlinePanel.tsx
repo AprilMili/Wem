@@ -4,12 +4,12 @@
  */
 import { useMemo } from 'react'
 import { parseMarkdown, plainText } from '@/components/block/markdownToBlocks'
-import { EditorTocContent, type TocItem } from '@/components/editor/components/EditorToc'
+import { EditorTocContent, type TocItem } from './EditorTocContent'
 import { headingLevel } from '@/components/editor/core/node'
 import { goTo, useEditorSession } from '@/components/editor/core/session'
 import { computeHeadingNumbers } from '@/components/editor/contexts/HeadingNumbering'
 import { useSettingsStore } from '@/stores/settingsStore'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 
 interface Outline {
   items: TocItem[]

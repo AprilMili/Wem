@@ -25,7 +25,7 @@ pub(super) const MAX_LINE_CHARS: usize = 2000;
 const MAX_FILES_PER_READ: usize = 10;
 
 pub(crate) fn register(
-    reg: &crate::agent::tools::registry::ToolRegistry,
+    reg: &crate::agent::tools::tool_registry::ToolRegistry,
     file_tracker: Arc<FileReadTracker>,
 ) {
     reg.register_fs(FileRead { file_tracker });

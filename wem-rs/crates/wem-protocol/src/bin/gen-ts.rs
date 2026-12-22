@@ -101,7 +101,7 @@ fn main() {
         export::<BlocksFromMarkdownResult>(&dir);
         export::<WorkspaceInfoView>(&dir);
         export::<McpServerConfig>(&dir);
-        // 思考档位：配置文件里的写法与线上的是同一个词，前端的档位选择器按它渲染
+        // 思考档位：配置文件与报文共用这一份词表（住 settings），前端的档位选择器按它渲染
         export::<ThinkingLevelConfig>(&dir);
         let method_entries = methods::ALL
             .iter()

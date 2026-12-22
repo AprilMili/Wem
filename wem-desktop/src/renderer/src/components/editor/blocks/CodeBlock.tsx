@@ -25,9 +25,9 @@ import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@cod
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { searchKeymap } from '@codemirror/search'
 
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { useSettingsStore } from '@/stores/settingsStore'
-import type { BlockAction } from '../core/types'
+import type { BlockAction } from '../core/actions'
 import { codeLanguage } from '../core/node'
 import { wemCmTheme, wemCmHighlight } from './codeblock/cm6-theme'
 import { getLanguageExtension, getLanguageDisplayName, LANGUAGE_OPTIONS } from './codeblock/cm6-languages'

@@ -12,7 +12,7 @@ pub async fn run_daemon(host: &str, port: u16) -> Result<(), std::io::Error> {
     process_lifetime::install();
     let ctx = crate::init::init().await;
     // wem.json 变更自动热重载（endpoints/hooks 下一轮 loop 生效，无感）
-    crate::config::watch::spawn(ctx.daemon_state.clone());
+    crate::config::hot_reload::spawn(ctx.daemon_state.clone());
     let addr = format!("{host}:{port}");
     crate::api::run_server(&addr, ctx).await
 }

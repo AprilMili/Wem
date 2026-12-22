@@ -12,13 +12,13 @@ use crate::agent::events::AgentUpdate;
 use crate::agent::runtime::component_set::ComponentSet;
 use crate::agent::runtime::context_manager::ContextHandle;
 use crate::agent::time::now_iso;
-use crate::agent::tools::{EventSink, ToolResult};
+use crate::agent::tools::ToolResult;
 use crate::model::vocabulary::ContentBlock;
 
 use super::agent::{AgentRunState, AgentRuntime, WorkLease};
-use super::error::AgentError;
 use super::recorder::ToolResultFact;
 use super::run_ended::{RunEnded, RunOutcome};
+use super::runtime_error::AgentError;
 
 /// 取消时给模型点名却没结果的工具调用补「已取消」结果：assistant 消息里的
 /// tool_use 已经落盘，没有结果下次请求会被端点拒绝（Anthropic 系要求一一配对）。
@@ -99,12 +99,9 @@ pub(crate) async fn settle_run(
     }
 
     if let Some(message) = &error {
-        components
-            .sink
-            .emit(AgentUpdate::Error {
-                message: message.clone(),
-            })
-            .await;
+        components.sink.send(AgentUpdate::Error {
+            message: message.clone(),
+        });
     }
     if let Err(error) = components
         .recorder
@@ -129,10 +126,7 @@ pub(crate) async fn settle_run(
             });
         }
     }
-    components
-        .sink
-        .emit(AgentUpdate::RunSettled { outcome })
-        .await;
+    components.sink.send(AgentUpdate::RunSettled { outcome });
     let stats = components.stats.as_ref();
     match outcome {
         RunOutcome::Completed => stats.record_completed(),

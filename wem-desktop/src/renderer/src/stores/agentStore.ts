@@ -3,18 +3,18 @@
  *
  * 状态按会话分片存：`chats[分片键]`，分片键是开这条对话的标签的 id（`chat:<会话 id>`，
  * 还没建会话的空白对话是 `chat:new:…`）——窗口区能同时开多个会话标签，每块分片是它自己的
- * ctx / 模型 / 成员 / 任务 / 未读，互不干扰（chatShard 的纯函数定规则）。
+ * ctx / 模型 / 成员 / 任务 / 未读，互不干扰（stores/chat 的 shard 纯函数定规则）。
  *
  * 订阅按标签来：标签挂上（attach）就订它的会话，卸下（detach）退订；同一条会话被几个标签
  * 挂着有计数，0→1 才订、1→0 才退。事件只投给订阅过的连接，按事件自带的 session_id 写进
  * 装着那条会话的分片（applyShardEvent），不认「此刻看着谁」。
  *
  * 与全局助手（assistantStore）完全解耦：本店只管绑定文件夹的会话；助手会话（folder NULL）
- * 不在本店视野内（列表过滤掉）。共享的纯领域内核在 chat-kit，两店一样的动作在 chatControls。
+ * 不在本店视野内（列表过滤掉）。共享的纯领域内核与两店一样的动作都在 stores/chat。
  */
 
 import { create } from 'zustand'
-import { wsClient } from '@/api/ws'
+import { wsClient } from '@/api/wsClient'
 import { rememberEvent } from '@/api/resume'
 import {
   createSession,
@@ -29,7 +29,8 @@ import {
   abortSession,
   cancelAgent,
 } from '@/api/agent'
-import type { AgentErrorNotification, SessionSummary } from '@/api/types'
+import type { AgentErrorNotification } from '@/api/generated/AgentErrorNotification'
+import type { SessionSummary } from '@/api/generated/SessionSummary'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
 import type { AgentSnapshotView } from '@/api/generated/AgentSnapshotView'
 import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
@@ -40,23 +41,26 @@ import { useFolderStore } from '@/stores/folderStore'
 import { useWindowStore } from '@/layout/windowStore'
 import { chatTabId } from '@/layout/windowModel'
 import { CACHE_KEYS, listCache } from '@/api/listCache'
-import { type ChatControls, chatControls } from '@/stores/chatControls'
 import {
+  type ChatControls,
   type ChatShard,
-  applyShardEvent,
-  emptyShard,
-  findShardKey,
-  patchShard,
-} from '@/stores/chatShard'
-import {
-  applyEvent,
-  emptyContext,
-  entriesOf,
-  localEntryId,
-  thinkingToRpc,
-  errorToEvent,
   type Entry,
-} from '@/stores/chat-kit'
+  applyEvent,
+  applyShardEvent,
+  chatControls,
+  emptyContext,
+  emptyShard,
+  entriesOf,
+  errorToEvent,
+  fillEmptyModel,
+  findShardKey,
+  localEntryId,
+  patchShard,
+  patchShardsOfSession,
+  removeShardsOfSession,
+  shardFromSnapshot,
+  thinkingToRpc,
+} from '@/stores/chat'
 
 interface AgentStore extends ChatControls {
   /** 按标签 id 索引的会话分片 */
@@ -95,7 +99,7 @@ const attached = new Map<string, number>()
 /** 正在订的会话：两个标签同时挂同一条只发一次 subscribe */
 const subscribing = new Map<string, Promise<void>>()
 
-/** 按会话快照重建一块分片（订阅回来 / 断线补不上时） */
+/** 按会话快照重建一块分片（订阅回来 / 断线补不上时）：回到主 agent，空白对话的归属清掉 */
 function withSessionSnapshot(
   chats: Record<string, ChatShard>,
   key: string,
@@ -103,10 +107,7 @@ function withSessionSnapshot(
   snapshot: SessionSnapshot,
 ): Record<string, ChatShard> {
   return patchShard(chats, key, (shard) => ({
-    ctx: { ...emptyContext(), sessionId: id, entries: entriesOf(snapshot.main_agent.history) },
-    model: snapshot.main_agent.config.model || shard.model,
-    agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
-    tasks: snapshot.roster.tasks,
+    ...shardFromSnapshot(shard, id, snapshot),
     selectedAgent: 'main',
     blankRequested: false,
     pendingFolder: null,
@@ -208,10 +209,8 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       })
       wsClient.onNotification(rpcNotifications.session_metadata, (raw) => {
         const n = raw as SessionMetadataNotification
-        const key = findShardKey(get().chats, n.session_id)
-        if (key === null) return
         set({
-          chats: patchShard(get().chats, key, () => ({
+          chats: patchShardsOfSession(get().chats, n.session_id, () => ({
             agents: [n.roster.main_agent, ...n.roster.sub_agents],
             tasks: n.roster.tasks,
           })),
@@ -219,14 +218,11 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       })
       wsClient.onNotification(rpcNotifications.agent_error, (raw) => {
         const n = raw as AgentErrorNotification
-        const chats = get().chats
-        let next = chats
-        for (const [key, shard] of Object.entries(chats)) {
-          if (shard.ctx.sessionId === n.session_id) {
-            next = { ...next, [key]: { ...shard, ctx: applyEvent(shard.ctx, errorToEvent(n)) } }
-          }
-        }
-        if (next !== chats) set({ chats: next })
+        set({
+          chats: patchShardsOfSession(get().chats, n.session_id, (shard) => ({
+            ctx: applyEvent(shard.ctx, errorToEvent(n)),
+          })),
+        })
       })
       // 事件订阅跟着旧连接销毁，连接层重连上了要重新订阅
       wsClient.onReconnect(() => {
@@ -237,20 +233,8 @@ export const useAgentStore = create<AgentStore>((set, get) => {
         void get().resubscribe()
       })
       await useModelStore.getState().init()
-      const defaultModel = useModelStore.getState().defaultModel
       // 还没定模型的分片（空白对话）用默认模型
-      const chats = get().chats
-      const patched: Record<string, ChatShard> = {}
-      let changed = false
-      for (const [key, shard] of Object.entries(chats)) {
-        if (shard.model === '') {
-          patched[key] = { ...shard, model: defaultModel }
-          changed = true
-        } else {
-          patched[key] = shard
-        }
-      }
-      if (changed) set({ chats: patched })
+      set({ chats: fillEmptyModel(get().chats, useModelStore.getState().defaultModel) })
     },
 
     async refreshSessions() {
@@ -338,11 +322,7 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       set({ sessions: get().sessions.filter((s) => s.id !== id) })
       attached.delete(id)
       // 装着这条会话的分片与标签一起收掉
-      const chats = { ...get().chats }
-      for (const [key, shard] of Object.entries(chats)) {
-        if (shard.ctx.sessionId === id) delete chats[key]
-      }
-      set({ chats })
+      set({ chats: removeShardsOfSession(get().chats, id) })
       const windowStore = useWindowStore.getState()
       for (const [tabId, tab] of Object.entries(windowStore.panes.tabs)) {
         if (tab.sessionId === id || tabId === chatTabId(id)) windowStore.closeTab(tabId)

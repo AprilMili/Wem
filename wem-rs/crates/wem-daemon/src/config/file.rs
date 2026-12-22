@@ -255,18 +255,11 @@ pub(crate) fn read_config_value() -> Result<serde_json::Value, String> {
     Ok(value)
 }
 
-/// 写回配置文件：先按 Config 校验，临时文件 + rename 原子落盘
+/// 写回配置文件：临时文件 + rename 原子落盘。
+///
+/// 不再自己校验一遍：调用方是 commit::edit_section，同一份值已经过 build_config 并在
+/// 运行时应用成功（提交顺序只在那里定）。同一份值两条路各判一遍，出的是两套文案
 pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
-    build_config(v)?;
-    let endpoints_empty = v
-        .get("agent")
-        .and_then(|a| a.get("endpoints"))
-        .and_then(|p| p.as_array())
-        .map(|a| a.is_empty())
-        .unwrap_or(false);
-    if endpoints_empty {
-        return Err("wem.json 的 [agent].endpoints 不能为空（至少配置一个模型端点）".to_string());
-    }
     let path = wem_layout::config_path();
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()

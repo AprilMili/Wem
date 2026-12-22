@@ -3,7 +3,7 @@
 
 pub(crate) mod commit;
 pub(crate) mod file;
-pub(crate) mod settings;
+pub(crate) mod hot_reload;
 pub(crate) mod translate;
+pub(crate) mod user_settings;
 pub(crate) mod validate;
-pub(crate) mod watch;

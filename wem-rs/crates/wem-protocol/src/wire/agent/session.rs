@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::config::{ThinkingLevelView, ThinkingSourceView};
+use super::config::ThinkingSourceView;
 use super::run::QueuedInputView;
 use super::snapshot::AgentSnapshotView;
+use crate::settings::ThinkingLevelConfig;
 
 /// 历史会话摘要（列表 / 恢复用）
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -84,7 +85,7 @@ pub struct CreateSessionRequest {
     /// 会话级思考档位；缺失 = 跟随（模型 > 端点 > 全局）。模型不支持的档会被夹到
     /// 最近的可用档，夹过的事实进名册与自检
     #[serde(default)]
-    pub thinking: Option<ThinkingLevelView>,
+    pub thinking: Option<ThinkingLevelConfig>,
     /// 创建时显式启用的可选来源
     #[serde(default)]
     pub enabled_sources: Option<Vec<String>>,
@@ -154,12 +155,12 @@ pub struct RosterEntryView {
     /// 这一行实际生效的思考档位与它的来源（主 / 子 agent 行）。任务行不跑模型：
     /// 记 off，可选档只有 off
     #[serde(default)]
-    pub thinking: ThinkingLevelView,
+    pub thinking: ThinkingLevelConfig,
     #[serde(default)]
     pub thinking_source: ThinkingSourceView,
     /// 当前模型能选的档：关闭恒在，加上模型声明支持的思考档
     #[serde(default)]
-    pub thinking_levels: Vec<ThinkingLevelView>,
+    pub thinking_levels: Vec<ThinkingLevelConfig>,
     /// 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
     /// 是两种状态：后者不该被休眠掉，界面上也该看得出来。
     /// 只用一个计数表达，不再造第二个状态字段——语义交给读取方
@@ -221,6 +222,6 @@ mod tests {
         .expect("缺省字段走 serde default");
         assert!(row.readiness.is_empty());
         assert_eq!(row.agent_id, None);
-        assert_eq!(row.thinking, super::ThinkingLevelView::Off);
+        assert_eq!(row.thinking, crate::settings::ThinkingLevelConfig::Off);
     }
 }

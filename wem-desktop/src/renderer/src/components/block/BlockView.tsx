@@ -6,10 +6,10 @@
  * EditableLayer 的上下文来；主题（折不折行这类）从 BlockTheme 来。
  *
  * 文本块（段落、标题、列表项、引用）现在只有静态实现：它们在编辑器里还是 useTextBlock 那套，
- * 编辑器目前只把代码块和表格交给这里。全部搬过来是下一步，见 docs/06-clients/desktop/05-block-renderer.md。
+ * 编辑器目前只把代码块和表格交给这里。全部搬过来是下一步。
  */
 import { memo } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { UnknownBlock } from '../editor/blocks/UnknownBlock'
 import { BlockquoteView } from './views/BlockquoteView'
 import type { BlockDecorator } from './BlockTreeView'

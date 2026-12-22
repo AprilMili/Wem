@@ -1,14 +1,12 @@
-//! 模型可见文案的出口——循环自己的话：催促、拒绝理由、占位、后台交代。
+//! 模型可见文案的出口——循环自己的话：拒绝理由、占位、预算收尾与工具面变化。
 //!
 //! 文案是可配置 harness 的一部分，不是内核里的字符串——措辞住在业务侧
 //!（wem-agent 的 DefaultPrompt），内核只管在正确的时机调正确的方法。
 //! 不给默认实现：一给默认值，那段文案就变成事实上的产品文案，又漏回内核。
 //! 装配上下文时说的话（身份段、规则、环境块、摘要）在业务的
-//! AssemblyPrompt，与这里的 9 句分属两侧。
+//! AssemblyPrompt，与这里的几句分属两侧。
 
 pub trait LoopPrompt: Send + Sync {
-    /// 子 agent 想结束但没交报告时的催促
-    fn nudge_stalled(&self) -> String;
     /// 一批工具调用结构坏掉、整批丢弃时给模型的说明（errors = 各条错误）
     fn tool_calls_incomplete(&self, errors: &str) -> String;
     /// 取消导致没执行的调用补的结果

@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { headingLevel } from '../core/node'
 
 /**

@@ -25,9 +25,9 @@
 //!
 //! ## 状态枚举的层次
 //!
-//! - AgentRunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）；
+//! - AgentRunStateView：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）；
 //!   快照里它是 Option，None 表示成员休眠——运行时已释放，没有状态可读
-//! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/取消中/三个终态）
+//! - PhaseView：一轮之内的细粒度阶段（准备/等模型/执行工具/取消中/三个终态）
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;

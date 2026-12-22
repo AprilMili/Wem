@@ -4,9 +4,9 @@
  * 存放走接口 assets.put，和别的改动一样带版本号。读的时候按工作空间、文档和资源 ID 向 daemon
  * 取，地址和 WebSocket 用同一个端口。
  */
-import type { DocumentSnapshot } from '@/types/knowledge'
+import type { DocumentSnapshot } from '@/api/generated/DocumentSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
-import { daemonHttpBase, wsClient } from './ws'
+import { daemonHttpBase, wsClient } from './wsClient'
 
 /** 把一个文件存进一篇文档的包里。交回改完的文档和这个资源的 ID。 */
 export async function putAsset(

@@ -1,4 +1,4 @@
-import { cn } from '@/lib/utils'
+import { cn } from '@/lib/cn'
 
 /**
  * 加载态的骨架：一块灰面加一道微光，比转圈安静，也更像「内容马上就来」。

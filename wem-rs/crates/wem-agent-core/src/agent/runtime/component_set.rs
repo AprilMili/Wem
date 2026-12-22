@@ -59,7 +59,7 @@ pub struct ComponentSet {
     /// 执行资源：后台作业登记与产品能力包
     pub execution: Arc<ExecutionResources>,
     /// 事件出口：这个 agent 的事件流（主 agent 用会话的，子 agent 用自己新建的）。
-    /// 它自己实现 EventSink；工具执行上下文拿的是它的 trait 视图
+    /// 也是工具执行上下文的进度出口（ToolContext.progress）
     pub sink: Arc<AgentEventStream>,
 }
 

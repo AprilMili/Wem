@@ -12,7 +12,7 @@
  * - 纯前端：不调用后端 undo/redo API，后端快照是独立功能
  */
 
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 
 // ─── Entry Types ────────────────────────────────────────────────
 

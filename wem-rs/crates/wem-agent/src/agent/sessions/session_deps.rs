@@ -78,7 +78,7 @@ pub struct SessionDeps {
 /// 会话装配好的一组执行服务。tasks 与 inbox 和内核能力包、执行资源里是同一份
 /// Arc，只有一条来源
 pub(crate) struct SessionServices {
-    /// 内核执行资源（文件追踪 + 后台钩子 + 产品能力包）
+    /// 内核执行资源（产品能力包）
     pub resources: Arc<ExecutionResources>,
     pub tasks: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
     pub executor: Arc<crate::agent::process::ProcessExecutor>,
@@ -114,6 +114,7 @@ impl SessionDeps {
         });
         let inbox = Arc::new(crate::agent::sessions::notice_bus::NoticeBus::new(
             session_id.clone(),
+            self.prompt.clone(),
         ));
         let tasks = Arc::new(wem_agent_core::agent::background::BackgroundRegistry::new(
             on_change,
@@ -136,14 +137,13 @@ impl SessionDeps {
             session_dir,
             ShellBackend::new(load_settings(&self.settings).shell.as_deref()),
         ));
-        let execution = Arc::new(ExecutionResources::new(
-            tasks.clone(),
-            Arc::new(crate::agent::tools::ToolCapabilities {
+        let execution = Arc::new(ExecutionResources::new(Arc::new(
+            crate::agent::tools::ToolCapabilities {
                 background: background.clone(),
                 tasks: tasks.clone(),
                 inbox: inbox.clone(),
-            }),
-        ));
+            },
+        )));
         SessionServices {
             resources: execution,
             tasks,

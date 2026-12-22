@@ -38,7 +38,7 @@
 
 还有一个反向的问题：这个 ID 是什么。给它一个块的 ID，它交回这个块、它所在的文档和文档的标题。它是给两件事准备的：光标停在一个引用上时，取出目标的内容给你预览；找不到时交回的文档是空的，凭这个把引用标成失效。这两件事界面都还没有做。
 
-接口只有 `blocks.lookup`（实现在 `wem-knowledge/src/index/store.rs` 的 `lookup`）。反查还在索引里记着（`index_refs` 表照旧写），但已经没有 RPC 读它了——原来的 `blocks.refs` 连同它的查询 `refs_to` 一起删掉了。
+接口只有 `blocks.lookup`（实现在 `wem-knowledge/src/workspace/documents.rs` 的 `lookup`）。反查还在索引里记着（`index_refs` 表照旧写），但已经没有 RPC 读它了——原来的 `blocks.refs` 连同它的查询 `refs_to` 一起删掉了。
 
 ## 三、一个词出现在哪几段
 

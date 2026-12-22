@@ -4,7 +4,7 @@
  * 只有一张固定表，没有自定义绑定：设置里没有改键入口。
  */
 
-import type { ShortcutBinding } from './types'
+import type { ShortcutBinding } from './shortcutBinding'
 import { DEFAULT_SHORTCUTS } from './defaults'
 
 // ─── 事件匹配 ────────────────────────────────────────────────

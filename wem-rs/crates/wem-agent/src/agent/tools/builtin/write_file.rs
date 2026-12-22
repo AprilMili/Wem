@@ -14,7 +14,7 @@ use crate::agent::tools::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 pub(crate) fn register(
-    reg: &crate::agent::tools::registry::ToolRegistry,
+    reg: &crate::agent::tools::tool_registry::ToolRegistry,
     file_tracker: Arc<FileReadTracker>,
     edit_snapshots: Arc<SharedSnapshots>,
     prompt: Arc<dyn AssemblyPrompt>,

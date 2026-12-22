@@ -42,9 +42,17 @@ pub trait AssemblyPrompt: LoopPrompt {
     fn repeat_result_stub(&self) -> String;
     /// daemon 退休时对在跑任务的交代（None = 没有在跑的任务）
     fn task_interruption(&self, running: &[TaskLine<'_>]) -> Option<String>;
+    /// 后台作业进度通知：只报已运行时长与新增输出尾部
+    fn task_progress(&self, elapsed: &str, tail: &str) -> String;
+    /// 后台作业久无动静的静默保底提醒
+    fn task_attention(&self, elapsed: &str, tail: &str) -> String;
+    /// 后台作业超过时限被框架停下
+    fn task_timed_out(&self, summary: &str) -> String;
+    /// 子 agent 状态变化的通知正文：只说状态与事实，用哪个工具是工具提示词的事
+    fn sub_agent_state(&self, state: SubAgentState) -> String;
     /// 非 vision 模型的图片降级文案：模型收到的文字占位
     fn no_vision_support(&self) -> String;
-    /// 子 agent 把结果交回主 agent 的通道名（工具名，也是提醒里点名的那个词）
+    /// 子 agent 主动给主 agent 发消息的工具名（模型看得见的措辞）
     fn report_channel_name(&self) -> &str;
     /// 摘要指令（接在真实请求前缀后面的唯一新输入）
     fn summary_request(&self) -> String;
@@ -88,6 +96,19 @@ pub struct FoldDigest {
 pub struct TaskLine<'a> {
     pub summary: &'a str,
     pub id: &'a str,
+}
+
+/// 子 agent 的一次状态变化（发给主 agent）。事实枚举，措辞在 AssemblyPrompt::sub_agent_state
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubAgentState {
+    /// 这一轮跑完，回待机
+    Standby,
+    /// 这一轮失败
+    Failed,
+    /// 当前这一轮被主 agent 打断
+    Interrupted,
+    /// 被主 agent 释放，不再是本会话的成员
+    Released,
 }
 
 /// 装不下上限的上下文：已用 / 上限 + 为什么压不下来（数由判定方算，措辞归实现）

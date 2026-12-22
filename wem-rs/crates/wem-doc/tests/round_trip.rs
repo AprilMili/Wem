@@ -195,10 +195,15 @@ fn the_queries_see_what_the_sample_says() {
         "根上的未知字段要留着"
     );
 
-    let outline: Vec<(&str, Option<u8>)> = document
-        .headings()
+    let outline: Vec<(&str, Option<u64>)> = document
         .iter()
-        .map(|block| (block.id.as_str(), block.heading_level()))
+        .filter(|block| block.block_type == "heading")
+        .map(|block| {
+            (
+                block.id.as_str(),
+                block.props.get("level").and_then(|value| value.as_u64()),
+            )
+        })
         .collect();
     assert_eq!(
         outline,
@@ -212,7 +217,7 @@ fn the_queries_see_what_the_sample_says() {
     let list = document
         .block("20261201090005-l100000")
         .expect("列表在文档里");
-    assert_eq!(list.block_type.as_str(), "list");
+    assert_eq!(list.block_type, "list");
     assert_eq!(
         document.position("20261201090005-l100000"),
         Some([4].as_slice())
@@ -252,11 +257,7 @@ fn the_queries_see_what_the_sample_says() {
     let unknown = document
         .block("20261201090010-k100000")
         .expect("看板块在文档里");
-    assert_eq!(
-        unknown.block_type.as_str(),
-        "kanban",
-        "认不出的类型原样留着"
-    );
+    assert_eq!(unknown.block_type, "kanban", "认不出的类型原样留着");
     assert_eq!(
         unknown
             .props
@@ -350,7 +351,7 @@ fn the_real_unknown_sample_keeps_what_we_cannot_read() {
     let kanban = document
         .block("20261201094001-unkn002")
         .expect("看板块在文档里");
-    assert_eq!(kanban.block_type.as_str(), "kanban", "认不出的类型原样留着");
+    assert_eq!(kanban.block_type, "kanban", "认不出的类型原样留着");
     assert_eq!(
         kanban.props.get("columns").and_then(|value| value.as_u64()),
         Some(5)

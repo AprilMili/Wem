@@ -5,7 +5,7 @@
  * 所以列表项里的子块也有同样的悬浮反馈。没有 decorate 就是裸的块。
  */
 import { cloneElement, isValidElement, memo, type ReactNode } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { BlockView, type BlockFeatures } from './BlockView'
 
 export type BlockDecorator = (block: BlockNodeView, view: ReactNode) => ReactNode

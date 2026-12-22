@@ -5,7 +5,7 @@
  */
 
 import { rpcMethods } from './generated/rpcMethods'
-import { wsClient } from './ws'
+import { wsClient } from './wsClient'
 
 export async function getSettings(): Promise<Record<string, unknown>> {
   return wsClient.rpc<Record<string, unknown>>(rpcMethods.settings_get)

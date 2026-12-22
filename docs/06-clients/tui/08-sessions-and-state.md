@@ -31,7 +31,7 @@ TUI 自己的偏好存在一个文件里（`~/.wem/tui-state.json`），一共�
 
 这里有一个边界要注意：**TUI 不读 `wem.json`**。它自己只关心连接参数（端口，可以用 `WEM_PORT` 环境变量覆盖），其余配置（用哪个 provider、默认用哪个模型）都是向 daemon 要的。**该谁配的东西归谁配**——主题是 TUI 自己的事，模型的配置是 daemon 的事。
 
-保存统一走 `App::save_state`（`app/session/ops.rs`），拼参数的地方只写一处：`TuiState` 的字段名就是 `tui-state.json` 的键，读写共用一份声明。
+保存统一走 `App::save_state`（`app/session/ops.rs`），拼参数的地方只写一处：`TuiState`（`app/session/tui_state.rs`）的字段名就是 `tui-state.json` 的键，读写共用一份声明。
 
 ## 配置表单（/config）
 
@@ -87,7 +87,7 @@ provider 之后是 MCP 一节。一行一个 server：名字、形态（`stdio` 
 
 `/status` 的 `model` 行下面有一行 `thinking 档（来源）`，写的是此刻真正生效的那一档与它从哪来——浮层里那行是「按 Enter 会得到什么」，这一行是「现在是什么」：
 
-四层合流与夹取的规则在 [端点与选择](../../agent-service/03-model-endpoints/01-endpoints-and-selection.md)；下表是 TUI 给这几层起的显示名。
+四层合流与夹取的规则在 [端点与选择](../../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)；下表是 TUI 给这几层起的显示名。
 
 | 来源词 | 意思 |
 |---|---|

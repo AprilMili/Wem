@@ -1,8 +1,8 @@
 /**
  * assistantStore — 全局助手（✦ 标签）的会话状态
  *
- * 与文件夹对话（agentStore）完全解耦：不共享会话生命周期，只共享 chat-kit 的纯领域内核、
- * chatShard 的分片规则与 chatControls 的公共动作。状态按分片存（键是助手标签的 id，
+ * 与文件夹对话（agentStore）完全解耦：不共享会话生命周期，只共享 stores/chat 的
+ * 纯领域内核、分片规则与公共动作。状态按分片存（键是助手标签的 id，
  * 只有一块）——形状与 agentStore 一样，两个 store 的面板/动作/事件路由是同一套。
  *
  * 产品语义：助手是一条连续的长会话——打开即恢复最近一条全局会话（folder NULL），没有则新建；
@@ -10,7 +10,7 @@
  */
 
 import { create } from 'zustand'
-import { wsClient } from '@/api/ws'
+import { wsClient } from '@/api/wsClient'
 import { rememberEvent } from '@/api/resume'
 import {
   createSession,
@@ -20,16 +20,28 @@ import {
   sendMessage,
   abortSession,
 } from '@/api/agent'
-import type { AgentErrorNotification } from '@/api/types'
+import type { AgentErrorNotification } from '@/api/generated/AgentErrorNotification'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
 import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
-import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
 import { useModelStore } from '@/stores/modelStore'
 
-import { type ChatControls, chatControls } from '@/stores/chatControls'
-import { type ChatShard, applyShardEvent, emptyShard, patchShard } from '@/stores/chatShard'
-import { applyEvent, emptyContext, entriesOf, localEntryId, thinkingToRpc, errorToEvent, type Entry } from '@/stores/chat-kit'
+import {
+  type ChatControls,
+  type ChatShard,
+  type Entry,
+  applyEvent,
+  applyShardEvent,
+  chatControls,
+  emptyShard,
+  errorToEvent,
+  fillEmptyModel,
+  localEntryId,
+  patchShard,
+  patchShardsOfSession,
+  shardFromSnapshot,
+  thinkingToRpc,
+} from '@/stores/chat'
 
 interface AssistantStore extends ChatControls {
   chats: Record<string, ChatShard>
@@ -47,14 +59,6 @@ interface AssistantStore extends ChatControls {
 
 /** init 单例守卫：面板每次挂载都调 init()，事件处理只注册一次 */
 let initialized = false
-
-function withSnapshot(chats: Record<string, ChatShard>, key: string, id: string, snapshot: SessionSnapshot): Record<string, ChatShard> {
-  return patchShard(chats, key, (shard) => ({
-    ctx: { ...emptyContext(), sessionId: id, entries: entriesOf(snapshot.main_agent.history) },
-    model: snapshot.main_agent.config.model || shard.model,
-    agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
-  }))
-}
 
 export const useAssistantStore = create<AssistantStore>((set, get) => {
   const host = {
@@ -91,28 +95,19 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
       })
       wsClient.onNotification(rpcNotifications.agent_error, (raw) => {
         const n = raw as AgentErrorNotification
-        const chats = get().chats
-        let next = chats
-        for (const [key, shard] of Object.entries(chats)) {
-          if (shard.ctx.sessionId === n.session_id) {
-            next = { ...next, [key]: { ...shard, ctx: applyEvent(shard.ctx, errorToEvent(n)) } }
-          }
-        }
-        if (next !== chats) set({ chats: next })
+        set({
+          chats: patchShardsOfSession(get().chats, n.session_id, (shard) => ({
+            ctx: applyEvent(shard.ctx, errorToEvent(n)),
+          })),
+        })
       })
       wsClient.onNotification(rpcNotifications.session_metadata, (raw) => {
         const n = raw as SessionMetadataNotification
-        const chats = get().chats
-        let next = chats
-        for (const [key, shard] of Object.entries(chats)) {
-          if (shard.ctx.sessionId === n.session_id) {
-            next = {
-              ...next,
-              [key]: { ...shard, agents: [n.roster.main_agent, ...n.roster.sub_agents] },
-            }
-          }
-        }
-        if (next !== chats) set({ chats: next })
+        set({
+          chats: patchShardsOfSession(get().chats, n.session_id, () => ({
+            agents: [n.roster.main_agent, ...n.roster.sub_agents],
+          })),
+        })
       })
       // 事件订阅跟着旧连接销毁，连接层重连上了要重新订阅
       wsClient.onReconnect(() => {
@@ -123,19 +118,7 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
         for (const key of Object.keys(get().chats)) void get().attach(key)
       })
       await useModelStore.getState().init()
-      const defaultModel = useModelStore.getState().defaultModel
-      const chats = get().chats
-      let changed = false
-      const next: Record<string, ChatShard> = {}
-      for (const [key, shard] of Object.entries(chats)) {
-        if (shard.model === '') {
-          next[key] = { ...shard, model: defaultModel }
-          changed = true
-        } else {
-          next[key] = shard
-        }
-      }
-      if (changed) set({ chats: next })
+      set({ chats: fillEmptyModel(get().chats, useModelStore.getState().defaultModel) })
     },
 
     async attach(key) {
@@ -151,7 +134,7 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
       if (sessionId === null) return
       try {
         const snapshot = await subscribeSession(sessionId, { resume: false })
-        set({ chats: withSnapshot(get().chats, key, sessionId, snapshot) })
+        set({ chats: patchShard(get().chats, key, (shard) => shardFromSnapshot(shard, sessionId, snapshot)) })
       } catch (e) {
         console.error('[assistant] subscribe', e)
       }
@@ -169,7 +152,7 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
         // 续传上了就不动，等补发的事件；没续传上才按快照重建
         const snapshot = await subscribeSession(sessionId).catch(() => null)
         if (snapshot !== null && snapshot.main_agent.resumed_from == null) {
-          set({ chats: withSnapshot(get().chats, key, sessionId, snapshot) })
+          set({ chats: patchShard(get().chats, key, (shard) => shardFromSnapshot(shard, sessionId, snapshot)) })
         }
       }
     },

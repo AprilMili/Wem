@@ -17,9 +17,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::component_set::{ComponentHandle, load};
-use super::error::AgentError;
 use super::interaction_slot::InteractionSlot;
 use super::profile::AgentProfile;
+use super::runtime_error::AgentError;
 
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -31,7 +31,6 @@ use crate::agent::permission::PermissionEngine;
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::run_ended::RunOutcome;
 use crate::agent::runtime::run_settlement::settle_run;
-use crate::agent::tools::EventSink;
 
 use super::{ContextHandle, ContextManagerInit, ContextPolicy, UserContext};
 use crate::agent::tools::question::{Question, QuestionReply};
@@ -269,12 +268,9 @@ impl PreparedRun {
                 biased;
                 joined = &mut task => joined,
                 _ = cancel.cancelled() => {
-                    components
-                        .sink
-                        .emit(AgentUpdate::PhaseChanged {
-                            phase: LoopPhase::Cancelling,
-                        })
-                        .await;
+                    components.sink.send(AgentUpdate::PhaseChanged {
+                        phase: LoopPhase::Cancelling,
+                    });
                     tokio::select! {
                         joined = &mut task => joined,
                         _ = tokio::time::sleep(CANCEL_GRACE) => {
@@ -316,10 +312,9 @@ pub(crate) const CANCEL_GRACE: std::time::Duration = std::time::Duration::from_s
 /// 权限差异不靠新标识：工具面走组件集的 surface，不写主历史（记录出口在
 /// 组件集的 recorder，只交事实）。
 pub struct AgentRuntime {
-    /// 会话内唯一身份：主 agent 恒为 "main"，其余由装配方分配
+    /// 会话内唯一身份（装配方分配；日志、审计与工具上下文按它认人）
     pub id: String,
-    /// 会话里的关联键（None = 会话的主 agent）：路由、日志、审计按它认人，
-    /// 也据此判断谁要交回报告
+    /// 会话里的关联键（None = 会话的主 agent）：路由、日志、审计按它认人
     pub agent_id: Option<String>,
     /// 工作目录（文件夹事实、AGENTS.md 查找、工具的工作根）
     pub working_dir: PathBuf,
@@ -360,8 +355,6 @@ pub struct AgentRuntime {
     /// 回调）只清自己那代的状态——不加区分会盖掉新一轮刚置的 Running，
     /// busy 门失效、两轮执行并发写同一份消息历史
     pub run_generation: u64,
-    /// 当前子 Agent Run 是否已把结果交回主 Agent；新 Run 开始时重置。
-    sent_to_main_this_run: bool,
     /// 上一 Turn 的工具名单（有序）：下一 Turn 开始时与它比较出增减，决定要不要通知模型
     last_tool_names: Option<Vec<String>>,
 }
@@ -411,7 +404,6 @@ impl AgentRuntime {
             components,
 
             run_generation: 0,
-            sent_to_main_this_run: false,
             last_tool_names: None,
         }
     }
@@ -435,18 +427,15 @@ impl AgentRuntime {
             return;
         };
         let snap = self.context_manager.usage().await;
-        components
-            .sink
-            .emit(AgentUpdate::Usage {
-                model: resolved.model,
-                endpoint: None,
-                context_used: snap.used,
-                context_max: resolved.context_budget_tokens,
-                compact: snap.compact,
-                by_kind: snap.by_kind,
-                report: None,
-            })
-            .await;
+        components.sink.send(AgentUpdate::Usage {
+            model: resolved.model,
+            endpoint: None,
+            context_used: snap.used,
+            context_max: resolved.context_budget_tokens,
+            compact: snap.compact,
+            by_kind: snap.by_kind,
+            report: None,
+        });
     }
 
     /// 会话内共享的权限引擎：子 agent 出生时从主 agent 这里取同一份
@@ -454,9 +443,9 @@ impl AgentRuntime {
         load(&self.components).permission.clone()
     }
 
-    /// 日志、审计与工具上下文里的 agent 名（关联键为空的恒是会话主 agent）
+    /// 日志、审计与工具上下文里的 agent 名：出生时装配方给的身份名
     pub fn agent_name(&self) -> String {
-        self.agent_id.clone().unwrap_or_else(|| "main".to_string())
+        self.id.clone()
     }
 
     /// 记下这一 Turn 的工具名单，交回与上一 Turn 相比的（新增, 移除）。
@@ -523,7 +512,6 @@ impl AgentRuntime {
         rt.inbox.promote_all_to_next_step();
         rt.set_state(AgentRunState::Running);
         rt.run_generation += 1;
-        rt.sent_to_main_this_run = false;
         // 幂等对账键（只用户消息有）：忙时入队不碰它，起轮才记
         rt.inbox.begin_request(request_id);
         rt.cancel = rt.scope_cancel.child_token();
@@ -563,14 +551,6 @@ impl AgentRuntime {
     /// 日后加一个「待办」来源就会一边漏
     pub fn is_quiescent(&self) -> bool {
         !self.is_busy() && self.inbox.is_empty() && !self.pending_interaction.is_pending()
-    }
-
-    pub fn mark_sent_to_main(&mut self) {
-        self.sent_to_main_this_run = true;
-    }
-
-    pub fn sent_to_main_this_run(&self) -> bool {
-        self.sent_to_main_this_run
     }
 
     /// 唯一入口：收下一条待投递的消息。先入队，再看自身状态——
@@ -624,15 +604,12 @@ impl AgentRuntime {
             });
             // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达
             // （起轮分支的 claim 发生在 spawn 的任务里，仍在此之后）
-            components
-                .sink
-                .emit(AgentUpdate::InputQueued {
-                    id,
-                    text,
-                    origin: source,
-                    delivery: mode,
-                })
-                .await;
+            components.sink.send(AgentUpdate::InputQueued {
+                id,
+                text,
+                origin: source,
+                delivery: mode,
+            });
             let start = if !rt.is_busy() && wake {
                 // 空闲：队列里积压的条目比这条更早，一起提前到本轮
                 // 幂等对账键（只用户消息有）：忙时入队不碰它，

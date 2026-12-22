@@ -7,15 +7,16 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::agent::events::AgentUpdate;
+use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::permission::ApprovalDecision;
 use crate::agent::runtime::{AgentRunState, ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::tools::question::{Question, QuestionReply, QuestionResolution};
-use crate::agent::tools::{AgentToolSet, EventSink, ToolResult};
+use crate::agent::tools::{AgentToolSet, ToolResult};
 
-use super::ClearedCall;
-use super::ToolCallOutcome;
-use super::ToolGate;
+use super::cleared_call::ClearedCall;
+use super::gate::ToolGate;
 use super::judge::CandidateCall;
+use super::outcome::ToolCallOutcome;
 
 impl ToolGate {
     /// 一个要审批的调用：等审批、落规则、取凭据、执行。调用点把它放回调度层
@@ -132,7 +133,7 @@ const QUESTION_WINDOW: Duration = Duration::from_secs(600);
 /// 两条调用方的语义差异只在 `fallback`：审批按拒绝（fail-safe），提问按放弃
 async fn suspend<T>(
     runtime: &Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    sink: &dyn EventSink,
+    sink: &AgentEventStream,
     cancel: &tokio_util::sync::CancellationToken,
     window: Duration,
     interaction: PendingInteraction,
@@ -145,7 +146,7 @@ async fn suspend<T>(
         rt.pending_interaction.claim(interaction)?;
         rt.set_state(AgentRunState::WaitingForUser);
     }
-    sink.emit(notice).await;
+    sink.send(notice);
     let value = tokio::select! {
         _ = cancel.cancelled() => fallback(),
         received = tokio::time::timeout(window, reply) => match received {
@@ -169,7 +170,7 @@ async fn suspend<T>(
 /// 与审批的 fail-safe Deny 不同）
 pub(super) struct LoopAskSink {
     pub(super) runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    pub(super) sink: Arc<dyn EventSink>,
+    pub(super) sink: Arc<AgentEventStream>,
     pub(super) cancel: tokio_util::sync::CancellationToken,
 }
 

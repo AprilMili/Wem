@@ -47,7 +47,7 @@ pub(super) fn malformed_tool_calls(tool_calls: &[PendingToolCall]) -> Vec<String
     tool_calls
         .iter()
         .filter_map(
-            |call| match crate::agent::tools::args::parse(&call.args_json) {
+            |call| match crate::agent::tools::tool_args::parse(&call.args_json) {
                 Ok(parsed) if parsed.value.is_object() => None,
                 Ok(_) => Some(format!("{}: 参数不是 JSON 对象", call.name)),
                 Err(error) => Some(format!("{}: {error}", call.name)),

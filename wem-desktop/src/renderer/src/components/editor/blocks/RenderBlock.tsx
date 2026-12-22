@@ -7,8 +7,8 @@
  * 没写渲染器的块把源码原样显示出来，点「编辑」可以改。
  */
 import { useState } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
-import type { BlockRendererProps } from '../core/types'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { BlockRendererProps } from '../core/props'
 
 interface RenderBlockProps extends BlockRendererProps {
   block: BlockNodeView

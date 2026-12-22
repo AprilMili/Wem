@@ -36,7 +36,7 @@ usage 与 last_run
 
 `AgentStreamEvent` 在线事件带 `session_id`、`agent_id`、`epoch`、`seq`。序号在同一纪元内单调。纪元只在流被新建时换：会话闲置卸载再重建时事件流被原样认领，纪元不变、序号接着走（订阅归连接，不随会话对象消亡），所以序号缺口只来自断线或丢帧。
 
-快照和事件流之间不留缝：订阅时先挂上转发任务，再取快照，取完把「同一 `epoch` 且 `seq` 不超过快照水位」的事件丢掉（`api/wire/stream/subscription.rs` 的 `SnapshotWatermark`）。顺序是先接住、再按水位去重，不是先丢一段再补。
+快照和事件流之间不留缝：订阅时先挂上转发任务，再取快照，取完把「同一 `epoch` 且 `seq` 不超过快照水位」的事件丢掉（`api/wire/stream/subscription/watermark.rs` 的 `SnapshotWatermark`）。顺序是先接住、再按水位去重，不是先丢一段再补。
 
 客户端打开或重连时的顺序：
 

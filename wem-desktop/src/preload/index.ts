@@ -1,8 +1,8 @@
 /**
  * Preload — 白名单桥
  *
- * contextIsolation 下 renderer 没有 Node 能力，这里只把契约里的通道交给界面
- * （docs/06-clients/desktop/02-implementation.md「IPC 通道表」）。表外一律不通：
+ * contextIsolation 下 renderer 没有 Node 能力，这里只把契约里的通道（IPC_CHANNELS）交给界面。
+ * 白名单之外一律不通：
  * 没有任意 fs、没有任意 child_process，也不把 ipcRenderer 本体交出去——文件读写
  * 与命令执行都走 daemon 的 RPC。业务通信也不经过这里，renderer 直连 daemon。
  */

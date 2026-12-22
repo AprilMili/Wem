@@ -149,7 +149,7 @@ pub struct RosterEntry {
     pub agent_id: Option<String>,
     /// 用户可见的名字（子 agent 由主 agent 派发时命名；主 agent / 后台任务为空）
     pub name: String,
-    /// 用户可见摘要（Sub = 任务摘要；bash = 命令串）。主 agent 留空——它的状态在
+    /// 用户可见摘要（Sub = 最近任务或最近一轮结果；bash = 命令串）。主 agent 留空——它的状态在
     /// `status` 里，不再把同一件事写成一段文字
     pub summary: String,
     /// 这一行此刻的状态

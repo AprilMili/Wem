@@ -1,4 +1,16 @@
-//! 扫描一遍，让索引和磁盘对齐。每一步走哪条路，规则写在入口的说明里。
+//! 扫描一遍，让索引和磁盘对齐。
+//!
+//! 每一步按情况走哪条路：
+//!
+//! - 时间和大小都没变的文件不打开，直接跳过
+//! - 索引里没有的文件：打开、算行、写进索引
+//! - 换了路径、正文没变的文档：只改路径
+//! - 变了的文件：正文哈希和索引里一样就只更新时间和大小，不一样就重建这一篇
+//! - 同一篇文档出现在两个文件里：原来登记的那个还在，另一个就是副本，不进索引，
+//!   两边的正文一样不一样都这样
+//! - 索引里有、磁盘上没有的文档：删掉它的行；同一个路径上换成了别的文档，原来那一篇也一样消失
+//! - 打不开的包跳过，别的文档照常扫，记进 broken 由调用方记日志；它在索引里原来的行不动
+//! - 某个文件夹自己是一个工作空间（里面有 .wem）的，不往下扫，它的文档只属于它自己
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -8,7 +20,8 @@ use crate::index::{DocEntry, FileFacts};
 use crate::wemd::{EXTENSION, Package};
 
 use super::WorkspaceError;
-use super::open::{META_DIR, Workspace};
+use super::documents::rows_of;
+use super::workspace::{META_DIR, Workspace};
 
 /// 一次扫描的结果。调用方拿它记日志，测试拿它核对每一步走了哪条路。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,7 +77,7 @@ impl Workspace {
             }
             let rows = match self
                 .load(&absolute, &path)
-                .and_then(|package| self.rows(&package, &path))
+                .and_then(|package| rows_of(&package, &path))
             {
                 Ok(rows) => rows,
                 Err(error) => {

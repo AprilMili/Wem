@@ -1,4 +1,5 @@
-//! 块树：一篇文档的正文——文档、块、块的属性、块的类型，和块按类型升级的迁移。
+//! 块树：一篇文档的正文——文档、块、块的属性、块的类型、正文里的 wem 地址，和块按类型
+//! 升级的迁移。
 //!
 //! 知识库自己的领域模型，管语义：类型属于哪一族、能装什么子块、现在是第几版、老版本
 //! 怎么升、改完合不合规矩、怎么进索引。
@@ -11,10 +12,12 @@ mod block_node;
 mod block_props;
 mod block_type;
 mod doc_tree;
+mod link;
 mod migration;
 
 pub use block_node::BlockNode;
 pub use block_props::BlockProps;
-pub use block_type::{BlockSpec, BlockType, ChildRule};
+pub use block_type::{BlockSpec, BlockType, ChildRule, Family};
 pub use doc_tree::DocTree;
+pub use link::LinkKind;
 pub use migration::upgrade;

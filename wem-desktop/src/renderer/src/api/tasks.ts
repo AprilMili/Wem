@@ -13,7 +13,7 @@
 
 import type { TaskOutputResultView } from './generated/TaskOutputResultView'
 import { rpcMethods } from './generated/rpcMethods'
-import { wsClient } from './ws'
+import { wsClient } from './wsClient'
 
 /** 读一段任务输出；offset 为 null 表示从头读（首拉） */
 export function readTaskOutput(

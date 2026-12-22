@@ -36,7 +36,7 @@ pub fn new(
 ) -> Self
 ```
 
-只收这三样，是因为内核按自己的边界给不了它们的默认值。用哪个模型是产品的配置，内核不读配置文件。上下文怎么拼装、怎么压缩、怎么计量是产品的实现：环境块写什么、说明书从哪来、压缩策略选哪种，内核只知道在固定的点要问哪几类问题。循环自己说的那 6 句话（催报告、坏调用说明、取消占位、Stop 钩子拒绝理由、预算用完、工具面变化）是产品文案，内核不带字符串。
+只收这三样，是因为内核按自己的边界给不了它们的默认值。用哪个模型是产品的配置，内核不读配置文件。上下文怎么拼装、怎么压缩、怎么计量是产品的实现：环境块写什么、说明书从哪来、压缩线取多少，内核只知道在固定的点要问哪几类问题。循环自己说的那 5 句话（坏调用说明、取消占位、Stop 钩子拒绝理由、预算用完、工具面变化）是产品文案，内核不带字符串。
 
 其余字段全由内核自己的空实现填。下面是 `new` 的函数体，每一行就是一个默认值（`wem-agent-core/src/agent/runtime/component_set.rs`）：
 
@@ -80,7 +80,7 @@ pub struct ComponentSet {
 
 不算组件的数另装一份 `AgentProfile`（`wem-agent-core/src/agent/runtime/profile.rs`）：身份（id、会话里的关联键、工作目录）、单轮预算、窗口上限、工具名单、身份段覆盖、上下文策略的出生值、初始消息、用户上下文、作用域取消令牌。`Agent::assemble(components, profile)` 出生一个 agent，交回 `Agent` 句柄；`AgentRuntime::new` 是内核内部的，外面不直接构造。
 
-产品的 `create_agent`（`wem-agent/src/agent/assembly/create_agent.rs`）只做翻译：配置与出生事实翻成 `AgentProfile`，组件集原样交进去。组件集由调用方造齐——`SessionRegistry` 为主 agent 填（`agent/sessions/registry.rs`）。三样里，模型路由用产品的 `ConfigSelector`（它读会话配置表）；上下文管理器工厂是产品的 `ContextManagerDeps`（`SessionDeps::context_factory`，`agent/sessions/session_deps.rs`；压缩策略按名字在 create_agent.rs 取）：文案、环境探针、记录出口、配置快照、压缩策略都在它手里。文案就是会话依赖里的那一份：
+产品的 `create_agent`（`wem-agent/src/agent/assembly/create_agent.rs`）只做翻译：配置与出生事实翻成 `AgentProfile`，组件集原样交进去。组件集由调用方造齐——`SessionRegistry` 为主 agent 填（`agent/sessions/registry/`）。三样里，模型路由用产品的 `ConfigSelector`（它读会话配置表）；上下文管理器工厂是产品的 `ContextManagerDeps`（`SessionDeps::context_factory`，`agent/sessions/session_deps.rs`）：文案、环境探针、记录出口、配置快照都在它手里。文案就是会话依赖里的那一份：
 
 ```rust
 Arc::new(ContextManagerDeps {
@@ -199,7 +199,7 @@ pub trait ContextManagerFactory: Send + Sync {
 }
 ```
 
-业务的实现把本产品的依赖（文案、环境探针、记录器、配置快照、压缩策略）放进管理器（`wem-agent/src/agent/context/manager.rs`）：
+业务的实现把本产品的依赖（文案、环境探针、记录器、配置快照）放进管理器（`wem-agent/src/agent/context/manager.rs`）：
 
 ```rust
 impl ContextManagerFactory for ContextManagerDeps {
@@ -211,11 +211,13 @@ impl ContextManagerFactory for ContextManagerDeps {
 
 `ContextManager` 本身有二十来个方法，全在业务的 `DefaultContextManager` 上实现；core 只在固定的点调它们。
 
-**循环自己说的话。** 催报告、坏调用说明、取消占位、预算用完、工具面变化这类话，core 只定什么时候说，措辞全在业务（`wem-agent-core/src/agent/loop_prompt.rs`，六个方法）。比如子 agent 想结束却没交报告时，core 调 `nudge_stalled`，业务给的话是（`wem-agent/src/agent/prompt/default.rs`）：
+**循环自己说的话。** 坏调用说明、取消占位、Stop hook 拒绝、预算用完、工具面变化这类话，core 只定什么时候说，措辞全在业务（`wem-agent-core/src/agent/loop_prompt.rs`，五个方法）。比如工具调用结构坏掉整批丢弃时，core 调 `tool_calls_incomplete`，业务给的话是（`wem-agent/src/agent/prompt/default.rs`）：
 
 ```rust
-fn nudge_stalled(&self) -> String {
-    "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string()
+fn tool_calls_incomplete(&self, errors: &str) -> String {
+    format!(
+        "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{errors}。请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。"
+    )
 }
 ```
 
@@ -230,7 +232,7 @@ impl StatsSink for AgentStats {
 }
 ```
 
-**core 自带的默认值。** `ComponentSet::new` 填的几个都是 core 自己的空实现，业务不必实现：`InMemoryRecorder` 把消息、终态与边界留在进程里（`runtime/recorder.rs`）；`MemoryStats` 是内存里的原子计数器（`runtime/stats_sink.rs`）；空的 `ToolRegistry`（一个工具都没注册，`tools/layer/registry.rs`）；`AllTools` 的工具名单等于注册表全量（`tools/layer/tool_surface.rs`）；`MemoryArtifactStore` 把产物留在内存，引用里的 path 是取回的键（`tools/layer/artifact.rs`）；空的 `SharedHooks`（没有钩子，`hook/shared.rs`）；空规则集的 `PermissionEngine`（没有 deny / ask，一切按默认放行，`permission/engine.rs`）；`ExecutionResources::without_capabilities`（没有后台作业、没有产品能力包，`runtime/resources.rs`）；`AgentEventStream::new("standalone", "main")`（事件流，`events/event_stream.rs`），业务只创建自己的那一份并订阅。空实现只有一个用途：让骨架自己能实例化、能测，产品按需换掉。`EventSink` 这个 trait 只剩工具执行上下文在用：工具回报进度时调它的 `emit`，构造上下文时 core 把事件流协变成这个 trait 视图交进去。
+**core 自带的默认值。** `ComponentSet::new` 填的几个都是 core 自己的空实现，业务不必实现：`InMemoryRecorder` 把消息、终态与边界留在进程里（`runtime/recorder.rs`）；`MemoryStats` 是内存里的原子计数器（`runtime/stats_sink.rs`）；空的 `ToolRegistry`（一个工具都没注册，`tools/layer/tool_registry.rs`）；`AllTools` 的工具名单等于注册表全量（`tools/layer/tool_surface.rs`）；`MemoryArtifactStore` 把产物留在内存，引用里的 path 是取回的键（`tools/layer/artifact_store.rs`）；空的 `SharedHooks`（没有钩子，`hook/shared.rs`）；空规则集的 `PermissionEngine`（没有 deny / ask，一切按默认放行，`permission/engine.rs`）；`ExecutionResources::without_capabilities`（没有产品能力包，`runtime/resources.rs`）；`AgentEventStream::new("standalone", "main")`（事件流，`events/event_stream.rs`），业务只创建自己的那一份并订阅。空实现只有一个用途：让骨架自己能实例化、能测，产品按需换掉。工具回报进度直接经执行上下文的 `progress`（`ToolContext.progress`，就是本 agent 的事件流）发出。
 
 ## 来了一句话：交给 `AgentRuntime::deliver`
 
@@ -396,7 +398,7 @@ impl RunRecorder for SessionRecorder {
 runtime.lock().await.cancel.cancel();
 ```
 
-**回答审批。** 模型要用一个需要用户点头的工具时，core 把 `PendingInteraction::Approval { request, reply }` 放进 runtime 的 `pending_interaction` 槽，然后等 `reply`。业务按 `approval_id` 找到那个 runtime，从槽里取出，把决定送进 `reply`（`wem-agent/src/agent/sessions/session/permission.rs`）：
+**回答审批。** 模型要用一个需要用户点头的工具时，core 把 `PendingInteraction::Approval { request, reply }` 放进 runtime 的 `pending_interaction` 槽，然后等 `reply`。业务按 `approval_id` 找到那个 runtime，从槽里取出，把决定送进 `reply`（`wem-agent/src/agent/sessions/session/session_interaction.rs`）：
 
 ```rust
 let matched = matches!(

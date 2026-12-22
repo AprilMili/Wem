@@ -28,6 +28,7 @@ include!(concat!(env!("OUT_DIR"), "/git_version.rs"));
 pub mod settings;
 pub mod wire;
 
+pub use wire::agent::agent_kind::{AgentKind, MAIN_AGENT_ID};
 pub use wire::agent::config::AgentConfigView;
 pub use wire::agent::content::{ContentBlockView, ToolArtifactRefView};
 pub use wire::agent::context::{
@@ -38,7 +39,6 @@ pub use wire::agent::context::{
 pub use wire::agent::event::{
     AgentEvent, AgentRunStateView, AgentStreamEvent, PhaseView, UsageReport,
 };
-pub use wire::agent::kind::{AgentKind, MAIN_AGENT_ID};
 pub use wire::agent::message::{MessageKind, MessageView};
 pub use wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 pub use wire::agent::permission::{

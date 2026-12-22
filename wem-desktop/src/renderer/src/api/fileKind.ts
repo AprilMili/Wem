@@ -2,9 +2,9 @@
  * 按扩展名分派：点开一个文件该看什么
  *
  * 只有两种能打开的：`.wemd` 是笔记，交给编辑器；其余文本文件全部进代码预览——语言由 Monaco 按扩展名自己认
- * （lib/monaco.ts 的 languageForPath），没有高亮也开。二进制文件按扩展名判在打开之前（isBinaryPath）：
+ * （components/files/monaco.ts 的 languageForPath），没有高亮也开。二进制文件按扩展名判在打开之前（isBinaryPath）：
  * 文件树里置灰、不开标签——打不开就说打不开，不把用户交给别的程序。
- * 超大文件不在这一层判：预览读了内容自己判（fileEditPolicy），只读 + 一句说明。
+ * 超大文件不在这一层判：预览读了内容自己判（components/files/fileEditPolicy.ts），只读 + 一句说明。
  * 文件名与扩展名的拆法在 lib/paths.ts（这里按相对路径带 .ts 引它：单测跑在 node --test 里，不认 @/ 别名）。
  */
 

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use wem_agent_core::model::GenerationEvent;
 use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiFactory, ModelApiKind};
 
-use super::catalog::{Catalog, ModelEntry};
 use super::declaration::{EndpointInfo, ModelInfo, test_model};
+use super::model_catalog::{Catalog, ModelEntry};
 use super::model_settings::RouteConfig;
 
 pub(super) fn config() -> EndpointConfig {

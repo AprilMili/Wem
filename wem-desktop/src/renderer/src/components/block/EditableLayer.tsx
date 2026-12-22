@@ -5,7 +5,7 @@
  * 可编辑的实现，BlockView 里要 editing 却拿不到层，直接抛错，不悄悄退化成只读。
  */
 import { createContext, useContext, type ReactNode } from 'react'
-import type { BlockAction } from '../editor/core/types'
+import type { BlockAction } from '../editor/core/actions'
 
 export interface EditableLayer {
   readonly: boolean

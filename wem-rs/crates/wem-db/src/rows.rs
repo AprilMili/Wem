@@ -49,7 +49,6 @@ pub struct AgentRow {
     pub name: String,
     pub summary: String,
     pub status: String,
-    pub outcome_summary: Option<String>,
     pub started_at: String,
     pub settled_at: Option<String>,
 }

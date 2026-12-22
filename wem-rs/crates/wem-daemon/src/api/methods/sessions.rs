@@ -3,8 +3,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use wem_protocol::settings::ThinkingLevelConfig;
 use wem_protocol::wire::ack::Ack;
-use wem_protocol::wire::agent::config::ThinkingLevelView;
 use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, SessionListView};
 
 use super::session::SessionIdParams;
@@ -26,7 +26,7 @@ struct SetModelParams {
     #[serde(default)]
     model: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
-    thinking: Option<Option<ThinkingLevelView>>,
+    thinking: Option<Option<ThinkingLevelConfig>>,
 }
 
 /// 双层 Option 反序列化：区分「字段缺失」（外层 None）与「显式 null」
@@ -128,7 +128,7 @@ pub(crate) async fn set_model(params: &Value, state: &WsState) -> Result<Value, 
 mod tests {
     use super::SetModelParams;
     use serde_json::json;
-    use wem_protocol::wire::agent::config::ThinkingLevelView;
+    use wem_protocol::settings::ThinkingLevelConfig;
     #[test]
     fn set_model_params_distinguishes_null_from_missing() {
         // 缺失 thinking = 不改（外层 None）
@@ -148,7 +148,7 @@ mod tests {
         // 设档 = Some(Some(档位))
         let p: SetModelParams =
             serde_json::from_value(json!({ "session_id": "s", "thinking": "high" })).unwrap();
-        assert_eq!(p.thinking, Some(Some(ThinkingLevelView::High)));
+        assert_eq!(p.thinking, Some(Some(ThinkingLevelConfig::High)));
         // 非法档位解不出来：解参数那一层就拒，不往内核传任意字符串
         assert!(
             serde_json::from_value::<SetModelParams>(

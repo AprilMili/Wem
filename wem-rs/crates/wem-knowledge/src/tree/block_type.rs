@@ -2,7 +2,7 @@
 //!
 //! 类型在线上与文件里都以名字（snake_case 字符串）出现，不是结构体字段的
 //! 类型——块树的 block_type 是 String，认不出的类型原样保留。所以这份枚举是
-//! 知识库自己的词汇表，不是协议形状。
+//! 知识库自己的词汇表，不是协议形状；wem-doc 不认类型，只把名字原样带来带去。
 
 /// 一个父块能装什么子块。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,26 +15,31 @@ pub enum ChildRule {
     Only(BlockType),
 }
 
-impl ChildRule {
-    fn allows(self, child: BlockType) -> bool {
-        match self {
-            Self::None => false,
-            Self::Any => true,
-            Self::Only(only) => only == child,
-        }
-    }
+/// 块的三族：容器装子块，叶子有正文，引用块用 ref 指向别的东西。每个类型恰好属于一族。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Container,
+    Leaf,
+    Reference,
 }
 
-/// 一个块类型的登记：它在代码里的版本，和它能装什么子块。
+/// 一个块类型的登记：名字、它在代码里的版本、属于哪一族、能装什么子块、正文是不是给人读的文字。
 ///
-/// 表在 BlockType::spec，一类一行。谁能装谁只从它来：编辑规则问它，拖拽和粘贴的落点
-/// 也问它。版本不写进块实例，一块是第几版由它所在文档的格式版本定（见 migration）。
+/// 表在 BlockType::spec，一类一行。名字、族、版本、谁能装谁、正文进不进全文索引都只从它来：
+/// 编辑规则问它，索引抽取问它，拖拽和粘贴的落点也问它。版本不写进块实例，一块是第几版由它
+/// 所在文档的格式版本定（见 migration）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockSpec {
+    /// 写进文件、在线上传的都是这个名字，snake_case。
+    pub name: &'static str,
     /// 这一类块在代码里的版本。第一代是 1，形状每迁一次加一。
     pub version: u32,
+    /// 属于哪一族。
+    pub family: Family,
     /// 能装什么子块。
     pub children: ChildRule,
+    /// 正文是给人读的文字：全文检索收它，链接也从它里面抽。代码、公式、展示块的正文是源码，不进。
+    pub text: bool,
 }
 
 /// 块的类型。分三族：容器、叶子、引用块。
@@ -87,6 +92,23 @@ pub enum BlockType {
     DocumentRef,
 }
 
+/// 表里的一行：名字、版本、族、子块规则、正文是不是文字，按这个顺序给。
+fn row(
+    name: &'static str,
+    version: u32,
+    family: Family,
+    children: ChildRule,
+    text: bool,
+) -> BlockSpec {
+    BlockSpec {
+        name,
+        version,
+        family,
+        children,
+        text,
+    }
+}
+
 impl BlockType {
     /// 全部类型。遍历表的代码和测试都按它走。
     pub const ALL: [Self; 18] = [
@@ -112,116 +134,46 @@ impl BlockType {
 
     /// 这一类块的登记。
     pub fn spec(self) -> BlockSpec {
+        use ChildRule::{Any, Only};
+        use Family::{Container, Leaf, Reference};
         match self {
-            Self::List => BlockSpec {
-                version: 1,
-                children: ChildRule::Only(Self::ListItem),
-            },
-            Self::ListItem | Self::Blockquote | Self::Callout => BlockSpec {
-                version: 1,
-                children: ChildRule::Any,
-            },
+            Self::Heading => row("heading", 1, Leaf, ChildRule::None, true),
+            Self::List => row("list", 1, Container, Only(Self::ListItem), false),
+            Self::ListItem => row("list_item", 1, Container, Any, true),
+            Self::Blockquote => row("blockquote", 1, Container, Any, false),
+            Self::Callout => row("callout", 1, Container, Any, true),
+            Self::Table => row("table", 1, Leaf, ChildRule::None, true),
+            Self::Paragraph => row("paragraph", 1, Leaf, ChildRule::None, true),
+            Self::CodeBlock => row("code_block", 1, Leaf, ChildRule::None, false),
+            Self::MathBlock => row("math_block", 1, Leaf, ChildRule::None, false),
+            Self::Render => row("render", 1, Leaf, ChildRule::None, false),
+            Self::ThematicBreak => row("thematic_break", 1, Leaf, ChildRule::None, false),
             // 第二代去掉了 width：宽度是在屏幕上拖出来的，是呈现态，不进文件
-            Self::Image => BlockSpec {
-                version: 2,
-                children: ChildRule::None,
-            },
-            Self::Heading
-            | Self::Table
-            | Self::Paragraph
-            | Self::CodeBlock
-            | Self::MathBlock
-            | Self::Render
-            | Self::ThematicBreak
-            | Self::Audio
-            | Self::Video
-            | Self::Iframe
-            | Self::Embed
-            | Self::File
-            | Self::DocumentRef => BlockSpec {
-                version: 1,
-                children: ChildRule::None,
-            },
+            Self::Image => row("image", 2, Reference, ChildRule::None, false),
+            Self::Audio => row("audio", 1, Reference, ChildRule::None, false),
+            Self::Video => row("video", 1, Reference, ChildRule::None, false),
+            Self::Iframe => row("iframe", 1, Reference, ChildRule::None, false),
+            Self::Embed => row("embed", 1, Reference, ChildRule::None, false),
+            Self::File => row("file", 1, Reference, ChildRule::None, false),
+            Self::DocumentRef => row("document_ref", 1, Reference, ChildRule::None, false),
         }
-    }
-
-    /// parent 能不能装 child。parent 为空是文档根，文档根装任意块。
-    pub fn can_hold(parent: Option<Self>, child: Self) -> bool {
-        parent.is_none_or(|parent| parent.spec().children.allows(child))
-    }
-
-    /// 哪些块类型能装它。文档根不算块，但也能装它。
-    pub fn parents(self) -> impl Iterator<Item = Self> {
-        Self::ALL
-            .into_iter()
-            .filter(move |parent| parent.spec().children.allows(self))
-    }
-
-    /// 容器能装子块，自己没有正文。
-    pub fn is_structural(self) -> bool {
-        self.spec().children != ChildRule::None
-    }
-
-    /// 叶子有正文，不装子块。标题和表格也在这一族，理由见它们的说明。
-    pub fn is_leaf(self) -> bool {
-        matches!(
-            self,
-            Self::Heading
-                | Self::Table
-                | Self::Paragraph
-                | Self::CodeBlock
-                | Self::MathBlock
-                | Self::Render
-                | Self::ThematicBreak
-        )
     }
 
     /// 引用块的 ref 字段必须指向别的东西。
     pub fn is_reference(self) -> bool {
-        matches!(
-            self,
-            Self::Image
-                | Self::Audio
-                | Self::Video
-                | Self::Iframe
-                | Self::Embed
-                | Self::File
-                | Self::DocumentRef
-        )
+        self.spec().family == Family::Reference
     }
 
     /// 正文是行内 Markdown 的类型。链接从这些正文里抽出来建反向索引，
     /// 全文检索也只收这些。代码块和公式块的正文是源码，不进。
     /// 列表项和提示块是容器，但自己带一段文本，所以在这里。
     pub fn is_text(self) -> bool {
-        matches!(
-            self,
-            Self::Heading | Self::Table | Self::Paragraph | Self::ListItem | Self::Callout
-        )
+        self.spec().text
     }
 
     /// 写进文件、在线上传的都是这个名字。
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Heading => "heading",
-            Self::List => "list",
-            Self::ListItem => "list_item",
-            Self::Blockquote => "blockquote",
-            Self::Callout => "callout",
-            Self::Table => "table",
-            Self::Paragraph => "paragraph",
-            Self::CodeBlock => "code_block",
-            Self::MathBlock => "math_block",
-            Self::Render => "render",
-            Self::ThematicBreak => "thematic_break",
-            Self::Image => "image",
-            Self::Audio => "audio",
-            Self::Video => "video",
-            Self::Iframe => "iframe",
-            Self::Embed => "embed",
-            Self::File => "file",
-            Self::DocumentRef => "document_ref",
-        }
+        self.spec().name
     }
 
     pub fn from_tag(s: &str) -> Option<Self> {
@@ -231,27 +183,15 @@ impl BlockType {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockType, ChildRule};
+    use super::{BlockType, ChildRule, Family};
 
     const ALL: [BlockType; 18] = BlockType::ALL;
-
-    /// 每个类型恰好落进一族。有类型两族都不进，前端按族分派渲染时就会漏掉它
-    #[test]
-    fn every_type_belongs_to_exactly_one_family() {
-        for t in ALL {
-            let families = [t.is_structural(), t.is_leaf(), t.is_reference()]
-                .into_iter()
-                .filter(|hit| *hit)
-                .count();
-            assert_eq!(families, 1, "{t:?} 必须且只能属于一族");
-        }
-    }
 
     #[test]
     fn heading_and_table_are_leaves_not_containers() {
         for t in [BlockType::Heading, BlockType::Table] {
-            assert!(t.is_leaf(), "{t:?} 是叶子");
-            assert!(!t.is_structural(), "{t:?} 不是容器");
+            assert_eq!(t.spec().family, Family::Leaf, "{t:?} 是叶子");
+            assert_eq!(t.spec().children, ChildRule::None, "{t:?} 不装子块");
         }
     }
 
@@ -263,15 +203,87 @@ mod tests {
             BlockType::Blockquote,
             BlockType::Callout,
         ] {
-            assert!(t.is_structural(), "{t:?} 是容器");
-            assert!(!t.is_leaf(), "{t:?} 不是叶子");
+            assert_eq!(t.spec().family, Family::Container, "{t:?} 是容器");
+            assert_ne!(t.spec().children, ChildRule::None, "{t:?} 装子块");
+        }
+    }
+
+    /// 表里的子块规则：列表只装列表项，列表项、引用块和提示块装任意块，其余不装
+    #[test]
+    fn the_table_says_what_each_type_can_hold() {
+        assert_eq!(
+            BlockType::List.spec().children,
+            ChildRule::Only(BlockType::ListItem)
+        );
+        for t in [
+            BlockType::ListItem,
+            BlockType::Blockquote,
+            BlockType::Callout,
+        ] {
+            assert_eq!(t.spec().children, ChildRule::Any, "{t:?} 装任意块");
+        }
+        for t in [
+            BlockType::Heading,
+            BlockType::Table,
+            BlockType::Paragraph,
+            BlockType::CodeBlock,
+            BlockType::MathBlock,
+            BlockType::Render,
+            BlockType::ThematicBreak,
+            BlockType::Image,
+            BlockType::Audio,
+            BlockType::Video,
+            BlockType::Iframe,
+            BlockType::Embed,
+            BlockType::File,
+            BlockType::DocumentRef,
+        ] {
+            assert_eq!(t.spec().children, ChildRule::None, "{t:?} 不装子块");
+        }
+    }
+
+    /// 引用块就是那七个用 ref 指向别处的类型，它们都不装子块
+    #[test]
+    fn the_reference_blocks_are_the_ones_that_point_elsewhere() {
+        for t in ALL {
+            let expected = matches!(
+                t,
+                BlockType::Image
+                    | BlockType::Audio
+                    | BlockType::Video
+                    | BlockType::Iframe
+                    | BlockType::Embed
+                    | BlockType::File
+                    | BlockType::DocumentRef
+            );
+            assert_eq!(t.is_reference(), expected, "{t:?} 是不是引用块");
+            if t.is_reference() {
+                assert_eq!(t.spec().family, Family::Reference, "{t:?} 属于引用块一族");
+                assert_eq!(t.spec().children, ChildRule::None, "{t:?} 引用块不装子块");
+            }
+        }
+    }
+
+    /// 全文索引和链接抽取只收文字块的正文
+    #[test]
+    fn only_the_text_blocks_carry_prose() {
+        for t in ALL {
+            let expected = matches!(
+                t,
+                BlockType::Heading
+                    | BlockType::Table
+                    | BlockType::Paragraph
+                    | BlockType::ListItem
+                    | BlockType::Callout
+            );
+            assert_eq!(t.is_text(), expected, "{t:?} 是不是文字块");
         }
     }
 
     /// 展示块的正文是源码：不是文本块，全文索引和链接抽取都不收它
     #[test]
     fn a_render_block_is_a_leaf_whose_source_is_not_text() {
-        assert!(BlockType::Render.is_leaf());
+        assert_eq!(BlockType::Render.spec().family, Family::Leaf);
         assert!(!BlockType::Render.is_text());
         assert_eq!(BlockType::Render.as_str(), "render");
     }
@@ -286,59 +298,5 @@ mod tests {
             None,
             "占位的类型已经删掉"
         );
-    }
-
-    /// 表是唯一来源：can_hold 的每一对答案都等于表里那一行；parents 是同一张表从另一头读
-    #[test]
-    fn holding_is_decided_by_the_table_from_both_ends() {
-        for parent in ALL {
-            assert!(BlockType::can_hold(None, parent), "文档根装 {parent:?}");
-            for child in ALL {
-                assert_eq!(
-                    BlockType::can_hold(Some(parent), child),
-                    parent.spec().children.allows(child),
-                    "{parent:?} 装 {child:?}"
-                );
-                assert_eq!(
-                    BlockType::can_hold(Some(parent), child),
-                    child.parents().any(|p| p == parent),
-                    "{child:?} 的父类型里有 {parent:?}，当且仅当 {parent:?} 装它"
-                );
-            }
-        }
-        assert_eq!(
-            BlockType::ListItem.parents().collect::<Vec<_>>(),
-            vec![
-                BlockType::List,
-                BlockType::ListItem,
-                BlockType::Blockquote,
-                BlockType::Callout
-            ],
-            "列表项能进列表，也能进装任意块的容器"
-        );
-        assert_eq!(
-            BlockType::Paragraph.parents().collect::<Vec<_>>(),
-            vec![
-                BlockType::ListItem,
-                BlockType::Blockquote,
-                BlockType::Callout
-            ],
-            "段落进不了列表"
-        );
-        assert!(
-            BlockType::List.parents().any(|p| p == BlockType::ListItem),
-            "列表能装在列表项下面：嵌套列表"
-        );
-    }
-
-    #[test]
-    fn structural_is_what_the_table_says_holds_children() {
-        for t in ALL {
-            assert_eq!(
-                t.is_structural(),
-                t.spec().children != ChildRule::None,
-                "{t:?} 是不是容器，看表"
-            );
-        }
     }
 }

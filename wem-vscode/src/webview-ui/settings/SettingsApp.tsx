@@ -20,7 +20,7 @@ import {
   type ProviderForm,
   type SettingsForm,
 } from './settingsApi'
-import { requestPanelClose, whenDaemonConnected } from './settingsBridge'
+import { connect, postToHost } from '../bridge'
 import './settings.css'
 
 type Tone = 'info' | 'warn' | 'error'
@@ -74,7 +74,7 @@ export function SettingsApp(): ReactNode {
   const load = async (): Promise<void> => {
     setBusy('load')
     setStatus(null)
-    await whenDaemonConnected()
+    await connect()
     try {
       apply(await readSettings())
     } catch (error) {
@@ -211,7 +211,8 @@ export function SettingsApp(): ReactNode {
       }
       if (event.key !== 'Escape') return
       if (!dirty || escapeArmed) {
-        requestPanelClose()
+        // 通知宿主关闭设置面板（宿主按 kind 分发，见 host/settings_provider.ts 的 close）
+        postToHost({ kind: 'close' })
         return
       }
       setEscapeArmed(true)

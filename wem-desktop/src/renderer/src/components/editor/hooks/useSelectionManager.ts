@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useRef } from 'react'
-import type { EditorSelection } from '../core/types'
+import type { EditorSelection } from '../core/EditorSelection'
 import {
   getBlockIdFromPoint,
   getOffsetFromMouseEvent,

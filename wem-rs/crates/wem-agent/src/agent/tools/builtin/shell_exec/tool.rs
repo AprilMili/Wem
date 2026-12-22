@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use crate::agent::process::ShellBackend;
 use crate::agent::tools::{ShellTool, Tool, ToolContext, ToolResult, schema_for};
 
-use super::args::{ShellExecArgs, parse_invocation};
+use super::shell_args::{ShellExecArgs, parse_invocation};
 
 /// 工具本体。说明文字按装配时选定的解释器生成：Tool::prompt 没有上下文可问，
 /// 解释器随注册交进来，与执行器用的是同一份配置
@@ -339,7 +339,10 @@ fn parse_seconds(text: &str) -> Option<f64> {
 }
 
 /// shell 是 [agent].shell 的原值：None 或空串 = 平台默认
-pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry, shell: Option<&str>) {
+pub(crate) fn register(
+    reg: &crate::agent::tools::tool_registry::ToolRegistry,
+    shell: Option<&str>,
+) {
     reg.register_shell(ShellExec::new(ShellBackend::new(shell)));
 }
 

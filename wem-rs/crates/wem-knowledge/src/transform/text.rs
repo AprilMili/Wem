@@ -6,16 +6,17 @@
 //! 记号，只留文字和结构；Markdown 按互操作的对照表写。
 //! 两种形式都从 block_text 出，一块在两边经过的是同一份转换，差别只在标记。
 
-use pulldown_cmark::{Event, Options, Parser};
+use pulldown_cmark::{Event, Parser};
 use serde_json::Value;
 
-use crate::tree::{BlockNode, BlockType};
+use super::inline_markdown_options;
+use crate::tree::{BlockNode, BlockType, LinkKind};
 
 // ─── 形式 ────────────────────────────────────────────────────────
 
 /// 文字的形式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextForm {
+pub(crate) enum TextForm {
     /// 给 AI 读的纯文本：只有文字和结构，没有标记。
     Plain,
     /// 导出、复制用的 Markdown。
@@ -35,7 +36,7 @@ pub(super) const CALLOUTS: [(&str, &str); 5] = [
 // ─── 入口 ────────────────────────────────────────────────────────
 
 /// 几个块写成一段文字，块之间空一行。
-pub fn text(blocks: &[BlockNode], form: TextForm) -> String {
+pub(crate) fn text(blocks: &[BlockNode], form: TextForm) -> String {
     blocks
         .iter()
         .map(|block| block_text(block, form))
@@ -45,7 +46,7 @@ pub fn text(blocks: &[BlockNode], form: TextForm) -> String {
 }
 
 /// 一块写成文字。容器连子块一起。认不出的类型按叶子处理：正文照抄。
-pub fn block_text(block: &BlockNode, form: TextForm) -> String {
+pub(crate) fn block_text(block: &BlockNode, form: TextForm) -> String {
     match BlockType::from_tag(&block.block_type) {
         Some(BlockType::List) => list(block, form, 0),
         Some(BlockType::ListItem) => item(block, "- ", form, 0),
@@ -264,20 +265,13 @@ fn reference(block: &BlockNode, form: TextForm) -> String {
             format!("<iframe src=\"{target}\"></iframe>")
         }
         (Some(_), TextForm::Plain) => label.to_string(),
-        (Some(kind), TextForm::Markdown) => format!("[{label}]({})", link_target(kind, target)),
+        (Some(kind), TextForm::Markdown) => match LinkKind::of_block_type(kind) {
+            Some(link) => format!("[{label}]({})", link.url(target)),
+            // 图片、音视频、嵌入网页在前面各有写法；别的引用块没有 wem 地址
+            None => label.to_string(),
+        },
         (None, _) => String::new(),
     }
-}
-
-/// 引用块指向的东西在 Markdown 里的地址，用 wem 协议：导入时按它认回原来的类型。
-pub(super) fn link_target(kind: BlockType, target: &str) -> String {
-    let scheme = match kind {
-        BlockType::DocumentRef => "doc",
-        BlockType::Embed => "block",
-        BlockType::File => "asset",
-        _ => "asset",
-    };
-    format!("wem://{scheme}/{target}")
 }
 
 // ─── 行内 ────────────────────────────────────────────────────────
@@ -285,9 +279,8 @@ pub(super) fn link_target(kind: BlockType, target: &str) -> String {
 /// 行内 Markdown 只留文字：粗体、斜体、链接、图片、代码、公式的记号都去掉，标签不出现。
 /// 编辑器自己的 ==高亮== 和 ++下划线++ 不是 CommonMark，按分隔符成对去掉。
 fn strip_inline(markup: &str) -> String {
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH | Options::ENABLE_GFM;
     let mut text = String::new();
-    for event in Parser::new_ext(markup, options) {
+    for event in Parser::new_ext(markup, inline_markdown_options()) {
         match event {
             Event::Text(value) | Event::Code(value) => text.push_str(&value),
             Event::InlineMath(value) | Event::DisplayMath(value) => text.push_str(&value),

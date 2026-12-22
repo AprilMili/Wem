@@ -150,7 +150,7 @@ fn check_ids(root: &RawDocument) -> Result<(), BodyError> {
         if block.id.trim().is_empty() {
             return Err(BodyError::EmptyId);
         }
-        if block.block_type.as_str().trim().is_empty() {
+        if block.block_type.trim().is_empty() {
             return Err(BodyError::EmptyType {
                 id: block.id.clone(),
             });
@@ -259,7 +259,7 @@ fn write_node(out: &mut String, node: &Block, depth: usize) {
             .iter()
             .map(|(key, value)| (key.as_str(), Field::Value(value))),
     );
-    write_head(out, &node.id, node.block_type.as_str(), &[], fields);
+    write_head(out, &node.id, &node.block_type, &[], fields);
     write_children(out, &node.children, depth);
 }
 

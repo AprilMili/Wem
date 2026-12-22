@@ -6,7 +6,7 @@
  * 之前，先把它还没发出去的正文取走，或者丢掉。
  */
 import { useCallback, useEffect, useRef } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { findBlockById, updateBlockInTree } from '../core/BlockOperations'
 import type { UndoStack } from '../core/undo/UndoStack'
 

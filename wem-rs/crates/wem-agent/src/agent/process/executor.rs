@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::agent::process::commands::ShellBackend;
+use crate::agent::process::process_commands::ShellBackend;
 use crate::agent::process::terminal::TerminalCleaner;
 use crate::agent::tasks::output_sources::{FileOutput, TokenStop};
 use crate::repo::background_repo::BackgroundTaskRow;
@@ -712,7 +712,10 @@ mod tests {
                 data_root.path().join(&scope),
             )) as Arc<dyn BackgroundLedger>
         });
-        let bus = Arc::new(NoticeBus::new(scope.clone()));
+        let bus = Arc::new(NoticeBus::new(
+            scope.clone(),
+            Arc::new(crate::agent::prompt::DefaultPrompt),
+        ));
         let registry = Arc::new(wem_agent_core::agent::background::BackgroundRegistry::new(
             Arc::new(|| {}),
             bus.clone(),

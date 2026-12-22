@@ -1,25 +1,28 @@
-//! 一篇文档的读与改：打开、按块 ID 取块、在树上改、放进和取出资源。都落在这一篇的包上。
+//! 一篇文档的读与改：打开、按块 ID 取块、在树上改、放进和取出资源、新建、改标题。
+//! 都落在这一篇的包上：存盘、换文件名、重建这一篇的索引。
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use wem_db::DocRows;
+
 use crate::editing::OpError;
-use crate::index::DocEntry;
-use crate::index::{DocRows, rows};
+use crate::index::{DocEntry, rows};
 use crate::tree::DocTree;
-use crate::wemd::{Asset, AssetId, Package, PackageError};
+use crate::wemd::{Asset, AssetId, BodyError, Package, PackageError, new_id};
 
 use super::WorkspaceError;
-use super::open::Workspace;
-use super::scan::file_facts;
+use super::naming::{file_name, folder_of, folder_path};
+use super::scan::{file_facts, relative_string};
 use super::types::{AssetsPutResult, BlockLookup, DocumentSnapshot};
+use super::workspace::Workspace;
 
 impl Workspace {
     /// 打开工作空间里的一篇文档：按 ID 找到它的包，读出整棵树和这一版的版本号。
     pub fn open_document(&self, doc_id: &str) -> Result<DocumentSnapshot, WorkspaceError> {
         let known = self.locate(doc_id)?;
         let package = self.load(&self.root.join(&known.path), &known.path)?;
-        self.opened(&package, &known.path)
+        opened(&package, &known.path)
     }
 
     /// 按块 ID 取块本身，连子块一起，从它所在的包里读。找不到的块，doc_id、doc_title
@@ -75,12 +78,7 @@ impl Workspace {
             path: known.path.clone(),
             source,
         })?;
-        package
-            .save(&absolute)
-            .map_err(|source| WorkspaceError::Package {
-                path: known.path.clone(),
-                source,
-            })?;
+        save_package(&package, &known.path, &absolute)?;
         self.reindex(&package, &known.path, &absolute)
     }
 
@@ -98,16 +96,11 @@ impl Workspace {
         let (known, mut package) = self.open_checked(doc_id, expected_hash)?;
         let absolute = self.root.join(&known.path);
         let asset_id = package.put_asset(bytes, mime);
-        package
-            .save(&absolute)
-            .map_err(|source| WorkspaceError::Package {
-                path: known.path.clone(),
-                source,
-            })?;
+        save_package(&package, &known.path, &absolute)?;
         self.index
             .relocate(doc_id, &known.path, file_facts(&absolute)?)?;
         Ok(AssetsPutResult {
-            snapshot: self.opened(&package, &known.path)?,
+            snapshot: opened(&package, &known.path)?,
             asset_id: asset_id.hex(),
         })
     }
@@ -126,12 +119,76 @@ impl Workspace {
         package.assets.remove(&id).ok_or_else(not_found)
     }
 
-    /// 把一个包算成索引行。树不合法时这里就会报错。
-    pub(super) fn rows(&self, package: &Package, path: &str) -> Result<DocRows, WorkspaceError> {
-        rows::of(package).map_err(|source| WorkspaceError::Package {
-            path: path.to_string(),
-            source: PackageError::Body(source),
-        })
+    /// 新建一篇空文档，ID 由这里生成。folder 是相对工作空间根的文件夹，空串就是根。
+    pub fn create(&self, folder: &str, title: &str) -> Result<DocumentSnapshot, WorkspaceError> {
+        let folder = folder_path(folder)?;
+        let package = Package::new(DocTree::new(new_id(), title));
+        self.write(&package, &folder, None)
+    }
+
+    /// 改标题。文件名跟着标题走，所以文件可能被改名。
+    pub fn rename(
+        &self,
+        doc_id: &str,
+        expected_hash: Option<&str>,
+        title: &str,
+    ) -> Result<DocumentSnapshot, WorkspaceError> {
+        let (known, mut package) = self.open_checked(doc_id, expected_hash)?;
+        if package.doc.title == title {
+            return opened(&package, &known.path);
+        }
+        package.doc.title = title.to_string();
+        let folder = folder_of(&known.path);
+        self.write(&package, &folder, Some(&known.path))
+    }
+
+    /// 把一个包写进一个文件夹，文件名按标题定，再记进索引。previous 是它原来所在的
+    /// 路径：写了新文件之后把旧文件删掉。文件名没变的时候就是原地覆盖。
+    fn write(
+        &self,
+        package: &Package,
+        folder: &Path,
+        previous: Option<&str>,
+    ) -> Result<DocumentSnapshot, WorkspaceError> {
+        let directory = self.root.join(folder);
+        std::fs::create_dir_all(&directory).map_err(|source| WorkspaceError::Walk {
+            path: directory,
+            source,
+        })?;
+        let name = file_name(&self.root, folder, &package.doc.title, &package.doc.id);
+        let path = relative_string(&folder.join(name));
+        let absolute = self.root.join(&path);
+        save_package(package, &path, &absolute)?;
+        let snapshot = self.reindex(package, &path, &absolute)?;
+        if let Some(previous) = previous
+            && previous != path
+        {
+            self.drop_previous(previous, &absolute);
+        }
+        Ok(snapshot)
+    }
+
+    /// 改名或换文件夹之后，旧路径上的文件不要了。
+    ///
+    /// 只差大小写的两个路径在 Windows 和 macOS 默认的文件系统上是同一个文件，存盘已经把它
+    /// 覆盖了：这时删旧路径就是把刚存的删掉，所以改成把磁盘上的名字换成新的写法。
+    /// 两个路径都 canonicalize 之后比较，拿不到就按不同的文件处理。
+    fn drop_previous(&self, previous: &str, current: &Path) {
+        let old = self.root.join(previous);
+        let same_file = std::fs::canonicalize(&old)
+            .ok()
+            .zip(std::fs::canonicalize(current).ok())
+            .is_some_and(|(a, b)| a == b);
+        let dropped = if same_file {
+            std::fs::rename(&old, current)
+        } else {
+            std::fs::remove_file(&old)
+        };
+        if let Err(source) = dropped {
+            // 旧文件删不掉不算失败：新文件已经写好，索引也指向它。留下的旧文件下一次扫描
+            // 会作为副本报出来，不会被采用
+            tracing::warn!(path = previous, %source, "改名之后旧文件没有删掉");
+        }
     }
 
     /// 存盘之后重建这一篇的索引，交回这一版的快照。文件的时间按存盘之后的算。
@@ -141,7 +198,7 @@ impl Workspace {
         path: &str,
         absolute: &Path,
     ) -> Result<DocumentSnapshot, WorkspaceError> {
-        let rows = self.rows(package, path)?;
+        let rows = rows_of(package, path)?;
         self.index.replace(&rows, path, file_facts(absolute)?)?;
         Ok(DocumentSnapshot {
             version: rows.content_hash,
@@ -165,7 +222,7 @@ impl Workspace {
         let known = self.locate(doc_id)?;
         let package = self.load(&self.root.join(&known.path), &known.path)?;
         if let Some(expected) = expected_hash
-            && self.version_of(&package, &known.path)? != expected
+            && version_of(&package, &known.path)? != expected
         {
             return Err(WorkspaceError::Stale {
                 doc_id: doc_id.to_string(),
@@ -173,24 +230,42 @@ impl Workspace {
         }
         Ok((known, package))
     }
+}
 
-    /// 交给调用方的：树，和这一版的版本号。
-    pub(super) fn opened(
-        &self,
-        package: &Package,
-        path: &str,
-    ) -> Result<DocumentSnapshot, WorkspaceError> {
-        Ok(DocumentSnapshot {
-            version: self.version_of(package, path)?,
-            document: package.doc.clone(),
-        })
-    }
+// ─── 从一篇文档读出结果 ──────────────────────────────────────────────
 
-    /// 这一版正文的哈希。只用哈希的时候不把整篇的索引行都算出来。
-    fn version_of(&self, package: &Package, path: &str) -> Result<String, WorkspaceError> {
-        rows::content_hash(&package.doc).map_err(|source| WorkspaceError::Package {
+/// 交给调用方的：树，和这一版的版本号。
+fn opened(package: &Package, path: &str) -> Result<DocumentSnapshot, WorkspaceError> {
+    Ok(DocumentSnapshot {
+        version: version_of(package, path)?,
+        document: package.doc.clone(),
+    })
+}
+
+/// 这一版正文的哈希。只用哈希的时候不把整篇的索引行都算出来。
+fn version_of(package: &Package, path: &str) -> Result<String, WorkspaceError> {
+    rows::content_hash(&package.doc).map_err(|source| body_error(path, source))
+}
+
+/// 把一个包算成索引行。树不合法时这里就会报错。
+pub(super) fn rows_of(package: &Package, path: &str) -> Result<DocRows, WorkspaceError> {
+    rows::of(package).map_err(|source| body_error(path, source))
+}
+
+/// 存成一个文件；存盘的错误带上文档在工作空间里的相对路径。
+fn save_package(package: &Package, path: &str, absolute: &Path) -> Result<(), WorkspaceError> {
+    package
+        .save(absolute)
+        .map_err(|source| WorkspaceError::Package {
             path: path.to_string(),
-            source: PackageError::Body(source),
+            source,
         })
+}
+
+/// 正文不合法挂在这篇文档的路径上，和读包失败一样报出去。
+fn body_error(path: &str, source: BodyError) -> WorkspaceError {
+    WorkspaceError::Package {
+        path: path.to_string(),
+        source: PackageError::Body(source),
     }
 }

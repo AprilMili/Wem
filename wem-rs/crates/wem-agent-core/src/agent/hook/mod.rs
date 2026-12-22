@@ -12,14 +12,14 @@
 //! - 单 hook 超时（默认 10s，按执行失败处理）——脚本挂死不拖死工具批次；
 //!   失败/超时在把关事件上按拒绝、在旁听事件上按放行（判据见 event）
 
-mod decision;
-mod event;
 mod hook;
+mod hook_decision;
+mod hook_event;
 mod runner;
 mod shared;
 
-pub use decision::{HookDecision, HookOutcome};
-pub use event::HookEvent;
 pub use hook::Hook;
+pub use hook_decision::{HookDecision, HookOutcome};
+pub use hook_event::HookEvent;
 pub use runner::HookEngine;
 pub use shared::SharedHooks;

@@ -15,7 +15,7 @@ import type { FileContentView } from './generated/FileContentView'
 import type { FileWriteOutcome } from './generated/FileWriteOutcome'
 import { rpcMethods } from './generated/rpcMethods'
 import { wemBridge } from './wemBridge'
-import { wsClient } from './ws'
+import { wsClient } from './wsClient'
 
 export type { DirectoryEntryView } from './generated/DirectoryEntryView'
 export type { DirectoryListingView } from './generated/DirectoryListingView'

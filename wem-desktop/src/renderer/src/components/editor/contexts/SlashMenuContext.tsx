@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useMemo, useRef, type ReactNode } from 'react'
-import type { BlockType } from '@/types/knowledge'
+import type { BlockType } from '@/types/blockType'
 
 export interface SlashMenuItem {
   label: string

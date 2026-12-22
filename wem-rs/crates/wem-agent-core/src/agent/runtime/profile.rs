@@ -14,10 +14,10 @@ use super::context_policy::{ContextPolicy, UserContext};
 
 /// 一次出生所需的全部输入：不算组件的那一部分。字段有名字，不靠位置记
 pub struct AgentProfile {
-    /// 会话内唯一身份：主 agent 恒为 "main"，其余由装配方分配
+    /// 会话内唯一身份（装配方分配；日志、审计与工具上下文按它认人）
     pub id: String,
     /// 会话里的关联键（None = 会话的主 agent）：路由按它寻址，日志、审计与模型输入
-    /// 拿它当身份标签，也据此判断谁要交回报告
+    /// 拿它当身份标签
     pub agent_id: Option<String>,
     /// 工作目录（文件夹事实、AGENTS.md 查找、工具的工作根）
     pub working_dir: PathBuf,

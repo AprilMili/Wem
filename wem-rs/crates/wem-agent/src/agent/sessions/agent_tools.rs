@@ -8,7 +8,8 @@
 //!
 //! 子 Agent 不在 task 域：task_list / task_output / task_terminate 只服务
 //! shell 域（后台命令）。子 Agent 是对话伙伴——发现用 agent_list，
-//! 续聊用 send_to_sub_agent，释放用 release_agent，结果由 send_to_main 交回。
+//! 续聊用 send_to_sub_agent，释放用 release_agent；子 agent 用 send_to_main
+//! 主动给主 agent 发消息，状态变化（回待机 / 失败 / 打断 / 释放）由通知通道告诉主 agent。
 //!
 //! 这些是 Agent 运行时协议操作：实现复用工具执行链，但子 Agent 本体由会话域管理，
 //! 不作为工具来源安装。回调在构造时捕获，不经 ToolContext。
@@ -73,7 +74,8 @@ impl Tool for SpawnAgent {
 
     fn description(&self) -> &str {
         "Dispatch a sub agent to execute a task asynchronously. Returns agent_id immediately; \
-        the complete result message arrives through send_to_main when it finishes"
+        you are notified of its state changes (standby / failed / interrupted / released), and \
+        it can message you at any time with send_to_main"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -92,8 +94,9 @@ impl Tool for SpawnAgent {
          The task description is the sub agent's ONLY input — include goal, scope, and the \
          desired output format. Pass a short `name` (2–6 words) so you and the user can tell \
          this agent apart from its siblings — it shows on the task bar and in messages, and you \
-        can address the agent by that name later. It must send its complete result through \
-        send_to_main; do not ask sub agents to write extra report files.\n\
+        can address the agent by that name later. Its state changes (back to standby, failed, \
+        interrupted, released) arrive as notices, and it can send you progress or questions \
+        with send_to_main at any time; do not ask sub agents to write extra report files.\n\
          Pass `harness` to give the sub agent one of the configured presets (model, tool list, \
          role prompt, compaction strategy, token budget) instead of your own settings; it has to \
          be a subset of what you have — a tool outside your range or a larger budget is refused, \
@@ -120,7 +123,7 @@ impl Tool for SpawnAgent {
         // 这里是那条约束能被读到的最后一道说明
         if ctx.ident.agent_id != crate::agent::sessions::MAIN_AGENT_ID {
             return ToolResult::error(
-                "只有主 agent 能派发子 agent；你已经是子 agent——把任务做完，用 send_to_main 交回结果",
+                "只有主 agent 能派发子 agent；你已经是子 agent——把任务做完，有事用 send_to_main 告诉主 agent",
             );
         }
         // 池容量与名字唯一性由造人路径（spawn_sub_agent_with）判：同一份规则只留
@@ -147,7 +150,7 @@ impl Tool for SpawnAgent {
                 let label = label.unwrap_or_else(|| id.clone());
                 ToolResult::ok(format!(
                     "Sub agent {label} dispatched: {id} (running). \
-                     The result will arrive as a completion message. Use agent_list to check status."
+                     You will be notified when its state changes. Use agent_list to check status."
                 ))
             }
             Err(e) => ToolResult::error(e),
@@ -309,8 +312,8 @@ impl Tool for StopSubAgent {
          **When to use**: a sub agent went the wrong way, is stuck, or is taking too long, and \
          you want to interrupt it without losing it. It stays in the pool with its context \
          intact — dispatch new work with send_to_sub_agent, or use release_agent to delete it \
-         and free the slot. The interrupted turn sends you no result: a notice tells you the \
-         agent was stopped. An idle or hibernated agent has nothing to stop and the call fails \
+         and free the slot. An interrupted turn produces no result: a notice tells you the \
+         agent is back to standby. An idle or hibernated agent has nothing to stop and the call fails \
          saying so."
     }
 
@@ -477,8 +480,8 @@ impl Tool for SendToMain {
     }
 
     fn description(&self) -> &str {
-        "Queue an asynchronous message to the main agent: ask a question, report progress, or \
-         send the complete result report. The call does not wait for a reply"
+        "Send an asynchronous message to the main agent: a question, a progress update, or \
+         your result summary. The call does not wait for a reply"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -488,11 +491,12 @@ impl Tool for SendToMain {
     fn prompt(&self) -> &str {
         "Send an asynchronous message to the main agent that dispatched you.\n\
          **When to use**: ask when genuinely blocked by ambiguity, a destructive action, or missing \
-         credentials, or report interim progress. Do not address the user directly.\n\
-         **Result report**: put the complete report in message and call this tool. Wem delivers the \
-         text verbatim; a sub agent run cannot finish normally until it has called send_to_main.\n\
-         The call only queues the message and does not wait for a reply. If you are waiting on the answer, \
-         finish the current turn after sending it; the main agent can wake you later with send_to_sub_agent."
+         credentials, or send interim progress or your final summary. Do not address the user directly.\n\
+         The call only queues the message and does not wait for a reply. Finishing a run does not \
+         require a call: the main agent is notified when your turn ends (back to standby, failed, \
+         interrupted or released) and can read your summary with agent_list. If you are waiting on \
+         the answer, finish the current turn after sending it; the main agent can wake you later \
+         with send_to_sub_agent."
     }
 
     fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {

@@ -1,4 +1,4 @@
-﻿//! GenerationStream — 一次生成的流句柄：既是一段段的事件流，又能给出拼好的完整回复
+//! GenerationStream — 一次生成的流句柄：既是一段段的事件流，又能给出拼好的完整回复
 //!
 //! 聚合在这里，不在调用方：每个事件流经句柄时先被 ReplyAccumulator 攒下，
 //! 再原样交给读它的人（逐字不丢）。调用方可以边读边播增量，读到最后 finish()
@@ -11,8 +11,8 @@ use std::task::{Context, Poll};
 
 use futures::{Stream, StreamExt};
 
-use crate::model::error::ModelApiError;
 use crate::model::event::{GenerationEvent, GenerationEventStream};
+use crate::model::model_error::ModelApiError;
 use crate::model::vocabulary::usage::Usage;
 
 /// 一次模型调用的完整回复：流事件聚合后的成品

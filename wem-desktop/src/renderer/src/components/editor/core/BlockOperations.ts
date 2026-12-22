@@ -5,7 +5,8 @@
  * 插入和移动的定位规则和后端 ops.rs 是同一份：挂到哪个父块下、排在哪个锚点的前后。
  * 界面先按同一份规则算一遍，乐观更新出来的树才和落盘的一致。
  */
-import type { BlockNodeView, Position } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { Position } from '@/api/generated/Position'
 // 带 .ts 后缀：这个文件要在 node --test 里跑，Node 的 ESM 不给相对导入补扩展名
 import { canHold, indexTree } from './node.ts'
 

@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronRight, GripVertical } from 'lucide-react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { headingLevel } from '../editor/core/node'
 
 export interface BlockActionItem {

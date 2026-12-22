@@ -54,8 +54,8 @@
 | agent/stats | 统计快照 |
 | agent/audio | 语音后端状态与语音配置的读写 |
 | agent/config | 一个 Agent 的配置（能力面）、模型配置的读写 |
-| agent/kind | Agent 的种类与主 Agent 的 id |
-| knowledge | 块、块树、改动、接口的形状，以及知识库变更通知的参数 |
+| agent/agent_kind | Agent 的种类与主 Agent 的 id |
+| knowledge | 块、块树、改动、接口的形状（目录：workspaces / documents / blocks / assets 按命名空间各一个文件，tree 块树、change 与 document_change 改动、block_props 块属性），以及知识库变更通知的参数 |
 | ack | 一次性回执：做完了（Ack）与退订（UnsubscribeAck） |
 | server_info | server.info 的返回：构建版本与协议版本 |
 | jsonrpc | RPC 编解码、错误码、协议版本号 |
@@ -64,15 +64,20 @@
 
 ### settings：配置文件形状（`src/settings/`）
 
-| 模块 | 放什么 |
+第一列就是 `src/settings/` 下的文件名。
+
+| 文件 | 放什么 |
 | --- | --- |
-| config | 整份 wem.json 的根（Config）、agent 段、database 段 |
-| provider | 端点条目（EndpointInfo）、模型条目（ModelInfo）、模型接口方言的种类（ModelApiKind） |
-| mcp | MCP server 条目 |
-| hooks | 生命周期钩子的配置 |
-| context | 上下文策略与额度 |
-| audio | 语音配置 |
+| wem_config | 整份 wem.json 的根（Config）、agent 段、database 段 |
+| provider | 端点条目（EndpointInfo）、模型条目（ModelInfo）、模型接口方言的种类（ModelApiKind）、思考档位（ThinkingLevelConfig） |
+| mcp_server | MCP server 条目 |
+| hook | 生命周期钩子的配置 |
+| context_limits | 上下文额度 |
+| context_policy | 上下文策略 |
+| audio_config | 语音配置 |
 | secrets | 打码值的前缀（`MASKED_KEY_PREFIX`） |
+
+两面对共用的枚举只留一份：配置文件里写的与报文里传的值相同的那些（语音后端 AudioBackend、思考档位 ThinkingLevelConfig）定义在 settings，wire 里的字段直接引用它。加一档只改一处枚举，生成的 TS 也只有一份。
 
 两份都不出的东西：发给模型的消息投影在 `wem-agent-core` 的 `model` 层，注入片段的渲染在 `wem-tui`。
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
-import type { TextBlockProps } from '../core/types'
+import type { TextBlockProps } from '../core/props'
 import { useSlashMenuDispatch, filterItems, type SlashMenuItem } from '../contexts/SlashMenuContext'
 import { focusBlock } from '../core/SelectionManager'
 import {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { compactSession, fetchContext } from './api'
+import { compactSession, fetchContext } from './chatApi'
 import type { CompactStatus } from './generated/CompactStatus'
 import type { ContextEntryView } from './generated/ContextEntryView'
 import type { ContextSnapshot } from './generated/ContextSnapshot'

@@ -600,7 +600,10 @@ fn dropping_the_index_and_rescanning_gives_the_same_rows() {
     let before = workspace.index().docs().unwrap();
     let hits_before = workspace.index().search("工具", None, 50).unwrap();
 
-    workspace.index().clear().unwrap();
+    // 删掉索引库文件再打开：索引是从文档算出来的，打开后是空的
+    drop(workspace);
+    std::fs::remove_file(root.path().join(".wem").join("index.sqlite")).unwrap();
+    let workspace = Workspace::open(root.path()).unwrap();
     assert!(workspace.index().docs().unwrap().is_empty(), "索引已经清空");
 
     workspace.scan().unwrap();

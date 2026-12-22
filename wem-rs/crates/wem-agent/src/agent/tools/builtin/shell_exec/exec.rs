@@ -3,7 +3,7 @@
 use crate::agent::tools::{ToolContext, ToolContextCapabilities, ToolResult};
 use wem_agent_core::agent::background::{BackgroundCompletion, BackgroundStatus};
 
-use super::args::ShellInvocation;
+use super::shell_args::ShellInvocation;
 
 /// 前台等待窗口的产品默认：5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
 /// 装配时显式交给 ProcessExecutor（测试放宽），工具只从执行器读基线
@@ -302,7 +302,7 @@ mod tests {
         // 目录要活到用例结尾：工具按 ctx 的工作目录解析相对路径
         let (_dir, _sessions_root, ctx, inbox) = crate::tests::test_ctx_in_temp_dir_with_inbox();
         let mut notices = inbox.take_receiver().await.expect("通道未被取走");
-        let invocation = super::super::args::parse_invocation(serde_json::json!({
+        let invocation = super::super::shell_args::parse_invocation(serde_json::json!({
             "command": "Write-Output out-line; [Console]::Error.WriteLine('err-line'); exit 3",
             "description": "exit 3 with stdout and stderr",
             "run_in_background": true,
@@ -401,7 +401,7 @@ mod tests {
     async fn run_shell(args: serde_json::Value) -> ToolResult {
         let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
         let invocation =
-            super::super::args::parse_invocation(args).expect("用例给的参数必须能解析");
+            super::super::shell_args::parse_invocation(args).expect("用例给的参数必须能解析");
         execute_invocation(invocation, &ctx).await
     }
 
@@ -447,7 +447,7 @@ mod tests {
             let (_dir, _sessions_root, ctx, inbox) =
                 crate::tests::test_ctx_in_temp_dir_with_inbox();
             let mut notices = inbox.take_receiver().await.expect("通道未被取走");
-            let invocation = super::super::args::parse_invocation(serde_json::json!({
+            let invocation = super::super::shell_args::parse_invocation(serde_json::json!({
                 "command": command,
                 "description": "颜色探针",
                 "pty": pty,
@@ -497,7 +497,7 @@ mod tests {
         } else {
             "printf '\\033[31mred\\033[0m\\n\\033]0;title\\007\\ndone\\n'; sleep 30"
         };
-        let invocation = super::super::args::parse_invocation(serde_json::json!({
+        let invocation = super::super::shell_args::parse_invocation(serde_json::json!({
             "command": command,
             "description": "转义探针",
             "run_in_background": true,

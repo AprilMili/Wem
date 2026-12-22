@@ -275,7 +275,7 @@ async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
     declared.sort_unstable();
     assert_eq!(declared, vec!["grep", "read_file", "send_to_main"]);
 
-    // 角色说明接在身份段后面进 system；身份段还在（子 agent 得知道怎么交回结果）
+    // 角色说明接在身份段后面进 system；身份段还在（子 agent 得知道怎么主动发消息）
     assert!(
         view.context.system.contains("只读评审：只看，不改。"),
         "harness 配置的角色说明应进 system"
@@ -493,36 +493,50 @@ async fn switching_to_a_smaller_model_announces_the_new_context_budget_at_once()
 
 #[tokio::test]
 async fn sub_agent_sends_complete_report_through_send_to_main() {
-    use wem_agent::agent::runtime::AgentRunState;
     let report = format!(
         "COMPLETE SUB REPORT\n{}",
         "all details remain intact ".repeat(1_000)
     );
-    let provider = Arc::new(MockProtocol::new(vec![
-        Step::Text(report.clone()),
-        Step::ToolCall {
-            name: "send_to_main".into(),
-            args: serde_json::json!({"message": report}),
-        },
-        Step::Text("done".into()),
-    ]));
-    let data_root = data_root();
-    let hub = build_hub(provider.clone(), data_root.path());
-    let (_dir, dir) = work_dir();
-    let id = new_session(&hub, &dir);
-    let mut events = session_events(&hub, &id);
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        main_provider,
+        sub_provider: _,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+        ],
+        vec![
+            Step::ToolCall {
+                name: "send_to_main".into(),
+                args: serde_json::json!({"message": report.clone()}),
+            },
+            Step::Text("done".into()),
+        ],
+    )
+    .await;
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
-        .spawn_sub_agent("inspect and report", None, Some("reporter".into()), None)
+        .spawn_sub_agent(
+            "inspect and report",
+            None,
+            Some("reporter".into()),
+            Some("worker-harness".into()),
+        )
         .await
         .expect("spawn sub agent");
 
-    // 汇报经队列注入主 agent：到达信号是 InputQueued（排队区/消息投影的
-    // 唯一显示路）。同一事实不允许第二条显示路——SystemNotice 里再出现
-    // 汇报内容就是双显回归
-    let mut saw_complete_report = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < deadline {
+    // 主动发的报告经队列注入主 agent，结束后再收到回待机状态通知。到达信号是
+    // InputQueued（排队区/消息投影的唯一显示路）——SystemNotice 里再出现汇报
+    // 内容就是双显回归
+    let mut texts: Vec<String> = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline && texts.len() < 2 {
         let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
             break;
         };
@@ -536,40 +550,171 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
                 );
             }
             wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. }
-                if origin.kind == "sub_agent" && text.contains(&report) =>
+                if origin.kind == "sub_agent" =>
             {
-                saw_complete_report = true;
-                break;
+                texts.push(text);
             }
             _ => {}
         }
     }
+    let report_at = texts
+        .iter()
+        .position(|text| text.contains(&report))
+        .unwrap_or_else(|| panic!("主 agent 应收到主动发来的报告：{texts:?}"));
+    let standby_at = texts
+        .iter()
+        .position(|text| text.contains("已回待机"))
+        .unwrap_or_else(|| panic!("主 agent 应在结束后收到回待机通知：{texts:?}"));
     assert!(
-        saw_complete_report,
-        "the complete report should reach the main agent"
+        report_at < standby_at,
+        "先收到主动发的报告，结束后再收到状态通知：{texts:?}"
     );
+    assert!(
+        !texts[standby_at].contains(&report),
+        "状态通知只报状态，不带消息内容：{:?}",
+        texts[standby_at]
+    );
+    wait_for_calls(&main_provider, 1, "通知应叫醒主 agent").await;
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle,
+        "子 agent 应正常收尾回待机"
+    );
+}
 
-    // 报过之后，子 agent 走到结束时不再被催：这一轮正常收尾，而不是又被要求回报
+/// 子 agent 正常干完、没调 send_to_main：主 agent 仍收到「已回待机」并被叫醒，
+/// 结果摘要在名册里（agent_list 读它），状态通知不带正文
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_sub_agent_reports_standby_and_wakes_main() {
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        main_provider,
+        sub_provider: _,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+        ],
+        vec![Step::Text("子 agent 的答复正文".into())],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            Some("worker-harness".into()),
+        )
+        .await
+        .expect("spawn sub agent");
+
+    let mut standby_text = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let state = loop {
-        let state = session
-            .agent_snapshot(&sub_id, None, 1)
-            .await
-            .expect("子 agent 应留在成员表")
-            .run_state;
-        if matches!(state, Some(AgentRunState::Idle | AgentRunState::Error)) {
-            break state;
+    while tokio::time::Instant::now() < deadline && standby_text.is_none() {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        if let wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. } =
+            event.expect("event channel open").update
+            && origin.kind == "sub_agent"
+            && text.contains("已回待机")
+        {
+            standby_text = Some(text);
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "子 agent 的一轮没有结束，状态 {state:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    }
+    let standby_text = standby_text.expect("主 agent 应收到「已回待机」");
     assert!(
-        matches!(state, Some(AgentRunState::Idle)),
-        "报过的子 agent 应正常收尾，实际 {state:?}"
+        !standby_text.contains("子 agent 的答复正文"),
+        "状态通知不带正文（摘要只在名册里）：{standby_text}"
     );
+    wait_for_calls(&main_provider, 1, "状态通知应叫醒主 agent").await;
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+    let roster = session.roster().await;
+    let row = roster
+        .sub_agents
+        .iter()
+        .find(|entry| entry.id == sub_id)
+        .expect("成员在名册里");
+    assert!(
+        row.summary.contains("子 agent 的答复正文"),
+        "结果摘要写进名册行：{}",
+        row.summary
+    );
+}
+
+/// 释放子 agent：主 agent 收到「已被释放」状态通知（不带载荷）
+#[tokio::test(flavor = "multi_thread")]
+async fn releasing_a_sub_agent_reports_released_without_a_payload() {
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        main_provider,
+        sub_provider: _,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+        ],
+        vec![Step::Text("子 agent 的答复正文".into())],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            Some("worker-harness".into()),
+        )
+        .await
+        .expect("spawn sub agent");
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+    wait_for_calls(&main_provider, 1, "回待机通知应叫醒主 agent").await;
+    session
+        .release_sub_agent(&sub_id)
+        .await
+        .expect("释放子 agent");
+
+    let mut released_text = None;
+    let mut texts = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline && released_text.is_none() {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        if let wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. } =
+            event.expect("event channel open").update
+            && origin.kind == "sub_agent"
+        {
+            if text.contains("已被主 agent 释放") {
+                released_text = Some(text.clone());
+            }
+            texts.push(text);
+        }
+    }
+    let released_text =
+        released_text.unwrap_or_else(|| panic!("主 agent 应收到释放通知：{texts:?}"));
+    assert!(
+        !released_text.contains("子 agent 的答复正文"),
+        "释放通知只报状态，不带载荷：{released_text}"
+    );
+    wait_for_calls(&main_provider, 2, "释放通知应叫醒主 agent").await;
 }
 
 /// 回归：会话的 allowed_tools 里存的是改名前的旧名（老会话持久化了当时
@@ -632,20 +777,13 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
     assert!(read_ok, "子 agent 应该真的执行了一次工具调用");
 }
 
-/// 子 agent run 半途失败（provider 硬错）且从未 send_to_main：主 agent 必须
-/// 收到讣告——失败静默时父侧只能靠人肉发现「没回话」，spawn 的「结果会
-/// 到达」承诺在失败路径落空
+/// 子 agent run 半途失败（断流）：主 agent 收到「这一轮失败」状态通知，
+/// 不带原因与输出（原因与摘要写进名册）
 #[tokio::test]
 async fn failed_sub_agent_notifies_main() {
-    let provider = Arc::new(MockProtocol::new(vec![
-        Step::Text("干了一半".into()),
-        // 400 不重试、不走超窗恢复：run 直接判死
-        Step::Fail(ModelApiError::Api {
-            status: 400,
-            message: "bad request".into(),
-            retry_after_ms: None,
-        }),
-    ]));
+    let provider = Arc::new(MockProtocol::new(vec![Step::BrokenStream(
+        "干了一半".into(),
+    )]));
     let data_root = data_root();
     let hub = build_hub(provider.clone(), data_root.path());
     let (_dir, dir) = work_dir();
@@ -672,23 +810,24 @@ async fn failed_sub_agent_notifies_main() {
         let event = event.expect("event channel open");
         match event.update {
             wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. }
-                if origin.kind == "sub_agent" && text.contains("run 失败，任务未完成") =>
+                if origin.kind == "sub_agent" && text.contains("这一轮失败") =>
             {
+                assert!(
+                    !text.contains("已保留") && !text.contains("干了一半"),
+                    "失败通知只报状态，不带原因与输出：{text}"
+                );
                 saw_failure_notice = true;
                 break;
             }
             _ => {}
         }
     }
-    assert!(
-        saw_failure_notice,
-        "未汇报的失败应经通知路送达主 agent（含原因与后续动作提示）"
-    );
+    assert!(saw_failure_notice, "失败应经通知路送达主 agent");
 }
 
 /// 主 agent 打断正在跑的子 agent（`stop_sub_agent`）：那一轮停下、它落回空闲、
 /// 上下文与人都在（`send_to_sub_agent` 照样能派活），主 agent 收到一条「已被打断」
-/// 的通知——被打断的那一轮不会再有结果交回，不通知它就会一直等
+/// 的状态通知
 #[tokio::test(flavor = "multi_thread")]
 async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
     use wem_agent::agent::runtime::AgentRunState;
@@ -803,10 +942,7 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
         }
     }
     assert!(stopped_tool_ok, "主 agent 应能把在跑的子 agent 打断");
-    assert!(
-        stopped_notice,
-        "打断后主 agent 要收到通知（否则它会一直等回报）"
-    );
+    assert!(stopped_notice, "打断后主 agent 要收到状态通知");
 
     // 打断 ≠ 释放：成员还在、状态落回空闲（30 秒那一轮是被取消掉的）
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -925,25 +1061,27 @@ impl SubAgentNotices {
         if let wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. } = update
             && origin.kind == "sub_agent"
         {
-            if text.contains("run 失败，任务未完成") {
+            if text.contains("这一轮失败") {
                 self.failures += 1;
             }
             if text.contains("已被主 agent 打断") {
                 self.interrupts += 1;
             }
-            self.standby |= text.contains("已回待机：");
+            self.standby |= text.contains("已回待机");
         }
     }
 }
 
 /// 两个模型各一份脚本的装配：主 agent 走 mock-main、子 agent 走 harness「worker-harness」
 /// 里的 mock-sub。两个 TempDir 绑在结构体上活到用例结尾：会话还在落盘时目录没了，
-/// 写进去的东西就没人收
+/// 写进去的东西就没人收。解构时把它们也绑出来（不能写 ..：被忽略的字段在
+/// let 语句末尾就 drop，工作目录没了后台命令起不来）
 struct TwoModelRig {
     hub: Arc<SessionRegistry>,
     id: String,
     events:
         tokio::sync::broadcast::Receiver<wem_agent::agent::events::event_stream::SequencedUpdate>,
+    main_provider: Arc<MockProtocol>,
     sub_provider: Arc<MockProtocol>,
     _data_root: tempfile::TempDir,
     _work_dir: tempfile::TempDir,
@@ -951,9 +1089,10 @@ struct TwoModelRig {
 
 async fn two_model_session(main_steps: Vec<Step>, sub_steps: Vec<Step>) -> TwoModelRig {
     let data_root = data_root();
+    let main_provider = Arc::new(MockProtocol::new(main_steps));
     let sub_provider = Arc::new(MockProtocol::new(sub_steps));
     let hub = build_hub_with_two_providers(
-        Arc::new(MockProtocol::new(main_steps)),
+        main_provider.clone(),
         sub_provider.clone(),
         harness_table(
             "worker-harness",
@@ -980,6 +1119,7 @@ async fn two_model_session(main_steps: Vec<Step>, sub_steps: Vec<Step>) -> TwoMo
         hub,
         id,
         events,
+        main_provider,
         sub_provider,
         _data_root: data_root,
         _work_dir: _dir,
@@ -1023,7 +1163,7 @@ async fn wait_for_calls(provider: &MockProtocol, n: usize, what: &str) {
 }
 
 /// 队列续跑的那一轮（一轮被取消、队列里还有输入时由内核接着起，业务手里没有它的句柄）
-/// 结束后，成员照样回待机：运行时 Idle，主 agent 收到一条只记录的「已回待机」。
+/// 结束后，成员照样回待机：运行时 Idle，主 agent 收到一条「已回待机」状态通知。
 /// 之前这靠内核把回调传给续跑的那一轮，漏传一次成员就永远停在上一轮的终态上
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_continued_by_the_queue_still_settles_the_member_back_to_standby() {
@@ -1032,7 +1172,9 @@ async fn a_run_continued_by_the_queue_still_settles_the_member_back_to_standby()
         id,
         mut events,
         sub_provider,
-        ..
+        main_provider: _,
+        _data_root,
+        _work_dir,
     } = two_model_session(
         // 打断的通知把主 agent 叫起来；回待机的通知可能在它那一轮结束前就排进队列，再多一轮
         vec![
@@ -1043,7 +1185,7 @@ async fn a_run_continued_by_the_queue_still_settles_the_member_back_to_standby()
         vec![
             // 第一轮跑得久：留出往它队列里塞一条指令、再打断它的窗口
             Step::Sleep(Duration::from_secs(30), "不会用到的回复".into()),
-            // 续跑那一轮带着排队的指令跑完；之后没人汇报，催报到上限放行
+            // 续跑那一轮带着排队的指令跑完
             Step::Text("续跑跑完".into()),
         ],
     )
@@ -1094,7 +1236,7 @@ async fn a_run_continued_by_the_queue_still_settles_the_member_back_to_standby()
     }
     assert!(
         seen.standby,
-        "续跑那一轮回待机：主 agent 应收到一条只记录的通知"
+        "续跑那一轮回待机：主 agent 应收到回待机状态通知"
     );
     assert_eq!(
         seen.interrupts, 1,
@@ -1116,7 +1258,9 @@ async fn interrupting_waits_for_the_continued_run_instead_of_a_stale_handle() {
         id,
         mut events,
         sub_provider,
-        ..
+        main_provider: _,
+        _data_root,
+        _work_dir,
     } = two_model_session(
         vec![
             Step::Text("知道了".into()),
@@ -2051,39 +2195,51 @@ async fn duplicate_request_id_is_delivered_once() {
     );
 }
 
-/// 子 agent 在等后台任务时可以结束本轮并回 Idle。
-///
-/// 回归：loop 终止判定曾要求子 agent 必须 send_to_main 才能结束——
-/// 它在等长构建（还没有结论可报）时被强制继续跑，只能轮询 task_output
-/// 或反复设 timer 空转。守卫应放行「本 agent 还有在跑的后台任务」这一情况，
-/// 完成通知随后会把它唤醒继续。
+/// 子 agent 在等后台任务时可以结束本轮并回 Idle：完成通知随后会把它唤醒继续，
+/// 不用轮询 task_output 或反复设 timer
 #[tokio::test(flavor = "multi_thread")]
 async fn sub_agent_may_end_run_while_waiting_on_background_task() {
-    let command = if cfg!(windows) {
-        // 纯 Start-Sleep 会被工具层的「纯等待检查」拒掉（那是反面用法），
-        // 用循环表达「真在跑的长任务」
-        "1..5 | ForEach-Object { Start-Sleep -Seconds 1 }"
-    } else {
-        "for i in $(seq 1 5); do sleep 1; done"
-    };
-    let provider = Arc::new(MockProtocol::new(vec![
-        Step::ToolCall {
-            name: "shell_exec".into(),
-            args: serde_json::json!({
-                "command": command,
-                "description": "长时间构建",
-                "run_in_background": true
-            }),
-        },
-        Step::Text("后台任务已启动，等它跑完".into()),
-    ]));
-    let data_root = data_root();
-    let hub = build_hub(provider.clone(), data_root.path());
-    let (_dir, dir) = work_dir();
-    let id = new_session(&hub, &dir);
+    let TwoModelRig {
+        hub,
+        id,
+        sub_provider,
+        main_provider,
+        events: _,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+        ],
+        vec![
+            Step::ToolCall {
+                name: "shell_exec".into(),
+                args: serde_json::json!({
+                    "command": if cfg!(windows) {
+                        // 纯 Start-Sleep 会被工具层的「纯等待检查」拒掉（那是反面用法），
+                        // 用循环表达「真在跑的长任务」
+                        "1..5 | ForEach-Object { Start-Sleep -Seconds 1 }"
+                    } else {
+                        "for i in $(seq 1 5); do sleep 1; done"
+                    },
+                    "description": "长时间构建",
+                    "run_in_background": true
+                }),
+            },
+            Step::Text("后台任务已启动，等它跑完".into()),
+        ],
+    )
+    .await;
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
-        .spawn_sub_agent("跑一次构建并汇报", None, Some("builder".into()), None)
+        .spawn_sub_agent(
+            "跑一次构建并汇报",
+            None,
+            Some("builder".into()),
+            Some("worker-harness".into()),
+        )
         .await
         .expect("spawn sub agent");
 
@@ -2097,7 +2253,7 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
             .iter()
             .find(|e| e.id == sub_id)
             .expect("子 agent 应留在成员表");
-        let ran = provider.call_count() >= 2;
+        let ran = sub_provider.call_count() >= 2;
         if (ran && entry.status == RosterStatus::Idle) || tokio::time::Instant::now() >= deadline {
             break (entry.status, ran);
         }
@@ -2106,7 +2262,7 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
     assert!(
         ran,
         "子 agent 应跑完脚本里的两步（实际 provider 调用 {} 次，状态 {status:?}）",
-        provider.call_count()
+        sub_provider.call_count()
     );
     assert_eq!(
         status,
@@ -2114,10 +2270,11 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
         "在等后台任务时应允许结束本轮回 Idle（实际 {status:?}）"
     );
     assert_eq!(
-        provider.call_count(),
+        sub_provider.call_count(),
         2,
-        "不应被 send_to_main 守卫逼出额外的继续轮"
+        "脚本两步跑完就收尾，不多起一轮"
     );
+    wait_for_calls(&main_provider, 1, "回待机通知应叫醒主 agent").await;
 
     // 收尾：销毁会话才能真正取消子 agent 的后台命令（abort 只取消主 agent 当前轮，碰不到它）
     assert!(hub.destroy_session(&id).await, "会话应可销毁");

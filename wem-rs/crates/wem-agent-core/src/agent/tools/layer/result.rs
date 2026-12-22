@@ -1,7 +1,7 @@
 use crate::model::vocabulary::ToolArtifactRef;
 use serde::{Deserialize, Serialize};
 
-use super::artifact::ArtifactStore;
+use super::artifact_store::ArtifactStore;
 
 use crate::agent::estimate::tokens_to_chars;
 

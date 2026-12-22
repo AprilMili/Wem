@@ -7,7 +7,7 @@
  * - 升级：列表在某个列表项里（嵌套）→ 选中项一起挪到那个列表项的后面；
  *   列表在顶层 → 各是一条，交给退出列表（项变段落）。
  */
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { findBlockById, parentOf } from './BlockOperations.ts'
 
 export type ListIndentPlan =

@@ -1,4 +1,4 @@
-import type { ShortcutBinding } from './types'
+import type { ShortcutBinding } from './shortcutBinding'
 
 export const DEFAULT_SHORTCUTS: Record<string, ShortcutBinding> = {
   // ── 行内格式 ──

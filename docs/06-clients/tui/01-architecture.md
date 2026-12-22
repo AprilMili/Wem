@@ -50,7 +50,7 @@ tokio::select! {
 **第二步，`app/` 里负责状态的代码收到这个按键。** `App::handle_key` 首先判断当前是在启动页、浮层，还是在会话里。会话里没有审批或提问占着输入时，就把 `a` 交给输入框，改动 `App` 里的输入框状态：
 
 ```rust
-// app/root/state.rs
+// app/root/app_state.rs
 pub fn modal(&self) -> Option<Modal> {
     if self.picker.open { Some(Modal::Picker) }
     else if self.agent.pending_permission.is_some() { Some(Modal::Approval) }
@@ -80,7 +80,7 @@ if should_draw { terminal.draw(|f| ui::render(f, &mut app))?; }
 `App` **按职责拆成好几个小结构**，每个管一块：
 
 ```rust
-// app/root/state.rs（挑了几个字段）
+// app/root/app_state.rs（挑了几个字段）
 pub struct App {
     pub input: InputState,        // 输入框：文字、光标、历史、命令补全
     pub main: ChatView,           // 主对话：对话内容 + 它自己的滚动位置
@@ -104,7 +104,7 @@ pub struct App {
 另一个关键点是：**改状态的入口收得很紧**。想往对话里加一条消息，只有 `ChatState::push_entry` 这一条路可走，而且它顺手会把这条消息的「版本号」加一——画屏幕那层就靠这个版本号判断「哪一块变了」：
 
 ```rust
-// app/chat/state.rs
+// app/chat/chat_state.rs
 pub fn push_entry(&mut self, entry: ChatEntry) {
     self.entries.push(entry);
     self.revs.push();   // 给这条一个新版本，并登记「结构变了」
@@ -113,7 +113,7 @@ pub fn push_entry(&mut self, entry: ChatEntry) {
 
 代码里**没有一处直接去改 `entries` 这个数组**，全都是走这个方法。这是故意的。随手改状态的代价是「改的人忘了打标记」，屏幕就停在旧画面上不更新。所以入口只留这一个。
 
-改状态的方法按**触发来源**分文件：`key_handling/` 管键盘（目录里再按「一句话管哪一块」拆成 input / esc / observe / question / landing / overlay），`mouse_ops.rs` 管鼠标，`agent_events/` 管 daemon 推过来的事件，`session/ops.rs` 管会话的建立和恢复。你在第一步按的 `a` 走的是 `key_handling/`，而 daemon 推来的一段回复走的是 `agent_events/`。
+改状态的方法按**触发来源**分文件：`key_handling/` 管键盘（目录里再按「一句话管哪一块」拆成 input / esc / observe / question / landing / overlay），`mouse_ops.rs` 管鼠标，`agent_events/` 管 daemon 推过来的事件，`session/` 管会话（`ops` 的建立与操作、`history_window` 的恢复重建、`tui_state` 的本地记忆）。你在第一步按的 `a` 走的是 `key_handling/`，而 daemon 推来的一段回复走的是 `agent_events/`。
 
 ## `ui/` 这层怎么画
 

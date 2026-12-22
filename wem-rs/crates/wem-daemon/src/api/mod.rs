@@ -6,11 +6,13 @@
 //! 四个订阅方法在这张表里也各有一条臂：它们要动这条连接自己的转发任务，所以
 //! 回包由 stream 直接拼（错误码仍走 api::error）。
 
+mod blocking;
 mod error;
 pub(crate) mod methods;
 pub(crate) mod server;
 pub(crate) mod wire;
 
+pub(crate) use blocking::blocking;
 pub(crate) use error::AppError;
 pub use server::ServingDaemon;
 pub(crate) use server::run_server;
@@ -26,30 +28,6 @@ use methods::{
 };
 use wire::connection::Connection;
 use wire::{reply, stream};
-
-/// 一次回多少条历史：agent.history 与 agent.subscribe 共用的缺省（客户端不传 limit 时）
-const DEFAULT_HISTORY_LIMIT: usize = 100;
-
-/// 一页历史的上限：客户端要得再多也按这个截。上限按现有客户端实际要的最大一页定
-/// （TUI 的归档加载要 200）；应答带 next_cursor，翻页接着取不受影响
-const HISTORY_MAX_LIMIT: usize = 200;
-
-/// 客户端给的历史条数 → 实际取的条数（缺省与越界都落回这个范围）
-pub(crate) fn history_limit(limit: Option<usize>) -> usize {
-    limit
-        .unwrap_or(DEFAULT_HISTORY_LIMIT)
-        .clamp(1, HISTORY_MAX_LIMIT)
-}
-
-/// 同步的活挪到阻塞线程。知识库的扫盘与 sqlite、配置文件的读写都是同步调用，
-/// 直接在 async worker 上跑会卡住同一个 worker 上别的连接的读写与定时器
-pub(crate) async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
-) -> Result<T, AppError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| AppError::Internal(format!("阻塞任务异常退出: {error}")))?
-}
 
 /// 一条请求：解参数、调应用层、把结果或错误翻成应答帧。
 ///
@@ -198,18 +176,6 @@ mod tests {
             Some(METHOD_NOT_FOUND),
             "协议表里没有的方法要明确报出来，不是静默成功"
         );
-    }
-
-    /// 历史条数：不传是缺省 100，越界截到 200，过小（含 0）至少取 1
-    #[test]
-    fn history_limit_defaults_and_caps() {
-        assert_eq!(history_limit(None), DEFAULT_HISTORY_LIMIT);
-        assert_eq!(history_limit(Some(80)), 80);
-        assert_eq!(
-            history_limit(Some(HISTORY_MAX_LIMIT + 1)),
-            HISTORY_MAX_LIMIT
-        );
-        assert_eq!(history_limit(Some(0)), 1);
     }
 
     /// `agent.endpoint.models` 把答复交给后台：dispatch 当场交回 None，答复带着

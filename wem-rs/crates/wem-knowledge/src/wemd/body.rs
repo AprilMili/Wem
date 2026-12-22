@@ -87,7 +87,7 @@ pub(super) fn tree_of(document: &wem_doc::Document) -> DocTree {
 fn node_of(block: &wem_doc::Block) -> BlockNode {
     BlockNode {
         id: block.id.clone(),
-        block_type: block.block_type.as_str().to_string(),
+        block_type: block.block_type.clone(),
         content: block.content.clone(),
         reference: block.reference.clone(),
         props: block.props.clone(),
@@ -128,7 +128,7 @@ pub(super) fn document_of(
 fn block_of(node: &BlockNode) -> wem_doc::Block {
     wem_doc::Block {
         id: node.id.clone(),
-        block_type: wem_doc::BlockType::from_name(&node.block_type),
+        block_type: node.block_type.clone(),
         content: node.content.clone(),
         reference: node.reference.clone(),
         props: node.props.clone(),

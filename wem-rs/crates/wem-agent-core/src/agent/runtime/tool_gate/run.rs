@@ -6,11 +6,11 @@ use crate::agent::runtime::tool_batch::MAX_TOOL_CONCURRENCY;
 use crate::agent::tools::result::spill_limit_chars;
 use crate::agent::tools::{AgentToolSet, ToolContext, ToolResult};
 
-use super::ClearedCall;
-use super::ToolGate;
+use super::cleared_call::ClearedCall;
+use super::gate::ToolGate;
 use super::judge::Scheduled;
+use super::outcome::{CallAudit, ToolCallOutcome, ToolFootprint, cancelled_outcome};
 use super::schedule::shares_a_path;
-use super::{CallAudit, ToolCallOutcome, ToolFootprint, cancelled_outcome};
 
 impl ToolGate {
     /// 调度 + 执行。三条不变量：
@@ -171,7 +171,7 @@ impl ToolGate {
         if let Some(note) = cleared.note.as_deref() {
             result.content.push_str(&format!(
                 "\n\n[hint] 调用已被自动纠正（{note}），本次调用已按纠正后的形式执行。{}",
-                crate::agent::tools::args::usage_hint(cleared.entry.tool())
+                crate::agent::tools::tool_args::usage_hint(cleared.entry.tool())
             ));
         }
         let summary = cleared.entry.tool().summary(&cleared.args, &result);
@@ -199,7 +199,7 @@ impl ToolGate {
         {
             Ok(result) => result,
             Err(payload) => {
-                let reason = super::super::error::panic_message(&payload);
+                let reason = super::super::runtime_error::panic_message(&payload);
                 tracing::error!(tool = %cleared.name(), reason = %reason, "tool panicked");
                 ToolResult::error(format!(
                     "Tool '{}' panicked internally: {}",

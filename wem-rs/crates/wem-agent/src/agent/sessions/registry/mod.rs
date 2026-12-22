@@ -3,12 +3,12 @@
 //! 一个概念，一个目录。这里放结构体、构造、创建与访问器；其余按变化方向各占一个文件：
 //! - gate.rs：生命周期互斥门与参与票（load / unload / destroy 串行化）
 //! - birth.rs：主 agent 的出生，create 与 load 共用的一条装配路径
-//! - lifecycle.rs：惰性装载、闲置换出、显式卸载、销毁、停泊的会话通道、退休判定
+//! - session_lifecycle.rs：惰性装载、闲置换出、显式卸载、销毁、停泊的会话通道、退休判定
 //! - query.rs：摘要列表、配置热重载、模型名单、统计
 //! - tests.rs：场景测试
 //!
 //! 单个会话自己的事 Session 答（session/）；RPC / 直连的会话级入口（装载 +
-//! 错误翻译 + 落到 Session）在 commands.rs；工具回调路由在 control.rs。设计要点：
+//! 错误翻译 + 落到 Session）在 session_commands.rs；工具回调路由在 control.rs。设计要点：
 //! - 创建写入 agents 当前状态；列表索引行等首条用户消息才物化
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从消息历史派生
 //! - 闲置：超过 idle_timeout 没人碰、又没有活没做完的会话，由维护循环换出内存；
@@ -35,10 +35,10 @@ use crate::agent::sessions::settings::{
 };
 use crate::repo::agent_repo::main_agent_key;
 
-use super::catalog::SessionCatalog;
 use super::channels::SessionChannels;
 use super::control::SessionControl;
 use super::session::Session;
+use super::session_catalog::SessionCatalog;
 use super::session_deps::SessionDeps;
 use super::types::ReloadSummary;
 
@@ -77,8 +77,8 @@ pub struct SessionRegistry {
 
 mod birth;
 mod gate;
-mod lifecycle;
 mod query;
+mod session_lifecycle;
 
 #[cfg(test)]
 mod tests;
@@ -86,8 +86,8 @@ mod tests;
 use gate::{SessionGate, SessionTicket};
 
 impl SessionRegistry {
-    pub(crate) fn commands(&self) -> super::commands::SessionCommandService<'_> {
-        super::commands::SessionCommandService::new(self)
+    pub(crate) fn commands(&self) -> super::session_commands::SessionCommandService<'_> {
+        super::session_commands::SessionCommandService::new(self)
     }
 
     /// 无 DB 构造（测试/内存）：默认目录与设置。data_root 是指纹文件与会话数据的

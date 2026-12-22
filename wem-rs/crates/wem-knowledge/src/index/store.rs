@@ -52,12 +52,6 @@ impl IndexStore {
         Ok(())
     }
 
-    /// 清空全部索引行。下一次扫描工作空间会把它重新算出来。
-    pub fn clear(&self) -> Result<(), IndexError> {
-        self.0.clear_docs()?;
-        Ok(())
-    }
-
     // ─── 读 ──────────────────────────────────────────────────────
 
     pub fn doc_by_path(&self, path: &str) -> Result<Option<DocEntry>, IndexError> {

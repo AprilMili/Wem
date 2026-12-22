@@ -12,7 +12,7 @@ import type { AgentSectionView } from '../generated/AgentSectionView'
 import type { ProviderModelsView } from '../generated/ProviderModelsView'
 import { MASKED_KEY_PREFIX } from '../generated/protocolConstants'
 import { rpcMethods } from '../generated/rpcMethods'
-import { settingsRpc } from './settingsBridge'
+import { rpc } from '../bridge'
 
 /** 合法值 = wem-protocol 的 ModelApiKind::ALL（serde snake_case 名） */
 export const WIRE_OPTIONS = [
@@ -234,18 +234,18 @@ export function validateSettings(form: SettingsForm): string | null {
 // ─── 三个后端调用 ──────────────────────────────────────────────
 
 export async function readSettings(): Promise<SettingsForm> {
-  const result = await settingsRpc<AgentSectionView>(rpcMethods.agent_config_read)
+  const result = await rpc<AgentSectionView>(rpcMethods.agent_config_read)
   return parseAgentConfig(result.agent)
 }
 
 /** 保存后重读：打码值、落盘后的真实状态都以 daemon 为准（同时是清 dirty 的基线） */
 export async function saveSettings(form: SettingsForm): Promise<SettingsForm> {
-  await settingsRpc(rpcMethods.agent_config_write, toWritePayload(form))
+  await rpc(rpcMethods.agent_config_write, toWritePayload(form))
   return readSettings()
 }
 
 export async function probeModels(provider: ProviderForm): Promise<string[]> {
-  const result = await settingsRpc<ProviderModelsView>(rpcMethods.agent_endpoint_models, {
+  const result = await rpc<ProviderModelsView>(rpcMethods.agent_endpoint_models, {
     provider: {
       id: provider.id.trim(),
       protocol: provider.protocol,

@@ -9,8 +9,7 @@
 import { useEffect } from 'react'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useEditorDock } from './dock'
-import { EditorDock } from './dock/EditorDock'
+import { EditorDock, useEditorDock } from './dock'
 import { WemEditor } from './WemEditor'
 import { useEditorSession } from './core/session'
 

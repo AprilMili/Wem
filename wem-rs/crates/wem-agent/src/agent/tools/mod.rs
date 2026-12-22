@@ -14,15 +14,15 @@ use crate::agent::prompt::AssemblyPrompt;
 
 pub(crate) mod args_normalizer;
 pub mod builtin;
-pub(crate) mod capabilities;
 pub mod mcp;
 pub(crate) mod shared;
 pub mod suggestion;
+pub(crate) mod tool_capabilities;
 
 pub(crate) use args_normalizer::args_normalizer;
 pub(crate) use builtin::history_query_source::{HistoryQuery, HistoryQuerySource, NoHistory};
-pub(crate) use capabilities::{ToolCapabilities, ToolContextCapabilities};
 pub(crate) use shared::{paths, source_disclosure};
+pub(crate) use tool_capabilities::{ToolCapabilities, ToolContextCapabilities};
 
 /// 装配一份完整的内置工具箱（daemon 校验配置里的工具名、文档列举等场合用）。
 /// 查询源与指纹追踪器用占位实现：这些场合只看名字与规格，不执行工具。

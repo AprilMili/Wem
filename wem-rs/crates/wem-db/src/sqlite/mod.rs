@@ -108,9 +108,9 @@ store_impls! {
         fn set_agent_config(id: &str, config: &str, now: &str) -> Result<usize, RepoError> => agents::set_agent_config;
         fn agent_config(id: &str) -> Result<Option<String>, RepoError> => agents::agent_config;
         fn agent_exists(id: &str) -> Result<bool, RepoError> => agents::agent_exists;
-        fn update_agent_status(id: &str, status: &str, outcome_summary: &str, now: &str) -> Result<(), RepoError> => agents::update_agent_status;
-        fn update_agent_summary(id: &str, status: &str, summary: &str, outcome_summary: &str, now: &str) -> Result<(), RepoError> => agents::update_agent_summary;
-        fn release_agent(id: &str, summary: &str, now: &str) -> Result<(), RepoError> => agents::release_agent;
+        fn update_agent_status(id: &str, status: &str, now: &str) -> Result<(), RepoError> => agents::update_agent_status;
+        fn update_agent_summary(id: &str, status: &str, summary: &str, now: &str) -> Result<(), RepoError> => agents::update_agent_summary;
+        fn release_agent(id: &str, now: &str) -> Result<(), RepoError> => agents::release_agent;
         fn agents_in_session(session_id: &str) -> Result<Vec<AgentRow>, RepoError> => agents::agents_in_session;
         fn recover_interrupted_agents(now: &str) -> Result<usize, RepoError> => agents::recover_interrupted_agents;
     }

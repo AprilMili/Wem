@@ -17,7 +17,7 @@ use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 use crate::api::methods::{blocks, documents};
 use crate::api::wire::connection::{Connection, WsState};
 use crate::api::wire::stream::ConnectionSubscriptions;
-use crate::config::settings::SettingsState;
+use crate::config::user_settings::SettingsState;
 use crate::knowledge::Knowledge;
 
 /// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：

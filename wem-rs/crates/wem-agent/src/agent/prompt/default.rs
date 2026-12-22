@@ -7,17 +7,14 @@ use wem_agent_core::agent::loop_prompt::LoopPrompt;
 use wem_agent_core::agent::message::MessageKind;
 
 use super::assembly::{
-    AssemblyPrompt, ContextOverflow, EnvironmentSnapshot, FoldDigest, OverflowCause, TaskLine,
+    AssemblyPrompt, ContextOverflow, EnvironmentSnapshot, FoldDigest, OverflowCause, SubAgentState,
+    TaskLine,
 };
 
 pub struct DefaultPrompt;
 
 impl LoopPrompt for DefaultPrompt {
     // ─── 注入提示 ────────────────────────────────────────────────
-
-    fn nudge_stalled(&self) -> String {
-        "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string()
-    }
 
     fn tool_calls_incomplete(&self, errors: &str) -> String {
         format!(
@@ -35,7 +32,7 @@ impl LoopPrompt for DefaultPrompt {
 
     fn budget_exceeded(&self, cap: u64) -> String {
         format!(
-            "已到单次 Run token 预算上限（{cap}）。请立刻收尾：把手上的结论整理好，用 send_to_main 交回（没有这个工具就正常结束本轮），不要再开新动作"
+            "已到单次 Run token 预算上限（{cap}）。请立刻收尾：把手上的结论整理好，发给主 agent（子 agent 用 send_to_main 主动发一条消息，然后正常结束本轮），不要再开新动作"
         )
     }
 
@@ -85,9 +82,10 @@ impl AssemblyPrompt for DefaultPrompt {
              belong to the agent that created you. You cannot delegate; do the work yourself.\n\
              - No user channel: the human talks to {origin}, not to you.\n\n\
              ## Rules\n\
-             - Call send_to_main with the complete message for a blocking question, an interim \
-             progress report, or the final result. The run cannot finish normally until this \
-             call succeeds.\n\
+             - Use send_to_main to message the main agent: a blocking question, an interim \
+             progress update, or your final summary. Your state changes (standby / failed / \
+             interrupted / released) are reported to it automatically; ending a run does not \
+             require a call.\n\
              - Finish the whole task before handing back. Do not return partial work as if it \
                were done: if something is unfinished, say exactly what remains and why you \
                stopped. Never stop because the task is large, and never cite context, budget \
@@ -139,7 +137,7 @@ impl AssemblyPrompt for DefaultPrompt {
          - If you are stuck — the same error twice, or five minutes without writing a file — send \
            the error text back instead of pushing on.\n\
          - Destructive operations: stop and ask the dispatching agent via send_to_main before proceeding.\n\
-         - Deliver one structured result through send_to_main: what you did, how you verified it, \
+         - Send one structured result through send_to_main: what you did, how you verified it, \
            what you left undone and why."
             .to_string()
     }
@@ -307,6 +305,36 @@ impl AssemblyPrompt for DefaultPrompt {
         ))
     }
 
+    fn task_progress(&self, elapsed: &str, tail: &str) -> String {
+        format!("已运行 {elapsed}：{tail}")
+    }
+
+    fn task_attention(&self, elapsed: &str, tail: &str) -> String {
+        format!(
+            "已运行 {elapsed}，仍无通知送达。最后几行输出：{tail}\n\
+             （任务还在跑，看一眼要不要停）"
+        )
+    }
+
+    fn task_timed_out(&self, summary: &str) -> String {
+        format!("Background task timed out: {summary}\n\n（超过时限，已按执行器的停法停下）")
+    }
+
+    fn sub_agent_state(&self, state: SubAgentState) -> String {
+        match state {
+            SubAgentState::Standby => "子 agent 这一轮跑完，已回待机。".to_string(),
+            SubAgentState::Failed => "子 agent 这一轮失败，已回待机。".to_string(),
+            SubAgentState::Interrupted => {
+                "当前这一轮已被主 agent 打断，它已回待机、上下文保留。".to_string()
+            }
+            SubAgentState::Released => {
+                "已被主 agent 释放，不再是本会话的成员：上下文与它名下的后台任务一并收走，\
+                 之后不能再给它派活。"
+                    .to_string()
+            }
+        }
+    }
+
     fn no_vision_support(&self) -> String {
         "[image omitted: this model has no vision support]".into()
     }
@@ -387,7 +415,7 @@ fn source_label(kind: &MessageKind) -> &str {
 }
 
 impl DefaultPrompt {
-    /// 子 agent 身份段：被派出去执行任务的 agent，产出交回启动者。
+    /// 子 agent 身份段：被派出去执行任务的 agent，产出汇报给启动者。
     /// 业务自己拼（它知道父是谁、什么角色）；core 不认识这个概念
     pub fn sub_agent_identity(&self, parent: &str, task_summary: &str) -> String {
         format!(
@@ -400,9 +428,10 @@ impl DefaultPrompt {
             - You share the working directory with the dispatching agent and possibly other sub \
               agents: writes to the same path are serialized by the runtime, and a file you read \
               earlier may have changed since. Re-read before you edit.\n\
-            - Call send_to_main with the complete message for a blocking question, an interim \
-              progress report, or the final result. The run cannot finish normally until this \
-              call succeeds; put the complete result report in message.\n\
+            - Use send_to_main to message the dispatching agent: a blocking question, an interim \
+              progress update, or your final summary. Your state changes (standby / failed / \
+              interrupted / released) are reported to it automatically; ending a run does not \
+              require a call.\n\
              - Finish the whole task before handing back. Do not return partial work as if it \
                were done: if something is unfinished, say exactly what remains and why you \
                stopped. Never stop because the task is large, and never cite context, budget \
@@ -591,11 +620,9 @@ mod tests {
         assert!(tools.contains("\n### read_file\n读文件\n"), "{tools}");
     }
 
-    /// 注入提示的措辞：催促点名 send_to_main，不完整调用带上每条错误
+    /// 注入提示的措辞：不完整调用带上每条错误，工具面变化列出增减
     #[test]
-    fn nudges_name_the_channel_and_the_errors() {
-        let nudge = DefaultPrompt.nudge_stalled();
-        assert!(nudge.starts_with("send_to_main required"), "{nudge}");
+    fn injected_notices_name_the_errors_and_tool_changes() {
         let incomplete = DefaultPrompt.tool_calls_incomplete("a；b");
         assert!(incomplete.contains("已整批丢弃"), "{incomplete}");
         assert!(incomplete.contains("a；b"), "{incomplete}");
@@ -703,5 +730,28 @@ mod tests {
         let text = DefaultPrompt.task_interruption(&running).unwrap();
         assert!(text.starts_with("[system] daemon 退休"), "{text}");
         assert!(text.contains("- cargo test（main）"), "{text}");
+    }
+
+    /// 子 agent 状态通知只说状态与事实；用哪个工具在工具提示词里，不在这里重抄
+    #[test]
+    fn sub_agent_state_notices_state_only() {
+        let states = [
+            (SubAgentState::Standby, "待机"),
+            (SubAgentState::Failed, "失败"),
+            (SubAgentState::Interrupted, "打断"),
+            (SubAgentState::Released, "释放"),
+        ];
+        let mut texts = Vec::new();
+        for (state, fact) in states {
+            let text = DefaultPrompt.sub_agent_state(state);
+            assert!(text.contains(fact), "{fact} 应出现在正文：{text}");
+            for tool in ["agent_list", "send_to_sub_agent", "release_agent"] {
+                assert!(!text.contains(tool), "工具用法归工具提示词：{text}");
+            }
+            texts.push(text);
+        }
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), 4, "四种状态各有一句");
     }
 }

@@ -1,5 +1,5 @@
 //! 文档对象：块的树、块 ID 到位置的映射、文档属性、附件、认不出的部分；以及按 ID 或
-//! 按位置取块、取子树、取标题大纲。
+//! 按位置取块、取子树。
 //!
 //! 只有读取，没有改动：怎么改一棵树是 wem-knowledge 的 editing 的事，这里不另带一套
 
@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Map, Value};
 
 use crate::archive::ArchiveEntry;
+use crate::asset::{Asset, AssetId};
 use crate::block::{Block, Blocks};
 use crate::body::FORMAT;
 
@@ -20,51 +21,6 @@ pub struct Unrecognized {
     pub manifest_keys: Map<String, Value>,
     /// 不是清单、正文、资源的 zip 条目。
     pub entries: Vec<ArchiveEntry>,
-}
-
-// ─── 附件 ─────────────────────────────────────────────────────────
-
-/// 资源在包里的目录。
-pub(super) const ASSET_DIR: &str = "assets/";
-
-/// 资源的 ID：内容 SHA-256 的前 128 位，32 个小写十六进制字符。
-///
-/// 这里只认形状，不重算哈希：算哈希要用 sha2，wem-doc 的依赖清单里没有它，校验由放
-/// 资源进来的那一方做。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AssetId(String);
-
-impl AssetId {
-    /// 从 32 个小写十六进制字符读回来。别的一概不认。
-    pub fn from_hex(text: &str) -> Option<Self> {
-        let is_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        (text.len() == 32 && text.bytes().all(is_hex)).then(|| Self(text.to_string()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// 条目名：assets/<id>.<扩展名>
-    pub fn entry_name(&self, extension: &str) -> String {
-        format!("{ASSET_DIR}{}.{extension}", self.0)
-    }
-}
-
-/// 一份资源的内容和扩展名。条目名由两者定出来。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asset {
-    pub extension: String,
-    pub bytes: Vec<u8>,
-}
-
-/// 从条目名取出资源 ID 和扩展名。传入的名字不带 assets/ 前缀。
-pub(super) fn asset_of_entry_name(name: &str) -> Option<(AssetId, String)> {
-    let (id, extension) = name.split_once('.')?;
-    if extension.is_empty() || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some((AssetId::from_hex(id)?, extension.to_string()))
 }
 
 // ─── 文档 ─────────────────────────────────────────────────────────
@@ -198,11 +154,6 @@ impl Document {
     pub fn subtree(&self, id: &str) -> Option<Blocks<'_>> {
         Some(Blocks::new(std::slice::from_ref(self.block(id)?)))
     }
-
-    /// 标题大纲：按文档顺序列出所有标题块，级别用 Block::heading_level 取。
-    pub fn headings(&self) -> Vec<&Block> {
-        self.iter().filter(|block| block.is_heading()).collect()
-    }
 }
 
 /// 块 ID 到位置的表。同一个 ID 出现两次时后一次覆盖，但这种文件在 parse 就被拒绝了。
@@ -283,34 +234,6 @@ mod tests {
         assert_eq!(
             document.asset(&AssetId::from_hex(&"0".repeat(32)).expect("是 32 个十六进制字符")),
             None
-        );
-    }
-
-    #[test]
-    fn an_asset_id_is_32_lowercase_hex_characters() {
-        let id = AssetId::from_hex("9f2c7b04d1e6a3c85b0f7d2e4a69c1b3").expect("合法的 ID");
-        assert_eq!(
-            id.entry_name("png"),
-            "assets/9f2c7b04d1e6a3c85b0f7d2e4a69c1b3.png"
-        );
-        assert_eq!(id.as_str(), "9f2c7b04d1e6a3c85b0f7d2e4a69c1b3");
-        assert_eq!(AssetId::from_hex("00"), None, "长度不对");
-        assert_eq!(
-            AssetId::from_hex("9F2C7B04D1E6A3C85B0F7D2E4A69C1B3"),
-            None,
-            "只认小写"
-        );
-        assert_eq!(
-            asset_of_entry_name("readme.txt"),
-            None,
-            "不是资源 ID 的名字不认"
-        );
-        assert_eq!(
-            asset_of_entry_name(&format!("{}.png", "a".repeat(32))),
-            Some((
-                AssetId::from_hex(&"a".repeat(32)).expect("合法的 ID"),
-                "png".to_string()
-            ))
         );
     }
 }

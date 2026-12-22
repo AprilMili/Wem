@@ -5,7 +5,9 @@
  * 顺序是先删、再改、再插、最后挪。每一步的位置都按前面几步做完之后的树来算，
  * 所以后端照着做的时候锚点都在。算不出来交回 null，调用方什么都别发。
  */
-import type { BlockChange, BlockNodeView, Position } from '@/types/knowledge'
+import type { BlockChange } from '@/api/generated/BlockChange'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { Position } from '@/api/generated/Position'
 import {
   findBlockById,
   flattenTree,

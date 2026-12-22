@@ -11,7 +11,8 @@ use wem_agent::agent::sessions::session::{AgentView, SessionView};
 use wem_agent::agent::tools::question::Question;
 use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 
-use wem_protocol::wire::agent::config::{AgentConfigView, ThinkingLevelView, ThinkingSourceView};
+use wem_protocol::settings::ThinkingLevelConfig;
+use wem_protocol::wire::agent::config::{AgentConfigView, ThinkingSourceView};
 use wem_protocol::wire::agent::context::{
     CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
     ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
@@ -19,7 +20,7 @@ use wem_protocol::wire::agent::context::{
 use wem_protocol::wire::agent::event::{AgentRunStateView, QuestionOptionView, UserQuestionView};
 use wem_protocol::wire::agent::model::ModelEntryView;
 
-use wem_protocol::wire::agent::kind::AgentKind;
+use wem_protocol::wire::agent::agent_kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use wem_protocol::wire::agent::permission::{
     ApprovalDecisionView, BehaviorView, DecisionReasonView, PermissionRuleView,
@@ -263,11 +264,11 @@ pub(crate) fn roster_entry_view(
         summary: summary.clone(),
         status: roster_status_view(status),
         model: model.clone(),
-        thinking: thinking_level_view(thinking.level),
+        thinking: thinking_level_config(thinking.level),
         thinking_source: thinking_source_view(thinking),
         thinking_levels: thinking_levels
             .iter()
-            .map(|level| thinking_level_view(*level))
+            .map(|level| thinking_level_config(*level))
             .collect(),
         running_tasks: *running_tasks,
         started_at: started_at.clone(),
@@ -560,19 +561,19 @@ fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentCon
     } = config;
     AgentConfigView {
         model: model.clone(),
-        thinking: thinking.map(thinking_level_view),
+        thinking: thinking.map(thinking_level_config),
         enabled_sources: enabled_sources.clone(),
     }
 }
 
-/// 思考档位与它的来源：域枚举 → 线上枚举（一一对应，与 daemon 的投影同一份）
-fn thinking_level_view(level: wem_agent_core::model::ThinkingLevel) -> ThinkingLevelView {
+/// 思考档位：域枚举 → 线上枚举（一一对应，与 daemon 的 outbound::thinking_level_config 同一份）
+fn thinking_level_config(level: wem_agent_core::model::ThinkingLevel) -> ThinkingLevelConfig {
     use wem_agent_core::model::ThinkingLevel as Domain;
     match level {
-        Domain::Off => ThinkingLevelView::Off,
-        Domain::Low => ThinkingLevelView::Low,
-        Domain::Medium => ThinkingLevelView::Medium,
-        Domain::High => ThinkingLevelView::High,
+        Domain::Off => ThinkingLevelConfig::Off,
+        Domain::Low => ThinkingLevelConfig::Low,
+        Domain::Medium => ThinkingLevelConfig::Medium,
+        Domain::High => ThinkingLevelConfig::High,
     }
 }
 
@@ -808,13 +809,13 @@ pub(crate) fn agent_config_from_request(
 }
 
 /// 思考档位：线上枚举 → 领域枚举（一一对应，与 daemon 的解参数同一份）
-pub(crate) fn thinking_level(level: ThinkingLevelView) -> wem_agent_core::model::ThinkingLevel {
+pub(crate) fn thinking_level(level: ThinkingLevelConfig) -> wem_agent_core::model::ThinkingLevel {
     use wem_agent_core::model::ThinkingLevel as Domain;
     match level {
-        ThinkingLevelView::Off => Domain::Off,
-        ThinkingLevelView::Low => Domain::Low,
-        ThinkingLevelView::Medium => Domain::Medium,
-        ThinkingLevelView::High => Domain::High,
+        ThinkingLevelConfig::Off => Domain::Off,
+        ThinkingLevelConfig::Low => Domain::Low,
+        ThinkingLevelConfig::Medium => Domain::Medium,
+        ThinkingLevelConfig::High => Domain::High,
     }
 }
 
@@ -822,11 +823,11 @@ pub(crate) fn thinking_level(level: ThinkingLevelView) -> wem_agent_core::model:
 pub(crate) fn model_entry_view(choice: &wem_agent::agent::catalog::ModelChoice) -> ModelEntryView {
     ModelEntryView {
         model: choice.model.clone(),
-        thinking: thinking_level_view(choice.thinking),
+        thinking: thinking_level_config(choice.thinking),
         thinking_levels: choice
             .thinking_levels
             .iter()
-            .map(|level| thinking_level_view(*level))
+            .map(|level| thinking_level_config(*level))
             .collect(),
     }
 }

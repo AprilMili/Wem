@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use wem_tui::daemon_api::DaemonApi;
+
 /// 连接端口：WEM_PORT 覆盖，否则协议默认值。
 pub fn resolve_port() -> u16 {
     std::env::var("WEM_PORT")
@@ -53,6 +55,25 @@ pub fn protocol_mismatch(server_protocol: u32) -> Option<String> {
              那是没重启的旧 daemon，请重启 daemon 后再连"
         )
     })
+}
+
+/// 连上 daemon 之后的兼容闸门：协议版本不一致交回提示（不许连），一致但两边构建
+/// 不同交回一行说明（不影响连接）。两个客户端模式共用这一条判据；版本号问不到就
+/// 不拦，后续 RPC 自己会报
+pub async fn server_notice(client: &dyn DaemonApi) -> Result<Option<String>, String> {
+    let Ok(server_protocol) = client.server_protocol_version().await else {
+        return Ok(None);
+    };
+    if let Some(message) = protocol_mismatch(server_protocol) {
+        return Err(message);
+    }
+    match client.server_version().await {
+        Ok(build) if build != wem_protocol::GIT_VERSION => Ok(Some(format!(
+            "（提示）daemon 构建 {build}，客户端 {}：仅记录，不影响连接",
+            wem_protocol::GIT_VERSION
+        ))),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]

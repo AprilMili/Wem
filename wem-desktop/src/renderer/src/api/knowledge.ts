@@ -14,16 +14,14 @@ import type { DocumentList } from './generated/DocumentList'
 import type { BlocksFromMarkdownResult } from './generated/BlocksFromMarkdownResult'
 import type { BlocksToMarkdownResult } from './generated/BlocksToMarkdownResult'
 import { rpcMethods, rpcNotifications } from './generated/rpcMethods'
-import { RpcError, wsClient } from './ws'
-import type {
-  BlockChange,
-  BlockNodeView,
-  DocumentSnapshot,
-  DocumentSummary,
-  Position,
-  SearchHitView,
-  WorkspaceInfoView,
-} from '@/types/knowledge'
+import { RpcError, wsClient } from './wsClient'
+import type { BlockChange } from './generated/BlockChange'
+import type { BlockNodeView } from './generated/BlockNodeView'
+import type { DocumentSnapshot } from './generated/DocumentSnapshot'
+import type { DocumentSummary } from './generated/DocumentSummary'
+import type { Position } from './generated/Position'
+import type { SearchHitView } from './generated/SearchHitView'
+import type { WorkspaceInfoView } from './generated/WorkspaceInfoView'
 
 // ─── 工作空间 ────────────────────────────────────────────────────────
 

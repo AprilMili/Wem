@@ -9,7 +9,7 @@
  */
 import { memo, useState, type ComponentType, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Loader2, Wrench } from 'lucide-react'
-import { blocksText, type ToolEntry } from '@/stores/chat-kit'
+import { blocksText, type ToolEntry } from '@/stores/chat'
 import { BlockView } from './chatBlocks'
 
 export interface ToolCardProps {

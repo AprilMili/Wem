@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::{AppError, WsSink, WsState, blocking, spawn_knowledge_broadcaster, ws_handler};
-use crate::config::settings;
+use crate::config::user_settings;
 use crate::init::DaemonContext;
 use crate::knowledge::Knowledge;
 use crate::process::retirement::retirement_watchdog;
@@ -26,14 +26,14 @@ fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> R
     spawn_knowledge_broadcaster(ctx.knowledge.clone(), connections.clone());
 
     let ws_routes = Router::new()
-        .route("/ws", get(ws_handler))
+        .route(wem_layout::WS_PATH, get(ws_handler))
         .with_state(WsState {
             daemon: ctx.daemon_state.clone(),
             knowledge: ctx.knowledge.clone(),
             connections,
             next_conn_id: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            settings: settings::SettingsState {
-                data_dir: std::path::PathBuf::from(&ctx.asset_data_root),
+            settings: user_settings::SettingsState {
+                data_dir: std::path::PathBuf::from(&ctx.data_dir),
             },
         });
 

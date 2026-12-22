@@ -3,7 +3,7 @@
  * 否则是一段 pre 加 highlight.js 的高亮。两边的框、头部和语言标签用同一组类名，长得一样。
  */
 import { useMemo } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { CodeBlock } from '../../editor/blocks/CodeBlock'
 import { getLanguageDisplayName } from '../../editor/blocks/codeblock/cm6-languages'
 import { codeLanguage } from '../../editor/core/node'

@@ -12,7 +12,7 @@
 import { create } from 'zustand'
 import { openWorkspace } from '@/api/knowledge'
 import { wemBridge } from '@/api/wemBridge'
-import { wsClient } from '@/api/ws'
+import { wsClient } from '@/api/wsClient'
 import { describeConnectionFailure } from '@/api/daemonStatus'
 import { useFolderStore } from '@/stores/folderStore'
 

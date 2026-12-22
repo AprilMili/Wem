@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use wem_protocol::wire::agent::config::ThinkingLevelView;
+use wem_protocol::settings::ThinkingLevelConfig;
 use wem_protocol::wire::agent::event::QuestionReplyView;
 use wem_protocol::wire::agent::model::ModelEntryView;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
@@ -111,7 +111,7 @@ pub(crate) enum BackendCommand {
         model: String,
         /// 同一次请求里要设的会话级思考档位（模型浮层里按过 ←/→ 才有）：
         /// None = 不改会话档。带 agent_id 时一定是 None——daemon 不接受两者同现
-        thinking: Option<ThinkingLevelView>,
+        thinking: Option<ThinkingLevelConfig>,
     },
     SetDefaultModel {
         model: String,
@@ -414,7 +414,7 @@ pub(crate) enum CommandOutcome {
         agent_id: Option<String>,
         model: String,
         /// 同一次请求里设的会话级思考档位（None = 没动档位）
-        thinking: Option<ThinkingLevelView>,
+        thinking: Option<ThinkingLevelConfig>,
         result: Result<(), String>,
     },
     DefaultModelSet {

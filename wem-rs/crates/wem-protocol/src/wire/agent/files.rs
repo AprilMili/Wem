@@ -40,10 +40,8 @@ pub struct FileContentView {
     pub version: String,
     /// 文件总大小（字节）：截断时前端据此显示「已截断，打开全部」
     pub size_bytes: u64,
-    /// 二进制文件不给正文，只给这个标记
+    /// 二进制文件不给正文，只给这个标记（正文为空串，不做转码：认不出的字节按二进制处理）
     pub is_binary: bool,
-    /// "utf-8" 或 "binary"。不做转码：认不出的字节按二进制处理
-    pub encoding: String,
     /// 正文；二进制时为空串，被截断时是前面那一段
     pub content: String,
     /// 内容没给全（超字节上限或行上限）

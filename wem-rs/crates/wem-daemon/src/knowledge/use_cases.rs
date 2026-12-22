@@ -8,7 +8,7 @@ use wem_knowledge::tree::{BlockNode, DocTree};
 use wem_knowledge::workspace::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
 use super::UseCaseError;
-use super::events::KnowledgeEvent;
+use super::knowledge_event::KnowledgeEvent;
 use super::workspaces::{Knowledge, OpenWorkspace};
 
 /// 搜正文缺省回多少条

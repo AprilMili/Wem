@@ -10,4 +10,3 @@ pub mod rows;
 mod store;
 
 pub use store::{DocEntry, FileFacts, IndexError, IndexStore, SearchHit};
-pub use wem_db::{DocRows, RefKind};

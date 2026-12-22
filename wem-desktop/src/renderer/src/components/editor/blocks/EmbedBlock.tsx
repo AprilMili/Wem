@@ -10,7 +10,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { BlockLookupView } from '@/api/generated/BlockLookupView'
 import { lookupBlocks } from '@/api/knowledge'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { goTo, useEditorSession } from '../core/session'
 import { textOf } from '../core/node'
 import { useWindowStore } from '@/layout/windowStore'

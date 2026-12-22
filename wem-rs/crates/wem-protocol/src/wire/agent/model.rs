@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::config::ThinkingLevelView;
+use crate::settings::ThinkingLevelConfig;
 
 /// 模型清单条目（`<端点 id>/<模型>`）的模型部分：端点 id 不含 `/`，按第一个 `/`
 /// 切开取后半；没有 `/` 的串原样返回
@@ -17,10 +17,10 @@ pub struct ModelEntryView {
     /// 选择串 `<端点 id>/<模型>`（客户端直接显示它，选中后原样发回）
     pub model: String,
     /// 这个模型能选的思考档：关闭恒在排头，加上声明支持的（不思考的模型只有 off）
-    pub thinking_levels: Vec<ThinkingLevelView>,
+    pub thinking_levels: Vec<ThinkingLevelConfig>,
     /// 会话跟随下层时这个模型的生效档：模型默认 > 端点默认 > 全局默认，已按支持集
     /// 夹取（/model 浮层上「不设会话档会落哪一档」就是它）
-    pub thinking: ThinkingLevelView,
+    pub thinking: ThinkingLevelConfig,
 }
 
 /// agent.model.list 的返回：客户端模型下拉 / /model 浮层的数据源。
@@ -42,7 +42,7 @@ pub struct ProviderModelsView {
 #[cfg(test)]
 mod tests {
     use super::{ModelEntryView, ModelListView};
-    use crate::wire::agent::config::ThinkingLevelView;
+    use crate::settings::ThinkingLevelConfig;
     use serde_json::json;
 
     /// 清单每条的线上形状：选择串、能选的档、跟随下层时的生效档
@@ -51,8 +51,8 @@ mod tests {
         let list = ModelListView {
             models: vec![ModelEntryView {
                 model: "qwen/qwen4".into(),
-                thinking_levels: vec![ThinkingLevelView::Off],
-                thinking: ThinkingLevelView::Off,
+                thinking_levels: vec![ThinkingLevelConfig::Off],
+                thinking: ThinkingLevelConfig::Off,
             }],
             model: "qwen/qwen4".into(),
         };

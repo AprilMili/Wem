@@ -85,8 +85,9 @@ impl Package {
         Self::from_document(Document::open(path).map_err(read_error)?)
     }
 
-    /// 写成一个包。先校验块树，不合法的树不写。
-    pub fn write(&self) -> Result<Vec<u8>, PackageError> {
+    /// 测试里看一个包写出来的字节，先过一遍块树校验。生产写盘只走 save。
+    #[cfg(test)]
+    fn write(&self) -> Result<Vec<u8>, PackageError> {
         self.to_document()?.to_bytes().map_err(write_error)
     }
 

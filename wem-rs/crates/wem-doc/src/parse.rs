@@ -10,8 +10,9 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::archive::{self, ArchiveEntry, ArchiveError};
+use crate::asset::{ASSET_DIR, Asset, asset_of_entry_name};
 use crate::body::{self, BodyError, without_bom};
-use crate::document::{ASSET_DIR, Asset, Document, Unrecognized, asset_of_entry_name};
+use crate::document::{Document, Unrecognized};
 use crate::manifest::{MANIFEST_ENTRY, Manifest};
 
 #[derive(Debug, thiserror::Error)]

@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-use super::capabilities::prefixed_name;
+use super::mcp_capabilities::prefixed_name;
 use super::pagination;
 use super::resources::{render_contents, spill_blob};
 use super::transport::{McpServiceHandle, within};

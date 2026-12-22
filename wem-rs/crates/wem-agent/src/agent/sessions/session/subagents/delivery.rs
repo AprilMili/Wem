@@ -60,7 +60,7 @@ impl Session {
             changed = true;
             tracing::info!(agent = %key, "子 agent 空闲休眠：runtime 已释放，唤醒时从执行流重放");
             if let Some(db) = self.deps.db.as_ref() {
-                crate::repo::agent_repo::update_status(db, &key, "hibernated", "");
+                crate::repo::agent_repo::update_status(db, &key, "hibernated");
             }
         }
         if changed {
@@ -181,7 +181,6 @@ impl Session {
                     &agent_id,
                     AgentRunState::Running.as_str(),
                     &entry.summary,
-                    "",
                 );
             }
         }
@@ -189,8 +188,8 @@ impl Session {
         Ok(())
     }
 
-    /// 子 agent 发消息给主 agent（send_to_main 子→主方向）：
-    /// 询问或通告结束。注入主 agent 上下文
+    /// 子 agent 主动给主 agent 发消息（send_to_main 子→主方向）：
+    /// 提问、进度或结果汇总。注入主 agent 上下文
     pub async fn sub_send_to_main(
         self: &Arc<Self>,
         from_id: &str,
@@ -205,13 +204,9 @@ impl Session {
             .get(&agent_id)
             .map(|entry| entry.value().clone())
             .ok_or_else(|| format!("子 agent {agent_id} 不存在"))?;
-        let runtime = {
-            let entry = entry.lock().await;
-            entry
-                .runtime
-                .clone()
-                .ok_or_else(|| format!("子 agent {agent_id} 已休眠"))?
-        };
+        if entry.lock().await.runtime.is_none() {
+            return Err(format!("子 agent {agent_id} 已休眠"));
+        }
         let Some(_lease) = self.work_lease().await else {
             return Err("会话正在关闭，消息未送达".to_string());
         };
@@ -223,7 +218,6 @@ impl Session {
                 text.to_string(),
             ),
         );
-        runtime.lock().await.mark_sent_to_main();
         Ok(())
     }
 }

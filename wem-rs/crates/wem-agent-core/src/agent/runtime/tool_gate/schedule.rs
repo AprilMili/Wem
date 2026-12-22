@@ -3,9 +3,9 @@
 use crate::agent::runtime::tool_batch::PendingToolCall;
 use crate::agent::tools::AgentToolSet;
 
-use super::ToolFootprint;
-use super::ToolGate;
+use super::gate::ToolGate;
 use super::judge::Scheduled;
+use super::outcome::ToolFootprint;
 
 /// 两条调用的路径面是否相交。同批里相交的那些按声明顺序串行（见 run_calls）：
 /// 后一条的写不能把前一条的改动盖掉，读也要看得见先前的写。要不要审批与这条

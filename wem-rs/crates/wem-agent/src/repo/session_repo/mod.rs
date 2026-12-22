@@ -9,7 +9,7 @@
 //! |------|--------|
 //! | append.rs | 追加事实：消息与历史操作在同一事务提交，会话索引随同维护 |
 //! | recovery.rs | 崩溃恢复：建登记行（索引行唯一的建行处）、排队输入入队与认领转正 |
-//! | projection.rs | 读投影：日志折叠成各视图、历史分页、回退点、会话列表 |
+//! | projection/ | 读投影：日志（log）、有效视图（effective_view）、展示视图（timeline_view）、历史分页（history_page）、回退点（rewind_points）、会话列表（session_list） |
 //!
 //! 会话销毁（六张表一次删净）的事务在 wem-db 的 delete_session_facts 里，这里只转出。
 

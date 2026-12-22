@@ -14,7 +14,7 @@ use futures::stream;
 use crate::agent::runtime::component_set::{self, ComponentSet};
 use crate::agent::runtime::profile::AgentProfile;
 use crate::agent::runtime::{AgentRuntime, ContextManager, ContextPolicy, UserContext};
-use crate::agent::tools::context::ToolContext;
+use crate::agent::tools::tool_context::ToolContext;
 
 // ─── 最小运行时 ────────────────────────────────────────────────
 
@@ -188,7 +188,7 @@ pub(crate) fn unique_scope_id(label: &str) -> String {
 /// 装一个假的 MCP 来源（一个 operation）。可选来源的用例靠它：内核自带的
 /// 来源全是核心能力，可选来源只剩 MCP 这一种，没有内置的可选来源可借。
 pub(crate) fn install_optional_source(
-    reg: &crate::agent::tools::registry::ToolRegistry,
+    reg: &crate::agent::tools::tool_registry::ToolRegistry,
     server: &str,
     operation: &str,
 ) {
@@ -518,10 +518,6 @@ impl TestPrompt {
 }
 
 impl crate::agent::loop_prompt::LoopPrompt for TestPrompt {
-    fn nudge_stalled(&self) -> String {
-        "<nudge-stalled>".into()
-    }
-
     fn tool_calls_incomplete(&self, errors: &str) -> String {
         format!("<tool-calls-incomplete:{errors}>")
     }
@@ -846,16 +842,16 @@ impl crate::agent::background::BackgroundNotify for RecordingNotify {
 /// effective_context_budget_tokens 的 None 同口径）；其余能力测试不区分，给一份常见值
 pub(crate) fn test_capabilities(
     context_window: Option<u32>,
-) -> crate::model::capabilities::ModelCapabilities {
-    crate::model::capabilities::ModelCapabilities {
+) -> crate::model::model_capabilities::ModelCapabilities {
+    crate::model::model_capabilities::ModelCapabilities {
         context_window: context_window.unwrap_or(crate::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS),
         max_output: 16_384,
-        input: crate::model::capabilities::ModelInput {
+        input: crate::model::model_capabilities::ModelInput {
             text: true,
             image: false,
         },
         thinking_levels: Vec::new(),
-        cost: crate::model::capabilities::ModelCost::default(),
+        cost: crate::model::model_capabilities::ModelCost::default(),
     }
 }
 

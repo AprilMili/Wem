@@ -4,12 +4,12 @@
 //! 的存储出口在 wem-agent；
 //! 工具测试共用的夹具在 crate 根的 tests 子树（crate::tests）。
 
-pub mod args;
-pub(crate) mod artifact;
-pub mod context;
+pub(crate) mod artifact_store;
 pub mod interface;
 pub(crate) mod pairing;
-pub mod registry;
 pub mod result;
 pub(crate) mod spec;
+pub mod tool_args;
+pub mod tool_context;
+pub mod tool_registry;
 pub(crate) mod tool_surface;

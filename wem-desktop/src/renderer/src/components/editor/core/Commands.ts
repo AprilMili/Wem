@@ -7,13 +7,11 @@
  *
  * 块的 ID 由前端按协议的格式生成，乐观更新时放进树里的块就是最终的那个块。
  */
-import type {
-  BlockChange,
-  BlockNodeView,
-  BlockType,
-  DocumentSnapshot,
-  Position,
-} from '@/types/knowledge'
+import type { BlockChange } from '@/api/generated/BlockChange'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { DocumentSnapshot } from '@/api/generated/DocumentSnapshot'
+import type { Position } from '@/api/generated/Position'
+import type { BlockType } from '@/types/blockType'
 import * as api from '@/api/knowledge'
 import {
   findBlockById,

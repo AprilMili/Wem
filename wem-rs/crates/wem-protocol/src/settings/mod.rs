@@ -8,24 +8,26 @@
 //! 的 is_masked_key 与 api/methods/secrets）、缺省值的计算与落盘（config/file）
 //! 都在写文件的那一端，即 wem-daemon。
 
-mod audio;
-mod config;
-mod context;
+mod audio_config;
+mod context_limits;
+mod context_policy;
 mod hook;
-mod mcp;
+mod mcp_server;
 mod provider;
 mod secrets;
+mod wem_config;
 
-pub use audio::{AudioBackend, AudioConfig, AudioProvider};
-pub use config::{
-    AgentSettings, CompactionConfig, Config, DatabaseConfig, HarnessConfig, HarnessConfigTable,
-    RouteConfig,
-};
-pub use context::{ContextLimits, ContextPolicy};
+pub use audio_config::{AudioBackend, AudioConfig, AudioProvider};
+pub use context_limits::ContextLimits;
+pub use context_policy::ContextPolicy;
 pub use hook::{HookConfig, HookEvent};
-pub use mcp::McpServerConfig;
+pub use mcp_server::McpServerConfig;
 pub use provider::{
     EndpointInfo, ModelApiKind, ModelCapabilities, ModelCost, ModelInfo, ModelInput,
     ThinkingLevelConfig, normalize_model,
 };
 pub use secrets::MASKED_KEY_PREFIX;
+pub use wem_config::{
+    AgentSettings, CompactionConfig, Config, DatabaseConfig, HarnessConfig, HarnessConfigTable,
+    RouteConfig,
+};

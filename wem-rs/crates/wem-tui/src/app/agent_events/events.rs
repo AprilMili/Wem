@@ -593,7 +593,7 @@ mod tests {
 
         // 服务端落库的同一形态（同一份来源 → 消息）交给历史重建
         let persisted = source.message("[sub agent 检索员] 找到了三个候选");
-        let rebuilt = crate::app::session::ops::rebuild_entries(&[persisted]);
+        let rebuilt = crate::app::session::rebuild_entries(&[persisted]);
         assert!(
             matches!(rebuilt.last(), Some(ChatEntry::SystemInfo { text }) if text == expected),
             "重建路径应投影出同样的条目"

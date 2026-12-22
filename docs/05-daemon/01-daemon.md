@@ -139,9 +139,9 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 | `api/wire` | 连接的生命周期（握手、回环绑定、Origin 校验）、回包形状、订阅与 `epoch+seq` 续传、每连接的发送队列 |
 | `api/methods` | 一个协议命名空间一个文件：`session`、`sessions`、`agent`、`info`（`server.info` / `folder.info`）、`workspaces`、`documents`、`blocks`、`assets`、`audio`、`settings`。每个函数只解参数、调应用层、翻错误 |
 | `api/wire/stream` | 每连接的发送队列（sink）、订阅与续传（subscription）、事件投影与知识库变更广播（projection） |
-| `config/settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
+| `config/user_settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
 | `config/file` | `wem.json` 的查找、解析、快照、原子写，缺省值的补齐 |
-| `config/watch` | 文件监视、防抖、把新配置交给 `config::commit`（提交与落盘顺序在 `config/commit.rs`） |
+| `config/hot_reload` | 文件监视、防抖、把新配置交给 `config::commit`（提交与落盘顺序在 `config/commit.rs`） |
 | `config/validate` | 落盘前的取值校验（`validate_mcp_servers`）与判定「这是不是打码值」（`is_masked_key`，前缀来自协议层的 `MASKED_KEY_PREFIX`）：非法输入退回表单，不写进文件 |
 | `mcp_align` | MCP 对齐的后台循环：保存与热重载只投递最新的 server 列表，连续改动合并成首轮加收尾一轮 |
 | `process/process_lifetime` | 进程生命周期兜底（`install`）：Windows 上把 daemon 放进 `KILL_ON_JOB_CLOSE` 的 Job Object，daemon 退出或被杀时它派生的 shell / hook / MCP 进程一起清理 |

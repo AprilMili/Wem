@@ -6,7 +6,7 @@
  * 设置界面保存配置后热重载，需手动 refresh。
  */
 import { create } from 'zustand'
-import { wsClient } from '@/api/ws'
+import { wsClient } from '@/api/wsClient'
 import { listModels, modelPart } from '@/api/agent'
 
 interface ModelStore {

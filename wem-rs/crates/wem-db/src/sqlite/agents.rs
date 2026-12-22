@@ -91,12 +91,11 @@ pub(super) fn update_agent_status(
     conn: &Connection,
     id: &str,
     status: &str,
-    outcome_summary: &str,
     now: &str,
 ) -> Result<(), RepoError> {
     conn.execute(
-        "UPDATE agents SET status = ?2, outcome_summary = ?3, updated_at = ?4 WHERE id = ?1",
-        params![id, status, outcome_summary, now],
+        "UPDATE agents SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, status, now],
     )?;
     Ok(())
 }
@@ -106,35 +105,26 @@ pub(super) fn update_agent_summary(
     id: &str,
     status: &str,
     summary: &str,
-    outcome_summary: &str,
     now: &str,
 ) -> Result<(), RepoError> {
     conn.execute(
         "UPDATE agents
-            SET summary = ?2, status = ?3, outcome_summary = ?4, updated_at = ?5
+            SET summary = ?2, status = ?3, updated_at = ?4
           WHERE id = ?1",
-        params![id, summary, status, outcome_summary, now],
+        params![id, summary, status, now],
     )?;
     Ok(())
 }
 
 /// 释放子 agent：先清它的排队输入，再置 released；日志保留为归档。自带事务
-pub(super) fn release_agent(
-    conn: &Connection,
-    id: &str,
-    summary: &str,
-    now: &str,
-) -> Result<(), RepoError> {
+pub(super) fn release_agent(conn: &Connection, id: &str, now: &str) -> Result<(), RepoError> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM agent_inputs WHERE agent_id = ?1", [id])?;
     tx.execute(
         "UPDATE agents
-            SET status = 'released', settled_at = ?2,
-                updated_at = ?2,
-                outcome_summary = CASE WHEN outcome_summary IS NULL OR outcome_summary = ''
-                                       THEN ?3 ELSE outcome_summary END
+            SET status = 'released', settled_at = ?2, updated_at = ?2
           WHERE id = ?1 AND status != 'released'",
-        params![id, now, summary],
+        params![id, now],
     )?;
     tx.commit()?;
     Ok(())
@@ -146,7 +136,7 @@ pub(super) fn agents_in_session(
     session_id: &str,
 ) -> Result<Vec<AgentRow>, RepoError> {
     let mut stmt = conn.prepare(
-        "SELECT id, origin_session, parent, kind, name, summary, status, outcome_summary, started_at, settled_at
+        "SELECT id, origin_session, parent, kind, name, summary, status, started_at, settled_at
          FROM agents WHERE origin_session = ?1 ORDER BY started_at DESC",
     )?;
     let rows = stmt.query_map(params![session_id], |row| {
@@ -158,9 +148,8 @@ pub(super) fn agents_in_session(
             name: row.get(4)?,
             summary: row.get(5)?,
             status: row.get(6)?,
-            outcome_summary: row.get(7)?,
-            started_at: row.get(8)?,
-            settled_at: row.get(9)?,
+            started_at: row.get(7)?,
+            settled_at: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -169,8 +158,7 @@ pub(super) fn agents_in_session(
 /// 启动恢复：残留 running 的子 agent → interrupted（执行随旧 daemon 已死）
 pub(super) fn recover_interrupted_agents(conn: &Connection, now: &str) -> Result<usize, RepoError> {
     Ok(conn.execute(
-        "UPDATE agents SET status = 'interrupted', outcome_summary = 'daemon 重启',
-                           settled_at = ?1, updated_at = ?1
+        "UPDATE agents SET status = 'interrupted', settled_at = ?1, updated_at = ?1
          WHERE kind = 'sub' AND status = 'running'",
         params![now],
     )?)

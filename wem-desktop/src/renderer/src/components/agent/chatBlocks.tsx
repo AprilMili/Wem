@@ -16,8 +16,8 @@ import { BlockTreeView, type BlockDecorator } from '@/components/block/BlockTree
 import { blockSource, markdownToBlocks, rootBlockOf } from '@/components/block/markdownToBlocks'
 import { useFolderStore } from '@/stores/folderStore'
 import { useSettingsStore } from '@/stores/settingsStore'
-import type { BlockNodeView } from '@/types/knowledge'
-import type { Block } from '@/stores/chat-kit'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { Block } from '@/stores/chat'
 import { markdownOfSelection, selectedBlocks, type BlockSelection } from './blockSelection'
 
 /**

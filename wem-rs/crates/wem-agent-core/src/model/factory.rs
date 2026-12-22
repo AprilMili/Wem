@@ -1,6 +1,6 @@
 ﻿use std::sync::Arc;
 
-use crate::model::api::{anthropic, chat, responses};
+use crate::model::model_api::{anthropic, chat, responses};
 use crate::model::{EndpointConfig, ModelApi, ModelApiKind};
 
 /// 造法：用哪种报文（协议）+ 一份端点配置 → 一个协议适配器，装配时交进登记表。

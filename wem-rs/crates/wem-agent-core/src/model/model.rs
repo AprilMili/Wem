@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::model::api::ModelApi;
-use crate::model::capabilities::ModelCapabilities;
+use crate::model::model_api::ModelApi;
+use crate::model::model_capabilities::ModelCapabilities;
 
 /// 这一轮用的模型：叫什么、能做什么、怎么跟它说话。
 ///

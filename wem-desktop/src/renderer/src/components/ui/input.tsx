@@ -1,6 +1,6 @@
 import * as React from 'react'
 
-import { cn } from '@/lib/utils'
+import { cn } from '@/lib/cn'
 
 /** shadcn/ui Input（标准版） */
 function Input({ className, type, ...props }: React.ComponentProps<'input'>) {

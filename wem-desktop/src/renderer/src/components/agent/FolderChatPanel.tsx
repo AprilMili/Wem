@@ -15,20 +15,19 @@ import { fileBaseName } from '@/lib/paths'
 import { isElectron } from '@/api/fs'
 import { Button } from '@/components/ui/button'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
-import { ChatView, type ChatCommand } from './ChatView'
+import { ChatView } from './ChatView'
+import { COMMON_COMMANDS, type ChatCommand } from './slashCommands'
 import { TaskCard } from './TaskCard'
-import { emptyContext, type Entry, type ThinkingLevel } from '@/stores/chat-kit'
-import type { ApprovalDecision, QuestionAnswerView } from '@/api/types'
+import { emptyContext, type Entry, type ThinkingLevel } from '@/stores/chat'
+import type { ApprovalDecision } from '@/api/agent'
+import type { QuestionAnswerView } from '@/api/generated/QuestionAnswerView'
 import type { RosterEntryView } from '@/api/generated/RosterEntryView'
 import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
 import type { ReactNode } from 'react'
 
 const FOLDER_COMMANDS: ChatCommand[] = [
   { name: '/new', desc: '新建会话' },
-  { name: '/model', desc: '切换模型 / 思考' },
-  { name: '/compact', desc: '压缩上下文' },
-  { name: '/permissions', desc: '查看权限规则' },
-  { name: '/clear', desc: '清空当前对话' },
+  ...COMMON_COMMANDS,
 ]
 
 /** 分片还没建好（刚挂上那一瞬）时用的空上下文：稳定引用，不让 ChatView 每次渲染换身份 */
@@ -77,9 +76,7 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
   const onCommand = useCallback(
     (name: string) => {
       if (name === '/new') newChatInCurrentFolder()
-      else if (name === '/compact') void actions.compact(tabKey)
-      else if (name === '/permissions') void actions.showPermissions(tabKey)
-      else if (name === '/clear') actions.clearEntries(tabKey)
+      else actions.runCommand(tabKey, name)
     },
     [actions, tabKey],
   )

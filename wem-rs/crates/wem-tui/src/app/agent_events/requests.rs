@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use wem_protocol::wire::agent::config::ThinkingLevelView;
+use wem_protocol::settings::ThinkingLevelConfig;
 use wem_protocol::wire::agent::event::{QuestionReplyView, QuestionResolutionView};
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::run::InboundSourceView;
@@ -210,7 +210,7 @@ impl App {
     pub(crate) fn request_session_model(
         &mut self,
         model: String,
-        thinking: Option<ThinkingLevelView>,
+        thinking: Option<ThinkingLevelConfig>,
     ) {
         let session_id = self.agent.session_id.clone();
         let agent_id = match &self.units.observe {

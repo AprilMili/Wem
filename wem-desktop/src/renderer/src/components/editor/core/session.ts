@@ -5,7 +5,7 @@
  * 办法打开那一篇，再写下要停的块，编辑器拿到树之后滚过去、聚焦。
  */
 import { create } from 'zustand'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 
 interface EditorSession {
   /** 打开的文档。没有打开的是 null。 */

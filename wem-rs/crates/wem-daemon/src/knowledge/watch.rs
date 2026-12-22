@@ -7,7 +7,7 @@ use notify::Watcher;
 use tokio::sync::broadcast;
 use wem_knowledge::workspace::Workspace;
 
-use super::events::KnowledgeEvent;
+use super::knowledge_event::KnowledgeEvent;
 use super::workspaces::{Knowledge, OpenError, OpenWorkspace};
 
 /// 文件变了之后等这么久再扫。编辑器存一次盘会连着触发好几个事件，等它们停下来。

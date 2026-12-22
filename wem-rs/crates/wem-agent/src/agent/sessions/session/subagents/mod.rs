@@ -1,7 +1,7 @@
 //! Session 子 Agent 池。这里放池本身（占用、恢复、名额）；其余按变化方向各占一个文件：
 //! - spawn.rs：派发与造人（spawn_agent / spawn_copy_agent / fork 共用的路径）
 //! - observe.rs：成员的观察任务——一轮结束（RunSettled）就回待机、落库、通知主 agent
-//! - lifecycle.rs：打断、停止、释放
+//! - subagent_lifecycle.rs：打断、停止、释放
 //! - fork.rs：克隆主 agent 成子 agent，主 agent 让出前台
 //! - delivery.rs：主到子、子到主的投递，空闲子 agent 的休眠
 //!
@@ -18,17 +18,18 @@ use tokio::sync::Mutex;
 
 use crate::agent::message::AgentMessage;
 
+use crate::agent::prompt::SubAgentState;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
 use crate::agent::sessions::channels::SessionChannels;
-use crate::agent::sessions::notice_bus::{Notice, SubAgentState};
+use crate::agent::sessions::notice_bus::Notice;
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
 mod delivery;
 mod fork;
-mod lifecycle;
 mod observe;
 mod spawn;
+mod subagent_lifecycle;
 
 impl Session {
     /// 成员入表并起它的观察任务。三条入表路径（spawn、fork、装载恢复）共用：
@@ -44,11 +45,12 @@ impl Session {
         self.observe_member(agent_id, stream, observer_cancel);
     }
 
-    /// 子 agent 的状态变化经通知总线告诉主 agent；措辞与叫醒规则在 SubAgentState
+    /// 子 agent 的状态变化经通知总线告诉主 agent；正文从产品的文案出口取
     pub(super) async fn notify_sub_agent_state(&self, agent_id: &str, state: SubAgentState) {
         let name = self.agent_label(agent_id).await;
+        let text = self.deps.prompt.sub_agent_state(state);
         self.inbox
-            .notify(Notice::sub_agent_state(agent_id, name, state));
+            .notify(Notice::sub_agent_state(agent_id, name, text));
     }
 
     /// 池占用（已用, 上限）。agent_list 用它提示「接近上限，考虑释放」——

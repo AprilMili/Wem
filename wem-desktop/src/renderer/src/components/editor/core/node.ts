@@ -8,7 +8,8 @@
  */
 // 相对路径带 .ts 后缀：这个文件在 node --test 里也跑，那边不认 @/ 别名
 import { BLOCK_CHILDREN } from '../../../api/generated/blockRules.ts'
-import type { BlockNodeView, BlockType } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { BlockType } from '@/types/blockType'
 
 // ─── ID ──────────────────────────────────────────────────────────
 

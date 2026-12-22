@@ -7,6 +7,7 @@
 #![warn(unreachable_pub)]
 
 mod archive;
+mod asset;
 mod block;
 mod body;
 mod document;
@@ -18,8 +19,9 @@ mod write;
 mod tests;
 
 pub use archive::{ArchiveEntry, ArchiveError};
-pub use block::{Block, BlockType, Blocks};
+pub use asset::{Asset, AssetId};
+pub use block::{Block, Blocks};
 pub use body::BodyError;
-pub use document::{Asset, AssetId, Document, Unrecognized};
+pub use document::{Document, Unrecognized};
 pub use parse::ParseError;
 pub use write::WriteError;

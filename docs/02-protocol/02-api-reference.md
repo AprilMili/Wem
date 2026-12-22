@@ -96,7 +96,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "enabled_sources": ["mcp:github"], // string[]，可选：创建时启用的可选来源
   "global": false,                  // bool，可选：true = 全局助手会话（folder 归 null）
   "thinking": "high"                // "off" | "low" | "medium" | "high"，可选：会话级思考档位
-                                    //   不给 = 跟随下层；四层与夹取规则见 ../agent-service/03-model-endpoints/01-endpoints-and-selection.md
+                                    //   不给 = 跟随下层；四层与夹取规则见 ../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md
 }
 ```
 
@@ -568,7 +568,7 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`model`、`endpoints`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
 
-`[agent].model`（以及 `compaction.model`）的写法、解析与报错见 [端点与选择](../agent-service/03-model-endpoints/01-endpoints-and-selection.md)；写错在写盘时就被拒，不等到第一轮。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
+`[agent].model`（以及 `compaction.model`）的写法、解析与报错见 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)；写错在写盘时就被拒，不等到第一轮。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
 
 `mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 
@@ -627,11 +627,11 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 块树、位置、改动这几种形状从协议类型生成到前端的 `generated/` 目录，字段以那里为准。下面用到三个：
 
-- `DocTree`：一篇文档。`id`、`type`（恒为 `doc`）、`title`、`props`、`children`。
-- `BlockNode`：一个块。`id`、`type`、`content`、`ref`、`props`、`children`。`type` 的取值是 snake_case，和块模型里的类型名一致。
+- `DocTreeView`：一篇文档。`id`、`type`（恒为 `doc`）、`title`、`props`、`children`。
+- `BlockNodeView`：一个块。`id`、`type`、`content`、`ref`、`props`、`children`。`type` 的取值是 snake_case，和块模型里的类型名一致。
 - `Position`：把一个块放到哪里。`parent` 是要挂进去的父块，不给就是文档根。`after` 和 `before` 是同一层里的锚点，都不给就排到最后。
 
-每次打开或改完拿回的是 `DocumentSnapshot`：`{ "document": DocTree, "version": "…" }`。
+每次打开或改完拿回的是 `DocumentSnapshot`：`{ "document": DocTreeView, "version": "…" }`。
 
 ### 工作空间 — 初始化和打开
 
@@ -745,7 +745,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 复制、导出走这里。块和文字的换算只有内核一份，界面不自己写。
 
-**请求参数**：`{ "blocks": [ … ] }`，几个块连子块，形状同 `BlockNode`。不碰文档，所以不带 `workspace`。
+**请求参数**：`{ "blocks": [ … ] }`，几个块连子块，形状同 `BlockNodeView`。不碰文档，所以不带 `workspace`。
 
 **返回体**：`{ "markdown": "## 标题\n\n- 一\n" }`，块之间空一行。
 

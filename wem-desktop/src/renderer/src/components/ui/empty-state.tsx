@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from 'react'
-import { cn } from '@/lib/utils'
+import { cn } from '@/lib/cn'
 
 /**
  * 空状态：32px 的图标（muted）+ 一句话（13px）+ 一个主按钮，在容器里垂直居中。

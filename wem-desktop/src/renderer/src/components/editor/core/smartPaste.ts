@@ -5,7 +5,8 @@
  * 挪到最后。界面先改，落盘排进编辑器的队列。Markdown 切成块在内核（blocks.from_markdown），
  * 这里只管落位。
  */
-import type { BlockNodeView, BlockType } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { BlockType } from '@/types/blockType'
 import * as api from '@/api/knowledge'
 import type { CommandContext } from './Commands'
 import { findBlockById, insertAfter, parentOf, updateBlockInTree } from './BlockOperations'

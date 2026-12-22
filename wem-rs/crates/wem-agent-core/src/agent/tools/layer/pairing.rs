@@ -179,7 +179,7 @@ fn normalize_tool_inputs(messages: &mut [AgentMessage]) {
             continue;
         };
         if !input.is_object() {
-            *input = crate::agent::tools::args::into_object(std::mem::take(input));
+            *input = crate::agent::tools::tool_args::into_object(std::mem::take(input));
         }
     }
 }

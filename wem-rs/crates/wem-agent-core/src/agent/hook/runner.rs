@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use super::decision::{
+use super::hook::Hook;
+use super::hook_decision::{
     HookDecision, HookOutcome, classify_output, failure_outcome, protocol_exit_code,
 };
-use super::event::HookEvent;
-use super::hook::Hook;
+use super::hook_event::HookEvent;
 
 /// 单个 hook 的超时（脚本挂死的防线）
 const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

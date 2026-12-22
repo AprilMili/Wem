@@ -1,4 +1,4 @@
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { InlineText } from './InlineText'
 
 export function ParagraphView({ block }: { block: BlockNodeView }) {

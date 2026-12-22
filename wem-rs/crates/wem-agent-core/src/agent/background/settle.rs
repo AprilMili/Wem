@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::background_registry::BackgroundRegistry;
 use super::handoff::BackgroundHandoff;
 use super::output::BackgroundOutput;
-use super::registry::BackgroundRegistry;
 use super::task::{BackgroundFailureReason, BackgroundGuard, BackgroundStatus, BackgroundTask};
 
 /// 终态登记行保留条数上限（防无限增长；最旧的先出，输出文件一并清理）

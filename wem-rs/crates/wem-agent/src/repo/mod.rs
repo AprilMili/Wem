@@ -8,7 +8,7 @@
 
 pub mod agent_repo;
 pub mod background_repo;
-mod init;
+mod repo_init;
 pub mod session_repo;
 
-pub use init::{Db, init_db, init_memory_db};
+pub use repo_init::{Db, init_db, init_memory_db};

@@ -1,0 +1,297 @@
+/**
+ * 历史重建的单元测试（node --test 跑，不碰 DOM / 不碰 store）
+ *
+ * 三条要守住的：块不丢（思考/图片/未知块）、历史与实时走同一套归约、
+ * key 取自协议身份（重建多少次都一样）。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { emptyContext, type Entry } from './entry.ts'
+import { applyEvent } from './events.ts'
+import { entriesOf } from './history.ts'
+import type { AgentEvent } from '../../api/generated/AgentEvent.ts'
+import type { AgentHistoryPageView } from '../../api/generated/AgentHistoryPageView.ts'
+import type { ContentBlockView } from '../../api/generated/ContentBlockView.ts'
+import type { MessageView } from '../../api/generated/MessageView.ts'
+
+/** 造一条协议消息：sender 决定归到谁，kind 决定语义类别 */
+function message(
+  kind: 'user' | 'assistant',
+  content: ContentBlockView[],
+): MessageView {
+  return {
+    sender: kind === 'assistant' ? 'wem' : 'user',
+    kind,
+    content,
+    created_at_ms: 0,
+  }
+}
+
+/** 一段「助手想了、说了、调了 read_file，结果回来」的完整历史 */
+function readFileHistory(): AgentHistoryPageView {
+  return {
+    next_cursor: null,
+    entries: [
+      { type: 'message', seq: 1, message: message('user', [{ type: 'text', text: '读一下 README' }]) },
+      {
+        type: 'message',
+        seq: 2,
+        message: message('assistant', [
+          { type: 'thinking', text: '先找到文件', signature: null },
+          { type: 'text', text: '我来看看' },
+          { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: { path: 'README.md' } },
+        ]),
+      },
+      {
+        type: 'message',
+        seq: 3,
+        message: message('user', [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_1',
+            content: [{ type: 'text', text: '# Wem' }],
+            is_error: false,
+            artifact: null,
+            task_id: null,
+          },
+        ]),
+      },
+    ],
+  }
+}
+
+/** 同一件事的实时事件序列 */
+const READ_FILE_EVENTS: AgentEvent[] = [
+  { type: 'thinking_delta', text: '先找到文件' },
+  { type: 'text_delta', text: '我来看看' },
+  { type: 'tool_call_begin', id: 'toolu_1', name: 'read_file', args: { path: 'README.md' } },
+  {
+    type: 'tool_call_end',
+    id: 'toolu_1',
+    result_summary: '# Wem',
+    summary: '',
+    is_error: false,
+  },
+]
+
+function liveEntries(events: AgentEvent[]): Entry[] {
+  return events.reduce((ctx, event) => applyEvent(ctx, event), emptyContext()).entries
+}
+
+/**
+ * 抹掉两类「本来就该不同」的东西：本地行的 id（实时流没有协议身份）与
+ * 思考时长（实时流按 Date.now 结算）。剩下的必须逐字相等。
+ */
+function comparable(entries: Entry[]): unknown[] {
+  return entries.map((entry) => {
+    switch (entry.kind) {
+      case 'user':
+        return { kind: entry.kind, blocks: entry.blocks }
+      case 'assistant':
+        return { kind: entry.kind, blocks: entry.blocks }
+      case 'tool':
+        return {
+          kind: entry.kind,
+          name: entry.name,
+          argsSummary: entry.argsSummary,
+          status: entry.status,
+          result: entry.result,
+          artifact: entry.artifact,
+        }
+      case 'notice':
+        return { kind: entry.kind, text: entry.text }
+      case 'error':
+        return { kind: entry.kind, message: entry.message }
+    }
+  })
+}
+
+test('一条 assistant 消息是一条条目：思考、正文、工具引用按原顺序落在块里', () => {
+  const entries = entriesOf(readFileHistory())
+  assert.deepEqual(
+    entries.map((entry) => entry.kind),
+    ['user', 'assistant', 'tool'],
+  )
+  const assistant = entries[1]
+  assert.ok(assistant?.kind === 'assistant')
+  assert.deepEqual(
+    assistant.blocks.map((block) => block.kind),
+    ['thinking', 'text', 'tool-ref'],
+  )
+  // 思考正文没被吞成空串
+  const thinking = assistant.blocks[0]
+  assert.ok(thinking?.kind === 'thinking')
+  assert.equal(thinking.text, '先找到文件')
+})
+
+test('工具是自己一行：结果、状态、落盘引用都在它身上，不在正文里', () => {
+  const entries = entriesOf(readFileHistory())
+  const tool = entries[2]
+  assert.ok(tool?.kind === 'tool')
+  assert.equal(tool.id, 'toolu_1')
+  assert.equal(tool.status, 'done')
+  assert.deepEqual(tool.result, [{ kind: 'text', text: '# Wem' }])
+  assert.equal(tool.artifact, null)
+})
+
+test('只有工具调用的助手消息不留空行（那行由工具卡片自己占）', () => {
+  const page: AgentHistoryPageView = {
+    next_cursor: null,
+    entries: [
+      {
+        type: 'message',
+        seq: 7,
+        message: message('assistant', [
+          { type: 'tool_use', id: 'toolu_9', name: 'shell_exec', input: { cmd: 'ls' } },
+        ]),
+      },
+    ],
+  }
+  assert.deepEqual(entriesOf(page).map((entry) => entry.kind), ['tool'])
+})
+
+test('不认识的块保留成 raw：有东西发生过，就不能静默少一段', () => {
+  const page: AgentHistoryPageView = {
+    next_cursor: null,
+    entries: [
+      {
+        type: 'message',
+        seq: 4,
+        message: message('assistant', [
+          { type: 'video', url: 'https://example.com/a.mp4' } as unknown as ContentBlockView,
+        ]),
+      },
+    ],
+  }
+  const entry = entriesOf(page)[0]
+  assert.ok(entry?.kind === 'assistant')
+  const raw = entry.blocks[0]
+  assert.ok(raw?.kind === 'raw')
+  assert.equal(raw.blockType, 'video')
+  assert.match(raw.json, /example\.com/)
+})
+
+test('图片块是占位卡的数据（保留路径），不是写进正文的一行字', () => {
+  const page: AgentHistoryPageView = {
+    next_cursor: null,
+    entries: [
+      {
+        type: 'message',
+        seq: 5,
+        message: message('user', [
+          { type: 'text', text: '看这张' },
+          { type: 'image', path: 'C:/shot/a.png' },
+        ]),
+      },
+    ],
+  }
+  const entry = entriesOf(page)[0]
+  assert.ok(entry?.kind === 'user')
+  assert.deepEqual(entry.blocks, [
+    { kind: 'text', text: '看这张' },
+    { kind: 'image', path: 'C:/shot/a.png' },
+  ])
+})
+
+test('工具结果里的图片也保留成图片块', () => {
+  const page: AgentHistoryPageView = {
+    next_cursor: null,
+    entries: [
+      {
+        type: 'message',
+        seq: 1,
+        message: message('assistant', [
+          { type: 'tool_use', id: 'toolu_2', name: 'screenshot', input: {} },
+        ]),
+      },
+      {
+        type: 'message',
+        seq: 2,
+        message: message('user', [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_2',
+            content: [
+              { type: 'text', text: '已截图' },
+              { type: 'image', path: 'C:/shot/b.png' },
+            ],
+            is_error: false,
+            artifact: { path: 'C:/spill/b.png', original_bytes: 2048 },
+            task_id: null,
+          },
+        ]),
+      },
+    ],
+  }
+  const tool = entriesOf(page)[0]
+  assert.ok(tool?.kind === 'tool')
+  assert.deepEqual(tool.result, [
+    { kind: 'text', text: '已截图' },
+    { kind: 'image', path: 'C:/shot/b.png' },
+  ])
+  assert.deepEqual(tool.artifact, { path: 'C:/spill/b.png', original_bytes: 2048 })
+})
+
+test('历史回填与实时流走同一套归约：结果逐字相同', () => {
+  // 用户那一行由 store 在发送时插入，两条路径都不经过它：比的是助手与工具
+  const history = readFileHistory()
+  assert.deepEqual(
+    comparable(entriesOf({ next_cursor: null, entries: history.entries.slice(1) })),
+    comparable(liveEntries(READ_FILE_EVENTS)),
+  )
+})
+
+test('key 取自协议身份：重建多少次，条目身份都一样', () => {
+  const first = entriesOf(readFileHistory())
+  const second = entriesOf(readFileHistory())
+  assert.deepEqual(first, second)
+  assert.deepEqual(
+    first.map((entry) => entry.id),
+    ['m1', 'm2', 'toolu_1'],
+  )
+})
+
+test('工具失败默认展开；历史回填带上 task_id（协议 ToolResult.task_id）；渲染端不记时长', () => {
+  const called = liveEntries([
+    { type: 'tool_call_begin', id: 'toolu_1', name: 'read_file', args: { path: 'a.md' } },
+    { type: 'tool_call_end', id: 'toolu_1', result_summary: 'boom', summary: '', is_error: true },
+  ])
+  const failed = called[0]
+  assert.ok(failed?.kind === 'tool')
+  assert.equal(failed.open, true)
+  assert.equal(failed.argsJson, JSON.stringify({ path: 'a.md' }, null, 2))
+  assert.equal('durationMs' in failed, false, '耗时不再在渲染端量')
+
+  const history = entriesOf(readFileHistory()).find((entry) => entry.kind === 'tool')
+  assert.ok(history?.kind === 'tool')
+  assert.equal(history.taskId, null, '不是后台任务的工具结果：task_id 为 null')
+  assert.equal(history.open, undefined)
+
+  const backgrounded = entriesOf({
+    next_cursor: null,
+    entries: [
+      {
+        type: 'message',
+        seq: 1,
+        message: message('assistant', [{ type: 'tool_use', id: 'toolu_2', name: 'shell_exec', input: { command: 'sleep 99' } }]),
+      },
+      {
+        type: 'message',
+        seq: 2,
+        message: message('user', [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_2',
+            content: [{ type: 'text', text: 'Background task task-7 started.' }],
+            is_error: false,
+            artifact: null,
+            task_id: 'task-7',
+          },
+        ]),
+      },
+    ],
+  }).find((entry) => entry.kind === 'tool')
+  assert.ok(backgrounded?.kind === 'tool')
+  assert.equal(backgrounded.taskId, 'task-7', '任务卡凭 task_id 锚定，不搜正文')
+})

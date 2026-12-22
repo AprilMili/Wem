@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use wem_protocol::wire::agent::config::ThinkingLevelView;
+use wem_protocol::settings::ThinkingLevelConfig;
 use wem_protocol::wire::agent::event::AgentEvent;
 use wem_protocol::wire::agent::model::ModelEntryView;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
@@ -178,7 +178,7 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
         agent_id: Option<&str>,
         model: &str,
-        thinking: Option<ThinkingLevelView>,
+        thinking: Option<ThinkingLevelConfig>,
     ) -> Result<(), String>;
 
     /// 更新用户上下文（打开的文档 / IDE 状态；ContextManager 环境层消费）

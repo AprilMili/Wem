@@ -10,9 +10,8 @@
 //! - 压缩触发：准备时按组装出口估算、问模型后按真实 usage 校准 → 后台压缩，下个 step 边界替换
 //! - 超窗恢复：问模型报超窗 → 填账 + 就地压缩 + 重发一次
 //! - Stop hook：判断时闸门（block = 强制继续；连续拒绝 3 次放行）
-//! - 催回报：判断时子 agent 没交报告就注入提醒（最多 3 次；等后台任务时放行，完成通知会唤醒它继续）
 //!
-//! 工具执行：循环只经 ToolRunner 交一批调用、拿回每条一个结果；并行、串行、
+//! 工具执行：循环只经执行门交一批调用、拿回每条一个结果；并行、串行、
 //! 审批、审计都在执行门（tool_gate）里，循环不认识工具本体。
 
 use std::sync::Arc;
@@ -31,26 +30,22 @@ use crate::agent::runtime::{
 use crate::agent::message::AgentMessage;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::recorder::{ModelOutputFact, ToolResultFact, ToolUseFact};
-use crate::agent::tools::EventSink;
 use crate::model::retry::{self, RetryPolicy};
 use crate::model::vocabulary::{Usage, has_any};
 use crate::model::{GenerationEvent, ModelApiError};
 
-use super::error::{AgentError, panic_message};
+use super::runtime_error::{AgentError, panic_message};
 use super::tool_batch::{
     PendingToolCall, call_names, canonicalize_tool_names, enforce_batch_budget,
     malformed_tool_calls, reorder_tool_results,
 };
-use super::tool_gate::{ToolCallOutcome, ToolGate, ToolRunner};
+use super::tool_gate::{ToolCallOutcome, ToolGate};
 
 /// 连续失败保护阈值：连续 N 步工具调用全部失败 → 终止循环（防模型死循环烧 token）
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
 /// Stop hook 连续拒绝上限：超过则强制放行（闸门有效，但不把会话锁死）
 const MAX_STOP_DENIALS: u32 = 3;
-
-/// 子 agent 忘记交回报告的提醒上限：模型不配合时继续注入只会烧 token
-const MAX_REPORT_NUDGES: u32 = 3;
 
 /// 连续收到结构不完整工具调用的提醒上限：整批丢弃后让模型重试；
 /// 连续失败时停止本轮，避免反复消耗 token。
@@ -76,11 +71,11 @@ struct StepInput {
 struct Turn {
     components: Arc<ComponentSet>,
     model: RoutedModel,
-    tool_runner: Arc<dyn ToolRunner>,
+    tool_runner: Arc<ToolGate>,
 }
 
 /// 一段 step 循环跑完后的去处：这一轮结束，结局交给监督者落定（循环自己不落定，
-/// 完成与取消只有这一条出口）；同一个 Turn 接着跑（催回报、Stop hook 拦下，组件集
+/// 完成与取消只有这一条出口）；同一个 Turn 接着跑（Stop hook 拦下，组件集
 /// 与执行门不换）；收尾前又排进了新输入，下一个 Turn 重新拍快照、重新解析
 enum StepFlow {
     Settled(RunOutcome),
@@ -227,8 +222,6 @@ struct FailureGuard {
     consecutive_failures: u32,
     /// Stop hook 连续拒绝了几次
     stop_denials: u32,
-    /// 催子 agent 回报过几次
-    report_nudges: u32,
     /// 模型连续几次返回不完整的工具调用
     invalid_calls: u32,
 }
@@ -303,14 +296,11 @@ impl AgentLoop {
                 .text_content()
                 .unwrap_or_default()
                 .to_string();
-            components
-                .sink
-                .emit(AgentUpdate::InputClaimed {
-                    id: input.id.clone(),
-                    text,
-                    origin: input.input.origin.clone(),
-                })
-                .await;
+            components.sink.send(AgentUpdate::InputClaimed {
+                id: input.id.clone(),
+                text,
+                origin: input.input.origin.clone(),
+            });
         }
         Ok(())
     }
@@ -346,16 +336,6 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// 这就是子 agent 的「等待」状态：允许它结束本轮、回 Idle，
-    /// 任务完成通知（steer）会在下一步边界唤醒它继续
-    async fn has_running_background_tasks(&self, components: &ComponentSet) -> bool {
-        let agent_id = self.runtime.lock().await.agent_id.clone();
-        let Some(agent_id) = agent_id.as_deref() else {
-            return false;
-        };
-        components.execution.background.has_running(agent_id).await
-    }
-
     // ─── 主干 ──────────────────────────────────────────────────────────────
 
     /// 输入已由调用方入队（AgentRuntime::deliver 写待投递队列），循环从队列接管。
@@ -371,12 +351,9 @@ impl AgentLoop {
                 let reason = panic_message(&payload);
                 tracing::error!(reason = %reason, "agent loop panicked");
                 // 阶段直接切失败：panic 时不知道循环停在哪一步，没有合法转移可查
-                load(&self.components)
-                    .sink
-                    .emit(AgentUpdate::PhaseChanged {
-                        phase: LoopPhase::Failed,
-                    })
-                    .await;
+                load(&self.components).sink.send(AgentUpdate::PhaseChanged {
+                    phase: LoopPhase::Failed,
+                });
                 Err(AgentError::Internal(format!("panic: {reason}")))
             }
         };
@@ -449,7 +426,7 @@ impl AgentLoop {
         self.announce_tool_surface(&components).await?;
         let model = self.resolve_step_model(&components).await?;
         // 执行门是 Turn 级对象：按这一拍的组件集快照新造，带本轮的取消令牌
-        let tool_runner: Arc<dyn ToolRunner> = Arc::new(ToolGate::new(
+        let tool_runner = Arc::new(ToolGate::new(
             components.clone(),
             self.runtime.clone(),
             self.context_manager.clone(),
@@ -484,7 +461,7 @@ impl AgentLoop {
 
     /// 一步一步跑完这个 Turn：每步取走新输入、组装上下文、问模型，再按输出跑工具
     /// 或收尾。不限步数，靠「模型不再调用工具」结束；连续失败、连续坏调用、Stop
-    /// hook 连拒、催回报与 token 预算这几道保护都记在 LoopState
+    /// hook 连拒与 token 预算这几道保护都记在 LoopState
     async fn run_steps(
         &self,
         turn: &mut Turn,
@@ -509,12 +486,9 @@ impl AgentLoop {
             let input = self.prepare_step(turn).await?;
             self.broadcast_usage(&components, &input, None, None).await;
             // 圈数不设上限（上限只来自 token 预算）
-            components
-                .sink
-                .emit(AgentUpdate::StepProgress {
-                    step: state.step.count,
-                })
-                .await;
+            components.sink.send(AgentUpdate::StepProgress {
+                step: state.step.count,
+            });
             state.step.count += 1;
             components.stats.record_step();
 
@@ -562,7 +536,7 @@ impl AgentLoop {
                 .await?;
             self.run_tool_calls(turn, &output, &input, state).await?;
             // 循环边界信号，hook 与扩展消费，界面忽略
-            components.sink.emit(AgentUpdate::LoopEnd).await;
+            components.sink.send(AgentUpdate::LoopEnd);
             self.advance_phase(&components, phase, LoopPhase::PreparingStep)
                 .await?;
         }
@@ -582,8 +556,7 @@ impl AgentLoop {
         if current.can_advance_to(next) {
             components
                 .sink
-                .emit(AgentUpdate::PhaseChanged { phase: next })
-                .await;
+                .send(AgentUpdate::PhaseChanged { phase: next });
             *current = next;
             Ok(())
         } else {
@@ -676,8 +649,7 @@ impl AgentLoop {
         if let Some(notice) = self.context_manager.take_stalled_notice().await {
             turn.components
                 .sink
-                .emit(AgentUpdate::SystemNotice { text: notice })
-                .await;
+                .send(AgentUpdate::SystemNotice { text: notice });
         }
         // assemble 出口估算也触发一次：冷启动首步没有真实 usage，这是兜底信号
         self.trigger_background_compaction(&api).await;
@@ -817,17 +789,11 @@ impl AgentLoop {
                     match event_result {
                         Ok(GenerationEvent::TextDelta { text }) => {
                             if !text.is_empty() {
-                                components
-                                    .sink
-                                    .emit(AgentUpdate::TextDelta { text })
-                                    .await;
+                                components.sink.send(AgentUpdate::TextDelta { text });
                             }
                         }
                         Ok(GenerationEvent::ThinkingDelta { text }) => {
-                            components
-                                .sink
-                                .emit(AgentUpdate::ThinkingDelta { text })
-                                .await;
+                            components.sink.send(AgentUpdate::ThinkingDelta { text });
                         }
                         Ok(_) => {}
                         // 流中断先记下错误，循环外按「有无产出」决定：
@@ -969,19 +935,16 @@ impl AgentLoop {
         // result_summary 是截断的内容（见 tool_call_end_summary）。事实已
         // 落盘、事件后发：补发时从消息记录重建这一条，取到的就是这次的结果
         for o in results {
-            components
-                .sink
-                .emit(AgentUpdate::ToolCallEnd {
-                    id: o.id,
-                    result_summary: tool_call_end_summary(
-                        &o.result.content,
-                        o.result.is_error(),
-                        o.result.artifact.as_ref(),
-                    ),
-                    summary: o.summary,
-                    is_error: o.result.is_error(),
-                })
-                .await;
+            components.sink.send(AgentUpdate::ToolCallEnd {
+                id: o.id,
+                result_summary: tool_call_end_summary(
+                    &o.result.content,
+                    o.result.is_error(),
+                    o.result.artifact.as_ref(),
+                ),
+                summary: o.summary,
+                is_error: o.result.is_error(),
+            });
         }
         Ok(())
     }
@@ -1012,27 +975,20 @@ impl AgentLoop {
                 .tool_calls_incomplete(&malformed.join("；")),
         );
         self.record_notice(components, notice).await?;
-        components
-            .sink
-            .emit(AgentUpdate::SystemNotice {
-                text: "工具参数不完整，已丢弃本批调用并请求模型重试".to_string(),
-            })
-            .await;
+        components.sink.send(AgentUpdate::SystemNotice {
+            text: "工具参数不完整，已丢弃本批调用并请求模型重试".to_string(),
+        });
         Ok(())
     }
 
-    /// 模型没有再调用工具，看这一轮能不能结束。三件事会让它继续跑：子 agent 还没
-    /// 回报、Stop hook 不让停（同一个 Turn 接着跑）、结束前又排进了新输入（下一个 Turn）。
-    /// 落定时返回 Settled
+    /// 模型没有再调用工具，看这一轮能不能结束。两件事会让它继续跑：Stop hook
+    /// 不让停（同一个 Turn 接着跑）、结束前又排进了新输入（下一个 Turn）。落定时返回 Settled
     async fn try_to_finish(
         &self,
         components: &ComponentSet,
         phase: &mut LoopPhase,
         state: &mut LoopState,
     ) -> Result<StepFlow, AgentError> {
-        if self.needs_report_nudge(components, state).await? {
-            return Ok(StepFlow::Continue);
-        }
         if self.stop_hook_blocks(components, state).await? {
             return Ok(StepFlow::Continue);
         }
@@ -1048,34 +1004,6 @@ impl AgentLoop {
         self.advance_phase(components, phase, LoopPhase::Completed)
             .await?;
         Ok(StepFlow::Settled(RunOutcome::Completed))
-    }
-
-    /// 子 agent 结束前必须回报，没回报就催一次并继续。等后台任务时允许先结束，
-    /// 完成通知会把它唤醒。催有上限：模型坚持不回报时放行并留痕，比一轮轮空转划算
-    async fn needs_report_nudge(
-        &self,
-        components: &ComponentSet,
-        state: &mut LoopState,
-    ) -> Result<bool, AgentError> {
-        if self.runtime.lock().await.agent_id.is_none()
-            || state.failure.report_nudges >= MAX_REPORT_NUDGES
-        {
-            return Ok(false);
-        }
-        if self.runtime.lock().await.sent_to_main_this_run()
-            || self.has_running_background_tasks(components).await
-        {
-            return Ok(false);
-        }
-        state.failure.report_nudges += 1;
-        // 发送者用专属名而不是 system：投影层按「Notice 且非 system」隐藏机器催促，
-        // 它是对模型的私话，不进对话流
-        let nudge = AgentMessage::notice(
-            MessageSender::new("runtime-nudge"),
-            components.prompt.nudge_stalled(),
-        );
-        self.record_notice(components, nudge).await?;
-        Ok(true)
     }
 
     /// Stop hook 是「测试不过不许停」的闸门：拒绝就带着理由继续。连续拒绝到上限后
@@ -1116,12 +1044,9 @@ impl AgentLoop {
                 .await?;
                 return Ok(true);
             }
-            components
-                .sink
-                .emit(AgentUpdate::SystemNotice {
-                    text: format!("Stop hook 连续拒绝 {MAX_STOP_DENIALS} 次，强制结束"),
-                })
-                .await;
+            components.sink.send(AgentUpdate::SystemNotice {
+                text: format!("Stop hook 连续拒绝 {MAX_STOP_DENIALS} 次，强制结束"),
+            });
         }
         Ok(false)
     }
@@ -1156,14 +1081,9 @@ impl AgentLoop {
                     components.prompt.budget_exceeded(cap),
                 );
                 self.record_notice(components, notice).await?;
-                components
-                    .sink
-                    .emit(AgentUpdate::SystemNotice {
-                        text: format!(
-                            "已到单次 Run token 预算上限（{cap}），已请模型收尾并交回进度"
-                        ),
-                    })
-                    .await;
+                components.sink.send(AgentUpdate::SystemNotice {
+                    text: format!("已到单次 Run token 预算上限（{cap}），已请模型收尾并交回进度"),
+                });
             } else if state.budget.used > cap.saturating_mul(3) / 2 {
                 return Err(AgentError::BudgetExceeded { cap });
             }
@@ -1197,18 +1117,15 @@ impl AgentLoop {
         endpoint: Option<String>,
     ) {
         let snap = self.context_manager.usage().await;
-        components
-            .sink
-            .emit(AgentUpdate::Usage {
-                model: input.model.clone(),
-                endpoint,
-                context_used: snap.used,
-                context_max: snap.max,
-                compact: snap.compact,
-                by_kind: snap.by_kind,
-                report: reported,
-            })
-            .await;
+        components.sink.send(AgentUpdate::Usage {
+            model: input.model.clone(),
+            endpoint,
+            context_used: snap.used,
+            context_max: snap.max,
+            compact: snap.compact,
+            by_kind: snap.by_kind,
+            report: reported,
+        });
     }
 }
 
@@ -1721,7 +1638,7 @@ mod tests {
 
         rig.run_settled().await;
 
-        let broken = crate::agent::tools::args::parse("{\"")
+        let broken = crate::agent::tools::tool_args::parse("{\"")
             .err()
             .expect("半截 JSON 解析不过");
         assert_eq!(

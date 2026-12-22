@@ -8,7 +8,7 @@
  * - 嵌套子列表本身当成它的项一起挪。
  * - 其余的块和同层的兄弟换位；没有兄弟就不动。
  */
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { findBlockById, parentOf } from './BlockOperations.ts'
 
 export type BlockMoveDirection = 'up' | 'down'

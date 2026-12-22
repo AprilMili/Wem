@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react'
-import type { TextBlockProps } from '../core/types'
+import type { TextBlockProps } from '../core/props'
 import { useTextBlock, textBlockEditableProps } from '../hooks/useTextBlock'
 
 /**

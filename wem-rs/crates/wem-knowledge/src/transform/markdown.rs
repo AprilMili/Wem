@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use super::text::{CALLOUTS, TextForm, block_text, text};
 use crate::editing::{RuleError, check};
-use crate::tree::{BlockNode, BlockProps, DocTree};
+use crate::tree::{BlockNode, BlockProps, DocTree, LinkKind};
 use crate::wemd::new_id;
 
 // ─── 入口 ────────────────────────────────────────────────────────
@@ -32,7 +32,7 @@ pub fn block_to_markdown(block: &BlockNode) -> String {
 /// Markdown 写成块序列，是 to_markdown 的逆。解析出来的树要过规则，过不了就报错。
 pub fn from_markdown(markup: &str) -> Result<Vec<BlockNode>, RuleError> {
     let mut builder = Builder::default();
-    for event in Parser::new_ext(markup, options()) {
+    for event in Parser::new_ext(markup, markdown_options()) {
         builder.event(event);
     }
     builder.finish();
@@ -46,12 +46,20 @@ pub fn from_markdown(markup: &str) -> Result<Vec<BlockNode>, RuleError> {
     Ok(tree.children)
 }
 
-fn options() -> Options {
+/// 产品认的 Markdown 方言：CommonMark 加 GFM（表格、任务列表、删除线、提示块标记）和 $ 公式。
+/// 导入、去掉行内标记、抽链接都用这一份。
+pub(crate) fn markdown_options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH
         | Options::ENABLE_GFM
+}
+
+/// 一段行内文字用的方言：整篇那份去掉块级的表格和任务列表。
+/// 表格源码当文字看，别把竖线当成分隔符吃掉。
+pub(crate) fn inline_markdown_options() -> Options {
+    markdown_options() & !Options::ENABLE_TABLES & !Options::ENABLE_TASKLISTS
 }
 
 // ─── 解析 ────────────────────────────────────────────────────────
@@ -402,8 +410,8 @@ fn sole_block(events: &[Event<'_>]) -> Option<BlockNode> {
     match (first, last) {
         (Event::Start(Tag::Image { dest_url, .. }), Event::End(TagEnd::Image)) if only_text => {
             // 资源的地址认出 ID；别的地址（网址、路径）整个是 ref
-            let target = wem_target(dest_url)
-                .filter(|(block_type, _)| *block_type == "file")
+            let target = LinkKind::parse(dest_url)
+                .filter(|(kind, _)| *kind == LinkKind::Asset)
                 .map(|(_, id)| id)
                 .unwrap_or(dest_url);
             let mut props = Map::new();
@@ -414,24 +422,11 @@ fn sole_block(events: &[Event<'_>]) -> Option<BlockNode> {
             Some(reference_block("image", target, props))
         }
         (Event::Start(Tag::Link { dest_url, .. }), Event::End(TagEnd::Link)) if only_text => {
-            let (block_type, target) = wem_target(dest_url)?;
-            with_caption(inner_text(), target, block_type)
+            let (kind, target) = LinkKind::parse(dest_url)?;
+            with_caption(inner_text(), target, kind.block_type().as_str())
         }
         _ => None,
     }
-}
-
-/// wem 协议的地址认回引用块的类型：wem://doc/<id>、wem://block/<id>、wem://asset/<id>。
-fn wem_target(url: &str) -> Option<(&'static str, &str)> {
-    let rest = url.strip_prefix("wem://")?;
-    let (kind, id) = rest.split_once('/')?;
-    let block_type = match kind {
-        "doc" => "document_ref",
-        "block" => "embed",
-        "asset" => "file",
-        _ => return None,
-    };
-    (!id.is_empty() && !id.contains('/')).then_some((block_type, id))
 }
 
 // ─── 行内 ────────────────────────────────────────────────────────

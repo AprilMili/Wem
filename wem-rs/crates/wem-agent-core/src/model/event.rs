@@ -3,7 +3,7 @@
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 
-use crate::model::error::ModelApiError;
+use crate::model::model_error::ModelApiError;
 use crate::model::vocabulary::usage::Usage;
 
 /// 事件可能来自流式响应，也可能由一次性响应拆分而来。

@@ -47,7 +47,7 @@ tok/s 是流式输出的速率：最近三秒内到达的增量（正文与思�
 
 ## 状态词只解析一次
 
-子 agent 和后台任务的状态是协议枚举 `RosterStatus`（线上 snake_case 串，反序列化得出，不靠读给人看的字串猜）。展示由它派生，各只一处：中文词 `status_word`、状态字形 `status_glyph`、退出码后缀 `status_detail`（`ui/shell/units.rs`）；是否在跑 `is_running`，是否上条 `unit_shown` / `task_shown`（`app/units/state.rs`，环序与渲染共用同一判据）。
+子 agent 和后台任务的状态是协议枚举 `RosterStatus`（线上 snake_case 串，反序列化得出，不靠读给人看的字串猜）。展示由它派生，各只一处：中文词 `status_word`、状态字形 `status_glyph`、退出码后缀 `status_detail`（`ui/shell/units.rs`）；是否在跑 `is_running`，是否上条 `unit_shown` / `task_shown`（`app/units/units_state.rs`，环序与渲染共用同一判据）。
 
 ```text
 RosterStatus::Running
@@ -82,7 +82,7 @@ RosterStatus::Running
 
 ```text
 ● ▸ Explored ×4
-  └ Read crates/wem-tui/src/app/chat/state.rs, crates/wem-tui/src/ui/chat/view.rs
+  └ Read crates/wem-tui/src/app/chat/chat_state.rs, crates/wem-tui/src/ui/chat/view.rs
     Searched tool_group_at
     Listed **/*.rs
 ```

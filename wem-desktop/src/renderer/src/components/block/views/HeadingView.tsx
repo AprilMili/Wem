@@ -1,4 +1,4 @@
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { headingLevel } from '../../editor/core/node'
 import { InlineText } from './InlineText'
 

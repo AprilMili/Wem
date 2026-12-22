@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::config::{AudioBackend, AudioConfig};
+use super::audio_config::{AudioBackend, AudioConfig};
 
 use super::local;
 use super::transcriber_choice;

@@ -35,7 +35,7 @@ flowchart TB
 | `pendingQuestions` | `user_question_required` |
 | `usage` | `usage` |
 | `notice` | `system_notice` |
-| `activity` | `text_delta` / `tool_call_begin` 写的当前动作；`retry` 写「第几次 / 等多久 / 原因」，`phase_changed(cancelling)` 写「取消中…」 |
+| `activity` | `thinking_delta` 写「思考中」、`tool_call_begin` 写工具名，`text_delta` 与新起的助手条目收掉它；`retry` 写「第几次 / 等多久 / 原因」，`phase_changed(cancelling)` 写「取消中…」 |
 | `streaming` | 本地提交置 true，`run_settled` / `error` 置 false |
 
 事件处理按 session id 过滤，插件只更新当前视图；切换会话时重新拉取历史并丢弃旧状态。
@@ -61,7 +61,7 @@ flowchart TB
 
 ## 审批与提问
 
-审批卡显示工具名和风险说明，动作只有「允许一次」和「拒绝」。不提供「始终允许」快捷按钮：要沉淀规则就走权限配置，凭一条摘要做长期授权靠不住。
+审批卡显示工具名与协议给的说明（`message`），动作只有「允许」和「拒绝」。不提供「始终允许」快捷按钮：要沉淀规则就走权限配置，凭一条摘要做长期授权靠不住。
 
 `ask_user` 使用同一中断层。单选题用 radio，多选题用 checkbox，并自动追加「其它…」自由输入。提交时按问题 id 组装答案，再调用 `session.resolve_question`。
 
@@ -88,4 +88,4 @@ flowchart TB
 | Shift+Enter | 换行 |
 | Esc | 停止当前运行 |
 
-选区右键动作把引用块连同默认问题预填进输入框，回车即发送，不代用户直接发出（`extension.ts` 的 `sendWithSelection` 走 `pushPrefill`）。输入历史、@ 引用和 / 命令提示尚未实现。
+选区右键动作把引用块连同默认问题直接作为一条用户消息发出（`extension.ts` 的 `sendWithSelection` 走 `pushPrefill`，webview 侧 `ChatApp.tsx` 的 `onPrefill` 调 `send`）。输入历史、@ 引用和 / 命令提示尚未实现。

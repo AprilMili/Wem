@@ -208,7 +208,7 @@ pub struct BackgroundGuard {
     /// 发起者：完成通知回给谁。子 agent 起的后台任务必须通知子 agent——
     /// 通知固定投给主 agent 时，结束等待的子 agent 永远不会被唤醒
     pub(super) agent_id: String,
-    pub(super) registry: Arc<super::registry::BackgroundRegistry>,
+    pub(super) registry: Arc<super::background_registry::BackgroundRegistry>,
 }
 
 impl BackgroundGuard {

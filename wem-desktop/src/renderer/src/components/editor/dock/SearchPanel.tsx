@@ -8,8 +8,8 @@ import { Search } from 'lucide-react'
 import { listDocuments, searchBlocks } from '@/api/knowledge'
 import { useEditorSession } from '@/components/editor/core/session'
 import { Input } from '@/components/ui/input'
-import type { SearchHitView } from '@/types/knowledge'
-import { cn } from '@/lib/utils'
+import type { SearchHitView } from '@/api/generated/SearchHitView'
+import { cn } from '@/lib/cn'
 import { openDocAtBlock } from './openDocAtBlock'
 
 const SEARCH_LIMIT = 50

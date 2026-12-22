@@ -64,8 +64,10 @@ pub(crate) async fn config_write(
         .map_err(AppError::BadRequest)
     })
     .await?;
-    let count = cfg.audio.providers.len();
-    let active = cfg.audio.active().map(|p| p.id.clone());
+    // 谁生效按内核那一份的选法算（协议那份只是形状）：default 指谁，没指或失效时本地兜底
+    let audio = crate::config::translate::audio_config(&cfg.audio);
+    let count = audio.providers.len();
+    let active = audio.active().map(|provider| provider.id.clone());
     to_value(AudioConfigSummary {
         ok: true,
         provider_count: count,

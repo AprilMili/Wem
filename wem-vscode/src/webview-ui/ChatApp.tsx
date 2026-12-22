@@ -1,8 +1,19 @@
+/**
+ * ChatApp — 侧栏主界面：会话生命周期（开 / 切 / 新建 / 删除 / 退订）、事件订阅、
+ * 模型与思考档位、输入区。消息渲染、启动页、审批卡、提问面板、用量显示、IDE 上下文
+ * 整形各在自己的文件。
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { ApprovalCard } from './ApprovalCard'
 import { ContextPanel } from './ContextPanel'
+import { EntryView } from './EntryView'
+import { QuestionPanel } from './QuestionPanel'
+import { SessionLanding } from './SessionLanding'
+import { UsageBadge } from './UsageBadge'
+import { renderIdeContext } from './ideContext'
+import { readinessLabel } from './readiness'
 import {
+  type ApprovalDecision,
   abortSession,
   compactSession,
   createSession,
@@ -16,18 +27,18 @@ import {
   listSessions,
   modelMatches,
   resolveApproval,
-  resolveQuestions,
   sendMessage,
   sendSubAgentMessage,
   updateIdeContext,
   updateSessionModel,
-} from './api'
+} from './chatApi'
 import {
   applyChatEvent,
   emptyChatState,
   historyToEntries,
   resetChatIds,
   usageFromSnapshot,
+  type ChatState,
 } from './chatState'
 import {
   connect,
@@ -38,62 +49,36 @@ import {
   onPrefill,
   type HostState,
 } from './bridge'
-import type {
-  AgentErrorNotification,
-  ChatState,
-  ChatUsage,
-  Entry,
-  QuestionAnswerView,
-  SessionSummary,
-} from './types'
+import type { AgentErrorNotification } from './generated/AgentErrorNotification'
 import type { AgentStreamEvent } from './generated/AgentStreamEvent'
-import type { CompactStatus } from './generated/CompactStatus'
-import type { ReadinessLevelView } from './generated/ReadinessLevelView'
 import type { RosterEntryView } from './generated/RosterEntryView'
 import type { SessionMetadataNotification } from './generated/SessionMetadataNotification'
-import type { ThinkingLevelView } from './generated/ThinkingLevelView'
+import type { SessionSummary } from './generated/SessionSummary'
+import type { ThinkingLevelConfig } from './generated/ThinkingLevelConfig'
 import { rpcNotifications } from './generated/rpcMethods'
 
-const THINKING_OPTIONS = [
-  { value: 'default', label: '默认' },
-  { value: 'off', label: '关闭' },
-  { value: 'low', label: '低' },
-  { value: 'medium', label: '中' },
-  { value: 'high', label: '高' },
-] as const
+type ThinkingValue = 'default' | ThinkingLevelConfig
 
-type ThinkingValue = (typeof THINKING_OPTIONS)[number]['value']
+/**
+ * 档位标签，声明顺序就是下拉里的顺序（默认档在最前）。
+ * 用 Record 盯住枚举：协议加一档而这里没跟上，编译就红。
+ */
+const THINKING_LABELS: Record<ThinkingValue, string> = {
+  default: '默认',
+  off: '关闭',
+  low: '低',
+  medium: '中',
+  high: '高',
+}
 
-function renderIdeContext(context: unknown): string {
-  const value = context as {
-    activeFile?: {
-      label: string
-      path: string
-      selection?: { start: { line: number; character: number } }
-      activeSelectionContent?: string
-    }
-    openTabs?: Array<{ path: string }>
-  }
-  const lines: string[] = []
-  if (value.activeFile) {
-    lines.push(`active_file: ${value.activeFile.label}`)
-    if (value.activeFile.activeSelectionContent?.trim()) {
-      lines.push('active_selection:')
-      lines.push(value.activeFile.activeSelectionContent)
-    } else if (value.activeFile.selection) {
-      const start = value.activeFile.selection.start
-      lines.push(
-        `cursor: ${value.activeFile.path} line ${start.line}, column ${start.character}`,
-      )
-    }
-  }
-  if (value.openTabs?.length) {
-    lines.push('open_tabs:')
-    lines.push(...value.openTabs.slice(0, 100).map((tab) => `- ${tab.path}`))
-  }
-  return lines.length
-    ? `<wem_context source="ide">\n${lines.join('\n')}\n</wem_context>`
-    : ''
+const THINKING_OPTIONS = (Object.keys(THINKING_LABELS) as ThinkingValue[]).map((value) => ({
+  value,
+  label: THINKING_LABELS[value],
+}))
+
+/** 档位 → RPC 的 thinking 字段（'default' → null = 跟随下层：模型 > 端点 > 全局） */
+function thinkingToRpc(value: ThinkingValue): ThinkingLevelConfig | null {
+  return value === 'default' ? null : value
 }
 
 export function ChatApp(): React.ReactElement {
@@ -318,7 +303,7 @@ export function ChatApp(): React.ReactElement {
     const sessionId = await createSession({
       folder,
       model: model || modelsRef.current[0],
-      thinking: thinking === 'default' ? null : thinking,
+      thinking: thinkingToRpc(thinking),
     })
     const snapshot = await subscribeSession(sessionId)
     settingsSyncRef.current = Promise.resolve(true)
@@ -382,7 +367,7 @@ export function ChatApp(): React.ReactElement {
     if (!sessionId) return
     const synced = await syncSessionSettings({
       sessionId,
-      thinking: next === 'default' ? null : next,
+      thinking: thinkingToRpc(next),
     })
     if (!synced) setThinking(previous)
   }
@@ -390,7 +375,7 @@ export function ChatApp(): React.ReactElement {
   function syncSessionSettings(input: {
     sessionId: string
     model?: string
-    thinking?: ThinkingLevelView | null
+    thinking?: ThinkingLevelConfig | null
   }): Promise<boolean> {
     const operation = updateSessionModel(input)
       .then(() => true)
@@ -409,12 +394,13 @@ export function ChatApp(): React.ReactElement {
   }
 
   async function decideApproval(
-    sessionId: string,
     approvalId: string,
-    decision: 'allow_once' | 'deny',
+    decision: ApprovalDecision,
   ): Promise<void> {
+    const sessionId = chatRef.current.sessionId
+    if (!sessionId) return
     try {
-      await resolveApproval(sessionId, approvalId, { action: decision })
+      await resolveApproval(sessionId, approvalId, decision)
       setChat((current) =>
         current.pendingApproval?.approvalId === approvalId
           ? { ...current, pendingApproval: null }
@@ -431,6 +417,7 @@ export function ChatApp(): React.ReactElement {
   }
 
   const currentSession = chat.sessionId
+  const pendingApproval = chat.pendingApproval
   const closeContext = useCallback(() => setContextOpen(false), [])
   const currentSessionTitle = useMemo(
     () => sessions.find((item) => item.id === currentSession)?.title ?? '新会话',
@@ -558,42 +545,11 @@ export function ChatApp(): React.ReactElement {
         )}
       </main>
 
-      {chat.pendingApproval && (
-        <section className="approval">
-          <header>
-            <strong>{chat.pendingApproval.toolName}</strong>
-            <span>请求批准</span>
-          </header>
-          <p>{chat.pendingApproval.message}</p>
-          <div className="actions">
-            <button
-              className="primary"
-              onClick={() =>
-                currentSession &&
-                void decideApproval(
-                  currentSession,
-                  chat.pendingApproval!.approvalId,
-                  'allow_once',
-                )
-              }
-            >
-              允许
-            </button>
-            <button
-              className="danger"
-              onClick={() =>
-                currentSession &&
-                void decideApproval(
-                  currentSession,
-                  chat.pendingApproval!.approvalId,
-                  'deny',
-                )
-              }
-            >
-              拒绝
-            </button>
-          </div>
-        </section>
+      {pendingApproval && (
+        <ApprovalCard
+          approval={pendingApproval}
+          onDecide={(decision) => void decideApproval(pendingApproval.approvalId, decision)}
+        />
       )}
 
       {chat.pendingQuestions.length > 0 && currentSession && (
@@ -678,15 +634,7 @@ export function ChatApp(): React.ReactElement {
             </select>
           </div>
           <div className="composer-actions">
-            {chat.usage && (
-              <span className="usage" title={usageTitle(chat.usage)}>
-                {chat.usage.max > 0
-                  ? Math.round((chat.usage.used / chat.usage.max) * 100)
-                  : 0}
-                %
-              </span>
-            )}
-            {compactBadge(chat.usage?.compact ?? 'idle')}
+            <UsageBadge usage={chat.usage} />
             {chat.streaming ? (
               <button
                 className="icon-button danger"
@@ -723,322 +671,4 @@ export function ChatApp(): React.ReactElement {
       )}
     </div>
   )
-}
-
-function SessionLanding({
-  folder,
-  daemon,
-  sessions,
-  onNew,
-  onOpen,
-  onDelete,
-}: {
-  folder: string | null
-  daemon: HostState['daemon']
-  sessions: SessionSummary[]
-  onNew(): void
-  onOpen(id: string): void
-  onDelete(id: string): void
-}): React.ReactElement {
-  const folderName = folder?.split(/[\\/]/).filter(Boolean).pop() ?? '当前目录'
-  return (
-    <div className="app landing-app">
-      <header className="landing-top">
-        <div className="brand-row">
-          <span className="codicon codicon-sparkle brand-icon" />
-          <span className="brand">Wem</span>
-        </div>
-        <span className={'connection-pill ' + daemon}>
-          {daemon === 'connected' ? '本地模式' : '连接中'}
-        </span>
-      </header>
-
-      <main className="landing">
-        <section className="landing-hero">
-          <span className="codicon codicon-sparkle hero-mark" />
-          <h1>从一段对话开始</h1>
-          <p>{folderName}</p>
-          {folder && <code>{folder}</code>}
-          <button className="new-session-button" onClick={onNew}>
-            <span className="codicon codicon-add" />
-            新会话
-          </button>
-        </section>
-
-        <section className="session-list-section">
-          <header>
-            <span>当前目录的会话</span>
-            <span className="session-count">{sessions.length}</span>
-          </header>
-          {sessions.length === 0 ? (
-            <div className="session-empty">
-              <span className="codicon codicon-history" />
-              <span>还没有会话。创建一个开始工作。</span>
-            </div>
-          ) : (
-            <div className="session-list">
-              {sessions.map((session) => (
-                <div className="session-card" key={session.id}>
-                  <button className="session-card-main" onClick={() => onOpen(session.id)}>
-                    <span className="session-card-title">{session.title || session.id}</span>
-                    <span className="session-card-meta">
-                      {session.message_count} 条消息 · {formatSessionTime(session.updated_at)}
-                    </span>
-                  </button>
-                  <button
-                    className="icon-button session-delete"
-                    onClick={() => onDelete(session.id)}
-                    title="删除会话"
-                  >
-                    <span className="codicon codicon-trash" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </main>
-
-      <footer className="landing-footer">
-        <span className="codicon codicon-folder" />
-        <span>{folder ?? '未打开工作区'}</span>
-      </footer>
-    </div>
-  )
-}
-
-function formatSessionTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  const now = new Date()
-  if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-  }
-  return date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
-}
-
-/** 底栏百分比的悬停说明：上下文占用加 provider 缓存明细。 */
-function usageTitle(usage: ChatUsage): string {
-  const ratio = usage.max > 0 ? Math.round((usage.used / usage.max) * 100) : 0
-  const lines = [`上下文 ${usage.used} / ${usage.max}（${ratio}%）`]
-  const report = usage.report
-  if (report) {
-    lines.push(
-      `输入 ${report.input} · 缓存命中 ${report.cached} · 新建缓存 ${report.cacheCreation} · 输出 ${report.output}`,
-    )
-  }
-  return lines.join('\n')
-}
-
-/** 后台压缩的轻量标记：只在运行中/待应用时出现，空闲不占位。 */
-function compactBadge(compact: CompactStatus): React.ReactElement | null {
-  if (compact === 'idle') return null
-  return (
-    <span className={`compact-badge ${compact}`} title="后台摘要压缩状态">
-      {compact === 'running' ? '压缩中' : '待应用'}
-    </span>
-  )
-}
-
-/** 装配自检发现的一档：档位词与 TUI 的 /status 同一套 */
-function readinessLabel(level: ReadinessLevelView): string {
-  switch (level) {
-    case 'error':
-      return '[错误]'
-    case 'warning':
-      return '[警告]'
-    default: {
-      // 档位表新增一档而这里没跟上：编译期报错；运行期如实写下陌生档位
-      const unknown: never = level
-      return `[${String(unknown)}]`
-    }
-  }
-}
-
-function EntryView({ entry }: { entry: Entry }): React.ReactElement {
-  const [open, setOpen] = useState(false)
-  if (entry.kind === 'user') {
-    return (
-      <article className="message user">
-        <div className="entry-meta">
-          <span>You</span>
-        </div>
-        <p>{entry.content}</p>
-      </article>
-    )
-  }
-  if (entry.kind === 'assistant') {
-    return (
-      <article className="message assistant">
-        <header className="entry-meta">
-          <span>Wem</span>
-          {entry.thinking && (
-            <button className="disclosure" onClick={() => setOpen(!open)}>
-              <span className="codicon codicon-lightbulb" />
-              {open ? '收起思考' : '思考过程'}
-            </button>
-          )}
-        </header>
-        {open && entry.thinking && <pre className="thinking">{entry.thinking}</pre>}
-        <div className="markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.content}</ReactMarkdown>
-        </div>
-        {entry.content && <CopyButton text={entry.content} />}
-      </article>
-    )
-  }
-  if (entry.kind === 'tool') {
-    const icon =
-      entry.status === 'running'
-        ? 'codicon-sync spin'
-        : entry.status === 'error'
-          ? 'codicon-error'
-          : 'codicon-pass'
-    return (
-      <details className={`tool ${entry.status}`}>
-        <summary>
-          <span className={`codicon ${icon}`} />
-          <span className="tool-name">{entry.name}</span>
-          <span className="tool-args">{entry.argsSummary}</span>
-          <span className="tool-state">
-            {entry.status === 'running' ? '运行中' : entry.status === 'error' ? '失败' : '完成'}
-          </span>
-        </summary>
-        {entry.result && <pre>{entry.result}</pre>}
-      </details>
-    )
-  }
-  if (entry.kind === 'notice') return <div className="notice">{entry.text}</div>
-  if (entry.kind === 'boundary') {
-    return (
-      <div className="boundary" title={entry.detail}>
-        <span className="boundary-line" />
-        <span className="boundary-text">{entry.text}</span>
-        <span className="boundary-line" />
-      </div>
-    )
-  }
-  return <div className="error">{entry.message}</div>
-}
-
-function CopyButton({ text }: { text: string }): React.ReactElement {
-  const [copied, setCopied] = useState(false)
-  async function copy(): Promise<void> {
-    await navigator.clipboard.writeText(text).catch(() => {})
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1200)
-  }
-  return (
-    <button className="entry-action" onClick={() => void copy()} title="复制">
-      <span className={`codicon ${copied ? 'codicon-pass' : 'codicon-copy'}`} />
-      {copied ? '已复制' : '复制'}
-    </button>
-  )
-}
-
-function QuestionPanel({
-  sessionId,
-  questions,
-  onResolved,
-}: {
-  sessionId: string
-  questions: ChatState['pendingQuestions']
-  onResolved(): void
-}): React.ReactElement {
-  const [selected, setSelected] = useState<number[][]>(() =>
-    questions.map(() => [0]),
-  )
-  const [custom, setCustom] = useState<string[]>(() => questions.map(() => ''))
-  const [error, setError] = useState<string | null>(null)
-
-  async function submit(): Promise<void> {
-    try {
-      const answers: QuestionAnswerView[] = questions.map((question, index) => ({
-        id: question.id,
-        selected: selected[index],
-        custom: custom[index].trim() || null,
-      }))
-      await resolveQuestions(sessionId, answers)
-      onResolved()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
-  }
-
-  return (
-    <section className="questions">
-      {questions.map((question, questionIndex) => (
-        <div key={question.id} className="question">
-          <strong>{question.header}</strong>
-          <p>{question.question}</p>
-          {question.options.map((option, optionIndex) => {
-            const checked = selected[questionIndex].includes(optionIndex)
-            const toggle = (): void =>
-              setSelected((current) => {
-                const next = current.map((values) => [...values])
-                if (question.multi_select) {
-                  next[questionIndex] = valuesToggle(next[questionIndex], optionIndex)
-                } else {
-                  next[questionIndex] = [optionIndex]
-                }
-                return next
-              })
-            return (
-              <label key={option.label}>
-                <input
-                  type={question.multi_select ? 'checkbox' : 'radio'}
-                  checked={checked}
-                  onChange={toggle}
-                />
-                <span>{option.label}</span>
-              </label>
-            )
-          })}
-          <label>
-            <input
-              type={question.multi_select ? 'checkbox' : 'radio'}
-              checked={selected[questionIndex].includes(-1)}
-              onChange={() =>
-                setSelected((current) => {
-                  const next = current.map((values) => [...values])
-                  next[questionIndex] = question.multi_select
-                    ? valuesToggle(next[questionIndex], -1)
-                    : [-1]
-                  return next
-                })
-              }
-            />
-            <span>其它…</span>
-          </label>
-          <input
-            value={custom[questionIndex]}
-            placeholder="其它…"
-            onChange={(event) => {
-              setCustom((current) => {
-                const next = [...current]
-                next[questionIndex] = event.target.value
-                return next
-              })
-              if (!event.target.value.trim()) return
-              setSelected((current) => {
-                const next = current.map((values) => [...values])
-                if (!next[questionIndex].includes(-1)) next[questionIndex].push(-1)
-                return next
-              })
-            }}
-          />
-        </div>
-      ))}
-      {error && <div className="error">{error}</div>}
-      <button className="primary" onClick={() => void submit()}>
-        提交回答
-      </button>
-    </section>
-  )
-}
-
-function valuesToggle(values: number[], value: number): number[] {
-  return values.includes(value)
-    ? values.filter((item) => item !== value)
-    : [...values, value]
 }

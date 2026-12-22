@@ -1,29 +1,12 @@
-use std::collections::HashMap;
+//! App 的会话操作：历史分页、模型选择与清单、会话的切换 / 回退 / 清空、统计
+//! 与上下文请求，以及 /permissions /compact /diff 的后台调用。
 
-use serde::{Deserialize, Serialize};
-use wem_protocol::ContentBlockView;
-use wem_protocol::wire::agent::message::{MessageKind, MessageView};
 use wem_protocol::wire::agent::model::{ModelEntryView, model_part};
-use wem_protocol::wire::agent::session::SessionSnapshot;
-use wem_protocol::wire::agent::snapshot::{AgentHistoryEntryView, AgentHistoryPageView};
+use wem_protocol::wire::agent::snapshot::AgentHistoryPageView;
 
+use super::tui_state::save_tui_state;
 use crate::app::async_ops::BackendCommand;
-use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState, project_message};
-
-/// 快照里的历史页：条目 + 更早一页的游标（None = 已经到底）
-pub(crate) fn snapshot_history(snapshot: &SessionSnapshot) -> AgentHistoryPageView {
-    snapshot.main_agent.history.clone()
-}
-
-fn page_messages(page: &AgentHistoryPageView) -> Vec<MessageView> {
-    page.entries
-        .iter()
-        .filter_map(|entry| match entry {
-            AgentHistoryEntryView::Message { message, .. } => Some(message.clone()),
-            _ => None,
-        })
-        .collect()
-}
+use crate::app::{App, AppPhase, ChatEntry, UnitsState};
 
 impl App {
     /// 主会话滚到顶部时再向前扩一页。未装载的更早消息只在用户明确回看时
@@ -48,7 +31,7 @@ impl App {
         }
         let _ = self.request_backend(BackendCommand::OlderHistory {
             session_id: self.agent.session_id.clone(),
-            agent_id: wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string(),
+            agent_id: wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID.to_string(),
             cursor,
         });
     }
@@ -401,7 +384,7 @@ impl App {
         }
         let agent_id = match &self.units.observe {
             crate::app::ObserveTarget::Main => {
-                wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string()
+                wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID.to_string()
             }
             crate::app::ObserveTarget::Sub(agent_id) => agent_id.clone(),
             crate::app::ObserveTarget::Task(_) => {
@@ -454,303 +437,6 @@ impl App {
             }),
         }
     }
-}
-
-// ─── TUI 本地状态（上次会话记忆）────────────────────────────
-
-/// 状态文件路径：~/.wem/tui-state.json（跨启动记忆 last_session_id；
-/// 与 daemon 数据同根，统一走 paths::data_root）
-fn state_file_path() -> std::path::PathBuf {
-    wem_layout::data_root().join("tui-state.json")
-}
-
-/// TUI 本地状态（接续校验要同时匹配会话存在与文件夹一致；
-/// command_stats 驱动命令补全按使用频率排序；
-/// history 供 Ctrl+R 历史搜索跨启动使用）。
-///
-/// 字段名就是 tui-state.json 的键——一次声明，读写共用。写入用 json! 手打
-/// 键名、读取用字符串查、字段再声明一遍的话，三处任一漂移都不报错，只是
-/// 下次启动悄悄丢了记忆
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct TuiState {
-    pub last_session_id: String,
-    /// 上次会话的 folder 字符串。None = 没有记忆（旧文件里也可能是空串——
-    /// 空串与任何真实 folder 都不相等，接续校验自然不命中）
-    pub folder: Option<String>,
-    pub command_stats: HashMap<String, u64>,
-    pub history: Vec<String>,
-    /// 界面主题名（空 = 默认）。TUI 自己的偏好，不进 wem.json
-    pub theme: String,
-}
-
-/// 全量落盘（id/folder/命令使用计数/输入历史一起写，防互相覆盖）。
-/// 写失败不阻断退出——下次启动读不到就是「没有记忆」
-pub(crate) fn save_tui_state(
-    id: &str,
-    folder: &str,
-    command_stats: &HashMap<String, u64>,
-    history: &[String],
-    theme: &str,
-) {
-    let state = TuiState {
-        last_session_id: id.to_string(),
-        folder: (!folder.is_empty()).then(|| folder.to_string()),
-        command_stats: command_stats.clone(),
-        history: history.to_vec(),
-        theme: theme.to_string(),
-    };
-    let path = state_file_path();
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-    if let Ok(body) = serde_json::to_string(&state) {
-        let _ = std::fs::write(&path, body);
-    }
-}
-
-/// 读回本地状态。文件不存在 / 损坏 / 缺字段都回落默认（字段全有 Default），
-/// 一条反序列化完成（不逐键 get + 逐字段兜底）
-pub(crate) fn load_tui_state() -> TuiState {
-    std::fs::read_to_string(state_file_path())
-        .ok()
-        .and_then(|body| serde_json::from_str(&body).ok())
-        .unwrap_or_default()
-}
-
-// ─── 会话恢复重建 ──────────────────────────────────────────
-
-const HISTORY_INITIAL_MESSAGES: usize = 160;
-const HISTORY_INITIAL_BYTES: usize = 192 * 1024;
-const HISTORY_PAGE_MESSAGES: usize = 80;
-const HISTORY_PAGE_BYTES: usize = 96 * 1024;
-
-/// 恢复会话时保留的完整消息集与当前可见窗口。TUI 启动不需要把几年的对话
-/// 一次性解析成 Markdown；先投影最近一段，用户滚到顶端再向前追加。
-#[derive(Default)]
-pub(crate) struct HistoryWindow {
-    messages: Vec<MessageView>,
-    start: usize,
-    /// 更早一页的游标（快照与前缀分页接口给）；None = 已经到底
-    older_cursor: Option<String>,
-}
-
-impl HistoryWindow {
-    pub(crate) fn new(messages: Vec<MessageView>) -> Self {
-        let start = choose_history_start(
-            &messages,
-            messages.len(),
-            HISTORY_INITIAL_MESSAGES,
-            HISTORY_INITIAL_BYTES,
-        );
-        Self {
-            messages,
-            start,
-            older_cursor: None,
-        }
-    }
-
-    pub(crate) fn from_page(page: &AgentHistoryPageView) -> Self {
-        let mut window = Self::new(page_messages(page));
-        window.older_cursor = page.next_cursor.clone();
-        window
-    }
-
-    pub(crate) fn entries(&self) -> Vec<ChatEntry> {
-        rebuild_entries(&self.messages[self.start..])
-    }
-
-    pub(crate) fn has_older(&self) -> bool {
-        self.start > 0
-    }
-
-    /// 本地窗口翻完了吗？翻完了给出远端游标（None = 真的到底，没有更早的了）
-    pub(crate) fn remote_cursor(&self) -> Option<String> {
-        (self.start == 0)
-            .then(|| self.older_cursor.clone())
-            .flatten()
-    }
-
-    /// 向前扩一页，返回需要插到现有 ChatState 顶部的条目。
-    pub(crate) fn load_older(&mut self) -> Option<Vec<ChatEntry>> {
-        if !self.has_older() {
-            return None;
-        }
-        let end = self.start;
-        let start = choose_history_start(
-            &self.messages,
-            end,
-            HISTORY_PAGE_MESSAGES,
-            HISTORY_PAGE_BYTES,
-        );
-        self.start = start;
-        Some(rebuild_entries(&self.messages[start..end]))
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.messages.clear();
-        self.start = 0;
-        self.older_cursor = None;
-    }
-
-    /// 前插一页远端更早历史，返回要插到顶部的条目。
-    /// 已装载窗口整体后移：start 同步加上新插入的条数
-    pub(crate) fn prepend_page(&mut self, page: &AgentHistoryPageView) -> Vec<ChatEntry> {
-        let older = page_messages(page);
-        self.older_cursor = page.next_cursor.clone();
-        if older.is_empty() {
-            return Vec::new();
-        }
-        let entries = rebuild_entries(&older);
-        self.start += older.len();
-        self.messages.splice(0..0, older);
-        entries
-    }
-}
-
-/// 从 end 向前选一页的起点（对齐用户轮次边界）。
-/// end > 0 时返回值必小于 end：enough 判据只在 start < end 时可能为真，
-/// 首轮必回退至少一格——调用方无需处理 start == end 的返回
-fn choose_history_start(
-    messages: &[MessageView],
-    end: usize,
-    max_messages: usize,
-    max_bytes: usize,
-) -> usize {
-    let mut start = end;
-    let mut bytes: usize = 0;
-    while start > 0 {
-        let cost = message_cost(&messages[start - 1]);
-        let enough =
-            end - start >= max_messages || (start < end && bytes.saturating_add(cost) > max_bytes);
-        if enough {
-            break;
-        }
-        bytes = bytes.saturating_add(cost);
-        start -= 1;
-    }
-    // 从一轮用户输入之前开始，避免只恢复半轮或让工具 result 落空。
-    while start > 0 && !is_user_turn_start(&messages[start]) {
-        start -= 1;
-    }
-    start
-}
-
-fn is_user_turn_start(message: &MessageView) -> bool {
-    message.kind() == MessageKind::User
-        && message
-            .content()
-            .iter()
-            .any(|block| matches!(block, ContentBlockView::Text { .. }))
-        && !message
-            .content()
-            .iter()
-            .any(|block| matches!(block, ContentBlockView::ToolResult { .. }))
-}
-
-fn message_cost(message: &MessageView) -> usize {
-    message
-        .content()
-        .iter()
-        .map(|block| match block {
-            ContentBlockView::Text { text } | ContentBlockView::Thinking { text, .. } => text.len(),
-            ContentBlockView::ToolUse { input, name, .. } => name.len() + input.to_string().len(),
-            ContentBlockView::ToolResult { content, .. } => content
-                .iter()
-                .map(|sub| match sub {
-                    ContentBlockView::Text { text } => text.len(),
-                    ContentBlockView::Image { path } => path.len(),
-                    _ => 0,
-                })
-                .sum(),
-            ContentBlockView::Image { path } => path.len(),
-        })
-        .sum()
-}
-
-/// 把会话历史消息重建为 UI 条目（恢复会话时的画面重建）。
-/// 文字类条目经 project_message 投影——与实时路径（InputClaimed）同一份
-/// 显示协议；工具卡是跨消息的配对逻辑（tool_use 建卡、tool_result 回填），
-/// 单条投影装不下，留在本函数
-pub(crate) fn rebuild_entries(messages: &[MessageView]) -> Vec<ChatEntry> {
-    let mut entries = Vec::new();
-    let mut tool_index: HashMap<String, usize> = HashMap::new();
-    for msg in messages {
-        if let Some(entry) = project_message(msg) {
-            entries.push(entry);
-        }
-        // 工具配对（跨消息状态）：assistant 的 tool_use 建卡；后续消息里的
-        // tool_result 块回填对应卡片。与正文投影正交
-        match msg.kind() {
-            MessageKind::Assistant => {
-                for block in msg.content() {
-                    let ContentBlockView::ToolUse { id, name, input } = block else {
-                        continue;
-                    };
-                    tool_index.insert(id.clone(), entries.len());
-                    // 历史重建的卡片无真实开始时刻、也无真实耗时；状态随后被
-                    // 配对的 tool_result 回填为 Done/Error，占位值不会被显示
-                    //（完成态默认不报耗时）
-                    entries.push(ChatEntry::ToolCard {
-                        id: id.clone(),
-                        name: name.clone(),
-                        args_summary: crate::app::summarize_args(name, input),
-                        status: ToolCallStatus::Running,
-                        result: None,
-                        // 模型给的一句话说明（实时路径走工具自报 summary，
-                        // 这里从参数补——同一张卡在恢复前后一个样）
-                        summary: crate::app::args_description(input),
-                        progress: None,
-                        started: std::time::Instant::now(),
-                        duration: None,
-                    });
-                }
-            }
-            // tool_result 挂在 user 侧（非 assistant 消息）——按 id 回填卡片
-            _ => {
-                for block in msg.content() {
-                    let ContentBlockView::ToolResult {
-                        tool_use_id,
-                        content,
-                        is_error,
-                        artifact,
-                        task_id: _,
-                    } = block
-                    else {
-                        continue;
-                    };
-                    if let Some(&idx) = tool_index.get(tool_use_id)
-                        && let ChatEntry::ToolCard { status, result, .. } = &mut entries[idx]
-                    {
-                        *status = if *is_error {
-                            ToolCallStatus::Error
-                        } else {
-                            ToolCallStatus::Done
-                        };
-                        // 文字子块拼结果文本；图片子块附路径标注
-                        //（终端内嵌图片渲染是后续课题，先占位）
-                        let mut text = String::new();
-                        for sub in content {
-                            match sub {
-                                ContentBlockView::Text { text: t } => text.push_str(t),
-                                ContentBlockView::Image { path } => {
-                                    text.push_str(&format!("\n[image] {path}"));
-                                }
-                                _ => {}
-                            }
-                        }
-                        if let Some(artifact) = artifact {
-                            text.push('\n');
-                            text.push_str(&artifact.model_reference());
-                        }
-                        *result = Some(text);
-                    }
-                }
-            }
-        }
-    }
-    // 收尾：仍为 Running 的 ToolCard = 历史里没有对应 tool_result（loop 中断/
-    // 崩溃残留，如被 kill 的 shell 命令）。与实时落定共用一份实现
-    crate::app::chat::settle_stuck_entries(&mut entries, "（未完成，进程中断）");
-    entries
 }
 
 // ─── 命令后台执行（/permissions /compact /diff）────────────
@@ -830,13 +516,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{HistoryWindow, is_user_turn_start};
     use crate::app::ChatEntry;
     use crate::app::ObserveTarget;
     use crate::app::async_ops::{BackendCommand, CommandBus};
     use crate::tests::{model_entry, test_app, test_app_with_daemon};
-    use wem_protocol::wire::agent::config::ThinkingLevelView;
-    use wem_protocol::wire::agent::message::MessageView;
+    use wem_protocol::settings::ThinkingLevelConfig;
     use wem_protocol::wire::agent::session::CreateSessionRequest;
 
     /// 模型清单条目夹具：全档模型（off / low / medium / high 都能选），跟随下层
@@ -844,12 +528,12 @@ mod tests {
     fn entry(model: &str) -> wem_protocol::wire::agent::model::ModelEntryView {
         model_entry(
             model,
-            ThinkingLevelView::Medium,
+            ThinkingLevelConfig::Medium,
             &[
-                ThinkingLevelView::Off,
-                ThinkingLevelView::Low,
-                ThinkingLevelView::Medium,
-                ThinkingLevelView::High,
+                ThinkingLevelConfig::Off,
+                ThinkingLevelConfig::Low,
+                ThinkingLevelConfig::Medium,
+                ThinkingLevelConfig::High,
             ],
         )
     }
@@ -918,7 +602,7 @@ mod tests {
                 .snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.agent_id.as_str()),
-            Some(wem_protocol::wire::agent::kind::MAIN_AGENT_ID)
+            Some(wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID)
         );
     }
 
@@ -946,68 +630,6 @@ mod tests {
         let result = bus.test_result().await.expect("后台结果");
         app.apply_backend_result(result);
         assert_eq!(app.env.model, "test", "恢复会话应把模型同步为会话配置里的");
-    }
-
-    #[test]
-    fn history_window_starts_on_a_user_turn_and_pages_backward() {
-        let mut messages = Vec::new();
-        for i in 0..300 {
-            messages.push(MessageView::user(format!("user-{i}")));
-            messages.push(MessageView::assistant(format!("assistant-{i}")));
-        }
-
-        let mut history = HistoryWindow::new(messages);
-        assert!(history.has_older());
-        assert!(
-            is_user_turn_start(&history.messages[history.start]),
-            "恢复窗口必须从完整用户轮次开始"
-        );
-        let old_start = history.start;
-        let older = history.load_older().expect("应能加载更早一页");
-        assert!(!older.is_empty());
-        assert!(history.start < old_start);
-        assert!(
-            is_user_turn_start(&history.messages[history.start]),
-            "扩页后仍从用户轮次开始"
-        );
-    }
-
-    /// tui-state 的 schema 只有一份：字段名即 JSON 键，写出去能原样读回来。
-    /// 写入手打键名、读取字符串查、字段再声明一遍的话，任一处改名都不报错，
-    /// 只是下次启动悄悄丢了记忆
-    #[test]
-    fn tui_state_round_trips_through_one_schema() {
-        let state = super::TuiState {
-            last_session_id: "s1".into(),
-            folder: Some("/w".into()),
-            command_stats: std::collections::HashMap::from([("/help".to_string(), 3u64)]),
-            history: vec!["上一句".into()],
-            theme: "tokyo".into(),
-        };
-        let json = serde_json::to_value(&state).expect("TuiState 可序列化");
-        for key in [
-            "last_session_id",
-            "folder",
-            "command_stats",
-            "history",
-            "theme",
-        ] {
-            assert!(json.get(key).is_some(), "写出缺键 {key}");
-        }
-
-        let back: super::TuiState = serde_json::from_value(json).expect("能读回自己写的文件");
-        assert_eq!(back.last_session_id, "s1");
-        assert_eq!(back.folder.as_deref(), Some("/w"));
-        assert_eq!(back.command_stats.get("/help"), Some(&3));
-        assert_eq!(back.history, vec!["上一句".to_string()]);
-        assert_eq!(back.theme, "tokyo");
-
-        // 旧文件缺字段 / 空对象：回落默认，不 panic
-        let partial: super::TuiState =
-            serde_json::from_str("{\"theme\":\"fresh\"}").expect("缺字段用默认值补齐");
-        assert_eq!(partial.theme, "fresh");
-        assert!(partial.last_session_id.is_empty());
-        assert!(partial.folder.is_none());
     }
 
     // ─── /model 的清单以 daemon 此刻的为准 ─────────────────────
@@ -1072,14 +694,14 @@ mod tests {
         app.agent.models = vec![entry("a/a-model"), entry("b/b-model")];
         app.env.model = "a-model".into();
         app.open_model_picker();
-        app.picker.pending_thinking = Some(ThinkingLevelView::High);
+        app.picker.pending_thinking = Some(ThinkingLevelConfig::High);
 
         // 同一行还在（顺序变了）：高亮跟着条目走，挑好的档还在
         app.apply_model_list(Ok(vec![entry("b/b-model"), entry("a/a-model")]));
         assert_eq!(app.picker.selected, 1, "高亮跟着 a/a-model");
         assert_eq!(
             app.picker.pending_thinking,
-            Some(ThinkingLevelView::High),
+            Some(ThinkingLevelConfig::High),
             "高亮没换行：挑好的档留着"
         );
 

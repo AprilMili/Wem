@@ -75,11 +75,6 @@ fn unhealthy_port_error(port: u16) -> String {
     )
 }
 
-/// 连默认端口（发现文件不在或已失效时的回落地）
-fn default_ws_url(port: u16) -> String {
-    format!("ws://127.0.0.1:{port}/ws")
-}
-
 /// 决定连哪里：发现文件优先，其次按默认端口探活判断要不要拉起
 async fn decide(record_path: &Path, default_port: u16) -> Target {
     if let Some(record) = discovery::read(record_path)
@@ -88,7 +83,7 @@ async fn decide(record_path: &Path, default_port: u16) -> Target {
         return Target::Connect(record.ws_url());
     }
     match probe_daemon(default_port).await {
-        DaemonProbe::Running => Target::Connect(default_ws_url(default_port)),
+        DaemonProbe::Running => Target::Connect(wem_layout::ws_url("127.0.0.1", default_port)),
         DaemonProbe::Unhealthy => Target::Occupied { port: default_port },
         DaemonProbe::NotListening => Target::Spawn,
     }
@@ -240,7 +235,7 @@ mod tests {
 
         assert_eq!(
             decide(&path, port).await,
-            Target::Connect(default_ws_url(port))
+            Target::Connect(wem_layout::ws_url("127.0.0.1", port))
         );
     }
 

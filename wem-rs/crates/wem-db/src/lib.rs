@@ -6,11 +6,11 @@
 //! 上层——存储层不知道 AgentConfig、AgentMessage 是什么。
 //!
 //! 模块：rows（行类型）、store（存储契约，按领域操作切而不按表切）、sqlite（实现：
-//! SQL、行映射、建表）、init（打开与建表）。
+//! SQL、行映射、建表）、db_init（打开与建表）。
 
 #![warn(unreachable_pub)]
 
-mod init;
+mod db_init;
 mod rows;
 mod sqlite;
 mod store;
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
-pub use init::{init_db, init_memory_db, open_knowledge_index, open_memory_knowledge_index};
+pub use db_init::{init_db, init_memory_db, open_knowledge_index, open_memory_knowledge_index};
 pub use rows::*;
 pub use sqlite::SqliteDb;
 pub use store::{

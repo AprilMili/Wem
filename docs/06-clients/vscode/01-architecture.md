@@ -34,12 +34,17 @@ daemon 是唯一状态权威。扩展宿主不保存会话事实，只做连接�
 
 | 模块 | 职责 |
 |---|---|
-| `generated/` | `ts-rs` 从 `wem-protocol` 生成的协议类型与 RPC 常量（不手改） |
-| `types.ts` | 手写的界面类型；线上协议形状从 `generated/` 里 import |
-| `api.ts` | RPC 请求封装 |
-| `chatState.ts` | 事件到界面状态的归约 |
+| `generated/` | `ts-rs` 从 `wem-protocol` 生成的协议类型与 RPC 常量（不手改）；线上协议形状直接从它 import |
+| `chatApi.ts` | RPC 请求封装；手写的请求形状（`ApprovalDecision`）跟在它维护的 RPC 旁 |
+| `chatState.ts` | 对话状态形状（`Entry` / `ChatState` / `ChatUsage` / `PendingApproval`）与事件、历史到界面状态的归约 |
 | `bridge.ts` | webview 与扩展宿主的 postMessage 桥 |
-| `ChatApp.tsx` | 侧栏界面与会话生命周期 |
+| `ChatApp.tsx` | 侧栏主界面：会话生命周期、订阅、模型与思考档位、输入区 |
+| `EntryView.tsx` | 一条消息的渲染（用户 / 助手与思考折叠 / 工具 / 提示 / 边界 / 错误） |
+| `ApprovalCard.tsx`、`QuestionPanel.tsx` | 审批卡、提问面板 |
+| `SessionLanding.tsx` | 启动页：当前目录的会话列表 |
+| `UsageBadge.tsx`、`readiness.ts` | 底栏用量与后台压缩标记、装配自检发现的档位词 |
+| `ideContext.ts` | IDE 快照 → `<wem_context source="ide">` 文本（`renderIdeContext`） |
+| `ContextPanel.tsx` | 上下文抽屉 |
 | `index.css` | 基于 `--vscode-*` 变量的原生主题 |
 
 设置页是另一个 webview（`webview-ui/settings/`，宿主侧 `host/settings_provider.ts`），与本页共用宿主侧的 RPC 转发。

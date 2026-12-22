@@ -17,7 +17,8 @@ use crate::knowledge::Knowledge;
 pub(crate) struct DaemonContext {
     pub daemon_state: Arc<DaemonState>,
     pub knowledge: Arc<Knowledge>,
-    pub asset_data_root: String,
+    /// daemon 自己的运行数据目录（工作空间清单、settings.json）：跟着库走
+    pub data_dir: String,
 }
 
 /// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
@@ -59,19 +60,19 @@ pub(crate) async fn init() -> DaemonContext {
     wem_agent::agent::sessions::maintenance::MaintenanceScheduler::new(hub.clone()).spawn();
     let daemon_state = build_daemon_state(hub, mcp_align);
 
-    let asset_data_root = derive_asset_root(&cfg.database.path);
-    let knowledge = open_knowledge(&asset_data_root);
+    let data_dir = derive_data_dir(&cfg.database.path);
+    let knowledge = open_knowledge(&data_dir);
 
     DaemonContext {
         daemon_state,
         knowledge,
-        asset_data_root,
+        data_dir,
     }
 }
 
 /// 打开知识库：照着数据目录里的清单，把打开过的工作空间再打开一遍。
-fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
-    let registry = std::path::Path::new(data_root).join("workspaces.json");
+fn open_knowledge(data_dir: &str) -> Arc<Knowledge> {
+    let registry = std::path::Path::new(data_dir).join("workspaces.json");
     Knowledge::load(&registry)
 }
 
@@ -122,7 +123,8 @@ fn build_daemon_state(
     })
 }
 
-fn derive_asset_root(db_path: &str) -> String {
+/// daemon 的运行数据目录：库的父目录。WEM_DB_PATH 或 [database].path 把库挪走，这些也跟着走
+fn derive_data_dir(db_path: &str) -> String {
     std::path::Path::new(db_path)
         .parent()
         .map(|p| p.to_string_lossy().to_string())

@@ -1,4 +1,4 @@
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import type { BlockFeatures } from '../BlockView'
 import { BlockTreeView, type BlockDecorator } from '../BlockTreeView'
 import { InlineText } from './InlineText'

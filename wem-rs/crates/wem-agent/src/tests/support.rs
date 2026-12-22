@@ -9,8 +9,7 @@ use std::sync::Arc;
 
 use wem_agent_core::agent::tools::question::{Question, QuestionReply, QuestionResolution};
 use wem_agent_core::agent::tools::{
-    AskSink, EventSink, Tool, ToolContext, ToolEnv, ToolIdent, ToolRegistry, ToolResources,
-    ToolResult,
+    AskSink, Tool, ToolContext, ToolEnv, ToolIdent, ToolRegistry, ToolResources, ToolResult,
 };
 
 use crate::agent::catalog::snapshot::CatalogSnapshot;
@@ -160,11 +159,15 @@ pub(crate) fn test_ctx_with_inbox(
     sessions_root: &Path,
 ) -> (ToolContext, Arc<NoticeBus>) {
     let session_id = unique_session_id("test");
-    let progress: Arc<dyn EventSink> = Arc::new(
-        crate::agent::events::event_stream::AgentEventStream::new(session_id.clone(), "main"),
-    );
+    let progress = Arc::new(crate::agent::events::event_stream::AgentEventStream::new(
+        session_id.clone(),
+        "main",
+    ));
     // 能力包与生产同构（任务登记 / 后台进程 / 收件箱），只是不出内核
-    let inbox = Arc::new(NoticeBus::new(session_id.clone()));
+    let inbox = Arc::new(NoticeBus::new(
+        session_id.clone(),
+        Arc::new(crate::agent::prompt::DefaultPrompt),
+    ));
     let tasks = Arc::new(BackgroundRegistry::new(Arc::new(|| {}), inbox.clone()));
     let capabilities = Arc::new(ToolCapabilities {
         background: Arc::new(ProcessExecutor::new(

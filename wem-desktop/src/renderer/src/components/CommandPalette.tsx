@@ -10,7 +10,7 @@ import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { openLatestChat } from '@/lib/newChat'
-import type { DocumentSummary } from '@/types/knowledge'
+import type { DocumentSummary } from '@/api/generated/DocumentSummary'
 
 interface Command {
   id: string

@@ -161,7 +161,7 @@ impl FsTool for ApplyPatch {
 }
 
 pub(crate) fn register(
-    reg: &crate::agent::tools::registry::ToolRegistry,
+    reg: &crate::agent::tools::tool_registry::ToolRegistry,
     file_tracker: Arc<FileReadTracker>,
     edit_snapshots: Arc<SharedSnapshots>,
     prompt: Arc<dyn AssemblyPrompt>,

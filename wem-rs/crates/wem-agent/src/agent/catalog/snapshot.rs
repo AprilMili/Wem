@@ -132,7 +132,9 @@ mod tests {
         use wem_agent_core::model::EndpointConfig;
 
         let routed: Arc<dyn ModelApi> = Arc::new(
-            wem_agent_core::model::api::chat::OpenaiCompletions::new(EndpointConfig::default()),
+            wem_agent_core::model::model_api::chat::OpenaiCompletions::new(
+                EndpointConfig::default(),
+            ),
         );
         let factory = routed.clone();
         let catalog = Catalog::from_endpoints_with(

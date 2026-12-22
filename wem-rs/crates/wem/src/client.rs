@@ -38,21 +38,14 @@ pub async fn run_tui(
     };
 
     // 兼容判据只有协议版本：daemon 是常驻进程，改完代码不重启就会连上旧版。
-    // 构建哈希只管「你跑的是哪一版」，两边重编时间不同不该拦住连接
-    if let Ok(server_protocol) = client.server_protocol_version().await {
-        if let Some(message) = super::env::protocol_mismatch(server_protocol) {
+    // 构建哈希只管「你跑的是哪一版」，两边重编时间不同不拦连接，只记一行
+    match super::env::server_notice(client.as_ref()).await {
+        Err(message) => {
             eprintln!("{message}");
             std::process::exit(1);
         }
-        // 构建不同只记一行：这只说明两边编译时间不同，不说明不兼容
-        if let Ok(build) = client.server_version().await
-            && build != wem_protocol::GIT_VERSION
-        {
-            eprintln!(
-                "（提示）daemon 构建 {build}，客户端 {}：仅记录，不影响连接",
-                wem_protocol::GIT_VERSION
-            );
-        }
+        Ok(Some(notice)) => eprintln!("{notice}"),
+        Ok(None) => {}
     }
 
     // 默认模型：从 daemon 配置读（header / 欢迎卡 / /model 的显示源）

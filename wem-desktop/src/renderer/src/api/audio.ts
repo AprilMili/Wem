@@ -5,7 +5,7 @@
  * 外泄、写回打码值由 daemon 还原）。
  */
 import { rpcMethods } from './generated/rpcMethods'
-import { wsClient } from './ws'
+import { wsClient } from './wsClient'
 
 // ─── 配置（wem.json 的 audio 段）───────────────────────────────
 

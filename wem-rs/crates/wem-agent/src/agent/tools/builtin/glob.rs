@@ -133,7 +133,7 @@ impl Tool for Glob {
     }
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::tool_registry::ToolRegistry) {
     reg.register_in(
         crate::agent::tools::tool_source::ToolSource::builtin("search"),
         std::sync::Arc::new(Glob),

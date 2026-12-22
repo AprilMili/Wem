@@ -15,10 +15,24 @@ use super::secrets::{read_masked_section, restore_api_keys, restore_mcp_secrets}
 use crate::api::error::{self, AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
 use crate::api::wire::projection::outbound::{
-    context_view, history_page_view, stats_view, thinking_level_view,
+    context_view, history_page_view, stats_view, thinking_level_config,
 };
 use crate::api::wire::reply::{self, decode, to_value};
 use crate::api::wire::stream::WsSink;
+
+/// 一次回多少条历史：agent.history 与 agent.subscribe 共用的缺省（客户端不传 limit 时）
+const DEFAULT_HISTORY_LIMIT: usize = 100;
+
+/// 一页历史的上限：客户端要得再多也按这个截。上限按现有客户端实际要的最大一页定
+/// （TUI 的归档加载要 200）；应答带 next_cursor，翻页接着取不受影响
+const HISTORY_MAX_LIMIT: usize = 200;
+
+/// 客户端给的历史条数 → 实际取的条数（缺省与越界都落回这个范围）
+pub(crate) fn history_limit(limit: Option<usize>) -> usize {
+    limit
+        .unwrap_or(DEFAULT_HISTORY_LIMIT)
+        .clamp(1, HISTORY_MAX_LIMIT)
+}
 
 /// 从服务商拉取模型列表的探测参数（表单当前值；key 是打码值或新值）
 #[derive(Deserialize)]
@@ -103,7 +117,7 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
             &p.session_id,
             &p.agent_id,
             p.cursor.as_deref(),
-            crate::api::history_limit(p.limit),
+            history_limit(p.limit),
         )
         .await
         .map_err(map_snapshot_error)?;
@@ -121,9 +135,9 @@ pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
                 thinking_levels: choice
                     .thinking_levels
                     .into_iter()
-                    .map(thinking_level_view)
+                    .map(thinking_level_config)
                     .collect(),
-                thinking: thinking_level_view(choice.thinking),
+                thinking: thinking_level_config(choice.thinking),
             })
             .collect(),
         model: hub.model_selection(),
@@ -241,7 +255,10 @@ fn probe(params: Value) -> Result<wem_agent::agent::catalog::EndpointInfo, AppEr
 mod tests {
     use std::sync::Arc;
 
-    use super::{ProbeProvider, history, resolve_probe_provider};
+    use super::{
+        DEFAULT_HISTORY_LIMIT, HISTORY_MAX_LIMIT, ProbeProvider, history, history_limit,
+        resolve_probe_provider,
+    };
     use serde_json::json;
 
     use wem_agent::agent::SessionRegistry;
@@ -259,6 +276,18 @@ mod tests {
             "base_url": "https://form.example.com", "api_key": key
         }))
         .unwrap()
+    }
+
+    /// 历史条数：不传是缺省 100，越界截到 200，过小（含 0）至少取 1
+    #[test]
+    fn history_limit_defaults_and_caps() {
+        assert_eq!(history_limit(None), DEFAULT_HISTORY_LIMIT);
+        assert_eq!(history_limit(Some(80)), 80);
+        assert_eq!(
+            history_limit(Some(HISTORY_MAX_LIMIT + 1)),
+            HISTORY_MAX_LIMIT
+        );
+        assert_eq!(history_limit(Some(0)), 1);
     }
 
     #[test]

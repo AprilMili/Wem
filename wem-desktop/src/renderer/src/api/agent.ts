@@ -6,12 +6,7 @@
  * 协议类型一律取 api/generated 的生成物。
  */
 
-import { wsClient } from './ws'
-import type {
-  ApprovalDecision,
-  QuestionAnswerView,
-  SessionSummary,
-} from './types'
+import { wsClient } from './wsClient'
 import type { AgentSnapshotView } from './generated/AgentSnapshotView'
 import type { CreatedSession } from './generated/CreatedSession'
 import type { McpServerConfig } from './generated/McpServerConfig'
@@ -19,10 +14,13 @@ import type { McpStatus } from './generated/McpStatus'
 import type { ModelListView } from './generated/ModelListView'
 import type { PermissionRuleView } from './generated/PermissionRuleView'
 import type { QuestionReplyView } from './generated/QuestionReplyView'
+import type { QuestionAnswerView } from './generated/QuestionAnswerView'
 import type { ProviderModelsView } from './generated/ProviderModelsView'
+import type { RuleValueView } from './generated/RuleValueView'
 import type { SessionListView } from './generated/SessionListView'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
-import type { ThinkingLevelView } from './generated/ThinkingLevelView'
+import type { SessionSummary } from './generated/SessionSummary'
+import type { ThinkingLevelConfig } from './generated/ThinkingLevelConfig'
 import { rpcMethods } from './generated/rpcMethods'
 import { adoptSnapshot, cursorOf } from './resume'
 
@@ -136,7 +134,7 @@ export async function listProviderModels(
  */
 export async function setSessionModel(
   sessionId: string,
-  settings: { model?: string; thinking?: ThinkingLevelView | null },
+  settings: { model?: string; thinking?: ThinkingLevelConfig | null },
 ): Promise<void> {
   await wsClient.rpc(rpcMethods.sessions_set_model, { session_id: sessionId, ...settings })
 }
@@ -150,7 +148,7 @@ export interface CreateSessionOpts {
   /** true = 全局助手会话（folder 归 NULL；锚点由 daemon 填 ~/.wem/workspace） */
   global?: boolean
   /** 思考档位（off/low/medium/high；缺省 = 跟随下层） */
-  thinking?: ThinkingLevelView
+  thinking?: ThinkingLevelConfig
 }
 
 /** 创建会话；后端返回 session_id（权限模式恒为 bypass，没有可下发的字段） */
@@ -251,6 +249,13 @@ export async function listPermissions(sessionId: string): Promise<PermissionRule
   })
   return r.rules ?? []
 }
+
+/** 用户审批四态（session.resolve_permission 的 decision；协议里没有单独生成这个类型） */
+export type ApprovalDecision =
+  | { action: 'allow_once' }
+  | { action: 'allow_always'; rule: RuleValueView }
+  | { action: 'deny' }
+  | { action: 'deny_always'; rule: RuleValueView }
 
 export async function resolvePermission(
   sessionId: string,

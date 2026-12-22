@@ -9,26 +9,21 @@
 //!   管道时 EOF 永不到来，推断会错
 //! - 超时由框架判（deadline 在出生说明里），停法由执行器给（停止入口）
 //! - 落盘不在内核：输出文件由业务给路径，持久登记与淘汰清理走 BackgroundLedger
-//!
-//! 收尾前循环问 BackgroundWork（本域 work）：本 agent 名下还有没有没完的活，
-//! 有就等，没有就收。
 
-pub use work::BackgroundWork;
+mod background_registry;
 mod handoff;
 mod notifier;
 mod output;
-mod registry;
 mod settle;
 mod task;
-mod work;
 
+pub use background_registry::{BackgroundNotify, BackgroundRegistry};
 pub use handoff::{BackgroundCompletion, BackgroundHandle, BackgroundHandoff, handoff_output};
 pub use notifier::BackgroundNotifier;
 pub use output::{
     BackgroundOutput, OutputChannel, OutputCleaner, OutputStore, OutputStream, drain_pipe,
     drain_to_end,
 };
-pub use registry::{BackgroundNotify, BackgroundRegistry};
 pub use settle::{
     BackgroundFinalize, BackgroundFinalizer, insert_running, prune_background_tasks, settle_row,
 };

@@ -299,7 +299,7 @@ impl DaemonApi for MemoryDaemon {
         session_id: &str,
         agent_id: Option<&str>,
         model: &str,
-        thinking: Option<wem_protocol::wire::agent::config::ThinkingLevelView>,
+        thinking: Option<wem_protocol::settings::ThinkingLevelConfig>,
     ) -> Result<(), String> {
         // 与 daemon 的 sessions.set_model 同一条规则：模型与档位可以一起给，
         // 但档位不许与 agent_id 同现（档位是会话级的）

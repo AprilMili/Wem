@@ -352,7 +352,7 @@ async fn dispatch_notification(state: &Arc<ConnState>, method: &str, params: Val
             if focused.as_deref() != Some(n.session_id.as_str()) {
                 return;
             }
-            if n.agent_id == wem_protocol::wire::agent::kind::MAIN_AGENT_ID {
+            if n.agent_id == wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID {
                 // 记下看到第几条了：断线重连时带上它，内核从下一条接着补
                 *state.cursor.write().unwrap_or_else(|e| e.into_inner()) =
                     Some((n.epoch.clone(), n.seq));
@@ -1042,7 +1042,7 @@ impl DaemonApi for AgentClient {
         session_id: &str,
         agent_id: Option<&str>,
         model: &str,
-        thinking: Option<wem_protocol::wire::agent::config::ThinkingLevelView>,
+        thinking: Option<wem_protocol::settings::ThinkingLevelConfig>,
     ) -> Result<(), String> {
         // agent_id 省略即主 agent：不塞 null 而让字段整体缺席，payload 读起来
         // 与 daemon 侧「缺省 = 主 agent」的语义一致
@@ -1228,7 +1228,7 @@ mod tests {
             notifications::AGENT_EVENT,
             main_text_event(
                 "s2",
-                wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
+                wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID,
                 "别的会话",
             ),
         )
@@ -1261,7 +1261,7 @@ mod tests {
             notifications::AGENT_EVENT,
             main_text_event(
                 "s1",
-                wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
+                wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID,
                 "当前会话",
             ),
         )
@@ -1323,9 +1323,9 @@ mod tests {
                 summary: String::new(),
                 status,
                 model: "test".into(),
-                thinking: wem_protocol::wire::agent::config::ThinkingLevelView::Off,
+                thinking: wem_protocol::settings::ThinkingLevelConfig::Off,
                 thinking_source: wem_protocol::wire::agent::config::ThinkingSourceView::Global,
-                thinking_levels: vec![wem_protocol::wire::agent::config::ThinkingLevelView::Off],
+                thinking_levels: vec![wem_protocol::settings::ThinkingLevelConfig::Off],
                 running_tasks: 0,
                 started_at: None,
                 finished_at: None,

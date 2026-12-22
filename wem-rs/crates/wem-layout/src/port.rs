@@ -22,3 +22,12 @@ pub fn default_port() -> u16 {
         DEFAULT_PORT
     }
 }
+
+/// daemon 的 WebSocket 路径。客户端的连接地址与 daemon 的路由都用这一份，
+/// 不在两边各写一个 "/ws"
+pub const WS_PATH: &str = "/ws";
+
+/// 连本机 daemon 的地址：主机与端口 + 那条路径
+pub fn ws_url(host: &str, port: u16) -> String {
+    format!("ws://{host}:{port}{WS_PATH}")
+}

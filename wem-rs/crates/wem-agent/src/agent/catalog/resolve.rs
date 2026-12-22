@@ -6,9 +6,9 @@
 
 use wem_agent_core::model::normalize_model;
 
-use super::catalog::{Catalog, ModelEntry};
 use super::declaration::EndpointInfo;
 use super::errors::route_without_endpoints;
+use super::model_catalog::{Catalog, ModelEntry};
 use super::selection::{ModelSelection, ModelSelectionPath};
 
 impl Catalog {

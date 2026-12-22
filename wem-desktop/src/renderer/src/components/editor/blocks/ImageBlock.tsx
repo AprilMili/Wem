@@ -9,9 +9,9 @@
  */
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { assetUrl } from '@/api/assets'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { resolveImageSource, type ImageBase } from '@/components/block/imageSource'
-import type { BlockAction } from '../core/types'
+import type { BlockAction } from '../core/actions'
 import { setImageWidth, useEditorSession } from '../core/session'
 import { ImageIcon, UploadIcon } from 'lucide-react'
 

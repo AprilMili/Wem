@@ -233,7 +233,7 @@ fn head_clip(text: &str, max_chars: usize) -> String {
 }
 
 pub(crate) fn register(
-    reg: &crate::agent::tools::registry::ToolRegistry,
+    reg: &crate::agent::tools::tool_registry::ToolRegistry,
     history: std::sync::Arc<dyn HistoryQuerySource>,
 ) {
     reg.register_in(

@@ -125,25 +125,18 @@ pub trait AgentStore {
     /// 登记配置的 JSON；没有行是 None，行在但读不出来是 Err——两者不能混
     fn agent_config(&self, id: &str) -> Result<Option<String>, RepoError>;
     fn agent_exists(&self, id: &str) -> Result<bool, RepoError>;
-    /// 状态迁移（idle / hibernated / running …）；outcome_summary 记最近一轮的结果尾部
-    fn update_agent_status(
-        &self,
-        id: &str,
-        status: &str,
-        outcome_summary: &str,
-        now: &str,
-    ) -> Result<(), RepoError>;
-    /// 换任务摘要并迁移状态（子 agent 收到新一轮任务时）
+    /// 只迁移状态（idle / hibernated / running …），展示摘要不动
+    fn update_agent_status(&self, id: &str, status: &str, now: &str) -> Result<(), RepoError>;
+    /// 换展示摘要并迁移状态（新一轮任务开始时、或一轮落定后）
     fn update_agent_summary(
         &self,
         id: &str,
         status: &str,
         summary: &str,
-        outcome_summary: &str,
         now: &str,
     ) -> Result<(), RepoError>;
     /// 释放子 agent（自带事务）：清掉它的排队输入，状态置 released；日志留作归档
-    fn release_agent(&self, id: &str, summary: &str, now: &str) -> Result<(), RepoError>;
+    fn release_agent(&self, id: &str, now: &str) -> Result<(), RepoError>;
     /// 按会话查登记行，启动时间倒序
     fn agents_in_session(&self, session_id: &str) -> Result<Vec<AgentRow>, RepoError>;
     /// 启动恢复：残留 running 的子 agent 置 interrupted，交回恢复行数
@@ -219,9 +212,9 @@ forward_through_arc! {
         fn set_agent_config(id: &str, config: &str, now: &str) -> Result<usize, RepoError>;
         fn agent_config(id: &str) -> Result<Option<String>, RepoError>;
         fn agent_exists(id: &str) -> Result<bool, RepoError>;
-        fn update_agent_status(id: &str, status: &str, outcome_summary: &str, now: &str) -> Result<(), RepoError>;
-        fn update_agent_summary(id: &str, status: &str, summary: &str, outcome_summary: &str, now: &str) -> Result<(), RepoError>;
-        fn release_agent(id: &str, summary: &str, now: &str) -> Result<(), RepoError>;
+        fn update_agent_status(id: &str, status: &str, now: &str) -> Result<(), RepoError>;
+        fn update_agent_summary(id: &str, status: &str, summary: &str, now: &str) -> Result<(), RepoError>;
+        fn release_agent(id: &str, now: &str) -> Result<(), RepoError>;
         fn agents_in_session(session_id: &str) -> Result<Vec<AgentRow>, RepoError>;
         fn recover_interrupted_agents(now: &str) -> Result<usize, RepoError>;
     }

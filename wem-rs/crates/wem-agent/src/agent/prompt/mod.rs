@@ -5,6 +5,7 @@ mod assembly;
 mod default;
 
 pub use assembly::{
-    AssemblyPrompt, ContextOverflow, EnvironmentSnapshot, FoldDigest, OverflowCause, TaskLine,
+    AssemblyPrompt, ContextOverflow, EnvironmentSnapshot, FoldDigest, OverflowCause, SubAgentState,
+    TaskLine,
 };
 pub use default::DefaultPrompt;

@@ -142,7 +142,7 @@ flowchart TB
 | ---- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
 | 界面   | `wem-tui`、`wem-desktop`、`wem-vscode`                                                                               | 终端：`run.rs` 是循环，`app/` 是状态，`ui/` 是画面。桌面端：`api/` 连内核，`stores/` 是状态，`components/` 是画面 |
 | 接入   | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                            | 收请求、解参数、翻译结果和错误                                                                     |
-| 应用   | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、settings）                | 一个用例一个入口。会话、子 agent、装配都在这层                                                      |
+| 应用   | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、user_settings、hot_reload）                | 一个用例一个入口。会话、子 agent、装配都在这层                                                      |
 | 执行   | `wem-agent-core/src/agent/runtime/`                                                                                | 一轮怎么跑。循环只认接口，不认识工具本体、不认识会话                                                |
 | 领域   | core：`permission`、runtime 的上下文接口、`tools/layer`、`hook`（机制）、`message`、`events`；业务：`context`、`hook`（配置）、`tools/builtin`、`tasks`、`process`；`wem-knowledge/src/editing/` | 规则和状态，一个能力一个目录。core 里只放机制，具体能力（哪些工具、怎么起进程、用不用 git）在业务侧 |
 | 基础设施 | `wem-doc`；`wem-agent/src/agent/` 下 `process`、`storage`；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/` | 存、取、发请求、起进程。core 不碰盘、不起进程，全走注入的接口                                       |
@@ -184,8 +184,8 @@ wem-rs/crates/wem-protocol/src/
 │   ├── jsonrpc.rs   消息的外壳和错误码
 │   └── folder_info.rs 工作区的形状（folder.info 的返回）
 ├── settings/        配置文件形状。判据：前端表单在 agent.config.read / write
-│                    交回和收下的那份 wem.json 原文里有它（agent、provider、
-│                    mcp、hooks、context、audio、secrets）
+│                    交回和收下的那份 wem.json 原文里有它（wem_config、provider、
+│                    mcp_server、hook、context_limits、context_policy、audio_config、secrets）
 └── bin/gen-ts.rs    生成前端类型的程序
 ```
 
@@ -201,7 +201,7 @@ wem-rs/crates/wem-protocol/src/
 wem-rs/crates/wem-layout/src/
 ├── paths.rs        目录布局：数据根、日志、会话、配置、家目录、助手工作区
 ├── port.rs         端口：生产一个默认值，开发构建大一档
-├── normalize.rs    文件夹的规范形态：同一个目录只认一个字符串
+├── normalize_folder.rs 文件夹的规范形态：同一个目录只认一个字符串
 └── bin/gen-layout-ts.rs  把端口那两个数落成前端常量的程序（这一层自己出，不上拽到协议层）
 ```
 
@@ -214,26 +214,26 @@ core 只留协议适配这一层：把三家的报文收成同一套内部形状
 模型接入整块在 `wem-agent-core/src/model/`，它不依赖 `agent/` 下的任何东西，别的地方也能直接拿它用。
 
 - `model.rs`：`Model`——这一轮用的模型对象（名字、能力、`api`）
-- `api.rs`：契约 `ModelApi`（`stream_generation` / `complete_generation`），`api/` 下三家报文各一个实现文件
-- `kind.rs`：`ModelApiKind`——一家服务商用哪种报文，由调用方传给 `build_model_api`，不在 `EndpointConfig` 里
-- `capabilities.rs`：能力声明 `ModelCapabilities`、`ModelInput`、`ModelCost`
-- `config.rs`：`EndpointConfig`（地址、凭据、模型、生成参数）、`normalize_model`
+- `model_api.rs`：契约 `ModelApi`（`stream_generation` / `complete_generation`），`model_api/` 下三家报文各一个实现文件
+- `model_api_kind.rs`：`ModelApiKind`——一家服务商用哪种报文，由调用方传给 `build_model_api`，不在 `EndpointConfig` 里
+- `model_capabilities.rs`：能力声明 `ModelCapabilities`、`ModelInput`、`ModelCost`
+- `endpoint_config.rs`：`EndpointConfig`（地址、凭据、模型、生成参数）、`normalize_model`
 - `vocabulary/`：内容块、角色、发给模型的消息（`ModelMessage`）、用量。引擎与三家报文共用
 - 端点、模型表与选择串在业务：`EndpointInfo` 是端点声明，`Endpoint` 把端点 id 挂在模型接口外面，`Catalog` 是「(端点, 模型)」的表、模型名的解析全在 `Catalog::resolve` 与 `Catalog::parse_selection`，`ConfigSelector` 实现 core 的 `ModelSelector`
 
 ```
 wem-rs/crates/wem-agent-core/src/model/
 ├── model.rs          Model：名字 / api / 能力
-├── api.rs            ModelApi 契约（stream_generation / complete_generation）
-├── api/              chat.rs / responses.rs / anthropic.rs / image.rs
-├── kind.rs           ModelApiKind：一家服务商用哪种报文
-├── capabilities.rs   ModelCapabilities、ModelInput、ModelCost
-├── config.rs         EndpointConfig、normalize_model
+├── model_api.rs      ModelApi 契约（stream_generation / complete_generation）
+├── model_api/        chat.rs / responses.rs / anthropic.rs / image.rs
+├── model_api_kind.rs ModelApiKind：一家服务商用哪种报文
+├── model_capabilities.rs ModelCapabilities、ModelInput、ModelCost
+├── endpoint_config.rs EndpointConfig、normalize_model
 ├── vocabulary/       content.rs / role.rs / model_message.rs / usage.rs
 ├── factory.rs        ModelApiFactory 与 build_model_api：按报文种类造实例
 ├── event.rs          GenerationEvent 与 GenerationEventStream
 ├── stream.rs         聚合句柄：事件流 + finish，聚合只有一份
-├── error.rs          ModelApiError（超窗与断流的归类在这里）
+├── model_error.rs    ModelApiError（超窗与断流的归类在这里）
 ├── tool_def.rs       工具声明与 Chat / Responses 两种 schema
 ├── http.rs           共享 HTTP 客户端、header、状态码映射、SSE 拆帧
 └── retry.rs          指数退避（建立阶段与流内共用同一口径）
@@ -257,7 +257,7 @@ wem-rs/crates/wem-agent-core/src/
 │   ├── permission/   权限引擎：规则、引擎、决策链
 │   ├── tools/        工具平台：Tool trait、参数、调用环境、结果、登记表、规格、
 │   │                 可见性、编辑守卫、编辑快照、产物存储、结果配对
-│   ├── hook/         框架钩子：event、hook（机制形状）、decision、runner（配置形状在业务）
+│   ├── hook/         框架钩子：hook_event、hook（机制形状）、hook_decision、runner（配置形状在业务）
 │   ├── loop_prompt.rs  循环那几句的文案接口（实现在业务侧 prompt/）
 │   ├── background/   后台作业：登记、落定、输出、通知、交接（执行器在业务侧）
 │   └── …             事件流、来源标识、问询、收件箱、工具统计各一个文件
@@ -273,11 +273,11 @@ wem-rs/crates/wem-agent/src/
 ├── agent/
 │   ├── context/      每一步发给模型什么。assembly 是组装（pipeline、composer、environment、
 │   │                 folder_doc、repeat_results、system），manager 管状态，compaction 是压缩
-│   │                 （decide 判据、masking 折叠、compact 摘要、unit 单元、registry 策略名），
+│   │                 （decide 判据、masking 折叠、compact 摘要、unit 单元、background 后台摘要），
 │   │                 metering 是计量，fold 是消息折叠，view 是预览读模型，probe 是环境探针
 │   │                 （仓库根、目录名、git 状态）
 │   ├── sessions/     应用层。session/ 是一个会话自己的事；registry 管会话集合与生命周期；
-│   │                 commands 是会话级命令的落点；catalog 是活跃会话的内存目录；
+│   │                 session_commands 是会话级命令的落点；session_catalog 是活跃会话的内存目录；
 │   │                 harness 是具名的装配预设；tool_surface 是主/子 agent 的工具面规则
 │   ├── tools/        具体工具：builtin 一个工具一个文件，shared 是共用的概念，
 │   │                 mcp 是外部来源的客户端
@@ -300,8 +300,9 @@ wem-rs/crates/wem-agent/src/
 
 ```
 wem-rs/crates/wem-doc/src/
-├── document.rs       文档对象：块表、ID 到位置的映射、按 ID 或位置取块、标题大纲；建好之后不再变
-├── block.rs          块与块的类型、属性，含认不出的类型和字段
+├── document.rs       文档对象：块表、ID 到位置的映射、按 ID 或位置取块、取子树；建好之后不再变
+├── block.rs          块：ID、类型名、正文、引用、属性、子块；类型名原样带着走
+├── asset.rs          附件：资源的 ID 与条目名，assets/ 下的文件按内容哈希命名
 ├── archive.rs        zip 外壳：条目的读写，同一组条目打出来字节完全相同
 ├── manifest.rs       清单：正文条目名，多余的键原样留着
 ├── body.rs           正文：块树的文本形式，根上带格式版本，读成块树、写成规范形式
@@ -313,15 +314,15 @@ wem-rs/crates/wem-doc/src/
 
 ```
 wem-rs/crates/wem-knowledge/src/
-├── tree/             领域模型。文档、块、块的属性、块类型的规则表（版本、能装什么子块）、
-│                     块按类型的迁移（文件里的那份同形结构在 wem-doc）
+├── tree/             领域模型。文档、块、块的属性、块类型的规则表（名字、族、版本、能装什么子块）、
+│                     正文里的 wem 地址（link）、块按类型的迁移（文件里的那份同形结构在 wem-doc）
 ├── wemd/             包。格式的读写在 wem-doc，这里做文件与块树之间的换算、资源的内容
 │                     哈希（assets）、身份（id），package 是一篇文档的文件表示
 ├── index/            索引。rows 从一个包算出索引行，store 是读写（建表在 `wem-db` 的 `sqlite/schema.rs`）
 ├── editing/          领域。ops 是块的四个操作，rules 是每种块类型的规则
 ├── transform/        块 ↔ 文字。给 AI 的纯文本和 Markdown 导出是同一遍历的两种形式，导入是它的一份解析器
-└── workspace/        应用。open 是初始化和打开，scan 是扫描，documents 是一篇的读与改，
-                      lifecycle 是新建、改名、移动、删除，naming 是文件名和文件夹的规则
+└── workspace/        应用。workspace 是初始化和打开，scan 是扫描，documents 是一篇的读与改
+                      （新建和改标题也在这里），naming 是文件名和文件夹的规则
 ```
 
 跨文件协作的场景测试不在 `src/` 里，在 crate 的 `tests/` 目录。
@@ -340,8 +341,8 @@ wem-rs/crates/wem-daemon/src/
 ├── config/                    配置这条链：读、验、打码、原子写、热重载
 │   ├── file.rs                wem.json 的查找、解析、快照、原子写，缺省值的补齐
 │   ├── validate.rs            落盘前的取值校验，打码值的判定
-│   ├── settings.rs            settings.json 的读写
-│   └── watch.rs               文件监视、防抖、热重载
+│   ├── user_settings.rs       settings.json 的读写
+│   └── hot_reload.rs          文件监视、防抖、热重载
 ├── knowledge/                 打开着的工作空间、各自的锁、文件夹监听，和用例入口
 ├── mcp_align.rs               MCP 对齐的后台调度：保存只投递最新期望，不等连接完成
 ├── process/                   进程层面的兜底
@@ -376,9 +377,10 @@ wem-rs/crates/wem-tui/src/
 ├── ws_client.rs      连内核
 ├── daemon_api.rs     内核接口在终端这一侧的形状
 ├── commands.rs       斜杠命令
+├── custom_command.rs 自定义命令文件
 ├── ide_context.rs    向编辑器要当前的文件和选区
 ├── terminal.rs       终端模式的进入与恢复
-└── tests/            仅测试编译：内存内核替身（memory_daemon.rs）、帧成本基准（frame_probe.rs）
+└── tests/            仅测试编译：内存内核替身（memory_daemon.rs）、共用夹具（support.rs）、替身的线上投影（wire_view.rs）
 ```
 
 #### 入口：wem
@@ -398,12 +400,13 @@ wem-rs/crates/wem/src/
 wem-desktop/src/
 ├── main/             Electron 的主进程：起内核、开窗口
 ├── preload/          主进程交给界面用的几个入口
+├── shared/           主进程与界面两边共用的形状（IPC 通道表、daemon 状态）
 └── renderer/src/     界面
-    ├── api/          连内核。generated 里是生成的类型，不手改
-    ├── stores/       界面状态，一块一个
-    ├── components/   对话、编辑器、文件查看、布局、设置、通用控件
+    ├── api/          连内核。generated 里是生成的类型，不手改；wsClient.ts 是 WS + JSON-RPC 客户端
+    ├── layout/       窗口与面板模型：标签、分屏、侧边栏（纯函数与它的 store）
+    ├── stores/       界面状态，一块一个；chat/ 是对话域共用的纯逻辑（条目形状、历史重建、事件归约、分片规则、共用动作，入口只有 index.ts）
+    ├── components/   对话、编辑器、文件、知识库、外壳、设置、通用控件
     ├── hooks/、lib/  可复用的行为和函数
-    ├── pages/        整页
     └── types/        手写的类型，其余都从接口生成
 wem-desktop/e2e/      自测台：起一个隔离的内核，用浏览器驱动界面
 ```
@@ -469,7 +472,7 @@ flowchart TB
 | api/mod.rs 的路由表                                  | 请求按方法名逐个分给 api/methods/ 里的处理函数     |
 | api/wire/stream                                      | 把内核的事件变成通知，推给订阅了的连接             |
 | knowledge                                            | 打开着的工作空间，每个一把锁、一个盯着文件夹的监听 |
-| config/file、config/watch、config/settings           | 配置的读写、改了自动生效                           |
+| config/{file,hot_reload,user_settings}               | 配置的读写、改了自动生效                           |
 | config/validate                                      | 落盘前的取值校验，打码值的判定                     |
 | mcp_align                                            | MCP 连接与配置对齐的后台循环                       |
 | process/retirement                                   | 没有连接又没有活干时退出                           |
@@ -590,8 +593,8 @@ sequenceDiagram
 
 后端四层的边界还有两条没守：
 
-- 后台任务直接写库（`tasks/background/`）。由任务这一层声明它要存的形状，repo 实现，装配时交进来。
-- 工作空间自己扫目录、改文件名（`workspace/`）。扫描和改名挪到包存取那一层，工作空间只定规则。
+- 后台任务的持久登记直接写库（`tasks/ledger.rs` 拿着 `Db` 经 `repo/background_repo.rs` 读写）。由任务这一层声明它要存的形状，repo 实现，装配时交进来。
+- 工作空间自己扫目录、改文件名（`wem-knowledge/src/workspace/` 的 `scan.rs` 和 `naming.rs`）。扫描和改名挪到包存取那一层，工作空间只定规则。
 
 这两条都要在内核的边界上长东西，边界不清，它们会继续往乱的地方堆。
 
@@ -606,7 +609,7 @@ sequenceDiagram
 5. `crates/wem-agent-core/src/agent/runtime/loop_runner.rs` 的 `run_inner`：一轮怎么一步一步走。
 6. `crates/wem-agent/src/agent/context/assembly/pipeline.rs` 的 `assemble`：每一步发给模型的到底是什么。
 7. `crates/wem-agent-core/src/agent/runtime/tool_gate/`：一次工具调用怎么被判定、放行、执行。
-8. `crates/wem-knowledge/src/workspace/`：一篇文档怎么被初始化、打开、修改、存盘。初始化和打开看 `open.rs`，改一篇看 `documents.rs`。
+8. `crates/wem-knowledge/src/workspace/`：一篇文档怎么被初始化、打开、修改、存盘。初始化和打开看 `workspace.rs`，改一篇看 `documents.rs`。
 
 路径都相对于 `wem-rs`。
 

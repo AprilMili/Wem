@@ -3,7 +3,7 @@
  * 否则是纯 table。两边的格子都是表格块正文里的 GFM 源码拆出来的，同一份拆法（tableMarkdown）。
  */
 import { useMemo, type CSSProperties } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { TableBlock } from '../../editor/blocks/TableBlock'
 import { parseAlignment, parseCells, type ColumnAlign } from '../../editor/core/tableMarkdown'
 import type { BlockFeatures } from '../BlockView'

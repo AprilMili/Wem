@@ -13,8 +13,8 @@
  */
 
 import { useRef, useCallback, useEffect, useState } from 'react'
-import type { BlockNodeView } from '@/types/knowledge'
-import type { BlockAction } from '../core/types'
+import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { BlockAction } from '../core/actions'
 import { DEFAULT_TABLE, parseAlignment, parseCells, serializeCells, type ColumnAlign } from '../core/tableMarkdown'
 import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, GripVertical, GripHorizontal } from 'lucide-react'
 

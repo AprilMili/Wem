@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::event::HookEvent;
+use super::hook_event::HookEvent;
 
 #[derive(Clone)]
 pub struct Hook {

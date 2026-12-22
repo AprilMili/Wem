@@ -10,19 +10,17 @@ mod layer;
 pub mod question;
 pub mod tool_source;
 
-pub use layer::artifact::{ArtifactError, ArtifactStore, MemoryArtifactStore};
+pub use layer::artifact_store::{ArtifactError, ArtifactStore, MemoryArtifactStore};
 pub use layer::pairing::{sanitize_model_messages, sanitize_transferred_messages};
-pub use layer::{args, context, interface, registry, result};
+pub use layer::{interface, result, tool_args, tool_context, tool_registry};
 pub(crate) use layer::{spec, tool_surface};
 
-pub use args::model_input;
-pub use context::{
-    AskSink, EventSink, SourceViewSource, ToolContext, ToolEnv, ToolIdent, ToolResources,
-};
 pub use interface::Tool;
 pub use interface::{FsTool, ShellTool};
 pub use interface::{parse_tool_args, schema_for};
-pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
 pub use result::{Outcome, ToolResult};
 pub use spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec};
+pub use tool_args::model_input;
+pub use tool_context::{AskSink, ToolContext, ToolEnv, ToolIdent, ToolResources};
+pub use tool_registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
 pub use tool_surface::{AgentToolSet, AllTools, ToolSurface, is_core_source};

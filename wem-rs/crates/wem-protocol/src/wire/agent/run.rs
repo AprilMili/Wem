@@ -1,6 +1,6 @@
 //! 输入怎么投递，一轮运行怎么收尾。
 
-use crate::wire::agent::kind::MAIN_AGENT_ID;
+use crate::wire::agent::agent_kind::MAIN_AGENT_ID;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 

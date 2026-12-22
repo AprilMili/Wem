@@ -407,21 +407,22 @@ mod tests {
 
     // ─── 模型浮层里的思考档位（←/→ 挑待生效档，Enter 与模型一起交）─────
 
-    use wem_protocol::wire::agent::config::{ThinkingLevelView, ThinkingSourceView};
+    use wem_protocol::settings::ThinkingLevelConfig;
+    use wem_protocol::wire::agent::config::ThinkingSourceView;
 
     /// 一个模型的清单条目：能选的档由参数给，跟随下层的生效档是 medium
     fn model(
         model: &str,
-        levels: &[ThinkingLevelView],
+        levels: &[ThinkingLevelConfig],
     ) -> wem_protocol::wire::agent::model::ModelEntryView {
-        crate::tests::model_entry(model, ThinkingLevelView::Medium, levels)
+        crate::tests::model_entry(model, ThinkingLevelConfig::Medium, levels)
     }
 
-    const ALL_LEVELS: [ThinkingLevelView; 4] = [
-        ThinkingLevelView::Off,
-        ThinkingLevelView::Low,
-        ThinkingLevelView::Medium,
-        ThinkingLevelView::High,
+    const ALL_LEVELS: [ThinkingLevelConfig; 4] = [
+        ThinkingLevelConfig::Off,
+        ThinkingLevelConfig::Low,
+        ThinkingLevelConfig::Medium,
+        ThinkingLevelConfig::High,
     ];
 
     /// ←/→ 在高亮模型能选的档里循环待生效档：从界面此刻显示的那一档起走，
@@ -434,22 +435,22 @@ mod tests {
         assert_eq!(app.picker.pending_thinking, None, "刚打开是没动过");
         assert_eq!(
             app.picker_thinking().map(|row| row.level),
-            Some(ThinkingLevelView::Medium),
+            Some(ThinkingLevelConfig::Medium),
             "没动过时显示的是这一条的跟随下层档"
         );
 
         app.handle_key(key(KeyCode::Right));
-        assert_eq!(app.picker.pending_thinking, Some(ThinkingLevelView::High));
+        assert_eq!(app.picker.pending_thinking, Some(ThinkingLevelConfig::High));
         app.handle_key(key(KeyCode::Right));
         assert_eq!(
             app.picker.pending_thinking,
-            Some(ThinkingLevelView::Off),
+            Some(ThinkingLevelConfig::Off),
             "最高档再往右回到 off"
         );
         app.handle_key(key(KeyCode::Left));
         assert_eq!(
             app.picker.pending_thinking,
-            Some(ThinkingLevelView::High),
+            Some(ThinkingLevelConfig::High),
             "← 往回走一格"
         );
         assert_eq!(
@@ -459,7 +460,7 @@ mod tests {
         );
 
         // 换到不思考的模型：能选的只有 off，没有下一档
-        app.agent.models = vec![model("bare/bare-model", &[ThinkingLevelView::Off])];
+        app.agent.models = vec![model("bare/bare-model", &[ThinkingLevelConfig::Off])];
         app.picker.pending_thinking = None;
         app.handle_key(key(KeyCode::Right));
         app.handle_key(key(KeyCode::Left));
@@ -476,7 +477,7 @@ mod tests {
         ];
         app.open_model_picker();
         app.handle_key(key(KeyCode::Right));
-        assert_eq!(app.picker.pending_thinking, Some(ThinkingLevelView::High));
+        assert_eq!(app.picker.pending_thinking, Some(ThinkingLevelConfig::High));
 
         app.handle_key(key(KeyCode::Down));
         assert_eq!(app.picker.selected, 1);
@@ -517,7 +518,7 @@ mod tests {
                 Some(BackendCommand::SetModel {
                     model,
                     agent_id: None,
-                    thinking: Some(ThinkingLevelView::High),
+                    thinking: Some(ThinkingLevelConfig::High),
                     ..
                 }) if model == "glm/glm-5.3"
             ),

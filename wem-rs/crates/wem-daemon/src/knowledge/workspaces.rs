@@ -10,7 +10,7 @@ use tokio::sync::broadcast;
 use wem_knowledge::workspace::{Workspace, WorkspaceError};
 use wem_protocol::wire::knowledge::WorkspaceInfoView;
 
-use super::events::KnowledgeEvent;
+use super::knowledge_event::KnowledgeEvent;
 
 /// 事件通道能攒多少条。没有人在收的时候，攒满了就丢最旧的。
 const EVENT_BUFFER_MAX_EVENTS: usize = 64;

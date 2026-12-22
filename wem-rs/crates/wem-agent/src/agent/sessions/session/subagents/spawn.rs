@@ -395,7 +395,7 @@ fn normalize_agent_name(raw: Option<&str>) -> String {
 }
 
 /// 身份段后面接上 harness 配置给的角色说明。身份段不能丢——子 agent 得知道
-/// 结果要交回谁；这一句只是加在它后面
+/// 上级是谁；这一句只是加在它后面
 fn with_harness_prompt(identity: String, prompt: Option<&str>) -> String {
     match prompt.map(str::trim).filter(|prompt| !prompt.is_empty()) {
         Some(prompt) => format!("{identity}\n\n{prompt}"),

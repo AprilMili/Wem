@@ -1,4 +1,4 @@
-//! 产品自己的入站来源词汇：用户、后台任务、另一个 agent 的汇报、定时器、系统。
+//! 产品自己的入站来源词汇：用户、后台任务、另一个 agent 的消息、定时器、系统。
 //!
 //! 内核（core 的 InboundSource）只按两件事用它：排队的优先级与日志里的种类名。
 //! 种类有哪几档、模型侧前缀怎么拼、出线（wem-protocol 的 InboundSource）是什么
@@ -20,7 +20,7 @@ pub enum InboundSource {
     Task { id: String },
     /// 后台任务的周期进度（只在有新增输出时报；不唤醒空闲 agent）
     TaskProgress { id: String },
-    /// 子 agent 交回主 agent 的汇报
+    /// 子 agent 发给主 agent 的消息（主动消息或状态通知）
     SubAgent { id: String, name: String },
     /// 定时唤醒（agent 自己设的提醒）
     Timer,

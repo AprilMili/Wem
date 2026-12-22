@@ -4,7 +4,7 @@ use wem_protocol::wire::agent::session::SessionSnapshot;
 
 use super::command::{BackendCommand, CommandOutcome, CommandResult};
 
-use crate::app::session::ops as session_ops;
+use crate::app::session;
 use crate::app::{App, AppPhase, ChatEntry};
 
 impl App {
@@ -442,9 +442,8 @@ impl App {
             }
         };
         self.async_state.pending_load = None;
-        let history_window = crate::app::session::ops::HistoryWindow::from_page(
-            &session_ops::snapshot_history(&content),
-        );
+        let history_window =
+            session::HistoryWindow::from_page(&session::snapshot_history(&content));
         let entries = history_window.entries();
         let restored_truncated =
             history_window.has_older() || history_window.remote_cursor().is_some();
@@ -647,7 +646,7 @@ mod tests {
             folder: None,
             roster: wem_protocol::wire::agent::session::SessionRosterView {
                 main_agent: crate::tests::roster_entry(
-                    wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
+                    wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID,
                     RosterStatus::Idle,
                 ),
                 sub_agents: vec![crate::tests::roster_entry("sub1", RosterStatus::Idle)],
@@ -656,8 +655,8 @@ mod tests {
             queued_inputs: Vec::new(),
             main_agent: wem_protocol::wire::agent::snapshot::AgentSnapshotView {
                 session_id: session_id.to_string(),
-                agent_id: wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string(),
-                kind: wem_protocol::wire::agent::kind::AgentKind::Main,
+                agent_id: wem_protocol::wire::agent::agent_kind::MAIN_AGENT_ID.to_string(),
+                kind: wem_protocol::wire::agent::agent_kind::AgentKind::Main,
                 parent: None,
                 name: String::new(),
                 summary: String::new(),
