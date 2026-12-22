@@ -46,15 +46,44 @@ pub(crate) async fn notify<T: serde::Serialize>(
     method: &str,
     params: &T,
 ) -> SendOutcome {
-    let text = serde_json::to_string(&wem_protocol::wire::jsonrpc::NotificationRef::new(
+    let text = match serde_json::to_string(&wem_protocol::wire::jsonrpc::NotificationRef::new(
         method, params,
-    ))
-    .unwrap_or_default();
+    )) {
+        Ok(text) => text,
+        Err(error) => {
+            // 一帧空文本会让客户端在解析那一步炸掉。序列化不出来是投影这边的岔子，
+            // 丢这一帧并留痕；连接本身还在，转发任务不该为它退出
+            tracing::warn!(method, %error, "通知序列化失败，这一帧不推");
+            return SendOutcome::Sent;
+        }
+    };
     // 队列满时等待而不是丢帧：压力留给本连接自己的转发任务，广播随即落到
     // RecvError::Lagged——那条路径已带显式的「重取状态」通知
     match sink.send(Message::Text(text.into())).await {
         Ok(()) => SendOutcome::Sent,
         // 写端关闭 = 连接没了：转发任务可以退出
         Err(_) => SendOutcome::Closed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use tokio::sync::mpsc;
+
+    use super::{SendOutcome, notify};
+
+    /// 序列化不出来的通知既不推空帧，也不让转发任务以为连接断了
+    #[tokio::test]
+    async fn a_notification_that_cannot_serialize_is_dropped_without_closing_the_sink() {
+        let (sink, mut outbox) = mpsc::channel(4);
+        // JSON 的对象键只能是字符串：非字符串键的参数序列化必失败
+        let params: HashMap<(u8, u8), u8> = HashMap::from([((1, 2), 3)]);
+
+        let outcome = notify(&sink, "agent.event", &params).await;
+
+        assert!(matches!(outcome, SendOutcome::Sent), "连接还在，转发继续");
+        assert!(outbox.try_recv().is_err(), "不推空帧");
     }
 }

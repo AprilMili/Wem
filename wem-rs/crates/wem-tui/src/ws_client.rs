@@ -1325,6 +1325,7 @@ mod tests {
                 started_at: None,
                 finished_at: None,
                 exit_code: None,
+                readiness: Vec::new(),
             }
         };
         SessionRosterView {

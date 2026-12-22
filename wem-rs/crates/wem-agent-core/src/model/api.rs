@@ -20,8 +20,8 @@ use crate::model::vocabulary::model_message::ModelMessage;
 /// 「协议」这个词留给 wem-protocol 那一层（客户端与 daemon 的线上协议）——两个
 /// protocol 毫无关系，所以这里叫模型接口。
 ///
-/// 模型与生成参数已经包含在构造时的 EndpointConfig 中：一个实例对应一份 Turn
-/// 配置快照，Step 之间不会重新读取会话设置。
+/// 模型与生成参数已经包含在构造时的 EndpointConfig 中：一个实例对应一份构造时
+/// 定下的配置快照，实例自己不再读会话设置；换配置由 ModelSelector 交出新实例。
 #[async_trait]
 pub trait ModelApi: Send + Sync {
     async fn stream_generation(

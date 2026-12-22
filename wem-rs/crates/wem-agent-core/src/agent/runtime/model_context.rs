@@ -49,9 +49,8 @@ pub struct AssembleRequest {
     pub tools: Arc<ToolRegistry>,
     /// 本 Step 的工具名单（业务装配的产物，见 ToolSurface）
     pub tool_names: Vec<String>,
-    /// 本步的模型接口。None = 模型未注册：组装照常产出合法上下文，
-    /// 到 generate_model_output 再报「模型未注册」
-    pub api: Option<Arc<dyn ModelApi>>,
+    /// 本步的模型接口（组装节里的同步压缩用它）。必填：路由不上的步进不到组装
+    pub api: Arc<dyn ModelApi>,
 }
 
 /// 只读预览下一次 Step 的组装输入。与 AssembleRequest 相同的前置输入，

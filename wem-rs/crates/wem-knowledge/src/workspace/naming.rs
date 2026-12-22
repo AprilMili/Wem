@@ -7,7 +7,6 @@
 //! 一组名字留给了设备，一条路径最多 260 个字符。在 Linux 上建出来的文件同步到
 //! Windows 一样出事，所以这些规矩所有平台都守。
 
-use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::WorkspaceError;
@@ -72,30 +71,19 @@ fn is_device_name(name: &str) -> bool {
 ///
 /// 同名的文件如果是同一篇文档（ID 相同），就沿用这个名字，存盘时覆盖它，所以重复导入
 /// 不会多出副本。同名但是别的文档，或者根本不是文档包，就不碰它，加序号往后排。
-/// taken 是这个文件夹里这一轮已经发出去的名字。
-pub(crate) fn file_name(
-    root: &Path,
-    folder: &Path,
-    title: &str,
-    doc_id: &str,
-    taken: &mut BTreeSet<String>,
-) -> String {
+pub(crate) fn file_name(root: &Path, folder: &Path, title: &str, doc_id: &str) -> String {
     let stem = file_stem(title);
     let mut name = format!("{stem}.{EXTENSION}");
     let mut serial = 2;
     loop {
-        if !taken.contains(&name) {
-            let absolute = root.join(folder).join(&name);
-            let same_document =
-                Package::open(&absolute).is_ok_and(|package| package.doc.id == doc_id);
-            if !absolute.exists() || same_document {
-                break;
-            }
+        let absolute = root.join(folder).join(&name);
+        let same_document = Package::open(&absolute).is_ok_and(|package| package.doc.id == doc_id);
+        if !absolute.exists() || same_document {
+            break;
         }
         name = format!("{stem} ({serial}).{EXTENSION}");
         serial += 1;
     }
-    taken.insert(name.clone());
     name
 }
 
@@ -104,6 +92,8 @@ pub(crate) fn file_name(
 /// 只接受工作空间里的相对路径：不能往上走，不能是绝对路径，也不能落在三个保留目录里。
 /// 以点开头的目录扫描时不扫，放进去的文档没有人看得见，所以也不收。
 /// 每一段都不能是 Windows 的设备名，那种文件夹在 Windows 上建不出来。
+/// 也不能以点和空格结尾：Windows 建出来的目录会把结尾这几位去掉，索引里记的路径就和
+/// 磁盘上的对不上了。
 pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, WorkspaceError> {
     let bad = |reason| WorkspaceError::BadFolder {
         folder: folder.to_string(),
@@ -118,6 +108,9 @@ pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, WorkspaceError> {
                 };
                 if name.starts_with('.') {
                     return Err(bad("以点开头的目录不扫"));
+                }
+                if name.ends_with(['.', ' ']) {
+                    return Err(bad("名字不能以点或空格结尾，Windows 会悄悄把它去掉"));
                 }
                 if name.split('.').next().is_some_and(is_device_name) {
                     return Err(bad("是 Windows 的设备名，当不了文件夹"));
@@ -200,33 +193,43 @@ mod tests {
         assert!(folder_path("资料/console/COM10").is_ok());
     }
 
+    /// 名字以点或空格结尾：Windows 建出来的目录少了这几位，索引里的路径就对不上磁盘
+    #[test]
+    fn folders_refuse_names_that_windows_would_quietly_shorten() {
+        for folder in ["资料.", "资料 ", "笔记/资料..", "a/资料 ./b"] {
+            assert!(
+                matches!(folder_path(folder), Err(WorkspaceError::BadFolder { .. })),
+                "{folder} 应被拒绝"
+            );
+        }
+        assert!(folder_path("资料").is_ok());
+    }
+
     /// 同名的文件是这一篇自己（改名只改大小写时会碰到）：还是这个名字。
     /// 是别的文档，或者根本不是文档包：往后排，绝不覆盖别人的文件
     #[test]
     fn a_taken_name_is_kept_for_the_same_document_and_skipped_for_anything_else() {
         let root = tempfile::tempdir().unwrap();
-        let mut taken = BTreeSet::new();
         // 文件夹是空的：直接用标题
         assert_eq!(
-            file_name(root.path(), Path::new(""), "甲", "d-a", &mut taken),
+            file_name(root.path(), Path::new(""), "甲", "d-a"),
             "甲.wemd"
         );
         Package::new(DocTree::new("d-a", "随便什么标题"))
             .save(&root.path().join("甲.wemd"))
             .unwrap();
-        let mut next_round = BTreeSet::new();
         assert_eq!(
-            file_name(root.path(), Path::new(""), "甲", "d-a", &mut next_round),
+            file_name(root.path(), Path::new(""), "甲", "d-a"),
             "甲.wemd"
         );
         // 同名的是另一篇文档，或者不是文档包：往后排
         assert_eq!(
-            file_name(root.path(), Path::new(""), "甲", "d-b", &mut next_round),
+            file_name(root.path(), Path::new(""), "甲", "d-b"),
             "甲 (2).wemd"
         );
         std::fs::write(root.path().join("甲 (2).wemd"), "不是文档包").unwrap();
         assert_eq!(
-            file_name(root.path(), Path::new(""), "甲", "d-c", &mut taken),
+            file_name(root.path(), Path::new(""), "甲", "d-c"),
             "甲 (3).wemd"
         );
     }

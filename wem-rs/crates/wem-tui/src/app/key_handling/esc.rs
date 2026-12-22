@@ -1,5 +1,6 @@
 //! 中断与退出语义：Esc 语义栈（选区 → 观察视图 → 中断 → 取回排队 → 草稿 → 启动页）、
 //! Ctrl+C 的复制 / 关浮层 / 停单元 / 两段式退出，以及草稿暂存。
+//! 取消中再按一次 Esc 或 Ctrl+C 都立刻落定（不等服务端回执），走同一个入口。
 
 use std::time::Instant;
 
@@ -41,18 +42,26 @@ impl App {
             self.request_stop();
             return;
         }
-        match self.phase {
-            AppPhase::Idle => self.request_quit(),
-            AppPhase::Cancelling => {
-                self.phase = AppPhase::Idle;
-                self.agent.cancel_started = None;
-            }
-            _ => self.request_abort(),
+        if self.phase == AppPhase::Idle {
+            self.request_quit();
+        } else {
+            self.interrupt();
         }
     }
 
-    /// Esc 优先级链（主对话视图）：运行中＝中断本轮；空闲有排队＝取回排队；
-    /// 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿空闲＝返回启动页。
+    /// 中断本轮：还在跑就请求取消，已经在取消中再按一次立刻收工，不等服务端
+    /// 回执。两处按键（Esc 与 Ctrl+C）共用这一条规则
+    fn interrupt(&mut self) {
+        if self.phase == AppPhase::Cancelling {
+            self.finish_run(None);
+        } else {
+            self.request_abort();
+        }
+    }
+
+    /// Esc 优先级链（主对话视图）：运行中＝中断本轮（取消中再按一次立刻收工）；
+    /// 空闲有排队＝取回排队；空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿空闲＝
+    /// 返回启动页。
     ///
     /// 「停」与「退」分给两个键是参考产品的一致做法（Codex 的 Esc 默认就是
     /// interrupt_turn）
@@ -73,8 +82,10 @@ impl App {
             self.request_observe(crate::app::ObserveTarget::Main);
             return;
         }
-        if self.phase.is_busy() && self.phase != AppPhase::Cancelling {
-            self.request_abort();
+        // 取消中同样归这里：让它落到下面几层去按「空闲」处理，取回排队 /
+        // 存草稿 / 返回启动页都会做出一件与本轮无关的事
+        if self.phase.is_busy() {
+            self.interrupt();
             return;
         }
         if !self.agent.queued_inputs.is_empty() {
@@ -127,7 +138,7 @@ mod tests {
 
     use crate::app::async_ops::BackendCommand;
     use crate::app::{AppPhase, ObserveTarget};
-    use crate::tests::{ctrl, key, test_app};
+    use crate::tests::{ctrl, key, queued, test_app};
 
     // ─── Esc 链 / Ctrl+C 退出守卫 ───
 
@@ -145,14 +156,7 @@ mod tests {
     async fn esc_requeues_or_stashes_draft() {
         let mut app = test_app().await;
         app.phase = AppPhase::Idle;
-        app.agent
-            .queued_inputs
-            .push(crate::app::root::agent_comm::QueuedInput {
-                id: "q1".into(),
-                text: "排队消息".into(),
-                source: wem_protocol::wire::agent::run::InboundSourceView::User,
-                delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
-            });
+        app.agent.queued_inputs.push(queued("q1", "排队消息"));
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(
             app.agent.queued_inputs.len(),
@@ -266,5 +270,49 @@ mod tests {
         // 再按一次才中断
         app.handle_key(key(KeyCode::Esc));
         assert!(app.phase == AppPhase::Cancelling, "选区清了之后 Esc 才中断");
+    }
+
+    /// 取消中再按 Esc 立刻收工，不往下掉到「空闲语义」里：那时取回排队 /
+    /// 存草稿 / 返回启动页做的都是与本轮无关的事
+    #[tokio::test]
+    async fn esc_while_cancelling_settles_instead_of_dequeuing() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Cancelling;
+        app.agent.cancel_started = Some(std::time::Instant::now());
+        app.agent.queued_inputs.push(queued("q1", "排队消息"));
+
+        app.handle_key(key(KeyCode::Esc));
+
+        assert_eq!(app.phase, AppPhase::Idle, "取消中再按 Esc 立刻回空闲");
+        assert!(app.agent.cancel_started.is_none(), "取消起点一并清掉");
+        assert!(app.drain_backend_commands().is_empty(), "不该顺手取回排队");
+        assert_eq!(app.agent.queued_inputs.len(), 1, "排队条目原样留着");
+    }
+
+    /// 取消中再按 Ctrl+C 走同一条收尾：流式残余、计时与重试一起落定，
+    /// 不能只手写 phase 就完事（上一轮的计时起点会带进下一轮）
+    #[tokio::test]
+    async fn ctrl_c_while_cancelling_settles_the_run() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Cancelling;
+        app.agent.cancel_started = Some(std::time::Instant::now());
+        app.run_started = Some(std::time::Instant::now());
+        app.retry = Some(crate::app::RetryWait {
+            attempt: 1,
+            max_attempts: 5,
+            since: std::time::Instant::now(),
+            delay: std::time::Duration::from_secs(4),
+            reason: "API error (status 503)".into(),
+        });
+        app.main.chat.streaming_text = "半句".into();
+
+        app.handle_key(ctrl('c'));
+
+        assert!(app.running, "取消中按 Ctrl+C 不是退出");
+        assert_eq!(app.phase, AppPhase::Idle);
+        assert!(app.agent.cancel_started.is_none());
+        assert!(app.run_started.is_none(), "本轮计时起点收掉");
+        assert!(app.retry.is_none(), "重试倒计时作废");
+        assert!(app.main.chat.streaming_text.is_empty(), "流式残余已落定");
     }
 }

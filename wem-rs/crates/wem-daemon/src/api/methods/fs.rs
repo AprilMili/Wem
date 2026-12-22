@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api::error::AppError;
-use crate::api::wire::connection::WsState;
 use crate::api::wire::projection::outbound::{
     directory_listing_view, file_content_view, file_write_outcome_view,
 };
@@ -39,9 +38,8 @@ struct ListParams {
 }
 
 /// fs.list：列一层目录（条目带大小与修改时间，带「被截断」标记）
-pub(crate) async fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
+pub(crate) async fn list(params: &Value) -> Result<Value, AppError> {
     let p: ListParams = decode(params)?;
-    let _ = state;
     let folder = std::path::PathBuf::from(&p.folder);
     let engine = tokio::sync::Mutex::new(engine_for(&folder));
     let listing = fs_list_in(&folder, &engine, &p.path, p.offset, p.limit)
@@ -51,9 +49,8 @@ pub(crate) async fn list(params: &Value, state: &WsState) -> Result<Value, AppEr
 }
 
 /// fs.read：读一个文件（二进制只给标记；超上限给截断标记与真实大小）
-pub(crate) async fn read(params: &Value, state: &WsState) -> Result<Value, AppError> {
+pub(crate) async fn read(params: &Value) -> Result<Value, AppError> {
     let p: PathParams = decode(params)?;
-    let _ = state;
     let folder = std::path::PathBuf::from(&p.folder);
     let engine = tokio::sync::Mutex::new(engine_for(&folder));
     let file = fs_read_in(&folder, &engine, &p.path)
@@ -74,9 +71,8 @@ struct WriteParams {
 
 /// fs.write：唯一的写入口。按版本写；成功与冲突都走正常返回（业务分支不用错误码），
 /// 错误只留给越界、IO 失败、鉴权
-pub(crate) async fn write(params: &Value, state: &WsState) -> Result<Value, AppError> {
+pub(crate) async fn write(params: &Value) -> Result<Value, AppError> {
     let p: WriteParams = decode(params)?;
-    let _ = state;
     let folder = std::path::PathBuf::from(&p.folder);
     let engine = tokio::sync::Mutex::new(engine_for(&folder));
     let outcome = fs_write_in(

@@ -113,6 +113,22 @@ pub enum RosterStatus {
     TimedOut,
 }
 
+/// 装配自检发现的一档：Error = 跑不起来；Warning = 跑得起来，第一次用到那一块才会碰壁
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessLevelView {
+    Error,
+    Warning,
+}
+
+/// 装配自检的一条发现（装配完现算，不落库）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReadinessFindingView {
+    pub level: ReadinessLevelView,
+    /// 给人看的一句话，点名到具体端点 / 环境变量 / 目录
+    pub message: String,
+}
+
 /// 单个执行单元的登记条目（主 agent / Sub agent / 后台 bash 通用）
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct RosterEntryView {
@@ -148,6 +164,9 @@ pub struct RosterEntryView {
     /// 客户端算耗时读这两个时间戳，不要在渲染端用本机时钟量
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// 装配自检的发现（空 = 都过了）。只有主 / 子 agent 行会填，任务行恒空
+    #[serde(default)]
+    pub readiness: Vec<ReadinessFindingView>,
 }
 
 /// 会话名下执行单元的一览（进程表视图；客户端执行单元条的数据源）。

@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use wem_agent_core::model::ModelCapabilities;
 use wem_agent_core::model::{ModelApiKind, ModelCost, ModelInput, normalize_model};
 
+use super::route::Credential;
+
 // ─── 模型条目（models 列表元素）──────────────────────────────
 
 /// 端点可用模型的声明：id + 能力。
@@ -71,7 +73,8 @@ pub struct EndpointInfo {
     /// header 值来自环境变量（key = header 名，value = 环境变量名）—— 敏感 header 不进配置
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub env_http_headers: HashMap<String, String>,
-    /// 该端点可用模型（路由表依据；空 = 模型由用户配置/运行时指定）
+    /// 该端点可用模型（路由表依据；空 = 这个端点暂不参与选择）。同名模型可以声明在多个
+    /// 端点上——路由就是在它们之间 failover，端点 id 把同名的那几份分开
     #[serde(default)]
     pub models: Vec<ModelInfo>,
     /// 思考回传用空签名形态（对齐 Pi 的 compat.allowEmptySignature）：
@@ -177,6 +180,18 @@ impl EndpointInfo {
         }
         m
     }
+
+    /// 这一家用哪份凭据（二选一规则只此一处）：明文 api_key 非空就用它，否则 env_key
+    /// 非空取那个环境变量名，两者都没有 = 这一家不要鉴权（`Inline("")`，ollama / vLLM 那档）
+    pub fn credential(&self) -> Credential {
+        match self.api_key.as_deref().filter(|key| !key.is_empty()) {
+            Some(key) => Credential::Inline(key.to_string()),
+            None => match self.env_key.as_deref().filter(|name| !name.is_empty()) {
+                Some(name) => Credential::Env(name.to_string()),
+                None => Credential::Inline(String::new()),
+            },
+        }
+    }
 }
 
 /// 测试夹具：一个带完整能力声明的模型（窗口按给的来，缺省 200k，其余给常见值）
@@ -274,5 +289,22 @@ mod tests {
         );
         // 无标注的原样返回
         assert_eq!(normalize_model("deepseek-v4-flash"), "deepseek-v4-flash");
+    }
+
+    /// 凭据二选一：明文非空 > env_key 非空 > 不要鉴权（`Inline("")`）
+    #[test]
+    fn credential_prefers_inline_key_then_env_key_then_no_auth() {
+        let mut info = EndpointInfo::blank("glm");
+        assert_eq!(info.credential(), Credential::Inline(String::new()));
+
+        info.env_key = Some("GLM_API_KEY".into());
+        assert_eq!(info.credential(), Credential::Env("GLM_API_KEY".into()));
+
+        info.api_key = Some("sk-plain".into());
+        assert_eq!(
+            info.credential(),
+            Credential::Inline("sk-plain".into()),
+            "明文非空就压过 env_key"
+        );
     }
 }

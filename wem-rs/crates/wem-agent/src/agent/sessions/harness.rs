@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use wem_agent_core::agent::runtime::ContextPolicy;
 
+use crate::agent::catalog::Catalog;
 use crate::agent::config::AgentConfig;
 
 /// 一套具名的 harness 配置：这次装配要什么。字段全可缺省，缺省 = 沿用主 agent 那份
@@ -59,19 +60,23 @@ pub(crate) fn apply_to(
     tools: Option<&[String]>,
     main_tools: &[String],
     sub_tools: &[String],
-    models: &[String],
+    catalog: &Catalog,
     global_policy: &ContextPolicy,
 ) -> Result<(), String> {
     // ─── 先全判完，再落进配置：拒了就是一条都没动 ───────────────
-    if let Some(model) = harness.model.as_deref()
-        && !models
-            .iter()
-            .any(|registered| registered == model || model_part(registered) == model)
-    {
-        return Err(format!(
-            "harness 配置「{name}」的模型「{model}」未注册；可用的有：{}",
-            list_or_none(models)
-        ));
+    // 模型名怎么解析只有目录那一份：未注册、端点没声明、裸模型名多端点歧义都在这里点名
+    let mut harness_model: Option<String> = None;
+    if let Some(model) = harness.model.as_deref() {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(format!(
+                "harness 配置「{name}」的 model 是空的：要跟主 agent 用同一个模型就别写这个字段"
+            ));
+        }
+        let entry = catalog
+            .resolve(model)
+            .map_err(|error| format!("harness 配置「{name}」的 model 用不了：{error}"))?;
+        harness_model = Some(catalog.model_reference(entry));
     }
     if let Some(tools) = tools {
         if tools.is_empty() {
@@ -111,8 +116,8 @@ pub(crate) fn apply_to(
         ));
     }
     // ─── 全部通过，落进配置 ────────────────────────────────────
-    if let Some(model) = harness.model.as_deref() {
-        config.model = model.to_string();
+    if let Some(model) = harness_model {
+        config.model = model;
     }
     if let Some(tools) = tools {
         config.allowed_tools = tools.to_vec();
@@ -133,25 +138,34 @@ pub(crate) fn apply_to(
     Ok(())
 }
 
-fn list_or_none(names: &[String]) -> String {
-    if names.is_empty() {
-        "（一个也没有）".to_string()
-    } else {
-        names.join("、")
-    }
-}
-
-/// 清单条目 `<端点 id>/<模型>` 的模型部分：按第一个 `/` 切开取后半；裸名原样返回
-fn model_part(entry: &str) -> &str {
-    entry.split_once('/').map_or(entry, |(_, model)| model)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::catalog::EndpointInfo;
+    use crate::agent::catalog::declaration::test_model;
+    use wem_agent_core::model::EndpointConfig;
 
     fn names(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    /// 测试目录：一个端点 GLM 声明这些模型
+    fn model_catalog(models: &[&str]) -> Catalog {
+        Catalog::from_endpoints(vec![(
+            EndpointConfig::default(),
+            EndpointInfo {
+                models: models
+                    .iter()
+                    .map(|id| test_model(id, None))
+                    .collect::<Vec<_>>(),
+                ..EndpointInfo::blank("GLM")
+            },
+        )])
+        .expect("测试目录")
+    }
+
+    fn models() -> Catalog {
+        model_catalog(&["main-model", "cheap-model"])
     }
 
     fn main_config() -> AgentConfig {
@@ -184,7 +198,7 @@ mod tests {
             Some(&names(&["read_file", "grep"])),
             &names(&["read_file", "grep", "shell_exec"]),
             &names(&["read_file", "grep", "shell_exec"]),
-            &names(&["main-model", "cheap-model"]),
+            &models(),
             &ContextPolicy::default(),
         )
         .expect("合法配置应装上");
@@ -219,7 +233,7 @@ mod tests {
             None,
             &names(&["read_file", "grep", "shell_exec"]),
             &names(&["read_file", "grep", "shell_exec"]),
-            &names(&["main-model"]),
+            &models(),
             &ContextPolicy::default(),
         )
         .expect("空配置什么都不改");
@@ -230,7 +244,7 @@ mod tests {
     /// 越出主 agent 范围的一律拒，且拒了就是一条都没动（不是静默夹掉）
     #[test]
     fn apply_to_rejects_widening_without_touching_the_config() {
-        let cases: Vec<(HarnessConfig, Vec<String>, Vec<String>, Vec<String>, &str)> = vec![
+        let cases: Vec<(HarnessConfig, Vec<String>, Vec<String>, &str)> = vec![
             (
                 HarnessConfig {
                     tools: Some(names(&["shell_exec"])),
@@ -238,7 +252,6 @@ mod tests {
                 },
                 names(&["shell_exec"]),
                 names(&["read_file", "grep"]),
-                names(&["main-model", "cheap-model"]),
                 "超出主 agent 的可用范围",
             ),
             (
@@ -248,7 +261,6 @@ mod tests {
                 },
                 names(&["spawn_agent"]),
                 names(&["spawn_agent", "read_file"]),
-                names(&["main-model", "cheap-model"]),
                 "子 agent 拿不到",
             ),
             (
@@ -259,11 +271,10 @@ mod tests {
                 },
                 names(&["read_file", "grep"]),
                 names(&["read_file", "grep", "shell_exec"]),
-                names(&["main-model", "cheap-model"]),
                 "预算",
             ),
         ];
-        for (harness, tools, main_tools, models, expected) in cases {
+        for (harness, tools, main_tools, expected) in cases {
             let mut config = main_config();
             let before = config.clone();
             let error = apply_to(
@@ -273,7 +284,7 @@ mod tests {
                 Some(&tools),
                 &main_tools,
                 &names(&["read_file", "grep", "shell_exec"]),
-                &models,
+                &models(),
                 &ContextPolicy::default(),
             )
             .expect_err("越权必须拒");
@@ -296,7 +307,7 @@ mod tests {
             Some(&names(&["read_file"])),
             &names(&["read_file"]),
             &names(&["read_file"]),
-            &names(&["main-model", "cheap-model"]),
+            &models(),
             &ContextPolicy::default(),
         )
         .expect_err("未注册的模型必须拒");
@@ -304,9 +315,10 @@ mod tests {
         assert!(error.contains("cheap-model"), "要点名列可用的模型：{error}");
     }
 
-    /// 清单条目现在是 `<端点 id>/<模型>` 选择串：harness 里写裸模型名照旧认
+    /// harness 的 model 与 /model 清单同一种写法：`<端点>/<模型>` 与裸模型名都认，
+    /// 落进配置的是能唯一指到那个模型的最短写法
     #[test]
-    fn apply_to_accepts_bare_model_names_from_prefixed_selections() {
+    fn apply_to_accepts_full_selections_and_bare_names_alike() {
         let mut config = main_config();
         apply_to(
             &mut config,
@@ -315,10 +327,126 @@ mod tests {
             Some(&names(&["read_file", "grep"])),
             &names(&["read_file", "grep", "shell_exec"]),
             &names(&["read_file", "grep", "shell_exec"]),
-            &names(&["GLM/main-model", "GLM/cheap-model"]),
+            &models(),
             &ContextPolicy::default(),
         )
-        .expect("清单条目带端点前缀时裸模型名仍应认");
+        .expect("裸模型名唯一命中应认");
         assert_eq!(config.model, "cheap-model");
+
+        let mut config = main_config();
+        apply_to(
+            &mut config,
+            "reviewer",
+            &HarnessConfig {
+                model: Some("GLM/cheap-model".to_string()),
+                ..reviewer()
+            },
+            Some(&names(&["read_file", "grep"])),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &models(),
+            &ContextPolicy::default(),
+        )
+        .expect("全名应认");
+        assert_eq!(config.model, "cheap-model", "全目录唯一时落裸模型名");
+    }
+
+    /// 同名模型声明在两个端点上：裸名有歧义当场点名两家，写全名固定那一家
+    #[test]
+    fn apply_to_rejects_an_ambiguous_bare_name_by_naming_the_endpoints() {
+        let shared = Catalog::from_endpoints(vec![
+            (
+                EndpointConfig::default(),
+                EndpointInfo {
+                    models: vec![test_model("cheap-model", None)],
+                    ..EndpointInfo::blank("official")
+                },
+            ),
+            (
+                EndpointConfig::default(),
+                EndpointInfo {
+                    models: vec![test_model("cheap-model", None)],
+                    ..EndpointInfo::blank("gateway")
+                },
+            ),
+        ])
+        .expect("同名模型两端点并存");
+
+        let mut config = main_config();
+        let error = apply_to(
+            &mut config,
+            "reviewer",
+            &reviewer(),
+            Some(&names(&["read_file", "grep"])),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &shared,
+            &ContextPolicy::default(),
+        )
+        .expect_err("裸名多命中必须拒");
+        assert!(error.contains("reviewer"), "{error}");
+        assert!(error.contains("official"), "{error}");
+        assert!(error.contains("gateway"), "{error}");
+
+        let mut config = main_config();
+        apply_to(
+            &mut config,
+            "reviewer",
+            &HarnessConfig {
+                model: Some("gateway/cheap-model".to_string()),
+                ..reviewer()
+            },
+            Some(&names(&["read_file", "grep"])),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &shared,
+            &ContextPolicy::default(),
+        )
+        .expect("写全名固定那一家");
+        assert_eq!(config.model, "gateway/cheap-model", "多家声明时配置存全名");
+    }
+
+    /// 带 `[1M]` 这类标注的模型：harness 写裸名（去掉标注的名字）照样认，落进配置的是
+    /// 声明的那个名字（带标注）
+    #[test]
+    fn apply_to_matches_models_with_a_context_annotation() {
+        let mut config = main_config();
+        apply_to(
+            &mut config,
+            "reviewer",
+            &reviewer(),
+            Some(&names(&["read_file", "grep"])),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &model_catalog(&["main-model", "cheap-model[1M]"]),
+            &ContextPolicy::default(),
+        )
+        .expect("标注是展示约定，harness 写纯名应认");
+        assert_eq!(config.model, "cheap-model[1M]");
+    }
+
+    /// 写了 model 字段却没填名字是笔误：删掉这个字段才是「跟主 agent 用同一个」
+    #[test]
+    fn apply_to_rejects_an_empty_model_field_by_name() {
+        let mut config = main_config();
+        let before = config.clone();
+        let error = apply_to(
+            &mut config,
+            "reviewer",
+            &HarnessConfig {
+                model: Some("  ".to_string()),
+                ..reviewer()
+            },
+            Some(&names(&["read_file", "grep"])),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &names(&["read_file", "grep", "shell_exec"]),
+            &models(),
+            &ContextPolicy::default(),
+        )
+        .expect_err("空的 model 字段必须拒");
+        assert!(error.contains("reviewer"), "{error}");
+        assert!(error.contains("model"), "{error}");
+        assert!(error.contains("别写这个字段"), "{error}");
+        assert_eq!(config.model, before.model, "拒了就是一条都没动");
     }
 }

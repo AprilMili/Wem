@@ -112,15 +112,27 @@ pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
 mod tests {
     use super::*;
 
-    /// 参数校验：0 秒、超上限、空 note 都是错误——定时器要能表达意图，
+    /// 参数校验：0 秒、超上限、空 note 都在投递前被拒——定时器要能表达意图，
     /// 表达不清楚的不该被静默接受
-    #[test]
-    fn rejects_out_of_range_and_empty_note() {
-        let check = |json: Value| -> bool { TimerArgs::deserialize(json).is_ok() };
-        assert!(check(
-            serde_json::json!({"after_secs": 1, "note": "看测试"})
-        ));
-        // 结构上都能解析，范围与空值由 execute 校验：这里验证上限常量本身
-        assert_eq!(MAX_AFTER_SECS, 3600);
+    #[tokio::test]
+    async fn rejects_out_of_range_and_empty_note() {
+        let (_dir, _sessions_root, ctx) = crate::tests::test_ctx_in_temp_dir();
+        for args in [
+            serde_json::json!({"after_secs": 0, "note": "看测试"}),
+            serde_json::json!({"after_secs": MAX_AFTER_SECS + 1, "note": "看测试"}),
+            serde_json::json!({"after_secs": 1, "note": "   "}),
+        ] {
+            let out = Timer.execute(args.clone(), &ctx).await;
+            assert!(out.is_error(), "{args} 应被拒：{out:?}");
+        }
+
+        let ok = Timer
+            .execute(
+                serde_json::json!({"after_secs": MAX_AFTER_SECS, "note": "回来看看"}),
+                &ctx,
+            )
+            .await;
+        assert!(!ok.is_error(), "{ok:?}");
+        assert!(ok.content.contains("3600s 后唤醒"), "{}", ok.content);
     }
 }

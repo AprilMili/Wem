@@ -8,6 +8,9 @@
 //! PhaseChanged(准备) → ThinkingDelta* → TextDelta*
 //!   → ToolCallBegin → [PermissionRequired]? → ToolCallEnd → PhaseChanged(准备) …
 //!   → Usage → RunSettled
+//!
+//! 问模型失败要重试时，退避等待之前先来一条 Retry，随后才是新一次尝试的增量。
+//! 取消请求一到先来 PhaseChanged(Cancelling)，再到这一轮的结局。
 
 use crate::agent::inbox::{DeliveryTiming, InputOrigin};
 use crate::agent::permission::{DecisionReason, RuleUpdate};
@@ -82,6 +85,15 @@ pub enum AgentUpdate {
     },
     PhaseChanged {
         phase: LoopPhase,
+    },
+    /// 模型调用失败，循环正按退避重试。等待期间界面唯一能说的事实都在这里：
+    /// attempt 是第几次重试（从 1 起），max_attempts 是重试上限，delay_ms 是这次
+    /// 实际要等的时长（已含 Retry-After 与抖动），reason 是错误的一句话摘要
+    Retry {
+        attempt: u32,
+        max_attempts: u32,
+        delay_ms: u64,
+        reason: String,
     },
     /// 上下文占用与本次模型调用的用量回报。请求发出前发一次（估算，让占用
     /// 立刻跟上），本步完成后再发一次（带服务商回报）

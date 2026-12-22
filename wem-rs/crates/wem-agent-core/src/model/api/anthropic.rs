@@ -124,9 +124,11 @@ impl AnthropicMessages {
     /// - Anthropic 只认 "user" / "assistant" 两种 role
     /// - content 可以是纯字符串，也可以是 content block 数组
     /// - Thinking 块回传规则（对齐 Pi anthropic-messages 的 convertMessages）：
-    ///   带签名的原样带回；没有签名的转成普通文本块——内容不丢，也避开真
-    ///   Anthropic 对无签名 thinking 块的拒收；端点在配置里标了
-    ///   allow_empty_signature（兼容端点接受空签名）时，按 signature:"" 形态保留。
+    ///   带签名的原样带回；没有签名的带不回去就不带——思考是模型的内心独白，
+    ///   不是它说过的话，降级成正文喂回去，模型会照样在正文里写思考（chat 端点
+    ///   的无签名思考切到 anthropic 端点后实拍：回复正文里全是思考）。端点在
+    ///   配置里标了 allow_empty_signature（兼容端点接受空签名）时，按 signature:""
+    ///   形态保留。
     ///   replay_thinking=false 时全部不传（摘要等短途请求不需要思考延续）
     /// - 图片（含工具结果里的）：tool_result.content 原生支持 image 块，子块直投影
     fn convert_messages(
@@ -168,8 +170,8 @@ impl AnthropicMessages {
                                     "signature": "",
                                 }))
                             } else {
-                                // 默认：转成普通文本块——内容不丢，也不触发真 Anthropic 的拒收
-                                Some(serde_json::json!({ "type": "text", "text": text }))
+                                // 没有签名又不能按空签名带回：这块思考不带（理由见函数文档）
+                                None
                             }
                         }
                         ContentBlock::Text { text } => Some(serde_json::json!({
@@ -820,14 +822,14 @@ mod tests {
             ],
         }];
 
-        // 默认（未标记）：签名块原样、无签名块转文本、空思考块跳过
+        // 默认（未标记）：签名块原样、无签名块与空思考块都不带
         let out = AnthropicMessages::convert_messages(&msgs, false, true, false, "<no-vision>");
         let blocks = out[0]["content"].as_array().expect("多块内容为数组形态");
-        assert_eq!(blocks.len(), 3, "空思考无签名的块应跳过: {blocks:?}");
+        assert_eq!(blocks.len(), 2, "无签名与空的思考块都不带: {blocks:?}");
         assert_eq!(blocks[0]["type"], "thinking");
         assert_eq!(blocks[0]["signature"], "sig-1");
         assert_eq!(blocks[1]["type"], "text");
-        assert_eq!(blocks[1]["text"], "没签名的思考");
+        assert_eq!(blocks[1]["text"], "ok", "无签名思考不得降级成正文");
 
         // 标记了 allow_empty_signature 的端点：无签名块按空签名形态保留
         let marked = AnthropicMessages::convert_messages(&msgs, false, true, true, "<no-vision>");

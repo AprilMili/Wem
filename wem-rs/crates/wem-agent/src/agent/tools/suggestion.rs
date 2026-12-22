@@ -14,11 +14,11 @@ pub fn unknown_tool_suggestion(name: &str, available: &[&str]) -> Option<String>
 }
 
 /// 名字可能带参数说明（`read_file(path=...)`）：取第一段作为纠错输入
-pub fn tool_name_token(name: &str) -> &str {
+fn tool_name_token(name: &str) -> &str {
     name.split(['(', ' ', ':']).next().unwrap_or(name)
 }
 
-pub fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
+fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
     let token = tool_name_token(name);
     let mut best: Option<(usize, &str)> = None;
     for candidate in available {
@@ -44,7 +44,7 @@ pub fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
 }
 
 /// 名称距离 = 编辑距离，但同家族名（read_file / read_files）打折
-pub fn name_distance(name: &str, candidate: &str) -> usize {
+fn name_distance(name: &str, candidate: &str) -> usize {
     let distance = edit_distance(name, candidate);
     if tool_family(name) == tool_family(candidate) {
         distance.saturating_sub(1)
@@ -53,7 +53,7 @@ pub fn name_distance(name: &str, candidate: &str) -> usize {
     }
 }
 
-pub fn same_words_in_any_order(a: &str, b: &str) -> bool {
+fn same_words_in_any_order(a: &str, b: &str) -> bool {
     let mut first: Vec<&str> = a.split('_').filter(|part| !part.is_empty()).collect();
     let mut second: Vec<&str> = b.split('_').filter(|part| !part.is_empty()).collect();
     if first.len() < 2 || first.len() != second.len() {
@@ -64,12 +64,12 @@ pub fn same_words_in_any_order(a: &str, b: &str) -> bool {
     first == second
 }
 
-pub fn tool_family(name: &str) -> &str {
+fn tool_family(name: &str) -> &str {
     name.split('_').next().unwrap_or(name)
 }
 
 /// 按字符算，不走字节
-pub fn edit_distance(a: &str, b: &str) -> usize {
+fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();

@@ -22,7 +22,9 @@ pub(crate) fn read_config() -> Result<Arc<Config>, String> {
     build_config(&read_config_value()?)
 }
 
-/// 旧键直接报错：点名旧键与它的新写法。不做兼容——旧配置静默落成空表比报错难查得多
+/// 旧键直接报错：点名旧键与它的新写法。不做兼容——旧配置静默落成空表比报错难查得多。
+/// 例子必须是照抄能用的：[agent].model 与 [agent].compaction.model 的值都是
+/// "<端点或路由>/<模型>" 的选择串，给一个裸模型名，用户照抄了还是解析不了
 fn reject_old_keys(value: &serde_json::Value) -> Result<(), String> {
     let Some(agent) = value.get("agent") else {
         return Ok(());
@@ -50,8 +52,9 @@ fn reject_old_keys(value: &serde_json::Value) -> Result<(), String> {
         .is_some()
     {
         return Err(
-            "context_policy.compact_model 已删除：压缩模型改配 [agent].compaction.model\
-             （例：\"compaction\": { \"model\": \"cheap-1\" }；缺省用会话模型）"
+            "wem.json 的 context_policy.compact_model 已删除：压缩模型改配 \
+             [agent].compaction.model，值写 \"<端点或路由>/<模型>\"\
+             （例：\"compaction\": { \"model\": \"deepseek/cheap-1\" }；不写就用会话模型）"
                 .to_string(),
         );
     }
@@ -64,16 +67,17 @@ fn reject_old_keys(value: &serde_json::Value) -> Result<(), String> {
     }
     if agent.get("provider").is_some() {
         return Err(
-            "wem.json 的 [agent].provider 已删除：改用 [routes.<名字>] + [agent].model = \
-             \"<路由>/<模型>\"（例：[routes.auto] = { \"endpoints\": [\"openai\", \"gateway\"] }，\
-             [agent].model = \"auto/gpt-4o\"）"
+            "wem.json 的 [agent].provider 已删除：改用 [routes.<名字>] + [agent].model，\
+             值写 \"<路由>/<模型>\"（例：\"routes\": { \"auto\": { \"endpoints\": \
+             [\"openai\", \"gateway\"] } }，\"model\": \"auto/gpt-4o\"）"
                 .to_string(),
         );
     }
     if agent.get("fallback_model").is_some() {
         return Err(
-            "wem.json 的 [agent].fallback_model 已删除：换模型不再有备选字段——用 [agent].model \
-             （\"<端点或路由>/<模型>\"，或路由 `[routes.<名字>]`），下一轮换哪一家由业务决定"
+            "wem.json 的 [agent].fallback_model 已删除：换模型不再有备选字段——用 [agent].model，\
+             值写 \"<端点或路由>/<模型>\"（要多试几家就在 [routes.<名字>] 里列端点，\
+             值写 \"<路由>/<模型>\"）"
                 .to_string(),
         );
     }
@@ -113,7 +117,7 @@ pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
         .map(|a| a.is_empty())
         .unwrap_or(false);
     if endpoints_empty {
-        return Err("endpoints 不能为空（至少配置一个模型端点）".to_string());
+        return Err("wem.json 的 [agent].endpoints 不能为空（至少配置一个模型端点）".to_string());
     }
     let path = wem_layout::config_path();
     if let Some(parent) = path.parent()
@@ -202,6 +206,92 @@ fn apply_env_overrides(config: &mut Config) {
 
 #[cfg(test)]
 mod tests {
+    /// 每个旧键都被拒，文案点名新键；compaction 的例子写成能照抄的选择串
+    /// （裸模型名在 [agent].compaction.model 里解析不了）
+    #[test]
+    fn old_key_messages_name_the_new_key_and_a_usable_example() {
+        let cases = [
+            (
+                serde_json::json!({ "agent": { "providers": [] } }),
+                "[agent].endpoints",
+            ),
+            (
+                serde_json::json!({ "agent": { "endpoints": [{ "wire": "chat" }] } }),
+                "\"protocol\"",
+            ),
+            (
+                serde_json::json!({ "agent": { "context_policy": { "compact_model": "x" } } }),
+                "[agent].compaction.model",
+            ),
+            (
+                serde_json::json!({ "agent": { "default_model": "x" } }),
+                "[agent].model",
+            ),
+            (
+                serde_json::json!({ "agent": { "provider": "x" } }),
+                "[routes.",
+            ),
+            (
+                serde_json::json!({ "agent": { "fallback_model": "x" } }),
+                "[agent].model",
+            ),
+        ];
+        for (value, new_key) in cases {
+            let error = super::reject_old_keys(&value).expect_err("旧键必须被拒");
+            assert!(error.contains(new_key), "{value} → {error}");
+        }
+
+        let compact = super::reject_old_keys(&serde_json::json!({
+            "agent": { "context_policy": { "compact_model": "cheap-1" } }
+        }))
+        .expect_err("compact_model 必须被拒");
+        assert!(
+            compact.contains("\"deepseek/cheap-1\""),
+            "压缩模型的例子要与 [agent].model 同形（带端点前缀）: {compact}"
+        );
+    }
+
+    /// 选择串那段文档里的示例要真能建出目录：两个端点声明同名模型（路由在它们之间
+    /// failover），[agent].model 写路由、compaction.model 钉住其中一家
+    #[test]
+    fn the_documented_selection_example_builds_a_catalog() {
+        crate::tests::init_test_data_root();
+        let capabilities = serde_json::json!({
+            "context_window": 128000,
+            "max_output": 16384,
+            "input": { "text": true, "image": true },
+            "reasoning": false,
+            "thinking_levels": [],
+            "cost": { "input_per_million": 2.5, "output_per_million": 10.0 },
+        });
+        let endpoint = |id: &str, base_url: &str| {
+            serde_json::json!({
+                "id": id,
+                "name": id,
+                "base_url": base_url,
+                "protocol": "chat",
+                "models": [{ "id": "gpt-4o", "capabilities": capabilities }],
+            })
+        };
+        let cfg = super::build_config(&serde_json::json!({
+            "agent": {
+                "model": "auto/gpt-4o",
+                "endpoints": [
+                    endpoint("openai", "https://api.openai.com/v1"),
+                    endpoint("gateway", "https://gw.example.com/v1"),
+                ],
+                "routes": { "auto": { "endpoints": ["openai", "gateway"] } },
+                "compaction": { "model": "gateway/gpt-4o" },
+            }
+        }))
+        .expect("配置形状合法");
+
+        let snapshot = wem_agent::agent::catalog::snapshot::CatalogSnapshot::build(
+            &crate::config::translate::model_settings(&cfg.agent),
+        );
+        assert!(snapshot.is_ok(), "{:?}", snapshot.err());
+    }
+
     /// 校验只有一份：写盘前必须先在内存构建成功，构建失败就不会碰文件
     #[test]
     fn build_config_rejects_wrong_types() {

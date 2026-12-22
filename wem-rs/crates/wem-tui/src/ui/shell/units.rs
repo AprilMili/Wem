@@ -14,7 +14,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use wem_protocol::wire::agent::session::RosterStatus;
+use wem_protocol::wire::agent::session::{ReadinessFindingView, ReadinessLevelView, RosterStatus};
 
 use crate::app::{App, AppPhase, ObserveTarget};
 use crate::ui::base::text::{spinner_char, truncate_width};
@@ -51,9 +51,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             } else {
                 &e.name
             };
+            // 装配自检有发现就挂在状态位后面：这一格是名册行的状态位，扫一眼
+            // 就知道哪个单元装配不对（没发现不挂任何标记）
+            let warn = readiness_mark(&e.readiness)
+                .map(|(glyph, _)| format!(" {glyph}"))
+                .unwrap_or_default();
             agents.push((
                 ObserveTarget::Sub(e.id.clone()),
-                format!("🧩 {} {mark}", truncate_width(label, 14)),
+                format!("🧩 {} {mark}{warn}", truncate_width(label, 14)),
                 color,
             ));
         }
@@ -233,6 +238,32 @@ pub(crate) fn status_detail(exit_code: Option<i32>) -> String {
         .unwrap_or_default()
 }
 
+/// 一条装配自检发现的显示文本与颜色：档位词（[错误] / [警告]）+ 原因。
+/// `/status` 与子 agent 卡共用这一处，各写一份就是两种档位写法
+pub(crate) fn readiness_line(finding: &ReadinessFindingView) -> (String, Color) {
+    match finding.level {
+        ReadinessLevelView::Error => (format!("[错误] {}", finding.message), theme::error()),
+        ReadinessLevelView::Warning => (format!("[警告] {}", finding.message), theme::warning()),
+    }
+}
+
+/// 有自检发现时的那一个 ⚠ 与它的颜色（最严重的一档）：子 agent 卡的状态位与
+/// 名册行共用。没有发现回 None——没发现不挂任何标记
+pub(crate) fn readiness_mark(findings: &[ReadinessFindingView]) -> Option<(&'static str, Color)> {
+    if findings.is_empty() {
+        return None;
+    }
+    let color = if findings
+        .iter()
+        .any(|finding| finding.level == ReadinessLevelView::Error)
+    {
+        theme::error()
+    } else {
+        theme::warning()
+    };
+    Some(("⚠", color))
+}
+
 /// 状态 → 状态字符与色。运行中的单元用 spinner 帧（动画）；其余静态点
 fn status_glyph(status: RosterStatus, frame: u32) -> (&'static str, Color) {
     match status {
@@ -274,6 +305,7 @@ mod tests {
             started_at: None,
             finished_at: None,
             exit_code: None,
+            readiness: Vec::new(),
         };
         let mut task = entry("task-9", "", RosterStatus::Running);
         task.agent_id = Some("sub-1".into());
@@ -332,6 +364,52 @@ mod tests {
             2,
             "无任务时高度仍固定两行"
         );
+    }
+
+    /// 名册行的装配自检：有发现挂 ⚠，没有发现不挂任何标记
+    #[tokio::test]
+    async fn roster_row_marks_readiness_findings() {
+        use crate::tests::{readiness_finding, roster_entry};
+        use wem_protocol::wire::agent::session::{ReadinessLevelView, SessionRosterView};
+
+        let bar_text =
+            |app: &crate::app::App, term: &ratatui::Terminal<ratatui::backend::TestBackend>| {
+                let area = app.units.bar_area.expect("渲染后有条区域");
+                let buf = term.backend().buffer();
+                (area.y..area.y + area.height)
+                    .map(|y| {
+                        (area.x..area.x + area.width)
+                            .map(|x| buf[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+
+        let mut app = crate::tests::test_app().await;
+        app.units.apply_roster(SessionRosterView {
+            main_agent: roster_entry("main", RosterStatus::Idle),
+            sub_agents: vec![roster_entry("sub-1", RosterStatus::Running)],
+            tasks: Vec::new(),
+        });
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let text = bar_text(&app, &term);
+        assert!(!text.contains('⚠'), "没有发现不挂标记: {text}");
+
+        let mut sub = roster_entry("sub-1", RosterStatus::Running);
+        sub.readiness = vec![readiness_finding(
+            ReadinessLevelView::Error,
+            "端点 official 缺少 api_key",
+        )];
+        app.units.apply_roster(SessionRosterView {
+            main_agent: roster_entry("main", RosterStatus::Idle),
+            sub_agents: vec![sub],
+            tasks: Vec::new(),
+        });
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let text = bar_text(&app, &term);
+        assert!(text.contains('⚠'), "有发现就挂 ⚠: {text}");
     }
 
     /// 状态域的三套说法（中文词 / 字形 / 是否在跑）同源：同一个枚举，穷尽 match

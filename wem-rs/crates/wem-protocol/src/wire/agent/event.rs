@@ -16,7 +16,8 @@
 //! PhaseChanged(准备) → ThinkingDelta(思考文字增量)* → TextDelta(回复片段)*
 //!   → ToolCallBegin(要求用工具) → [PermissionRequired(等你批准)?]
 //!   → ToolCallEnd(结果摘要) → PhaseChanged(回到准备) → …（循环）
-//!   → Usage(本轮 token) → Done
+//!   → Usage(本轮 token) → RunSettled(收口)
+//! 模型调用失败时先来 Retry（退避重试中），下一条事件说明这次重试的结果。
 //! ```
 //!
 //! ToolCallBegin.id ↔ ToolCallEnd.id 靠 id 对应，思路与
@@ -26,7 +27,7 @@
 //!
 //! - AgentRunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）；
 //!   快照里它是 Option，None 表示成员休眠——运行时已释放，没有状态可读
-//! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
+//! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/取消中/三个终态）
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -81,6 +82,8 @@ pub enum PhaseView {
     #[serde(rename = "streaming_model")]
     GeneratingModel,
     ExecutingTools,
+    /// 取消已请求、循环还没回来（监督者在令牌触发时广播）
+    Cancelling,
     Completed,
     Cancelled,
     Failed,
@@ -93,6 +96,7 @@ impl std::fmt::Display for PhaseView {
             PhaseView::PreparingStep => "preparing_step",
             PhaseView::GeneratingModel => "streaming_model",
             PhaseView::ExecutingTools => "executing_tools",
+            PhaseView::Cancelling => "cancelling",
             PhaseView::Completed => "completed",
             PhaseView::Cancelled => "cancelled",
             PhaseView::Failed => "failed",
@@ -115,17 +119,26 @@ pub struct AgentStreamEvent {
 mod tests {
     use super::{AgentEvent, PhaseView, UsageReport};
 
+    /// 线上名与 Display 是同一个字符串：日志里读到的和客户端收到的一致。
+    /// 只有 GeneratingModel 换过名字，其余随变体名 snake_case
     #[test]
-    fn generating_model_keeps_wire_name() {
-        assert_eq!(
-            serde_json::to_string(&PhaseView::GeneratingModel).unwrap(),
-            r#""streaming_model""#
-        );
-        assert_eq!(
-            serde_json::from_str::<PhaseView>(r#""streaming_model""#).unwrap(),
-            PhaseView::GeneratingModel
-        );
-        assert_eq!(PhaseView::GeneratingModel.to_string(), "streaming_model");
+    fn every_phase_displays_as_its_wire_name() {
+        for (phase, wire) in [
+            (PhaseView::Initializing, "initializing"),
+            (PhaseView::PreparingStep, "preparing_step"),
+            (PhaseView::GeneratingModel, "streaming_model"),
+            (PhaseView::ExecutingTools, "executing_tools"),
+            (PhaseView::Cancelling, "cancelling"),
+            (PhaseView::Completed, "completed"),
+            (PhaseView::Cancelled, "cancelled"),
+            (PhaseView::Failed, "failed"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(phase).unwrap(),
+                serde_json::json!(wire)
+            );
+            assert_eq!(phase.to_string(), wire);
+        }
     }
 
     fn usage_json(report: Option<UsageReport>) -> serde_json::Value {
@@ -300,6 +313,17 @@ pub enum AgentEvent {
     /// 循环阶段切换（见 Phase 枚举），UI 的过程状态显示
     PhaseChanged {
         phase: PhaseView,
+    },
+    /// 模型调用失败，循环正按退避重试：等待期间客户端据此说明「不是卡死」。
+    /// attempt 是第几次重试（从 1 起），max_attempts 是重试上限，delay_ms 是这次
+    /// 实际要等的时长（已含 Retry-After 与抖动），reason 是错误的一句话摘要。
+    /// 下一条事件标志这次重试有了结果：成功后的增量、下一个 Retry、或最终的 Error
+    Retry {
+        attempt: u32,
+        max_attempts: u32,
+        #[ts(type = "number")]
+        delay_ms: u64,
+        reason: String,
     },
     /// 上下文占用：现在用了多少、窗口多大、后台压缩的状态（状态栏轻量标记：
     /// Running=后台摘要中，Pending=待应用）、按来源的分账（「上下文被什么吃掉了」，

@@ -4,7 +4,6 @@
 
 use crate::app::root::agent_comm::Outgoing;
 use crate::app::{App, ChatEntry};
-use wem_protocol::wire::agent::model::model_part;
 
 /// 一条内置命令：名称 + 一行描述。命令的「执行」归各客户端（/sessions 是界面行为、
 /// /compact 是一次 RPC），这份表只供补全与帮助用。它不再出线：终端是唯一读它的地方，
@@ -270,18 +269,11 @@ impl App {
                             models.join(", ")
                         ),
                     });
-                } else if let Some(entry) = self
-                    .agent
-                    .models
-                    .iter()
-                    .find(|entry| *entry == &name || model_part(entry) == name)
-                    .cloned()
-                {
-                    self.request_session_model(entry);
                 } else {
-                    self.main.chat.push_entry(ChatEntry::Error {
-                        text: format!("模型 '{name}' 未注册（/model 查看可用）"),
-                    });
+                    match self.resolve_model_selection(&name) {
+                        Ok(entry) => self.request_session_model(entry),
+                        Err(error) => self.main.chat.push_entry(ChatEntry::Error { text: error }),
+                    }
                 }
             }
             "/theme" => {
@@ -403,6 +395,33 @@ impl App {
                     ),
                     None => String::new(),
                 };
+                // 装配自检：主视图列主 agent 的发现，观察子 agent 时列它自己的
+                //（任务视图不跑模型，口径同主视图）。没有发现就说「通过」——
+                // 留白分不清「都过了」和「没算」
+                let findings = match &self.units.observe {
+                    crate::app::ObserveTarget::Sub(_) => self
+                        .units
+                        .observed_sub_entry()
+                        .map(|entry| entry.readiness.as_slice())
+                        .unwrap_or_default(),
+                    _ => self
+                        .units
+                        .roster
+                        .as_ref()
+                        .map(|roster| roster.main_agent.readiness.as_slice())
+                        .unwrap_or_default(),
+                };
+                let readiness = if findings.is_empty() {
+                    "自检通过".to_string()
+                } else {
+                    let rows: Vec<String> = findings
+                        .iter()
+                        .map(|finding| {
+                            format!("  {}", crate::ui::shell::units::readiness_line(finding).0)
+                        })
+                        .collect();
+                    format!("自检\n{}", rows.join("\n"))
+                };
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!(
                         "folder  {}
@@ -412,7 +431,8 @@ context  {}
 tokens   in {} · out {}
 cache    {}
 git      {} · {} dirty
-entries  {}{}{}",
+entries  {}{}{}
+{readiness}",
                         self.env.folder_name.clone(),
                         self.agent.session_id,
                         self.env.model,
@@ -632,6 +652,21 @@ pub fn load_custom_commands(working_dir: &std::path::Path) -> Vec<CustomCommand>
 mod tests {
     use super::*;
 
+    /// 最近一条系统提示的文本：/status、/cost、/tasks 这类纯文本回执都走它
+    fn system_text(app: &crate::app::App) -> String {
+        use crate::app::ChatEntry;
+        app.main
+            .chat
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                ChatEntry::SystemInfo { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("应推入一条系统信息")
+    }
+
     /// 运行中敲 / 也要给候选：回车对「/」开头一律执行命令（见 submit_input），
     /// 候选缺席就成了「看不见菜单的盲执行」
     #[tokio::test]
@@ -708,6 +743,42 @@ mod tests {
         );
     }
 
+    /// 同名模型声明在两个端点上：/model 写全名就切那一家；只写裸名分不清是哪
+    /// 一家，点明候选让人写全名，不悄悄挑第一家
+    #[tokio::test]
+    async fn model_command_asks_for_the_full_name_when_two_endpoints_share_a_model() {
+        use crate::app::async_ops::BackendCommand;
+
+        let mut app = crate::tests::test_app().await;
+        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+        app.drain_backend_commands();
+
+        app.handle_slash_command("/model deepseek-v4");
+        assert!(
+            app.drain_backend_commands().is_empty(),
+            "歧义裸名一条命令都不发"
+        );
+        assert!(
+            app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::Error { text }
+                    if text.contains("多个端点声明")
+                        && text.contains("gateway/deepseek-v4")
+                        && text.contains("official/deepseek-v4")
+            )),
+            "报错要点名两家候选"
+        );
+
+        app.handle_slash_command("/model official/deepseek-v4");
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|command| command.command),
+                Some(BackendCommand::SetModel { model, .. }) if model == "official/deepseek-v4"
+            ),
+            "写全名就切到那一家，发回的是带端点前缀的选择串"
+        );
+    }
+
     /// 带参数命令的参数取法与「前缀长度」脱钩：参数是中文（多字节）也整段取到，
     /// 不依赖 cmd[7..] 这类把 "/model ".len() 写死的偏移
     #[tokio::test]
@@ -731,38 +802,26 @@ mod tests {
     /// /status 与 /cost 的单次上报账：能看到「上一轮花了多少、缓存省了多少」
     #[tokio::test]
     async fn cost_and_status_show_last_usage_report() {
-        use crate::app::ChatEntry;
-
-        let text_of = |app: &crate::app::App| -> String {
-            app.main
-                .chat
-                .entries
-                .iter()
-                .rev()
-                .find_map(|entry| match entry {
-                    ChatEntry::SystemInfo { text } => Some(text.clone()),
-                    _ => None,
-                })
-                .expect("应推入一条系统信息")
-        };
-
         let mut app = crate::tests::test_app().await;
         // 还没有上报：不显示这一行
         app.handle_slash_command("/status");
-        assert!(!text_of(&app).contains("report"), "无上报时不显示单次账");
+        assert!(
+            !system_text(&app).contains("report"),
+            "无上报时不显示单次账"
+        );
 
         app.env.record_usage_report(12_345, 10_000, 678);
         app.handle_slash_command("/status");
         assert!(
-            text_of(&app).contains("report   in 12345 (cache 10000) · out 678"),
+            system_text(&app).contains("report   in 12345 (cache 10000) · out 678"),
             "/status 应显示上一轮上报: {}",
-            text_of(&app)
+            system_text(&app)
         );
         app.handle_slash_command("/cost");
         assert!(
-            text_of(&app).contains("上一轮上报 — 输入 12345（缓存 10000）· 输出 678"),
+            system_text(&app).contains("上一轮上报 — 输入 12345（缓存 10000）· 输出 678"),
             "/cost 应显示上一轮上报: {}",
-            text_of(&app)
+            system_text(&app)
         );
     }
 
@@ -770,33 +829,70 @@ mod tests {
     /// 窗口未知显示「-」，否则就是这一处算出来的百分比
     #[tokio::test]
     async fn status_shares_the_single_context_percent() {
-        use crate::app::ChatEntry;
-
-        let text_of = |app: &crate::app::App| -> String {
-            app.main
-                .chat
-                .entries
-                .iter()
-                .rev()
-                .find_map(|entry| match entry {
-                    ChatEntry::SystemInfo { text } => Some(text.clone()),
-                    _ => None,
-                })
-                .expect("应推入一条系统信息")
-        };
-
         let mut app = crate::tests::test_app().await;
         app.env.context_max = 0;
         app.handle_slash_command("/status");
-        assert!(text_of(&app).contains("context  -"), "窗口未知时显示占位符");
+        assert!(
+            system_text(&app).contains("context  -"),
+            "窗口未知时显示占位符"
+        );
 
         app.env.context_used = 50_000;
         app.env.context_max = 200_000;
         app.handle_slash_command("/status");
         assert!(
-            text_of(&app).contains("50000 / 200000 (25%)"),
+            system_text(&app).contains("50000 / 200000 (25%)"),
             "占用率应来自 context_percent: {}",
-            text_of(&app)
+            system_text(&app)
+        );
+    }
+
+    /// /status 的自检段：主视图列主 agent 的发现（档位词 + 原因），观察子 agent
+    /// 时列它自己的；没有发现写「自检通过」
+    #[tokio::test]
+    async fn status_lists_the_readiness_findings_of_the_observed_agent() {
+        use crate::app::ObserveTarget;
+        use crate::tests::{readiness_finding, roster_entry};
+        use wem_protocol::wire::agent::session::{
+            ReadinessLevelView, RosterStatus, SessionRosterView,
+        };
+
+        let mut app = crate::tests::test_app().await;
+        app.handle_slash_command("/status");
+        assert!(
+            system_text(&app).contains("自检通过"),
+            "没有发现就说通过: {}",
+            system_text(&app)
+        );
+
+        let mut main = roster_entry("main", RosterStatus::Idle);
+        main.readiness = vec![
+            readiness_finding(ReadinessLevelView::Error, "模型 'm' 未注册"),
+            readiness_finding(ReadinessLevelView::Warning, "工作目录不存在：/w"),
+        ];
+        let mut sub = roster_entry("sub-1", RosterStatus::Running);
+        sub.readiness = vec![readiness_finding(
+            ReadinessLevelView::Warning,
+            "端点 official 缺少 api_key",
+        )];
+        app.units.apply_roster(SessionRosterView {
+            main_agent: main,
+            sub_agents: vec![sub],
+            tasks: Vec::new(),
+        });
+
+        app.handle_slash_command("/status");
+        let text = system_text(&app);
+        assert!(text.contains("[错误] 模型 'm' 未注册"), "{text}");
+        assert!(text.contains("[警告] 工作目录不存在：/w"), "{text}");
+
+        app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
+        app.handle_slash_command("/status");
+        let text = system_text(&app);
+        assert!(text.contains("[警告] 端点 official 缺少 api_key"), "{text}");
+        assert!(
+            !text.contains("模型 'm' 未注册"),
+            "观察子 agent 时列的是它自己的发现: {text}"
         );
     }
 
@@ -822,17 +918,7 @@ mod tests {
             tasks: vec![done, failed],
         });
         app.handle_slash_command("/tasks");
-        let text = app
-            .main
-            .chat
-            .entries
-            .iter()
-            .rev()
-            .find_map(|e| match e {
-                ChatEntry::SystemInfo { text } => Some(text.clone()),
-                _ => None,
-            })
-            .expect("应推入一条系统信息");
+        let text = system_text(&app);
         assert!(text.contains("任务 2 条"), "{text}");
         assert!(
             text.contains("已完成 (exit 0) · 12s · cargo build --release"),

@@ -9,7 +9,7 @@ use wem_agent_core::model::vocabulary::ContentBlock;
 
 use crate::agent::message::AgentMessage;
 
-use crate::agent::context::metering::usage::estimate_tokens;
+use crate::agent::context::metering::usage::estimate_message_tokens;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ContextUnit {
@@ -101,7 +101,7 @@ pub(super) fn hot_boundary(messages: &[AgentMessage], hot_tokens: u32) -> Option
     let mut used = 0u32;
     let mut crossing = None;
     for index in (0..messages.len()).rev() {
-        used += estimate_tokens(&messages[index..index + 1]);
+        used += estimate_message_tokens(&messages[index]);
         if used > hot_tokens {
             crossing = Some(index);
             break;

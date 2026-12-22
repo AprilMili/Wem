@@ -129,9 +129,9 @@ impl App {
         self.agent.queued_inputs.clear();
         self.agent.pending_permission = None;
         self.agent.pending_question = None;
-        self.agent.cancel_started = None;
-        self.phase = AppPhase::Idle;
-        self.run_started = None;
+        // 对话上面已经整表清空，这里收的只是本轮运行态（计时 / 重试 / 取消），
+        // 没有可落成条目的流式残余
+        self.finish_run(None);
         self.env.reset_usage();
         self.picker.close();
         self.context_view.close();
@@ -173,25 +173,86 @@ impl App {
     /// 后台拉一次 agent.model.list——wem.json 热重载不会通知到 TUI，只读缓存的
     /// 话手改配置加的端点永远进不了这张表。清单到达时保住高亮（见 apply_model_list）
     pub(crate) fn open_model_picker(&mut self) {
-        let current = self.viewpoint_model();
-        self.picker.selected = self
-            .agent
-            .models
-            .iter()
-            .position(|entry| {
-                current
-                    .as_deref()
-                    .is_some_and(|model| model_part(entry) == model)
-            })
-            .unwrap_or(0);
+        self.picker.selected = self.current_model_index().unwrap_or(0);
         self.picker.open(crate::app::OverlayKind::Model);
         let _ = self.request_backend(BackendCommand::ListModels);
     }
 
+    // ─── 模型名：清单条目的身份与配置写法 ────────────────────
+
+    /// 清单里指到「这个模型」的那一条。模型名有两种写法：条目全名
+    /// <端点>/<模型>（清单条目就是这个形状，同名模型多家声明时配置里存的也是
+    /// 它）与裸模型名（全目录只有一家声明时配置里存的、子 agent 的 roster 行
+    /// 报的都是它）。裸名只在清单里恰好一条的模型部分对得上时才算指到那一家
+    /// ——多家声明同名时它指哪家无从得知，不能挑第一条，也不能把几条都当成当前
+    pub(crate) fn model_entry_index(&self, model: &str) -> Option<usize> {
+        if let Some(index) = self.agent.models.iter().position(|entry| entry == model) {
+            return Some(index);
+        }
+        let mut same = self
+            .agent
+            .models
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| model_part(entry) == model);
+        match (same.next(), same.next()) {
+            (Some((index, _)), None) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// 当前视角的模型在清单里的那一条（主视图 = 会话模型，观察子 agent 时 =
+    /// 它 roster 行上的模型）
+    pub(crate) fn current_model_index(&self) -> Option<usize> {
+        self.viewpoint_model()
+            .and_then(|model| self.model_entry_index(&model))
+    }
+
+    /// 一条清单条目在配置里的写法：全目录只有这一家声明这个模型名时是裸模型名，
+    /// 多家声明同名时是全名 <端点>/<模型>。与内核 model_reference 同一条规则，
+    /// 判据取清单（同名条目有几条）——界面只看得见清单
+    pub(crate) fn model_reference(&self, entry: &str) -> String {
+        let bare = model_part(entry);
+        let same: Vec<&String> = self
+            .agent
+            .models
+            .iter()
+            .filter(|other| model_part(other) == bare)
+            .collect();
+        match same.as_slice() {
+            [only] if only.as_str() == entry => bare.to_string(),
+            _ => entry.to_string(),
+        }
+    }
+
+    /// /model <名字> 的解析：全名与裸模型名都认，落成清单里那一条全名（发给
+    /// daemon 的选择串）。裸名多端点歧义时点名让人写全名——猜一家就是悄悄改
+    /// 错了端点的模型
+    pub(crate) fn resolve_model_selection(&self, name: &str) -> Result<String, String> {
+        if let Some(index) = self.model_entry_index(name) {
+            return Ok(self.agent.models[index].clone());
+        }
+        let same: Vec<&str> = self
+            .agent
+            .models
+            .iter()
+            .filter(|entry| model_part(entry) == name)
+            .map(String::as_str)
+            .collect();
+        if same.len() > 1 {
+            return Err(format!(
+                "模型 '{name}' 由多个端点声明，请写全名：{}",
+                same.join("、")
+            ));
+        }
+        Err(format!("模型 '{name}' 未注册（/model 查看可用）"))
+    }
+
     /// daemon 的模型清单到了：运行期 self.agent.models 只在这里写（启动首拉除外；
     /// 打开 /model 的刷新与保存配置后的回读都走它）。浮层开着时保住高亮——原来选中
-    /// 的条目还在就还选它，不在就退到当前视角的模型（条目按模型部分比，当前模型是
-    /// 裸名），再不行第一项；用户正在移动的高亮不能被重置到 0。拉不到（离线）时
+    /// 的条目还在就还选它，不在就退到当前视角的模型（同一条解析：全名直接对条目，
+    /// 裸名只在清单里恰好一条对得上时算数），再不行第一项；用户正在移动的高亮
+    /// 不能被重置到 0。拉不到（离线）时
     /// 缓存照旧、浮层照常开着并给一条 toast；缓存也是空的话没有东西可显示，关掉
     /// 空浮层并说明。daemon 说没有模型同理
     pub(crate) fn apply_model_list(&mut self, result: Result<Vec<String>, String>) {
@@ -215,7 +276,6 @@ impl App {
             }
         };
         let highlighted = self.agent.models.get(self.picker.selected).cloned();
-        let current = self.viewpoint_model();
         self.agent.models = models;
         if self.picker.open && self.picker.kind == crate::app::OverlayKind::Model {
             if self.agent.models.is_empty() {
@@ -225,16 +285,10 @@ impl App {
                 });
                 return;
             }
+            let current = self.current_model_index();
             self.picker.selected = highlighted
                 .and_then(|m| self.agent.models.iter().position(|x| *x == m))
-                .or_else(|| {
-                    current.as_deref().and_then(|model| {
-                        self.agent
-                            .models
-                            .iter()
-                            .position(|entry| model_part(entry) == model)
-                    })
-                })
+                .or(current)
                 .unwrap_or(0);
         }
     }
@@ -936,8 +990,8 @@ mod tests {
     }
 
     /// 清单刷新到达时保住高亮：原来选中的模型还在就还选它，不在就退到当前视角
-    /// 的模型（按模型部分比，当前模型是裸名），再不行第一项——用户正在移动的
-    /// 高亮不能被重置到 0
+    /// 的模型（同一条解析：全名直接对条目，裸名只在清单里恰好一条对得上时
+    /// 算数），再不行第一项——用户正在移动的高亮不能被重置到 0
     #[tokio::test]
     async fn a_refreshed_model_list_keeps_the_highlighted_model() {
         let mut app = test_app().await;
@@ -970,10 +1024,10 @@ mod tests {
         );
     }
 
-    /// 选中带端点前缀的清单条目后 env.model 落模型部分：header 芯片不变成
-    /// 带前缀的形式，发回 daemon 的是清单串
+    /// env.model 落的是配置写法：全目录只有这一家声明这个模型名时是裸模型名
+    /// （header 芯片不必挂端点前缀），发回 daemon 的是清单条目全名
     #[tokio::test]
-    async fn switching_to_a_prefixed_entry_keeps_env_model_bare() {
+    async fn a_model_declared_by_one_endpoint_is_written_bare_into_env_model() {
         let (mut app, _daemon) = test_app_with_daemon().await;
         app.drain_backend_commands();
         app.request_session_model("test/test".into());
@@ -985,6 +1039,54 @@ mod tests {
         app.apply_backend_result(result);
 
         assert_eq!(app.env.model, "test", "env.model 只留模型名，不带端点前缀");
+    }
+
+    /// 同名模型声明在两个端点上：配置写法是全名，浮层打开时高亮落在那一家的
+    /// 条目上、当前标记也只有它一条——按模型部分比会把两条都当成当前
+    #[tokio::test]
+    async fn a_model_shared_by_two_endpoints_points_at_its_own_entry() {
+        let mut app = test_app().await;
+        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+        app.env.model = "official/deepseek-v4".into();
+
+        app.open_model_picker();
+
+        assert_eq!(app.picker.selected, 1, "高亮落在 official 那一家的条目上");
+        assert_eq!(
+            app.current_model_index(),
+            Some(1),
+            "当前项只有 official 一条: {:?}",
+            app.agent.models
+        );
+
+        // 裸名两家都在声明：指不到任何一家，不能随手挑一条，也不该两条都算当前
+        app.env.model = "deepseek-v4".into();
+        assert_eq!(app.current_model_index(), None, "歧义裸名指不到具体哪一家");
+    }
+
+    /// 同名模型两家声明时配置里存全名（与内核 model_reference 同一条规则）：
+    /// 落成裸名就分不清换的是哪一家
+    #[tokio::test]
+    async fn a_model_shared_by_two_endpoints_is_written_with_its_endpoint() {
+        let mut app = test_app().await;
+        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+
+        assert_eq!(
+            app.model_reference("gateway/deepseek-v4"),
+            "gateway/deepseek-v4",
+            "两家声明同名：配置写法是全名"
+        );
+        assert_eq!(
+            app.model_reference("official/deepseek-v4"),
+            "official/deepseek-v4",
+            "另一家同样是全名"
+        );
+        app.agent.models = vec!["qwen/qwen4".into(), "GLM/glm-4.6".into()];
+        assert_eq!(
+            app.model_reference("qwen/qwen4"),
+            "qwen4",
+            "全目录只有一家声明：写成裸模型名"
+        );
     }
 
     /// daemon 说没有模型：关掉空浮层并说明，不留一个空列表让人猜

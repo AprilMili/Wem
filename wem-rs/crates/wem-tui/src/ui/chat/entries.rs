@@ -205,6 +205,7 @@ pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, 
         tool_count,
         last_action,
         started,
+        readiness,
         ..
     } = entry
     else {
@@ -229,9 +230,12 @@ pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, 
         (String::new(), theme::inactive())
     };
     let tree = if *done { "  └─ " } else { "  ├─ " };
-    // 树前缀 5 列 + 徽标 3 列；标题拿扣除尾标后的剩余宽度
-    let budget = width.saturating_sub(8 + tail.width());
-    lines.push(Line::from(vec![
+    // 装配自检有发现：状态位挂 ⚠，原因列在下面那行明细里（没发现不挂标记）
+    let mark = crate::ui::shell::units::readiness_mark(readiness);
+    // 树前缀 5 列 + 徽标 3 列；标题拿扣除尾标（含 ⚠）后的剩余宽度
+    let budget =
+        width.saturating_sub(8 + tail.width() + mark.map_or(0, |(glyph, _)| glyph.width() + 1));
+    let mut head = vec![
         Span::styled(tree, Style::default().fg(theme::subtle())),
         Span::styled("🧩 ", Style::default()),
         Span::styled(
@@ -241,12 +245,33 @@ pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, 
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(tail, Style::default().fg(tail_color)),
-    ]));
-    if !*done && !last_action.is_empty() {
-        // 「  │  ⎿  」占 7 列：最近动作按剩余宽截断。写死一个 100 列额度的话，
-        // 窄终端上这行会越过聊天区、被兜底折行从严里劈开
+    ];
+    if let Some((glyph, color)) = mark {
+        head.push(Span::styled(
+            format!(" {glyph}"),
+            Style::default().fg(color),
+        ));
+    }
+    lines.push(Line::from(head));
+    // 明细行（占 8 列）：落定的卡没有竖线可挂，空出 5 列对齐到同一个 ⎿
+    let detail_prefix = if *done { "     ⎿  " } else { "  │  ⎿  " };
+    // 原因写在卡片原有的明细行：装配不对的 agent 跑不起来、或第一次用到那一块
+    // 才碰壁，原因得跟着卡片走——落定后也在，装配问题不随一轮结束消失
+    for finding in readiness {
+        let (text, color) = crate::ui::shell::units::readiness_line(finding);
         lines.push(Line::from(vec![
-            Span::styled("  │  ⎿  ", Style::default().fg(theme::subtle())),
+            Span::styled(detail_prefix, Style::default().fg(theme::subtle())),
+            Span::styled(
+                text::truncate_width(&text, width.saturating_sub(7)),
+                Style::default().fg(color),
+            ),
+        ]));
+    }
+    if !*done && !last_action.is_empty() {
+        // 最近动作按剩余宽截断。写死一个 100 列额度的话，窄终端上这行会越过
+        // 聊天区、被兜底折行从严里劈开
+        lines.push(Line::from(vec![
+            Span::styled(detail_prefix, Style::default().fg(theme::subtle())),
             Span::styled(
                 text::truncate_width(last_action, width.saturating_sub(7)),
                 Style::default().fg(theme::subtle()),
@@ -348,5 +373,50 @@ mod tests {
             "中间那一行是空行: {:?}",
             &rows[thinking_idx..=text_idx]
         );
+    }
+
+    /// 子 agent 卡的自检发现：状态位挂 ⚠、原因列在明细行；没有发现不挂任何标记
+    #[tokio::test]
+    async fn a_sub_agent_card_shows_readiness_findings_beside_its_status() {
+        use crate::tests::readiness_finding;
+        use wem_protocol::wire::agent::session::ReadinessLevelView;
+
+        let card = |readiness| ChatEntry::SubAgentCard {
+            id: "s1".into(),
+            title: "读一遍仓库".into(),
+            done: false,
+            failed: false,
+            tool_count: 0,
+            last_action: String::new(),
+            started: std::time::Instant::now(),
+            readiness,
+        };
+        let rows_of = |card: ChatEntry| -> Vec<String> {
+            let mut chat = ChatState::new();
+            chat.push_entry(card);
+            build_entries_lines(&chat, 0, 80)
+                .lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect()
+        };
+
+        let rows = rows_of(card(vec![readiness_finding(
+            ReadinessLevelView::Error,
+            "端点 official 缺少 api_key",
+        )]));
+        assert!(rows[0].contains('⚠'), "有发现时状态位挂 ⚠: {rows:?}");
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("[错误] 端点 official 缺少 api_key")),
+            "原因列在明细行: {rows:?}"
+        );
+
+        let rows = rows_of(card(Vec::new()));
+        assert!(
+            !rows.iter().any(|row| row.contains('⚠')),
+            "没有发现不挂任何标记: {rows:?}"
+        );
+        assert_eq!(rows.len(), 1, "没有发现时卡片仍只有一行: {rows:?}");
     }
 }

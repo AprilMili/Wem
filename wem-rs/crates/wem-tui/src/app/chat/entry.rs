@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::ui::markdown::ParsedMarkdown;
 
 use crate::app::tool_display::{is_edit_tool, primary_argument};
+use wem_protocol::wire::agent::session::ReadinessFindingView;
 
 /// 对话条目（对齐 TUI 的 ChatEntry）
 #[derive(Debug, Clone)]
@@ -55,6 +56,9 @@ pub enum ChatEntry {
         /// 最近动作（运行中显示；落定清空）
         last_action: String,
         started: std::time::Instant,
+        /// 装配自检的发现（名册行同源，空 = 都过了）：有发现时状态位挂 ⚠，
+        /// 原因列在卡片的明细行
+        readiness: Vec<ReadinessFindingView>,
     },
 }
 

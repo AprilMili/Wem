@@ -5,21 +5,27 @@
 //! 与内核的分工：本目录回答「用哪个端点、这一轮用哪个模型」，core 的 model
 //! 回答「协议怎么说话」——依赖方向 本目录 → core::model。
 
+mod api;
 pub mod build;
 mod by_name;
 pub mod catalog;
 pub mod declaration;
 pub mod discovery;
+mod errors;
 pub mod model_settings;
+mod resolve;
 pub mod route;
 mod selection;
 pub mod snapshot;
 
+#[cfg(test)]
+mod test_support;
+
 pub use build::build_catalog;
 pub use by_name::ByNameSelector;
-pub use catalog::{Catalog, ModelEntry};
+pub use catalog::{Catalog, ModelEntry, ResolvedTurn};
 pub use declaration::{EndpointInfo, ModelInfo};
 pub use model_settings::{CompactionConfig, ModelSettings, RouteConfig};
 pub use route::{Credential, Endpoint};
-pub use selection::{ModelSelection, ModelSelectionPath, parse_model_selection};
+pub use selection::{ModelSelection, ModelSelectionPath};
 pub use snapshot::{CatalogHandle, CatalogSnapshot};

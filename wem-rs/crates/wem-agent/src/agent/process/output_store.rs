@@ -28,10 +28,6 @@ impl FileOutputStore {
             file: Mutex::new(None),
         }
     }
-
-    pub fn path(&self) -> &std::path::Path {
-        &self.path
-    }
 }
 
 /// 写一块并等它落到磁盘。tokio::fs::File 的 write_all 只把字节交给写缓冲，

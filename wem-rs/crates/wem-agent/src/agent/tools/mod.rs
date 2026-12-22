@@ -26,7 +26,6 @@ pub(crate) use shared::{paths, source_disclosure};
 
 /// 装配一份完整的内置工具箱（daemon 校验配置里的工具名、文档列举等场合用）。
 /// 查询源与指纹追踪器用占位实现：这些场合只看名字与规格，不执行工具。
-/// 编辑守卫的措辞从 prompt 取
 pub fn builtin_registry(prompt: Arc<dyn AssemblyPrompt>) -> ToolRegistry {
     let registry = ToolRegistry::new();
     register_builtin_tools(&registry, prompt, /* shell */ None);
@@ -64,16 +63,7 @@ mod tests {
     use super::*;
 
     fn assembled_registry() -> ToolRegistry {
-        let registry = ToolRegistry::new();
-        builtin::register(
-            &registry,
-            std::sync::Arc::new(NoHistory),
-            std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
-            std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
-            std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
-            /* shell */ None,
-        );
-        registry
+        builtin_registry(std::sync::Arc::new(crate::agent::prompt::DefaultPrompt))
     }
 
     /// 工具的 JSON Schema 必须自洽：凡是出现 $ref 的地方，被引用的定义都要

@@ -51,10 +51,15 @@ pub fn block_text(block: &BlockNode, form: TextForm) -> String {
         Some(BlockType::ListItem) => item(block, "- ", form, 0),
         Some(BlockType::Blockquote) => quote(block, None, form),
         Some(BlockType::Callout) => quote(block, callout_marker(block, form), form),
-        Some(BlockType::Image | BlockType::Audio | BlockType::Video | BlockType::Iframe) => {
-            reference(block, form)
-        }
-        Some(BlockType::Embed | BlockType::File | BlockType::DocumentRef) => reference(block, form),
+        Some(
+            BlockType::Image
+            | BlockType::Audio
+            | BlockType::Video
+            | BlockType::Iframe
+            | BlockType::Embed
+            | BlockType::File
+            | BlockType::DocumentRef,
+        ) => reference(block, form),
         _ => leaf(block, form),
     }
 }
@@ -107,9 +112,9 @@ fn item(block: &BlockNode, marker: &str, form: TextForm, depth: usize) -> String
     };
     let mut lines = vec![format!("{indent}{marker}{check}{}", content(block, form))];
     for child in &block.children {
-        let nested = match child.block_type.as_str() {
-            "list" => list(child, form, depth + 1),
-            "list_item" => item(child, "- ", form, depth + 1),
+        let nested = match BlockType::from_tag(&child.block_type) {
+            Some(BlockType::List) => list(child, form, depth + 1),
+            Some(BlockType::ListItem) => item(child, "- ", form, depth + 1),
             _ => block_text(child, form)
                 .lines()
                 .map(|line| format!("{indent}  {line}"))

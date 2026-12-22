@@ -26,6 +26,14 @@ struct ProbeProvider {
     api_key: Option<String>,
 }
 
+/// 指定会话里的某个成员（agent.cancel 与 agent.context 共用）。子 agent 按 id 或
+/// 派发时给的名字寻址
+#[derive(Deserialize)]
+struct AgentParams {
+    session_id: String,
+    agent_id: String,
+}
+
 /// 表单值 + 已保存基底 → 实际探测用的 EndpointInfo。地址和协议用表单当前值
 /// （所见即所测）；key 沿用打码还原语义：*** = 没改动（基底真 key 原样
 /// 保留，fetch 时 api_key() 再做环境变量兜底）、空串 = 清除明文、其他 =
@@ -51,12 +59,7 @@ fn resolve_probe_provider(
 }
 
 pub(crate) async fn cancel(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    #[derive(Deserialize)]
-    struct CancelParams {
-        session_id: String,
-        agent_id: String,
-    }
-    let p: CancelParams = decode(params)?;
+    let p: AgentParams = decode(params)?;
     state
         .daemon
         .session_manager
@@ -67,12 +70,7 @@ pub(crate) async fn cancel(params: &Value, state: &WsState) -> Result<Value, App
 }
 
 pub(crate) async fn context(params: &Value, state: &WsState) -> Result<Value, AppError> {
-    #[derive(Deserialize)]
-    struct ContextParams {
-        session_id: String,
-        agent_id: String,
-    }
-    let p: ContextParams = decode(params)?;
+    let p: AgentParams = decode(params)?;
     let view = state
         .daemon
         .session_manager

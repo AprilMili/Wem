@@ -1,7 +1,6 @@
 //! 订阅方法：session/agent 的 subscribe 与 unsubscribe，以及它们操作的那张订阅表。
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -13,7 +12,7 @@ use wem_protocol::wire::jsonrpc::{Id, Response};
 use super::forward::{forward_agent_events, forward_session_metadata};
 use super::watermark::resume_or_snapshot;
 use crate::api::DEFAULT_HISTORY_LIMIT;
-use crate::api::error::{map_snapshot_error, to_response};
+use crate::api::error::{AppError, map_snapshot_error, to_response};
 use crate::api::wire::connection::{Connection, WsState};
 use crate::api::wire::projection::outbound::{agent_view, session_view};
 use crate::api::wire::reply;
@@ -23,13 +22,13 @@ use crate::api::wire::reply;
 /// 一条连接持有的订阅：键 → 终止令牌。一条连接可以同时持有多条订阅，
 /// 同一把键上新的替换旧的，取消按键找。
 pub(crate) struct ConnectionSubscriptions {
-    entries: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    entries: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl ConnectionSubscriptions {
     pub(crate) fn new() -> Self {
         Self {
-            entries: Arc::new(Mutex::new(HashMap::new())),
+            entries: Mutex::new(HashMap::new()),
         }
     }
 
@@ -65,10 +64,9 @@ pub(crate) async fn session_subscribe(
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
     else {
-        return Response::error(
+        return to_response(
             id,
-            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
-            "session.subscribe 需要 session_id".to_string(),
+            AppError::BadRequest("session.subscribe 需要 session_id".to_string()),
         );
     };
     // 先订阅、再取快照。反过来的话，两步之间产生的事件既不在快照里、
@@ -80,11 +78,7 @@ pub(crate) async fn session_subscribe(
         .subscribe_session_metadata(session_id)
         .await
     else {
-        return Response::error(
-            id,
-            wem_protocol::wire::jsonrpc::NOT_FOUND,
-            format!("session {session_id} 不存在"),
-        );
+        return to_response(id, AppError::NotFound(format!("session {session_id}")));
     };
     let Some(events) = state
         .daemon
@@ -92,10 +86,9 @@ pub(crate) async fn session_subscribe(
         .subscribe_agent_events(session_id, wem_agent::agent::sessions::MAIN_AGENT_ID)
         .await
     else {
-        return Response::error(
+        return to_response(
             id,
-            wem_protocol::wire::jsonrpc::NOT_FOUND,
-            format!("session {session_id} 的主 Agent 不存在"),
+            AppError::NotFound(format!("session {session_id} 的主 Agent")),
         );
     };
     let view = match state
@@ -162,10 +155,9 @@ pub(crate) async fn session_unsubscribe(id: Id, params: &Value, conn: &Connectio
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
     else {
-        return Response::error(
+        return to_response(
             id,
-            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
-            "session.unsubscribe 需要 session_id".to_string(),
+            AppError::BadRequest("session.unsubscribe 需要 session_id".to_string()),
         );
     };
     let cancelled = conn
@@ -204,10 +196,9 @@ pub(crate) async fn agent_subscribe(
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
     let (Some(session_id), Some(agent_id)) = (session_id, agent_id) else {
-        return Response::error(
+        return to_response(
             id,
-            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
-            "agent.subscribe 需要 session_id 和 agent_id".to_string(),
+            AppError::BadRequest("agent.subscribe 需要 session_id 和 agent_id".to_string()),
         );
     };
     // 先订阅、再取快照（同 session.subscribe：窗口内的事件不能丢）
@@ -217,11 +208,7 @@ pub(crate) async fn agent_subscribe(
         .subscribe_agent_events(session_id, agent_id)
         .await
     else {
-        return Response::error(
-            id,
-            wem_protocol::wire::jsonrpc::NOT_FOUND,
-            format!("agent {agent_id} 不存在"),
-        );
+        return to_response(id, AppError::NotFound(format!("agent {agent_id}")));
     };
     let view = match state
         .daemon
@@ -277,10 +264,9 @@ pub(crate) async fn agent_unsubscribe(id: Id, params: &Value, conn: &Connection)
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
     let (Some(session_id), Some(agent_id)) = (session_id, agent_id) else {
-        return Response::error(
+        return to_response(
             id,
-            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
-            "agent.unsubscribe 需要 session_id 和 agent_id".to_string(),
+            AppError::BadRequest("agent.unsubscribe 需要 session_id 和 agent_id".to_string()),
         );
     };
     let cancelled = conn

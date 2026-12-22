@@ -75,16 +75,8 @@ impl SnapshotStore {
     }
 
     /// 开启新快照点（目录 + 初始 manifest），返回点 id。
-    /// id = 毫秒时间戳 + 4 位短随机（可按时间排序、防同毫秒碰撞）
     pub fn open_point(&self) -> Option<String> {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_millis();
-        let id = format!(
-            "{millis}-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..4]
-        );
+        let id = new_point_id()?;
         std::fs::create_dir_all(self.root.join(&id)).ok()?;
         match self.write_manifest(
             &id,
@@ -293,18 +285,31 @@ impl SnapshotStore {
     }
 }
 
+/// 点 id：毫秒时间戳 + 4 位短随机。可按时间排序（列表倒序即时间倒序），
+/// 短随机防同毫秒开两个点撞在一起
+fn new_point_id() -> Option<String> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    Some(format!(
+        "{millis}-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..4]
+    ))
+}
+
+/// 原子写：同目录临时文件 + rename。临时名由 tempfile 生成（唯一）——拼一个固定
+/// 名字时，两个写者会互相踩掉对方半写的临时文件，manifest 反而坏得更彻底
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("tmp");
-    {
-        use std::io::Write;
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
+    use std::io::Write as _;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    // PersistError 里还抱着临时文件：只取 io 错误交出去，文件随它一起 drop 删掉
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// 全仓只有一份的快照出口：按 (scope, agent) 记本轮的开点与已存文件，落盘按
@@ -354,14 +359,7 @@ impl EditSnapshotStore for SharedSnapshots {
         }
         let point = match self.store(scope_id) {
             Some(store) => store.open_point()?,
-            None => format!(
-                "{}-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_millis(),
-                &uuid::Uuid::new_v4().simple().to_string()[..4]
-            ),
+            None => new_point_id()?,
         };
         points.insert(
             (scope_id.to_string(), agent_id.to_string()),

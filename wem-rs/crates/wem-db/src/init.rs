@@ -8,7 +8,7 @@ use crate::DbInitError;
 use crate::sqlite::{SqliteDb, create_session_schema, ensure_knowledge_schema};
 
 pub fn init_db(path: &str) -> Result<crate::Db, DbInitError> {
-    let conn = super::open(path)?;
+    let conn = super::open(Path::new(path))?;
     create_session_schema(&conn)?;
     Ok(SqliteDb::new(conn))
 }
@@ -26,12 +26,6 @@ pub fn init_memory_db() -> crate::Db {
 /// 打开一个工作空间的知识索引库：表不在这里就建，表结构的版本对不上就清空重建。
 /// 每个工作空间一份，放在它自己的 .wem 里
 pub fn open_knowledge_index(path: &Path) -> Result<crate::Db, DbInitError> {
-    let path = path.to_str().ok_or_else(|| {
-        DbInitError::CreateDir(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "路径不是合法的 UTF-8",
-        ))
-    })?;
     let conn = super::open(path)?;
     ensure_knowledge_schema(&conn)?;
     Ok(SqliteDb::new(conn))

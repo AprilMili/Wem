@@ -3,4 +3,4 @@
 /**
  * AgentLoop 内部的阶段，通过事件广播给客户端
  */
-export type PhaseView = "initializing" | "preparing_step" | "streaming_model" | "executing_tools" | "completed" | "cancelled" | "failed";
+export type PhaseView = "initializing" | "preparing_step" | "streaming_model" | "executing_tools" | "cancelling" | "completed" | "cancelled" | "failed";

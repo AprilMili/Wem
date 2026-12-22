@@ -12,6 +12,7 @@ use super::entry::{
 };
 use super::scroll::ScrollState;
 use super::stream_pacer::StreamPacer;
+use super::stream_rate::StreamRate;
 use crate::app::render_cache::Revs;
 use crate::app::tool_display::is_edit_tool;
 
@@ -24,6 +25,8 @@ pub struct ChatState {
     /// 流式匀速显形的泵：TextDelta 先进这里，渲染帧按节奏放进 streaming_text
     ///（见 stream_pacer.rs——突发 delta 与上屏解耦，消除阶梯感）
     pub stream_pacer: StreamPacer,
+    /// 输出速率估计（header 的 tok/s 芯片）：增量到达时记一笔，见 stream_rate.rs
+    pub stream_rate: StreamRate,
     pub step: u32,
     pub max_steps: u32,
     /// 逐条目内容版本与失效单（见 Revs）：渲染按「块」缓存，块键含块内各条目
@@ -94,6 +97,7 @@ impl ChatState {
             streaming: None,
             streaming_thinking: String::new(),
             stream_pacer: StreamPacer::default(),
+            stream_rate: StreamRate::default(),
             step: 0,
             max_steps: 0,
             revs: Revs::default(),
@@ -155,6 +159,9 @@ impl ChatState {
     pub fn set_entries(&mut self, entries: Vec<ChatEntry>) {
         self.entries = entries;
         self.reset_live_run_state();
+        // 视图被整表替换了：上一个会话的速率样本不该接着报（切会话时这里是
+        // 唯一经过的清空点——它已经丢掉了全部条目与流式状态）
+        self.stream_rate.clear();
         self.revs.replace(self.entries.len());
     }
 
@@ -429,12 +436,15 @@ impl ChatState {
         match event {
             AgentEvent::TextDelta { text } => {
                 self.begin_live_run();
+                self.stream_rate.record(text, std::time::Instant::now());
                 // 先进匀速泵，渲染帧按节奏放出（stream_pacer.rs）——
                 // 直接 push 是「模型甩多少屏多少」，一屏几百字就是阶梯感
                 self.stream_pacer.push(text);
             }
             AgentEvent::ThinkingDelta { text } => {
                 self.begin_live_run();
+                // 思考也是模型在出的 token：速率一并记
+                self.stream_rate.record(text, std::time::Instant::now());
                 // 新一轮思考开始（缓冲区此前为空）：复位展开槽位，重新默认折叠。
                 // 覆盖 finalize 之外那些直接清空缓冲的路径（取消 / 切会话 / 新轮），
                 // 让「哪一轮的思考展开着」不会串到下一轮
@@ -484,6 +494,8 @@ impl ChatState {
     /// 流式文本 → 正式 entry（Done/ToolCallBegin/Error 时调用）
     pub fn finalize_streaming(&mut self) {
         self.streaming = None;
+        // 一条流结束：速率随之作废（芯片只在有输出时显示）
+        self.stream_rate.clear();
         // 收尾必须先放光泵里的字符：定稿的 entry 是完整文本，不能留在泵里
         let tail = self.stream_pacer.take_all();
         self.streaming_text.push_str(&tail);
@@ -518,6 +530,7 @@ impl ChatState {
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.stream_pacer.clear();
+        self.stream_rate.clear();
         self.reset_live_run_state();
         self.thinking_expanded.clear();
         self.tool_expanded.clear();
@@ -722,6 +735,7 @@ mod tests {
             tool_count: 0,
             last_action: String::new(),
             started: std::time::Instant::now(),
+            readiness: Vec::new(),
         }
     }
 

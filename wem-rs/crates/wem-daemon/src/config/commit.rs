@@ -3,20 +3,34 @@
 //! 配置热重载（config/watch）与 RPC 写配置（agent.config.write / audio.config.write）
 //! 共用这一份提交语义，几条路径不会各写一遍而漂移。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use wem_protocol::settings::{Config, McpServerConfig};
 
-use super::file::{build_config, commit_config, load, read_config_value, write_config_value};
+use super::file::{
+    build_config, commit_config, load, read_config, read_config_value, write_config_value,
+};
 use crate::DaemonState;
 
-/// 两阶段提交的落定阶段：reload 先构建（构建全成才换运行时），成功后才
-/// 换进程内的快照句柄。
+/// 配置提交的串行化。一次提交是「换运行时 → 换进程内快照」两段，两个写者
+/// （表单保存与文件监听的热重载）交错进来会落成「运行时是 A、快照是 B」；
+/// 表单保存还要连「读全文 → 写全文」一起握住，否则两边各读一份旧全文，
+/// 后写的那个把先写的那一段覆盖掉。锁里只有同步代码，没有 await
+static COMMIT: Mutex<()> = Mutex::new(());
+
+/// 拿提交锁。中毒也照拿：持锁那一段只换运行时与换快照，中途 panic 不会在配置里
+/// 留下半个值
+fn lock_commit() -> MutexGuard<'static, ()> {
+    COMMIT.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// 两阶段提交的落定阶段（调用方须持提交锁）：reload 先构建（构建全成才换
+/// 运行时），成功后才换进程内的快照句柄。
 ///
 /// MCP 对齐不在这条链上：它要把连接与发现的账付完（挂死的端点各占一个上界，
 /// 见 wem-agent 的 mcp），所以只把新的 server 列表投给后台循环就返回。结果的
 /// 去处不变——注册表的来源失败表，agent.mcp.status 与 source_get 读它
-pub(crate) fn apply(
+fn apply_locked(
     state: &DaemonState,
     cfg: Arc<Config>,
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
@@ -36,6 +50,16 @@ pub(crate) fn apply(
     Ok(summary)
 }
 
+/// 从磁盘重读并落定（热重载入口）。读文件也在锁里：读到的一定是某次保存写完
+/// 之后的全文，不会和表单保存的半途状态交错
+pub(crate) fn reload_from_disk(
+    state: &DaemonState,
+) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
+    let _guard = lock_commit();
+    let cfg = read_config()?;
+    apply_locked(state, cfg)
+}
+
 /// 配置界面写路径的唯一实现：读全文 → 改一个段 → 构建并应用 → 落盘。
 ///
 /// 两条 RPC（agent.config.write / audio.config.write）与它们各自的表单语义
@@ -53,6 +77,9 @@ pub(crate) fn edit_section<F>(
 where
     F: FnOnce(&serde_json::Value, &mut serde_json::Value) -> Result<(), String>,
 {
+    // 从读全文到写回全文是一段：两个表单同时保存（模型段、语音段）各读一份旧
+    // 全文的话，后写的那个会把前一个的改动抹掉
+    let _guard = lock_commit();
     let mut full = read_config_value()?;
     let Some(object) = full.as_object_mut() else {
         return Err("配置文件根必须是 JSON 对象".into());
@@ -67,9 +94,9 @@ where
 
     let previous = load();
     let cfg = build_config(&full)?;
-    let summary = apply(state, cfg.clone())?;
+    let summary = apply_locked(state, cfg.clone())?;
     if let Err(error) = write_config_value(&full) {
-        if let Err(rollback) = apply(state, previous) {
+        if let Err(rollback) = apply_locked(state, previous) {
             tracing::error!("配置落盘失败后回滚运行时也失败: {rollback}");
         }
         return Err(error);
@@ -93,6 +120,88 @@ pub(crate) fn set_mcp_servers(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, mpsc as std_mpsc};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::tests::hub_with_db;
+
+    /// 提交用的状态：内存会话表 + MCP 投递端（对齐循环要 tokio 运行时）
+    async fn daemon_state(home: &std::path::Path) -> Arc<DaemonState> {
+        let sessions = hub_with_db(home);
+        Arc::new(DaemonState {
+            mcp_align: crate::mcp_align::McpAligner::spawn(
+                Arc::new(wem_agent::agent::tools::McpRegistry::new()),
+                sessions.tool_registry(),
+            ),
+            session_manager: sessions,
+        })
+    }
+
+    /// 一份配置的提交不能被另一份插进来：表单保存期间到达的热重载排在它后面，
+    /// 不会出现「运行时换了一半、快照换了另一半」
+    #[tokio::test]
+    async fn a_save_and_a_reload_do_not_interleave() {
+        crate::tests::init_test_data_root();
+        let path = wem_layout::config_path();
+        assert!(
+            path.starts_with(wem_layout::data_root()),
+            "用例只写测试数据根里的配置，不碰真实配置: {}",
+            path.display()
+        );
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("建配置目录");
+        }
+        // 一份最小配置：端点为空，所以在应用那一步就被拒；这里只借它走完
+        // 锁里的「读全文 → 改段 → 应用」那一段
+        std::fs::write(&path, r#"{"agent":{"endpoints":[]}}"#).expect("写测试配置");
+        let home = tempfile::tempdir().unwrap();
+        let state = daemon_state(home.path()).await;
+
+        let (inside_tx, inside_rx) = std_mpsc::channel::<()>();
+        let (release_tx, release_rx) = std_mpsc::channel::<()>();
+        let saving = {
+            let state = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || {
+                edit_section(&state, "agent", |_, _| {
+                    inside_tx.send(()).expect("主线程还在等");
+                    release_rx.recv().expect("主线程放行");
+                    Ok(())
+                })
+            })
+        };
+        inside_rx.recv().expect("保存已进入提交");
+
+        let (reloaded_tx, reloaded_rx) = std_mpsc::channel::<()>();
+        let reloading = {
+            let state = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || {
+                let _ = reload_from_disk(&state);
+                let _ = reloaded_tx.send(());
+            })
+        };
+        assert!(
+            reloaded_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "保存还握着提交锁：热重载不该已经过去"
+        );
+
+        release_tx.send(()).expect("放行保存");
+        let saved = tokio::time::timeout(Duration::from_secs(5), saving)
+            .await
+            .expect("保存应结束")
+            .expect("不 panic");
+        assert!(saved.is_err(), "端点为空，应用那一步就该拒");
+        reloaded_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("保存放锁之后热重载落定");
+        tokio::time::timeout(Duration::from_secs(5), reloading)
+            .await
+            .expect("热重载应结束")
+            .expect("不 panic");
+    }
+
     /// 写 mcp 一节只动这一节：段里别的字段原值保留
     #[test]
     fn set_mcp_servers_replaces_only_that_section() {

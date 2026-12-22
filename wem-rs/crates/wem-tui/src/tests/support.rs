@@ -16,10 +16,13 @@ use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
 use wem_agent_core::model::ModelApiKind;
 use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
-use wem_protocol::wire::agent::session::{RosterEntryView, RosterStatus, SessionRosterView};
+use wem_protocol::wire::agent::run::{DeliveryMode, InboundSourceView};
+use wem_protocol::wire::agent::session::{
+    ReadinessFindingView, ReadinessLevelView, RosterEntryView, RosterStatus, SessionRosterView,
+};
 
 use crate::app::App;
-use crate::app::root::agent_comm::PendingQuestion;
+use crate::app::root::agent_comm::{PendingQuestion, QueuedInput};
 use crate::daemon_api::DaemonApi;
 use crate::tests::MemoryDaemon;
 
@@ -75,6 +78,25 @@ pub(crate) fn roster_entry(id: &str, status: RosterStatus) -> RosterEntryView {
         started_at: None,
         finished_at: None,
         exit_code: None,
+        readiness: Vec::new(),
+    }
+}
+
+/// 装配自检发现夹具：档位 + 原因
+pub(crate) fn readiness_finding(level: ReadinessLevelView, message: &str) -> ReadinessFindingView {
+    ReadinessFindingView {
+        level,
+        message: message.to_string(),
+    }
+}
+
+/// 排队条目夹具：用户自己的输入，Steer 档（下一个 step 边界并入当前轮）
+pub(crate) fn queued(id: &str, text: &str) -> QueuedInput {
+    QueuedInput {
+        id: id.to_string(),
+        text: text.to_string(),
+        source: InboundSourceView::User,
+        delivery: DeliveryMode::Steer,
     }
 }
 

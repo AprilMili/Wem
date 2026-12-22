@@ -74,7 +74,7 @@ pub(crate) fn agent_stream_event(event: &SequencedUpdate) -> AgentStreamEvent {
     }
 }
 
-/// 内核事件 → 接口事件：十六档一一对应，逐字段构造（不写 ..）。内核加一种更新、
+/// 内核事件 → 接口事件：十七档一一对应，逐字段构造（不写 ..）。内核加一种更新、
 /// 或给某个变体加字段，这里先编译不过，逼着一起决定线上要不要跟着变
 pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
     match update {
@@ -139,6 +139,17 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
         AgentUpdate::PhaseChanged { phase } => AgentEvent::PhaseChanged {
             phase: phase_view(*phase),
         },
+        AgentUpdate::Retry {
+            attempt,
+            max_attempts,
+            delay_ms,
+            reason,
+        } => AgentEvent::Retry {
+            attempt: *attempt,
+            max_attempts: *max_attempts,
+            delay_ms: *delay_ms,
+            reason: reason.clone(),
+        },
         AgentUpdate::Usage {
             model,
             endpoint,
@@ -177,13 +188,14 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
     }
 }
 
-/// 循环阶段 → 线上阶段：七档一一对应
+/// 循环阶段 → 线上阶段：八档一一对应
 fn phase_view(phase: LoopPhase) -> PhaseView {
     match phase {
         LoopPhase::Initializing => PhaseView::Initializing,
         LoopPhase::PreparingStep => PhaseView::PreparingStep,
         LoopPhase::GeneratingModel => PhaseView::GeneratingModel,
         LoopPhase::ExecutingTools => PhaseView::ExecutingTools,
+        LoopPhase::Cancelling => PhaseView::Cancelling,
         LoopPhase::Completed => PhaseView::Completed,
         LoopPhase::Cancelled => PhaseView::Cancelled,
         LoopPhase::Failed => PhaseView::Failed,
@@ -354,6 +366,12 @@ mod tests {
         .unwrap();
         assert_eq!(phase["phase"], "streaming_model", "线上叫法照旧");
 
+        let cancelling = serde_json::to_value(agent_event(&AgentUpdate::PhaseChanged {
+            phase: LoopPhase::Cancelling,
+        }))
+        .unwrap();
+        assert_eq!(cancelling["phase"], "cancelling", "取消中与枚举同名");
+
         let step =
             serde_json::to_value(agent_event(&AgentUpdate::StepProgress { step: 3 })).unwrap();
         assert_eq!(step["max_steps"], 0, "0 = 不限圈数");
@@ -362,6 +380,28 @@ mod tests {
             agent_event(&AgentUpdate::LoopEnd),
             AgentEvent::LoopEnd
         ));
+    }
+
+    /// 重试事件的线上形状：第几次、上限、要等多久、为什么——header 的阶段行逐项显示
+    #[test]
+    fn retry_event_keeps_attempt_limit_delay_and_reason() {
+        let json = serde_json::to_value(agent_event(&AgentUpdate::Retry {
+            attempt: 2,
+            max_attempts: 5,
+            delay_ms: 4_000,
+            reason: "API error (status 503): overloaded".into(),
+        }))
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "retry",
+                "attempt": 2,
+                "max_attempts": 5,
+                "delay_ms": 4000,
+                "reason": "API error (status 503): overloaded",
+            })
+        );
     }
 
     /// 名册落后时的补偿是「重推全量」：客户端收到的是完整投影，不是增量

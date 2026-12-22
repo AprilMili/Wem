@@ -29,13 +29,27 @@ const FILENAME: &str = "settings.json";
 
 fn read_json_file(dir: &Path) -> Value {
     let path = dir.join(FILENAME);
-    match std::fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or(Value::Object(Default::default())),
-        Err(_) => Value::Object(Default::default()),
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        // 还没写过（第一次打开设置页）给空是常态；其它读不了的原因要留痕
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Value::Object(Default::default());
+        }
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "读 settings.json 失败，按空设置回");
+            return Value::Object(Default::default());
+        }
+    };
+    match serde_json::from_str(&content) {
+        Ok(value) => value,
+        // 静默给空会让界面把「读不出来」当成「没设过」，用户保存一次就把原文件盖掉
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "settings.json 解析失败，按空设置回");
+            Value::Object(Default::default())
+        }
     }
 }
 
 fn write_json_file(dir: &Path, value: &Value) -> std::io::Result<()> {
-    let path = dir.join(FILENAME);
-    super::file::write_json_atomic(&path, value).map_err(std::io::Error::other)
+    super::file::write_json_atomic(&dir.join(FILENAME), value).map_err(std::io::Error::other)
 }

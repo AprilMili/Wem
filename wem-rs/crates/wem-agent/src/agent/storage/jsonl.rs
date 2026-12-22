@@ -5,7 +5,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -49,7 +49,6 @@ pub enum HistoryLine {
 /// JSONL 记录器：一行一条，追加写；每行写完刷到磁盘才返回。
 /// 每行一次 fsync 是「返回 Ok 即已持久」这个承诺的代价
 pub struct JsonlRecorder {
-    path: PathBuf,
     file: Mutex<File>,
 }
 
@@ -62,13 +61,8 @@ impl JsonlRecorder {
             .open(path)
             .map_err(|error| format!("打开记录文件失败 {}: {error}", path.display()))?;
         Ok(Self {
-            path: path.to_path_buf(),
             file: Mutex::new(file),
         })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     fn write_line(&self, line: &HistoryLine) -> Result<(), String> {

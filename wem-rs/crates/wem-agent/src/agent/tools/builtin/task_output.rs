@@ -150,6 +150,8 @@ impl Tool for TaskOutput {
 }
 
 impl TaskOutput {
+    // ─── 单个任务 ───────────────────────────────────────────────
+
     async fn read_one(
         &self,
         task_id: &str,
@@ -189,9 +191,7 @@ impl TaskOutput {
         let text = TerminalCleaner::clean(&output.read(offset).await.unwrap_or_default());
         let suffix = if task.kind.is_background_command() && offset.is_some() {
             // 落盘文件支持续读，报 offset 信息帮模型续读
-            "
-
-(offset 续读)"
+            "\n\n(offset 续读)"
         } else {
             ""
         };
@@ -238,9 +238,9 @@ impl TaskOutput {
             started_display(&task.started_at),
         ))
     }
-}
 
-impl TaskOutput {
+    // ─── 轮询节流 ───────────────────────────────────────────────
+
     /// 运行中任务的查看节流：距上次查看不足最小间隔就拒（true），
     /// 否则记录本次时刻放行。顺带清理过窗条目（表只随「有人在等的任务」
     /// 增长，天然很小，不需要上限）

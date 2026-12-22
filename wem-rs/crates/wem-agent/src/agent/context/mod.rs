@@ -8,7 +8,7 @@
 //! 出线（ContextSnapshot / Usage 事件）由 daemon 投影：这里只有内核形状。
 
 mod assembly;
-pub mod compaction;
+mod compaction;
 mod fold;
 mod manager;
 mod metering;

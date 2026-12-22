@@ -1,6 +1,6 @@
-//! read_file 工具本体：声明、分页与超长行策略、Tool 与 FsTool 实现、注册入口。
-
 //! read_file — 按行号视图读文件；图片走多模态通道。
+//!
+//! 声明、分页与超长行策略、Tool 与 FsTool 实现、注册入口。
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,8 @@ use crate::agent::storage::file_tracker::ReadTrackerHandle;
 use crate::agent::tools::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
+use super::lines::read_one;
+
 /// read_file 缺省分页上限（不显式传 limit 时的最大行数）。4000 行让常见源文件
 /// 一趟读完，省一次续读往返；再大就超出「一次看清一个文件」的用途，且单次结果
 /// 的大小防线在单行截断（MAX_LINE_CHARS）与组装出口的 tool_result 字节上限
@@ -20,8 +22,6 @@ pub(super) const DEFAULT_MAX_LINES: usize = 4000;
 pub(super) const MAX_LINE_CHARS: usize = 2000;
 /// 单次调用最多读几个文件：多文件一次取省掉每轮一次完整请求；再多是手滑
 const MAX_FILES_PER_READ: usize = 10;
-
-use super::lines::read_one;
 
 pub(crate) fn register(
     reg: &crate::agent::tools::registry::ToolRegistry,

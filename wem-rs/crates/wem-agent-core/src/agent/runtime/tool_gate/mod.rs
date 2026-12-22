@@ -9,14 +9,14 @@
 //! 1 判定 — judge_calls + apply_pre_hooks：参数解析与语义校验 → 抽能力事实
 //!   （文件路径 / 命令）→ PermissionEngine 判决 → 并入 PreToolUse 钩子的结论。
 //!   放行时由权限引擎签发 Clearance（放行凭据）。
-//! 2 调度 — run_parallel + run_asking：一批调用全部进并行池（上限
-//!   MAX_TOOL_CONCURRENCY），只有同批内声明同一路径的那些按声明顺序串行；
-//!   要用户点头的走审批通道（窗口 120s，取消 / 超时 / 断线一律按拒绝）。
+//! 2 调度 — run_calls：一批调用全部进并行池（上限 MAX_TOOL_CONCURRENCY），同批
+//!   内声明同一路径的那些按声明顺序串行——要用户点头的也在同一条链上；审批一次
+//!   只问一个（窗口 120s，取消 / 超时 / 断线一律按拒绝）。
 //! 3 执行 — run_cleared：唯一调用工具本体的地方——panic 隔离、PostToolUse 钩子、
 //!   超大结果落盘、界面摘要都在这里收口。
-//! 4 审计 — record_audits：每个调用一条结构化日志（工具、来源 agent、放没放行、
-//!   耗时、本次声明触碰的路径与命令）。落点是日志而不是事件流：客户端界面不需要
-//!   它，线上形状因此不动。
+//! 4 审计 — record_audits：每个调用一条结构化日志（会话、工具、来源 agent、放没
+//!   放行、耗时、本次声明触碰的路径与命令）。落点是日志而不是事件流：客户端界面
+//!   不需要它，线上形状因此不动。
 //!
 //! 不变量：执行必须先拿到 Clearance。它是执行上下文（ToolContext）的构造前提，
 //! 而 Clearance 的构造函数只在权限域里可见——绕过本模块跑工具，编译不过。
@@ -160,23 +160,41 @@ fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutcome> {
         .collect()
 }
 
-/// 取消导致没执行的调用补「已取消」。每个调用必须有配对的结果，这是协议的不变量，
-/// 模型下一轮也据此知道哪些没跑。走拒绝这一档，不计入连续失败：这不是工具出错
-fn fill_cancelled(tool_calls: &[PendingToolCall], results: &mut Vec<ToolCallOutcome>) {
+/// 取消导致没执行的调用：一条「已取消」结果。每个调用必须有配对的结果，这是
+/// 协议的不变量，模型下一轮也据此知道哪些没跑。走拒绝这一档，不计入连续失败：
+/// 这不是工具出错。文案由业务给（LoopPrompt），与强制中止那条补配对的路径同一份
+fn cancelled_outcome(
+    id: String,
+    name: &str,
+    footprint: ToolFootprint,
+    cancelled_text: &str,
+) -> ToolCallOutcome {
+    ToolCallOutcome::refused(
+        id,
+        name.to_string(),
+        footprint,
+        ToolResult::denied(cancelled_text.to_string()),
+        format!("工具 {name} 已取消"),
+    )
+}
+
+/// 一批调用里没拿到结果的那些，各补一条「已取消」（见 cancelled_outcome）
+fn fill_cancelled(
+    tool_calls: &[PendingToolCall],
+    results: &mut Vec<ToolCallOutcome>,
+    cancelled_text: &str,
+) {
     let done: HashSet<String> = results.iter().map(|outcome| outcome.id.clone()).collect();
     results.extend(
         tool_calls
             .iter()
             .filter(|call| !done.contains(&call.id))
             .map(|call| {
-                ToolCallOutcome::refused(
+                cancelled_outcome(
                     call.id.clone(),
-                    call.name.clone(),
+                    &call.name,
                     ToolFootprint::default(),
-                    ToolResult::denied(
-                        "Cancelled: the run was aborted before this tool executed".to_string(),
-                    ),
-                    format!("工具 {} 已取消", call.name),
+                    cancelled_text,
                 )
             }),
     );
@@ -261,22 +279,28 @@ impl ToolGate {
         agent: &str,
     ) -> Vec<ToolCallOutcome> {
         let mut results = self
-            .run_parallel(scheduled, tool_set, working_dir, scope_id)
+            .run_calls(scheduled, tool_set, working_dir, scope_id)
             .await;
         results.extend(refusal_outcomes(scheduled));
-        self.run_asking(scheduled, tool_set, working_dir, scope_id, &mut results)
-            .await;
-        fill_cancelled(tool_calls, &mut results);
-        self.record_audits(&results, agent);
+        fill_cancelled(
+            tool_calls,
+            &mut results,
+            &self.components.prompt.cancelled_tool_result(),
+        );
+        self.record_audits(&results, scope_id, agent);
         results
     }
 
     /// 第四步：每个调用一条结构化记录。进日志不进事件流——审计是运维与复盘
-    /// 用的，客户端界面不需要它，线上形状也就不动
-    fn record_audits(&self, results: &[ToolCallOutcome], agent: &str) {
+    /// 用的，客户端界面不需要它，线上形状也就不动。
+    ///
+    /// 会话 id 必须带上：主 agent 在哪个会话里都叫 main，少了它，跨会话的审计
+    /// 只剩一堆同名 agent，「谁改了哪个文件」答不出来
+    fn record_audits(&self, results: &[ToolCallOutcome], scope_id: &str, agent: &str) {
         for outcome in results {
             let audit = &outcome.audit;
             tracing::info!(
+                session = %scope_id,
                 tool = %audit.tool,
                 agent = %agent,
                 cleared = audit.cleared,
@@ -304,10 +328,13 @@ mod tests {
     use super::*;
     use crate::agent::tools::ToolContext;
 
+    use crate::agent::events::AgentUpdate;
     use crate::agent::events::event_stream::AgentEventStream;
+    use crate::agent::events::event_stream::SequencedUpdate;
     use crate::agent::permission::engine::RuleSet;
-    use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
+    use crate::agent::permission::{ApprovalDecision, Behavior, PermissionEngine, RuleValue};
     use crate::agent::runtime::component_set::load;
+    use crate::agent::runtime::{AgentRuntime, PendingInteraction};
     use crate::agent::tools::registry::ToolHandler;
 
     use crate::agent::tools::{FsTool, Outcome, ShellTool, Tool, ToolRegistry};
@@ -394,6 +421,40 @@ mod tests {
             args_json: args.to_string(),
             ..pending(id, name)
         }
+    }
+
+    /// 在窗口内等一条权限请求，交回它的 approval_id 与调用参数；等不到返回 None
+    ///（负向断言「此刻还不该问」用）
+    async fn permission_required_within(
+        events: &mut tokio::sync::broadcast::Receiver<SequencedUpdate>,
+        window: std::time::Duration,
+    ) -> Option<(String, serde_json::Value)> {
+        let deadline = tokio::time::Instant::now() + window;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let Ok(event) = tokio::time::timeout(remaining, events.recv()).await else {
+                return None;
+            };
+            if let AgentUpdate::PermissionRequired {
+                approval_id, args, ..
+            } = event.expect("事件流没关").update
+            {
+                return Some((approval_id, args));
+            }
+        }
+    }
+
+    /// 替用户点「本次允许」：与业务侧的 resolve_permission 同一动作——先清槽
+    /// （槽里挂着的那条），再把决定送进回执通道
+    async fn allow_once(runtime: &Arc<Mutex<AgentRuntime>>, approval_id: &str) {
+        let mut rt = runtime.lock().await;
+        let Some(PendingInteraction::Approval { request, reply }) =
+            rt.pending_interaction.release()
+        else {
+            panic!("审批应挂在槽里");
+        };
+        assert_eq!(request.approval_id, approval_id);
+        reply.send(ApprovalDecision::AllowOnce).expect("等待方还在");
     }
 
     /// 最小执行门夹具：组件集全用空实现，只有工具箱与权限引擎由用例给。
@@ -644,5 +705,299 @@ mod tests {
         }];
         let outcomes = refusal_outcomes(&without_hint);
         assert_eq!(outcomes[0].result.content, "没有名为 'read_fil' 的工具");
+    }
+
+    /// 顶层不是 JSON 对象的参数到不了工具本体：解析器只把字符串读成值，
+    /// 「工具的参数是 JSON 对象」这条契约由执行门自己守住
+    #[tokio::test]
+    async fn non_object_arguments_are_refused_before_the_tool_runs() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(crate::tests::probe_registry());
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(RuleSet::default(), false),
+            dir.path(),
+        )
+        .await;
+        let calls = vec![pending_with_args(
+            "call-1",
+            "read_file",
+            serde_json::json!([1, 2]),
+        )];
+
+        let outcomes = gate.run(&calls, &session, &tool_set).await;
+
+        assert_eq!(outcomes.len(), 1, "每个调用恰好一条产出");
+        assert_eq!(
+            outcomes[0].result.outcome,
+            Outcome::Fault,
+            "参数形状不对是工具没干成"
+        );
+        assert!(
+            outcomes[0].result.content.contains("参数不是 JSON 对象"),
+            "{}",
+            outcomes[0].result.content
+        );
+    }
+
+    /// 挂起审批时取消：调用没有跑，结果与「没轮到」的调用同一份文案——不能被
+    /// 当成用户拒绝（模型会据此换策略，而用户只是打断了这一轮）
+    #[tokio::test]
+    async fn a_cancelled_approval_leaves_the_call_to_fill_cancelled() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(crate::tests::probe_registry());
+        let mut rules = RuleSet::default();
+        rules.add_runtime(RuleValue::tool("read_file"), Behavior::Ask);
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(rules, false),
+            dir.path(),
+        )
+        .await;
+        let mut events = gate.components.sink.subscribe();
+        let cancel = gate.cancel.clone();
+        let calls = vec![pending_with_args(
+            "call-read",
+            "read_file",
+            serde_json::json!({"path": "a.txt"}),
+        )];
+
+        let run = gate.run(&calls, &session, &tool_set);
+        let interrupt = async {
+            permission_required_within(&mut events, std::time::Duration::from_secs(5))
+                .await
+                .expect("审批应在窗口内挂出来");
+            cancel.cancel();
+        };
+        let (outcomes, ()) = tokio::join!(run, interrupt);
+
+        assert_eq!(outcomes.len(), 1, "取消也是每条调用一个结果");
+        assert_eq!(
+            outcomes[0].result.outcome,
+            Outcome::Denied,
+            "取消不当工具故障计数"
+        );
+        assert_eq!(
+            outcomes[0].result.content, "<cancelled-tool-result>",
+            "取消与「没轮到」的调用同一份文案，不是用户的拒绝"
+        );
+    }
+
+    /// 同路径上的审批调用与免审批调用按声明顺序串行：写（要审批）在前、读在后
+    /// 时，读看得见刚写下的内容——审批不会把写挪到读后面去
+    #[tokio::test]
+    async fn an_approval_call_keeps_its_place_ahead_of_the_next_call_on_the_path() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(crate::tests::probe_registry());
+        let mut rules = RuleSet::default();
+        rules.add_runtime(RuleValue::tool("write_file"), Behavior::Ask);
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(rules, false),
+            dir.path(),
+        )
+        .await;
+        let mut events = gate.components.sink.subscribe();
+        let runtime = gate.runtime.clone();
+        let calls = vec![
+            pending_with_args(
+                "call-write",
+                "write_file",
+                serde_json::json!({"path": "order.txt", "content": "written"}),
+            ),
+            pending_with_args(
+                "call-read",
+                "read_file",
+                serde_json::json!({"path": "order.txt"}),
+            ),
+        ];
+
+        let run = gate.run(&calls, &session, &tool_set);
+        let approve = async {
+            let (approval_id, _) =
+                permission_required_within(&mut events, std::time::Duration::from_secs(5))
+                    .await
+                    .expect("写在读之前，审批应挂出来");
+            allow_once(&runtime, &approval_id).await;
+        };
+        let (outcomes, ()) = tokio::join!(run, approve);
+
+        let read = &outcomes
+            .iter()
+            .find(|outcome| outcome.id == "call-read")
+            .expect("读完要有结果")
+            .result
+            .content;
+        assert!(
+            read.starts_with("written"),
+            "读要看得见先写下的内容（审批中的写不能排到读后面）：{read}"
+        );
+    }
+
+    /// 会卡住不返回的读探针：进 execute 时报一声，等放行；放行后发一条进度事件
+    /// 再返回。把「读还在跑」与「审批请求来了」排成先后的可观测量
+    struct BlockingRead {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for BlockingRead {
+        fn name(&self) -> &str {
+            "read_file"
+        }
+        fn description(&self) -> &str {
+            "探针：卡住不返回的读"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn summary(&self, _: &serde_json::Value, _: &ToolResult) -> String {
+            "read".into()
+        }
+        async fn execute(&self, _: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            self.entered.notify_one();
+            self.release.notified().await;
+            ctx.progress
+                .emit(AgentUpdate::ToolProgress {
+                    call_id: ctx.ident.call_id.clone(),
+                    text: "读完".into(),
+                })
+                .await;
+            ToolResult::ok("read")
+        }
+    }
+
+    impl FsTool for BlockingRead {
+        fn path_targets(
+            &self,
+            _: &serde_json::Value,
+            working_dir: &std::path::Path,
+        ) -> Vec<PathBuf> {
+            vec![working_dir.join("order.txt")]
+        }
+    }
+
+    /// 反向：读（不用问）在前、写（要审批）在后——写要等读跑完才开始问，不能
+    /// 趁读还在跑就把审批弹出来（用户会对着一个还不该问的调用点头）
+    #[tokio::test]
+    async fn an_approval_call_waits_for_the_earlier_call_on_the_path() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(crate::tests::probe_registry());
+        registry.register_fs(BlockingRead {
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+        let mut rules = RuleSet::default();
+        rules.add_runtime(RuleValue::tool("write_file"), Behavior::Ask);
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(rules, false),
+            dir.path(),
+        )
+        .await;
+        let mut events = gate.components.sink.subscribe();
+        let runtime = gate.runtime.clone();
+        let calls = vec![
+            pending_with_args(
+                "call-read",
+                "read_file",
+                serde_json::json!({"path": "order.txt"}),
+            ),
+            pending_with_args(
+                "call-write",
+                "write_file",
+                serde_json::json!({"path": "order.txt", "content": "written"}),
+            ),
+        ];
+
+        let run = gate.run(&calls, &session, &tool_set);
+        let drive = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+                .await
+                .expect("读应已经开始");
+            // 读还卡着没放行：同路径的写在链上排在它后面，审批不该已经弹出来
+            assert!(
+                permission_required_within(&mut events, std::time::Duration::from_millis(50))
+                    .await
+                    .is_none(),
+                "写要等读跑完才轮到问——审批不能抢在同路径的前一条前面"
+            );
+            release.notify_one();
+            let (approval_id, _) =
+                permission_required_within(&mut events, std::time::Duration::from_secs(5))
+                    .await
+                    .expect("读跑完之后才轮到写");
+            allow_once(&runtime, &approval_id).await;
+        };
+        let (outcomes, ()) = tokio::join!(run, drive);
+
+        let write = outcomes
+            .iter()
+            .find(|outcome| outcome.id == "call-write")
+            .expect("写完要有结果");
+        assert!(
+            !write.result.is_error(),
+            "写应当成功：{}",
+            write.result.content
+        );
+    }
+
+    /// 同一批里要审批的调用按声明顺序逐个问：挂起槽一次只挂一个，问的先后就是
+    /// 模型点名的先后（与它们之间有没有路径交集无关）
+    #[tokio::test]
+    async fn approval_requests_come_in_declaration_order() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(crate::tests::probe_registry());
+        let mut rules = RuleSet::default();
+        rules.add_runtime(RuleValue::tool("read_file"), Behavior::Ask);
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(rules, false),
+            dir.path(),
+        )
+        .await;
+        let mut events = gate.components.sink.subscribe();
+        let runtime = gate.runtime.clone();
+        let calls: Vec<_> = ["a.txt", "b.txt", "c.txt"]
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                pending_with_args(
+                    &format!("call-{index}"),
+                    "read_file",
+                    serde_json::json!({"path": path}),
+                )
+            })
+            .collect();
+
+        let run = gate.run(&calls, &session, &tool_set);
+        let answer = async {
+            let mut asked = Vec::new();
+            for _ in 0..calls.len() {
+                let (approval_id, args) =
+                    permission_required_within(&mut events, std::time::Duration::from_secs(5))
+                        .await
+                        .expect("审批应挂出来");
+                asked.push(
+                    args["files"][0]["path"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+                allow_once(&runtime, &approval_id).await;
+            }
+            asked
+        };
+        let (outcomes, asked) = tokio::join!(run, answer);
+
+        assert_eq!(
+            asked,
+            vec!["a.txt", "b.txt", "c.txt"],
+            "审批按声明顺序一个个问"
+        );
+        assert_eq!(outcomes.len(), calls.len(), "每个调用一条结果");
     }
 }

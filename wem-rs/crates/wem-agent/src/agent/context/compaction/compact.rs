@@ -20,35 +20,40 @@ use wem_agent_core::model::ModelApi;
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
 const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 一次摘要要复用的请求前缀（system + 工具定义）。
+/// 一次摘要请求的形状：要复用的请求前缀（system + 工具定义）与保留尾部的条数。
 ///
 /// 缓存按 tools → system → messages 比对：少带一段，后面整段历史都按全价重算。
 /// 组装现场正好手上有这两样，所以随请求一起递出去，不常驻在 ContextManager 上
 #[derive(Clone)]
-pub struct SummaryRequest {
-    pub system: String,
-    pub tools: Vec<wem_agent_core::model::ToolDef>,
+pub(crate) struct SummaryRequest {
+    pub(crate) system: String,
+    pub(crate) tools: Vec<wem_agent_core::model::ToolDef>,
     /// 保留尾部的消息条数 = 消息总数 − 被压缩的条数（范围由热区定）。
     /// 单位写进名字：这个数是消息条数，不是工作单元数
-    pub keep_tail_messages: usize,
+    pub(crate) keep_tail_messages: usize,
+}
+
+impl SummaryRequest {
+    /// 没有共享前缀可复用的入口（手动 /compact、超窗兜底）：宁可那一次不命中
+    /// 缓存，也不为此在管理器上常驻一份状态
+    pub(crate) fn bare(keep_tail_messages: usize) -> Self {
+        Self {
+            system: String::new(),
+            tools: Vec::new(),
+            keep_tail_messages,
+        }
+    }
 }
 
 /// LLM 摘要（生成失败返回 Err 带原因；历史保持原样）
-///
-/// 拿不到前缀的入口（手动 /compact、超窗兜底）传 None：宁可那一次不命中缓存，
-/// 也不为此常驻一份状态
 pub(crate) async fn summarize(
     messages: &[AgentMessage],
-    prefix: Option<&SummaryRequest>,
+    request: &SummaryRequest,
     api: &dyn ModelApi,
-    keep_tail_messages: usize,
     prompt: &dyn crate::agent::prompt::AssemblyPrompt,
 ) -> Result<MessageFold, String> {
-    let (system, tools) = match prefix {
-        Some(prefix) => (prefix.system.as_str(), prefix.tools.as_slice()),
-        None => ("", &[][..]),
-    };
-    let Some((old_messages, retained_tail)) = select_compact_split(messages, keep_tail_messages)
+    let Some((old_messages, retained_tail)) =
+        select_compact_split(messages, request.keep_tail_messages)
     else {
         return Err("工作单元太少，无需压缩".to_string());
     };
@@ -61,7 +66,7 @@ pub(crate) async fn summarize(
     prefix.push(ModelMessage::user(instruction));
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
-        api.complete_generation(system, &prefix, tools),
+        api.complete_generation(&request.system, &prefix, &request.tools),
     )
     .await
     .map_err(|_| format!("摘要生成超时（{}s）", COMPACT_SUMMARIZE_TIMEOUT.as_secs()))?
@@ -207,13 +212,12 @@ mod tests {
         ]);
         let fold = summarize(
             cm.messages(),
-            Some(&SummaryRequest {
+            &SummaryRequest {
                 system: "SYS".into(),
                 tools: Vec::new(),
                 keep_tail_messages: 1,
-            }),
+            },
             &api,
-            1,
             cm.prompt().as_ref(),
         )
         .await

@@ -50,10 +50,10 @@ pub(super) async fn read_one(
     let total = lines.len();
     let start = offset.unwrap_or(1).saturating_sub(1); // 1-based → 0-based
     // 缺省分页上限：不显式传 limit 时最多读 DEFAULT_MAX_LINES 行——
-    // 大文件默认全读会把上下文一次烧光（模型被迫重读时又有续读提示）
-    let end = limit
-        .map(|l| (start + l).min(total))
-        .unwrap_or_else(|| (start + DEFAULT_MAX_LINES).min(total));
+    // 大文件默认全读会把上下文一次烧光（模型被迫重读时又有续读提示）。
+    // 下限 1：limit=0 会给出「showing lines 3-2」这种自相矛盾的续读提示
+    let limit = limit.unwrap_or(DEFAULT_MAX_LINES).max(1);
+    let end = (start + limit).min(total);
     if start >= total {
         return Ok(FileSection {
             text: format!("(empty range: file has {total} lines)\n"),

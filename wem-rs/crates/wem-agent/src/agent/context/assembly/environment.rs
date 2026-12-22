@@ -20,9 +20,16 @@ pub(crate) async fn collect_environment(
     //（探针可能跑子进程，不占 runtime 线程）
     let dir = working_dir.to_path_buf();
     let probe = probe.clone();
-    let (git_branch, git_dirty_files) = tokio::task::spawn_blocking(move || probe.git_status(&dir))
-        .await
-        .unwrap_or((None, 0));
+    let (git_branch, git_dirty_files) =
+        match tokio::task::spawn_blocking(move || probe.git_status(&dir)).await {
+            Ok(status) => status,
+            // 探针 panic 与「这里不是 git 目录」是两件事：不记一笔，模型看到的
+            // 环境就凭空少了分支与未提交数，排查时查不到原因
+            Err(error) => {
+                tracing::warn!(%error, "git 状态采集没跑完，本次环境快照按非 git 目录呈现");
+                (None, 0)
+            }
+        };
     EnvironmentSnapshot {
         working_dir: working_dir.to_string_lossy().into_owned(),
         git_branch,

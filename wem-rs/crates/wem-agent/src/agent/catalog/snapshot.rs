@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock};
 
 use wem_agent_core::model::ModelApi;
 
-use crate::agent::catalog::{Catalog, ModelSelection, ModelSettings, parse_model_selection};
+use crate::agent::catalog::{Catalog, ModelSelection, ModelSettings};
 
 /// 一次替换的全部内容：改配置就是换这一整份
 #[derive(Clone)]
@@ -26,14 +26,9 @@ impl CatalogSnapshot {
     /// 热重载与独立装配都从这里走，两边算出的快照才是同一个形状
     pub fn build(settings: &ModelSettings) -> Result<Self, String> {
         let catalog = crate::agent::catalog::build_catalog(settings)?;
-        let ids: Vec<String> = catalog.provider_ids();
-        let compaction_selection = settings
-            .compaction
-            .model
-            .as_deref()
-            .map(|raw| parse_model_selection(&settings.routes, &ids, raw.trim()))
-            .transpose()?;
-        let compaction_api = compaction_api_for(&catalog, compaction_selection.as_ref());
+        let compaction_selection =
+            compaction_selection(&catalog, settings.compaction.model.as_deref())?;
+        let compaction_api = compaction_api_for(&catalog, compaction_selection.as_ref())?;
         Ok(Self {
             catalog,
             compaction_selection,
@@ -42,19 +37,12 @@ impl CatalogSnapshot {
     }
 
     /// 供应商目录建不出来时的启动兜底：未配置供应商不致命，内核照常服务，
-    /// 配好供应商后热重载即生效。没有目录就解析不了压缩模型选择，配了也只能
-    /// 先沿用会话模型，留一条 warn
-    pub fn with_empty_catalog(settings: &ModelSettings) -> Self {
-        if settings.compaction.model.is_some() {
-            tracing::warn!(
-                "[agent].compaction.model 已配置，但供应商目录建不出来：压缩沿用会话模型，配置供应商后自动生效"
-            );
-        }
-        Self {
-            catalog: Catalog::empty(),
-            compaction_selection: None,
-            compaction_api: None,
-        }
+    /// 配好供应商后热重载即生效。空目录里没有端点与路由，压缩模型选择便无从解析——
+    /// 没配是 None（合法），配了就是一条当下用不了的配置：与 build 走同一条解析报
+    /// 同一条错，不悄悄当没配
+    pub fn with_empty_catalog(settings: &ModelSettings) -> Result<Self, String> {
+        compaction_selection(&Catalog::empty(), settings.compaction.model.as_deref())?;
+        Ok(Self::default())
     }
 }
 
@@ -68,27 +56,48 @@ impl Default for CatalogSnapshot {
     }
 }
 
+/// 压缩模型写没写：空串等于没写（与 [agent].model 同一口径）
+fn configured_compaction_model(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|raw| !raw.is_empty())
+}
+
+/// 压缩这一路的选择：没写（或写了空串）就是 None（沿用会话模型）；写法与
+/// `[agent].model` 同一套（parse_selection），校验也是同一档：写错在注册（启动装配、
+/// 写盘、热重载）就点名键与原因报出来——压缩是用户点名的一路，配了却没生效不能
+/// 悄悄降级成沿用会话模型
+fn compaction_selection(
+    catalog: &Catalog,
+    raw: Option<&str>,
+) -> Result<Option<ModelSelection>, String> {
+    let Some(raw) = configured_compaction_model(raw) else {
+        return Ok(None);
+    };
+    catalog
+        .parse_selection(raw)
+        .map(Some)
+        .map_err(|error| format!("[agent].compaction.model = \"{raw}\" 无效：{error}"))
+}
+
 /// 压缩这一路的模型接口：按选择造接口（接口与模型成对——摘要要复用前缀缓存，
 /// 沿用本轮的接口调别家模型只会反复 400）。摘要不随会话的采样参数变：固定用
-/// 默认温度、不开思考，它只要一段忠实的概述。解析不出（模型未注册、路由不通）
-/// 不是整份配置的错：压缩沿用会话模型，留痕
+/// 默认温度、不开思考，它只要一段忠实的概述。选择在解析时已经校验过，走到这里解不
+/// 出来就是目录自身不一致：报错，不悄悄退成沿用会话模型
 pub(crate) fn compaction_api_for(
     catalog: &Catalog,
     selection: Option<&ModelSelection>,
-) -> Option<Arc<dyn ModelApi>> {
-    let selection = selection?;
-    match catalog.resolve_selection(
-        selection,
-        crate::agent::config::AgentConfig::default().temperature,
-        None,
-        None,
-    ) {
-        Ok((_, _, api)) => Some(api),
-        Err(error) => {
-            tracing::warn!(error = %error, "压缩模型的路由解析不了，压缩沿用会话模型");
-            None
-        }
-    }
+) -> Result<Option<Arc<dyn ModelApi>>, String> {
+    let Some(selection) = selection else {
+        return Ok(None);
+    };
+    let resolved = catalog
+        .resolve_selection(
+            selection,
+            crate::agent::config::AgentConfig::default().temperature,
+            None,
+            None,
+        )
+        .map_err(|error| format!("[agent].compaction.model 无效：{error}"))?;
+    Ok(Some(resolved.api))
 }
 
 /// 快照的持有方式：读锁只护住「当前是哪个 Arc」，读到的内容永不原地改
@@ -143,12 +152,80 @@ mod tests {
             model: "cheap-1".to_string(),
         };
         assert!(
-            compaction_api_for(&catalog, Some(&selection)).is_some(),
+            compaction_api_for(&catalog, Some(&selection))
+                .expect("目录一致")
+                .is_some(),
             "配了就有模型接口"
         );
         assert!(
-            compaction_api_for(&catalog, None).is_none(),
+            compaction_api_for(&catalog, None)
+                .expect("没配不该出错")
+                .is_none(),
             "没配 compaction.model 就不另造接口（沿用本轮）"
+        );
+    }
+
+    /// 压缩模型写错与 `[agent].model` 同一档：注册当场报错并点名键与原因，不带病启动；
+    /// 空串等于没配；合法的选择按它自己的选择造接口
+    #[test]
+    fn a_malformed_compaction_selection_is_rejected_by_key() {
+        use crate::agent::catalog::ModelSelectionPath;
+        use crate::agent::catalog::declaration::{EndpointInfo, test_model};
+        use crate::agent::catalog::model_settings::ModelSettings;
+        use wem_agent_core::model::ModelApiKind;
+
+        let mut settings = ModelSettings::default();
+        settings.endpoints = vec![EndpointInfo {
+            id: "glm".into(),
+            name: "GLM".into(),
+            base_url: "https://open.bigmodel.cn/api/paas/v4".into(),
+            protocol: ModelApiKind::Chat,
+            models: vec![test_model("glm-5.3", None)],
+            ..EndpointInfo::blank("glm")
+        }];
+
+        // 端点没声明这个模型：注册期报错，点名键与原因
+        settings.compaction.model = Some("glm/nope-model".into());
+        let error = match CatalogSnapshot::build(&settings) {
+            Ok(_) => panic!("写错的压缩模型应报错"),
+            Err(error) => error,
+        };
+        assert!(error.contains("[agent].compaction.model"), "{error}");
+        assert!(error.contains("glm/nope-model"), "{error}");
+        assert!(error.contains("没声明模型"), "{error}");
+
+        // 空目录兜底路径同一口径：配了就报错，没配/空串才是合法的 None
+        assert!(
+            CatalogSnapshot::with_empty_catalog(&settings).is_err(),
+            "没有目录时配了压缩模型也要报错"
+        );
+        settings.compaction.model = None;
+        let empty = CatalogSnapshot::with_empty_catalog(&settings).expect("没配压缩模型合法");
+        assert!(empty.compaction_selection.is_none());
+        assert!(empty.compaction_api.is_none());
+
+        // 裸模型名与显式选择串是同一套写法：全目录唯一命中就认
+        settings.compaction.model = Some("glm-5.3".into());
+        let snapshot = CatalogSnapshot::build(&settings).expect("裸名唯一命中应认");
+        assert_eq!(
+            snapshot.compaction_selection,
+            Some(ModelSelection {
+                path: ModelSelectionPath::Endpoint("glm".into()),
+                model: "glm-5.3".into(),
+            }),
+            "压缩选择解析成具体的端点"
+        );
+        assert!(snapshot.compaction_api.is_some());
+
+        // 空串与没写同义：不出错，也不另造接口
+        settings.compaction.model = Some("  ".into());
+        let snapshot = CatalogSnapshot::build(&settings).expect("空串等于没配");
+        assert!(snapshot.compaction_selection.is_none());
+        assert!(
+            CatalogSnapshot::with_empty_catalog(&settings)
+                .expect("空串等于没配")
+                .compaction_selection
+                .is_none()
         );
     }
 
@@ -185,7 +262,7 @@ mod tests {
             path: ModelSelectionPath::Endpoint("mock".to_string()),
             model: "cheap-1".to_string(),
         };
-        let compaction_api = compaction_api_for(&catalog, Some(&selection));
+        let compaction_api = compaction_api_for(&catalog, Some(&selection)).expect("目录一致");
         assert!(
             compaction_api.is_some(),
             "旧版要带压缩接口，否则两版的区别只剩选择"

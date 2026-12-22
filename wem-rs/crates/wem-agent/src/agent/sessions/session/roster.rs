@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast};
 
 use crate::agent::AgentKind;
+use crate::agent::assembly::Finding;
 use crate::agent::config::AgentConfig;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::RunEnded;
@@ -160,6 +161,8 @@ pub struct RosterEntry {
     pub finished_at: Option<String>,
     /// 命令任务的退出码。终态且取得到才有
     pub exit_code: Option<i32>,
+    /// 装配自检的发现（空 = 都过了）。任务行恒空——后台命令不装 agent
+    pub readiness: Vec<Finding>,
 }
 
 /// 会话名下执行单元的一览（进程表视图）。主 agent 与 Sub 由内核内存侧产出，
@@ -551,6 +554,7 @@ impl Session {
             )
         };
         let main_model = self.effective_model(&main_config_model);
+        let main_readiness = self.readiness_of(MAIN_AGENT_ID);
         let mut sub_agents = Vec::new();
         for m in snapshot {
             // 状态与模型同源：有运行时在 rt 锁内一次取齐；休眠成员（runtime
@@ -574,6 +578,7 @@ impl Session {
                 None => runtime_status,
             };
             let owned = running_tasks.get(&m.id).copied().unwrap_or(0);
+            let readiness = self.readiness_of(&m.id);
             sub_agents.push(RosterEntry {
                 id: m.id.clone(),
                 agent_id: Some(m.id),
@@ -585,6 +590,7 @@ impl Session {
                 started_at: None,
                 finished_at: None,
                 exit_code: None,
+                readiness,
             });
         }
         let roster = SessionRoster {
@@ -599,6 +605,7 @@ impl Session {
                 started_at: None,
                 finished_at: None,
                 exit_code: None,
+                readiness: main_readiness,
             },
             sub_agents,
             // 活跃 + 最近终态（终态行的条数上限就是登记表自己的那个：
@@ -648,6 +655,32 @@ impl Session {
             .resolve_window(config_model)
             .0
             .to_string()
+    }
+
+    /// 某个成员的装配自检（roster 行与装配点共用同一份判据）。休眠成员也照算：
+    /// 四项检查只读配置、目录快照与会话级工具箱，没有运行时也算得出来
+    pub fn readiness_of(&self, agent_id: &str) -> Vec<Finding> {
+        let Some(config) = self.member_config(agent_id) else {
+            return Vec::new();
+        };
+        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+        crate::agent::assembly::readiness(&config, &self.deps.tools, &catalog)
+    }
+
+    /// 成员此刻的配置：活的配置表优先，休眠成员从库里读（唤醒时读的也是这一份）
+    fn member_config(&self, agent_id: &str) -> Option<AgentConfig> {
+        if let Some(config) = self.config_of(agent_id) {
+            return Some(config);
+        }
+        let key = if agent_id == MAIN_AGENT_ID {
+            crate::repo::agent_repo::main_agent_key(&self.id)
+        } else {
+            agent_id.to_string()
+        };
+        self.deps
+            .db
+            .as_ref()
+            .and_then(|db| crate::repo::agent_repo::get_config(db, &key))
     }
 
     /// 休眠成员的模型从持久层读：runtime 已销毁，agents 表里的配置就是它的
@@ -910,6 +943,62 @@ mod tests {
             RosterStatus::TimedOut
         );
     }
+
+    /// 名册行带上装配自检的发现：目录解得出模型、只有工作目录不存在 → 主 agent 那一行
+    /// 正好一条工作目录的 Error；任务行与还没派子 agent 的子表不带自检
+    #[tokio::test]
+    async fn a_roster_row_carries_the_assembly_findings() {
+        use crate::agent::catalog::declaration::EndpointInfo;
+        use crate::agent::catalog::model_settings::ModelSettings;
+        use crate::agent::catalog::snapshot::CatalogSnapshot;
+        use crate::agent::sessions::registry::SessionRegistry;
+        use crate::agent::sessions::settings::SessionSettings;
+        use wem_agent_core::model::ModelApiKind;
+
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let catalog = CatalogSnapshot::build(&ModelSettings {
+            model: "glm/glm-5.3".to_string(),
+            endpoints: vec![
+                EndpointInfo::new("glm", "https://api.example.com/v1", ModelApiKind::Chat)
+                    .key("sk-inline".to_string())
+                    .model("glm-5.3", 128_000, 8_192),
+            ],
+            ..ModelSettings::default()
+        })
+        .expect("测试目录应能建出来");
+        let mgr = SessionRegistry::with_db(
+            crate::repo::init_memory_db(),
+            catalog,
+            SessionSettings::default(),
+            crate::agent::tools::ToolRegistry::new(),
+            data_root.path(),
+            &data_root.path().join("assistant"),
+        );
+        let missing = data_root.path().join("not-there");
+        let id = mgr
+            .create_session(AgentConfig {
+                model: "glm-5.3".to_string(),
+                working_dir: missing.clone(),
+                ..AgentConfig::default()
+            })
+            .expect("create session");
+
+        let roster = mgr.get_session(&id).expect("会话在表里").roster().await;
+        let readiness = &roster.main_agent.readiness;
+        assert_eq!(readiness.len(), 1, "{readiness:?}");
+        assert_eq!(readiness[0].level, crate::agent::assembly::Level::Error);
+        assert!(
+            readiness[0]
+                .message
+                .contains(&missing.display().to_string()),
+            "{readiness:?}"
+        );
+        assert!(roster.sub_agents.iter().all(|row| row.readiness.is_empty()));
+        assert!(
+            roster.tasks.iter().all(|row| row.readiness.is_empty()),
+            "任务行不装 agent，自检恒空"
+        );
+    }
 }
 
 /// 名册里的任务行顺序：活跃在前（按起跑时间），终态按完成时间倒序跟在后面。
@@ -951,5 +1040,6 @@ fn task_row(r: &wem_agent_core::agent::background::BackgroundTask) -> RosterEntr
             wem_agent_core::agent::background::BackgroundStatus::Done { exit } => exit,
             _ => None,
         },
+        readiness: Vec::new(),
     }
 }

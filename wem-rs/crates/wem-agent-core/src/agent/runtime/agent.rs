@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::component_set::{ComponentHandle, load};
+use super::error::AgentError;
 use super::interaction_slot::InteractionSlot;
 use super::profile::AgentProfile;
 
@@ -24,9 +25,12 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::events::AgentUpdate;
+use crate::agent::events::LoopPhase;
 use crate::agent::inbox::{Inbox, PendingMessage};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::runtime::loop_runner::AgentLoop;
+use crate::agent::runtime::run_ended::RunOutcome;
+use crate::agent::runtime::run_settlement::settle_run;
 use crate::agent::tools::EventSink;
 
 use super::{ContextHandle, ContextManagerInit, ContextPolicy, UserContext};
@@ -199,6 +203,8 @@ pub struct PreparedRun {
     scope_id: String,
     generation: u64,
     work_lease: Option<WorkLease>,
+    /// 这一轮的取消令牌：监督者据它决定协作等待还是强制中止
+    cancel: CancellationToken,
 }
 
 impl PreparedRun {
@@ -243,60 +249,67 @@ impl PreparedRun {
             scope_id,
             generation,
             work_lease,
+            cancel,
         } = self;
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             // 只等「可以起跑」这一下。Err 的唯一来源是发送端被丢（commit 的登记
-            // 失败）：这一轮没有开始过，不跑循环，只归位
+            // 失败）：这一轮没有开始过，不跑循环；运行位由丢令牌的 commit 归位
             if start.await.is_err() {
-                let mut rt = runtime.lock().await;
-                if rt.run_generation == generation && rt.is_busy() {
-                    rt.set_state(AgentRunState::Idle);
-                }
                 let _ = done_tx.send(true);
                 return;
             }
-            // 执行任务先接管读租约，再开始 loop：destroy 的写租约等待的是执行本身
-            let mut work_lease = work_lease;
-            // 结局经事件流送达（Error + RunSettled），这里没有人再消费返回值
-            let _ = loop_runner.run().await;
-            {
-                let mut rt = runtime.lock().await;
-                // 收尾只在非终态时归位 Idle：循环里已写入的 Error / Settled
-                // 是这一轮的真实结局，无条件覆盖等于抹掉（取消与完成共用
-                // Settled——是否被取消由 RunEnded 的 outcome 记录，不靠状态
-                // 枚举再分一格）。终态由快照/事件面消费，判忙走 is_busy
-                if rt.run_generation == generation
-                    && !matches!(rt.state, AgentRunState::Error | AgentRunState::Settled)
-                {
-                    rt.set_state(AgentRunState::Idle);
+            // 监督者：循环在自己的任务里跑；取消请求先给一个期限让协作路径收尾
+            //（保住已生成的文字、补齐配对、落记录），到期没回来的等待就是不看
+            // 令牌的那种（建流、退避、同步摘要），中止任务。结局一律交给收尾函数
+            // biased：已经跑完的一轮不再广播 Cancelling——取消晚到不等于取消
+            let components = load(&runtime.lock().await.components);
+            let mut task = tokio::spawn(async move { loop_runner.run().await });
+            let joined = tokio::select! {
+                biased;
+                joined = &mut task => joined,
+                _ = cancel.cancelled() => {
+                    components
+                        .sink
+                        .emit(AgentUpdate::PhaseChanged {
+                            phase: LoopPhase::Cancelling,
+                        })
+                        .await;
+                    tokio::select! {
+                        joined = &mut task => joined,
+                        _ = tokio::time::sleep(CANCEL_GRACE) => {
+                            task.abort();
+                            let _ = task.await;
+                            Ok(Ok(RunOutcome::Cancelled))
+                        }
+                    }
                 }
-            }
-            // 一轮结束后的队列契约：仍排着的条目由新一轮接力投递。循环内的
-            // 排干点只覆盖「正常收尾」——中断/出错在到达它之前就退出了，曾
-            // 因此让「等本轮结束」的消息永远滞留（实拍「中断后队列里总有一
-            // 条消息不发」）。正常收尾时队列已空，这里是空操作；会话关闭时
-            // 不动队列（行未销账，重装载会重投）
-            {
-                let mut rt = runtime.lock().await;
-                if !rt.is_busy() && !rt.inbox.is_empty() && !rt.scope_cancel.is_cancelled() {
-                    // 起轮前置（提档 / 换令牌）与投递空闲分支同一份：
-                    // 新的一轮把积压条目当作本轮输入，第一步边界即投递
-                    AgentRuntime::begin_turn_locked(&mut rt, None);
-                    let prepared = AgentRuntime::prepare_run_locked(
-                        &rt,
-                        runtime.clone(),
-                        scope_id,
-                        work_lease.take(),
-                    );
-                    prepared.spawn();
-                }
-            }
+            };
+            let end = match joined {
+                Ok(result) => result,
+                // run() 已把循环里的 panic 转成普通错误；走到这里的 panic 只能来自外壳
+                Err(join) if join.is_panic() => Err(AgentError::Internal("执行任务 panic".into())),
+                Err(_) => Ok(RunOutcome::Cancelled),
+            };
+            settle_run(
+                &runtime,
+                &scope_id,
+                generation,
+                &components,
+                work_lease,
+                end,
+            )
+            .await;
             let _ = done_tx.send(true);
         });
         RunHandle { done: done_rx }
     }
 }
+
+/// 取消的期限：令牌触发后给协作退出这么多时间——读流时退出能保住已生成的
+/// 文字、给点名的工具补配对、落终态记录，这些都在本地几步之内；到期没回来的
+/// 是不看令牌的等待（建流、退避、同步摘要），只能中止。再长用户就会觉得没反应
+pub(crate) const CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 执行实体（每个活跃 agent 一个实例）
 ///
@@ -410,14 +423,17 @@ impl AgentRuntime {
 
     /// 模型换了：按当前路由解析一次预算，广播一条占用快照——已用不变、上限跟着
     /// 新窗口走。空闲时没有 Usage 事件，界面的 ctx% 否则要等下一轮才换分母。
+    /// 路由不上就没有新分母可报：不广播，原因由下一轮开头那条失败给出
     /// 调用方持有运行时锁（读关联键与上限只要一瞬间）
     pub async fn announce_context_budget(&self) {
         let components = load(&self.components);
         // 主 agent 没有 id（只是关联键）：空串就是「主」
-        let resolved = components.resolve_model(
+        let Ok(resolved) = components.resolve_model(
             &self.agent_id.clone().unwrap_or_default(),
             self.context_max_tokens,
-        );
+        ) else {
+            return;
+        };
         let snap = self.context_manager.usage().await;
         components
             .sink
@@ -476,7 +492,7 @@ impl AgentRuntime {
         Self::prepare_run_locked(&rt, runtime.clone(), scope_id, work_lease)
     }
 
-    fn prepare_run_locked(
+    pub(super) fn prepare_run_locked(
         rt: &AgentRuntime,
         runtime: Arc<Mutex<Self>>,
         scope_id: String,
@@ -495,6 +511,7 @@ impl AgentRuntime {
             scope_id,
             generation: rt.run_generation,
             work_lease,
+            cancel: rt.cancel.clone(),
         }
     }
 
@@ -502,7 +519,7 @@ impl AgentRuntime {
     /// 换新取消令牌。两条起轮路径共用——投递的空闲分支（带着新消息起轮）
     /// 与队列续跑（异常出口后由新一轮接力投递积压条目）。分开写两份必漂移：
     /// 少换令牌这一句，abort 过的会话下一轮起步即退出
-    fn begin_turn_locked(rt: &mut Self, request_id: Option<String>) {
+    pub(super) fn begin_turn_locked(rt: &mut Self, request_id: Option<String>) {
         rt.inbox.promote_all_to_next_step();
         rt.set_state(AgentRunState::Running);
         rt.run_generation += 1;

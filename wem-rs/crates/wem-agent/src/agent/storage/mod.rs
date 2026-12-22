@@ -18,6 +18,5 @@ pub(crate) use file_tracker::{FileReadTracker, ReadTracker};
 pub use fingerprint_store::FileFingerprintStore;
 pub use history::{HistoryAction, HistoryWrite, InputCommand, InputPersistFn, PersistFn};
 pub use jsonl::{HistoryLine, JsonlRecorder, load_initial_context};
-pub use message_log::AgentMessageLog;
-pub use message_log::{MessageRecord, MessageSearchHit};
+pub use message_log::{AgentMessageLog, MessageRecord, MessageSearchHit};
 pub(crate) use recorder::SessionRecorder;

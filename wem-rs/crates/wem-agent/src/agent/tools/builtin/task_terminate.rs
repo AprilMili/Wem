@@ -54,11 +54,7 @@ impl Tool for TaskTerminate {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = ctx
-            .tasks()
-            .clone()
-            .find_for_agent(&ctx.ident.agent_id, &a.task_id)
-        else {
+        let Some(task) = ctx.tasks().find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
             return ToolResult::soft_error(format!(
                 "任务 {} 不存在（已结束的任务无需终止）；用 task_list 查看仍在运行的任务",
                 a.task_id

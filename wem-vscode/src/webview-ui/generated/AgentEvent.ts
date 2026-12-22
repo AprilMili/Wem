@@ -43,7 +43,7 @@ summary: string,
 /**
  * 结果是否标红（结构化，客户端不必猜文案前缀；旧客户端缺省 false）
  */
-is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReasonView, suggestions: Array<RuleUpdateView>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: PhaseView, } | { "type": "usage",
+is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReasonView, suggestions: Array<RuleUpdateView>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: PhaseView, } | { "type": "retry", attempt: number, max_attempts: number, delay_ms: number, reason: string, } | { "type": "usage",
 /**
  * 这一轮实际用的模型名（界面按它显示「现在用哪个」，不按配置猜）
  */

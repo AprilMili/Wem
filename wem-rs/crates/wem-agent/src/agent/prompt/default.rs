@@ -1,4 +1,4 @@
-//! 产品默认措辞：AssemblyPrompt 的那 22 句与内核 LoopPrompt 的那几句都在这里。
+//! 产品默认措辞：AssemblyPrompt 的每一句与内核 LoopPrompt 的几句都在这里。
 //! 改措辞只在这里改，trait 的方法名说明每一段在什么时机说。
 
 use std::path::Path;
@@ -6,7 +6,9 @@ use std::path::Path;
 use wem_agent_core::agent::loop_prompt::LoopPrompt;
 use wem_agent_core::agent::message::MessageKind;
 
-use super::assembly::{AssemblyPrompt, EnvironmentSnapshot, FoldDigest, TaskLine};
+use super::assembly::{
+    AssemblyPrompt, ContextOverflow, EnvironmentSnapshot, FoldDigest, OverflowCause, TaskLine,
+};
 
 pub struct DefaultPrompt;
 
@@ -222,6 +224,34 @@ impl AssemblyPrompt for DefaultPrompt {
 
     fn compact_stalled(&self) -> String {
         "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话".to_string()
+    }
+
+    /// 四段：发生了什么（不发送）→ 已用 / 上限 → 为什么压不下来 → 怎么办
+    fn context_overflow(&self, overflow: &ContextOverflow) -> String {
+        let ContextOverflow {
+            used_tokens,
+            budget_tokens,
+            cause,
+        } = overflow;
+        let percent = u64::from(*used_tokens) * 100 / u64::from((*budget_tokens).max(1));
+        let cause = match cause {
+            OverflowCause::SummaryFailed { error } => format!("这一步的摘要没做成：{error}"),
+            OverflowCause::AutoCompactionStalled => {
+                "自动压缩已经停了：连续压缩没有收益，不再为它花钱".to_string()
+            }
+            OverflowCause::NothingToCompress => {
+                "没有可压的范围：历史整段都在保留的热区里（或只剩一条可压）".to_string()
+            }
+            OverflowCause::StillOverBudget => {
+                "压过之后仍超上限：固定的 system、工具声明与保留的那一段本身就占满了窗口"
+                    .to_string()
+            }
+        };
+        format!(
+            "上下文装不下，这一步不发送请求：已用 {used_tokens} / 上限 {budget_tokens}（{percent}%）。\
+             原因：{cause}。\
+             怎么办：/compact 手动压缩、/clear 清空对话，或换一个上下文窗口更大的模型。"
+        )
     }
 
     fn file_not_read(&self) -> String {
@@ -563,6 +593,45 @@ mod tests {
             DefaultPrompt.tools_changed(&["grep".to_string()], &["read_file".to_string()]);
         assert!(changed.contains("新增：grep"), "{changed}");
         assert!(changed.contains("移除：read_file"), "{changed}");
+    }
+
+    /// 装不下的说明要能直接回答三个问题：超了多少、为什么压不下来、下一步动什么
+    #[test]
+    fn context_overflow_states_the_numbers_the_cause_and_the_way_out() {
+        let overflow = |cause: OverflowCause| {
+            DefaultPrompt.context_overflow(&ContextOverflow {
+                used_tokens: 136_000,
+                budget_tokens: 100_000,
+                cause,
+            })
+        };
+        let failed = overflow(OverflowCause::SummaryFailed {
+            error: "摘要生成超时（120s）".into(),
+        });
+        assert!(
+            failed.contains("已用 136000 / 上限 100000（136%）"),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("这一步的摘要没做成：摘要生成超时（120s）"),
+            "{failed}"
+        );
+
+        let stalled = overflow(OverflowCause::AutoCompactionStalled);
+        assert!(stalled.contains("自动压缩已经停了"), "{stalled}");
+
+        let nothing = overflow(OverflowCause::NothingToCompress);
+        assert!(nothing.contains("没有可压的范围"), "{nothing}");
+
+        let still = overflow(OverflowCause::StillOverBudget);
+        assert!(still.contains("压过之后仍超上限"), "{still}");
+
+        for text in [&failed, &stalled, &nothing, &still] {
+            assert!(text.contains("不发送请求"), "{text}");
+            assert!(text.contains("/compact"), "{text}");
+            assert!(text.contains("/clear"), "{text}");
+            assert!(text.contains("更大的模型"), "{text}");
+        }
     }
 
     /// 折叠摘要：正文按来源标注，尾部交代丢了什么、留了多少

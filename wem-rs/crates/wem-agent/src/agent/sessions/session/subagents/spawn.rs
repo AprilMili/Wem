@@ -110,7 +110,7 @@ impl Session {
                 tools.as_deref(),
                 &surface_main.names(&main_config.allowed_tools, &self.deps.tools),
                 &surface_sub.names(&[], &self.deps.tools),
-                &catalog.catalog.list_models(),
+                &catalog.catalog,
                 &policy,
             )?;
         }
@@ -271,11 +271,11 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .insert(agent_id.clone(), config.clone());
         let settings = crate::agent::sessions::settings::load(&self.deps.settings);
-        crate::agent::assembly::create_agent(
+        let agent = crate::agent::assembly::create_agent(
             &config,
             crate::agent::assembly::AgentIdentity {
                 agent_key: Some(agent_id.clone()),
-                id: agent_id,
+                id: agent_id.clone(),
                 initial_context,
                 user_context: crate::agent::runtime::UserContext::default(),
                 scope_cancel: self.session_cancel.clone(),
@@ -285,7 +285,13 @@ impl Session {
                 global_policy: settings.context_policy.clone(),
             },
             components,
-        )
+        );
+        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+        crate::agent::assembly::warn_findings(
+            &agent_id,
+            &crate::agent::assembly::readiness(&config, &self.deps.tools, &catalog),
+        );
+        agent
     }
 
     /// 子 agent 的组件集：与主 agent 共享工具箱、执行资源、统计、文案、探针、配置、钩子、
@@ -359,11 +365,11 @@ impl Session {
         initial_context.extend(trailing);
         let components = self.sub_components(&agent_id, sink).await;
         let settings = crate::agent::sessions::settings::load(&self.deps.settings);
-        crate::agent::assembly::create_agent(
+        let agent = crate::agent::assembly::create_agent(
             &config,
             crate::agent::assembly::AgentIdentity {
                 agent_key: Some(agent_id.clone()),
-                id: agent_id,
+                id: agent_id.clone(),
                 initial_context,
                 user_context,
                 scope_cancel: self.session_cancel.clone(),
@@ -374,7 +380,13 @@ impl Session {
                 global_policy: policy,
             },
             components,
-        )
+        );
+        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+        crate::agent::assembly::warn_findings(
+            &agent_id,
+            &crate::agent::assembly::readiness(&config, &self.deps.tools, &catalog),
+        );
+        agent
     }
 }
 

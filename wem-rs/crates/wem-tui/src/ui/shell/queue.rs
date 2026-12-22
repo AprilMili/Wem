@@ -12,7 +12,9 @@
 //! 逐条铺开（标题 + 最多 3 条 = 4 行）在忙时与计划行 / 单元条叠加，是用户
 //! 反馈「排队的输入挡住了对话」的头号来源。
 //!
-//! 无排队时不占高度（screen 只在 queued_inputs 非空时分配这一块）。
+//! 队列属于主 agent 的视图：无排队、或者当前观察的不是主对话时都不占高度
+//! （screen 按 height 的结果分配这一块），也不渲染——否则主 agent 的排队会挂
+//! 在别人的观察视图上。
 
 use ratatui::{
     Frame,
@@ -26,17 +28,14 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::App;
 use crate::ui::base::theme;
 
-/// 排队区高度（行数）：无排队 = 0；否则 2（首行摘要 + 次行最近一条）
+/// 排队区高度（行数）：没有要显示的条目 = 0；否则 2（首行摘要 + 次行最近一条）
 pub fn height(app: &App) -> u16 {
-    if user_inputs(app).is_empty() { 0 } else { 2 }
+    if shown_inputs(app).is_empty() { 0 } else { 2 }
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
-    if area.height == 0 {
-        return;
-    }
-    let queued = user_inputs(app);
-    if queued.is_empty() {
+    let queued = shown_inputs(app);
+    if area.height == 0 || queued.is_empty() {
         return;
     }
     let width = area.width as usize;
@@ -91,8 +90,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-/// 排队区只列用户输入：机器事件在服务端同样排队，但不可撤回、也不进对话流
-fn user_inputs(app: &App) -> Vec<&crate::app::root::agent_comm::QueuedInput> {
+/// 排队区此刻要显示的条目。两条都在里面：只列用户输入（机器事件在服务端同样
+/// 排队，但不可撤回、也不进对话流），且只在主视图列（判据与 Alt+↑ 同一个，
+/// 见 App::is_main_queue_shown）
+fn shown_inputs(app: &App) -> Vec<&crate::app::root::agent_comm::QueuedInput> {
+    if !app.is_main_queue_shown() {
+        return Vec::new();
+    }
     app.agent
         .queued_inputs
         .iter()
@@ -108,7 +112,7 @@ fn user_inputs(app: &App) -> Vec<&crate::app::root::agent_comm::QueuedInput> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::test_app;
+    use crate::tests::{queued, test_app};
     use ratatui::backend::TestBackend;
 
     fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
@@ -123,29 +127,17 @@ mod tests {
             .join("\n")
     }
 
-    /// 排队条目夹具：用户输入（最常用的一条来源）
-    fn queued(id: &str, text: &str) -> crate::app::root::agent_comm::QueuedInput {
-        crate::app::root::agent_comm::QueuedInput {
-            id: id.to_string(),
-            text: text.to_string(),
-            source: wem_protocol::wire::agent::run::InboundSourceView::User,
-            delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
-        }
-    }
-
     /// 高度：无排队 = 0（不占位）；有排队恒 2 行（不随条数增长）
     #[tokio::test]
     async fn height_is_two_when_queued() {
         let mut app = test_app().await;
         assert_eq!(height(&app), 0, "无排队不占高度");
-        app.agent
-            .queued_inputs
-            .push(super::tests::queued("q0", "one"));
+        app.agent.queued_inputs.push(queued("q0", "one"));
         assert_eq!(height(&app), 2, "1 条 = 2 行");
         for i in 1..6 {
             app.agent
                 .queued_inputs
-                .push(super::tests::queued(&format!("q{i}"), &format!("m{i}")));
+                .push(queued(&format!("q{i}"), &format!("m{i}")));
         }
         assert_eq!(height(&app), 2, "多条仍封顶 2 行");
     }
@@ -173,7 +165,7 @@ mod tests {
         for i in 0..3 {
             app.agent
                 .queued_inputs
-                .push(super::tests::queued(&format!("q{i}"), &format!("消息{i}")));
+                .push(queued(&format!("q{i}"), &format!("消息{i}")));
         }
         let h = height(&app);
         let mut terminal = ratatui::Terminal::new(TestBackend::new(60, h)).unwrap();
@@ -190,5 +182,30 @@ mod tests {
         assert!(text.contains("消息2"), "最近一条: {text}");
         assert!(!text.contains("消息0"), "更早的条目不铺开: {text}");
         assert!(!text.contains("消息1"), "更早的条目不铺开: {text}");
+    }
+
+    /// 队列属于主 agent 的视图：观察子 agent / 任务时不占高度也不渲染——
+    /// 主 agent 的排队挂在别人的视图上是另一件事的假象
+    #[tokio::test]
+    async fn queue_stays_out_of_an_observed_sub_agent_view() {
+        let mut app = test_app().await;
+        app.agent.queued_inputs.push(queued("q0", "排队消息"));
+        assert_eq!(height(&app), 2, "主视图照常占两行");
+
+        app.units
+            .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
+        assert_eq!(height(&app), 0, "子 agent 视图不占高度");
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 2)).unwrap();
+        terminal
+            .draw(|f| render(f, Rect::new(0, 0, 60, 2), &app))
+            .unwrap();
+        assert!(
+            !buffer_text(terminal.backend().buffer()).contains("排队消息"),
+            "子 agent 视图不渲染排队区"
+        );
+
+        app.units
+            .set_observe(crate::app::ObserveTarget::Task("t1".into()));
+        assert_eq!(height(&app), 0, "任务视图同样不占高度");
     }
 }

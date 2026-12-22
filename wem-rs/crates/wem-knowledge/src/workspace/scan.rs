@@ -42,6 +42,14 @@ impl Workspace {
     pub fn scan(&self) -> Result<Scan, WorkspaceError> {
         let mut scan = Scan::default();
         let mut seen = BTreeSet::new();
+        // 扫之前索引里有哪些文档先记下来：被顶替的那一篇（同一个路径上换成了别的文档）
+        // 也是从工作空间里消失了，一样要报出来
+        let registered: Vec<String> = self
+            .index
+            .docs()?
+            .into_iter()
+            .map(|known| known.doc_id)
+            .collect();
         for (absolute, relative) in self.packages()? {
             let path = relative_string(&relative);
             let facts = file_facts(&absolute)?;
@@ -105,10 +113,10 @@ impl Workspace {
             }
             seen.insert(doc_id);
         }
-        for known in self.index.docs()? {
-            if !seen.contains(&known.doc_id) {
-                self.index.remove(&known.doc_id)?;
-                scan.removed.push(known.doc_id);
+        for doc_id in registered {
+            if !seen.contains(&doc_id) {
+                self.index.remove(&doc_id)?;
+                scan.removed.push(doc_id);
             }
         }
         Ok(scan)

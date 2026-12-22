@@ -21,16 +21,7 @@ pub(super) fn replace_doc(
     file: FileFacts,
 ) -> Result<(), RepoError> {
     let tx = conn.unchecked_transaction()?;
-    let displaced: Option<String> = tx
-        .query_row(
-            "SELECT doc_id FROM index_docs WHERE path = ?1 AND doc_id <> ?2",
-            params![path, doc.doc_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(other) = displaced.as_deref() {
-        delete_doc(&tx, other)?;
-    }
+    displace_at_path(&tx, path, &doc.doc_id)?;
     delete_doc(&tx, &doc.doc_id)?;
 
     tx.execute(
@@ -82,18 +73,37 @@ pub(super) fn replace_doc(
     Ok(())
 }
 
-/// 文件换了路径，或者只是在原来的路径上重新存了一次：只更新路径、时间和大小
+/// 文件换了路径，或者只是在原来的路径上重新存了一次：只更新路径、时间和大小。
+/// 目标路径上原来是别的文档时，那一篇让位
 pub(super) fn relocate_doc(
     conn: &Connection,
     doc_id: &str,
     path: &str,
     file: FileFacts,
 ) -> Result<(), RepoError> {
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    displace_at_path(&tx, path, doc_id)?;
+    tx.execute(
         "UPDATE index_docs SET path = ?2, mtime_ms = ?3, size = ?4 WHERE doc_id = ?1",
         params![doc_id, path, file.mtime_ms, file.size],
     )?;
+    tx.commit()?;
     Ok(())
+}
+
+/// 一条路径只住一篇文档：占着 path 的那一篇如果不是 doc_id，它的全部行让位
+fn displace_at_path(conn: &Connection, path: &str, doc_id: &str) -> rusqlite::Result<()> {
+    let displaced: Option<String> = conn
+        .query_row(
+            "SELECT doc_id FROM index_docs WHERE path = ?1 AND doc_id <> ?2",
+            params![path, doc_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match displaced.as_deref() {
+        Some(other) => delete_doc(conn, other),
+        None => Ok(()),
+    }
 }
 
 /// 一篇文档从工作空间里消失了，删掉它的全部行
@@ -350,6 +360,42 @@ mod tests {
         );
     }
 
+    /// 用户敲的每个字都是字面量：引号、星号、逻辑词这些全文索引的语法，不能把查询弄坏
+    #[test]
+    fn full_text_syntax_in_a_query_is_taken_literally() {
+        let store = open();
+        store
+            .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        for query in [
+            "\"",
+            "\"\"",
+            "*",
+            "***",
+            "(",
+            ")",
+            "-",
+            "^",
+            ":",
+            "AND",
+            "OR",
+            "NOT",
+            "NEAR/2",
+            "工具\" OR \"x",
+            "a\"b",
+            "design OR 笔记",
+            "  \"  ",
+        ] {
+            let hits = store
+                .search(query, None, 50)
+                .unwrap_or_else(|error| panic!("搜「{query}」不该出错: {error}"));
+            assert!(
+                hits.is_empty(),
+                "「{query}」不是正文里的一段，不该命中: {hits:?}"
+            );
+        }
+    }
+
     #[test]
     fn replacing_a_doc_drops_its_old_rows() {
         let store = open();
@@ -412,6 +458,31 @@ mod tests {
         assert_eq!(moved.mtime_ms, 2_000);
         assert_eq!(moved.entry_hash, "1".repeat(32), "内容没变，哈希不动");
         assert_eq!(store.doc_of_block("a-p1").unwrap().as_deref(), Some("a"));
+    }
+
+    /// 挪到已经住着另一篇文档的路径上：那一篇让位，索引里一条路径只有一篇
+    #[test]
+    fn relocating_onto_an_occupied_path_displaces_the_other_doc() {
+        let store = open();
+        store
+            .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        store
+            .replace_doc(&rows("b", "乙", "2"), "b.wemd", FILE)
+            .unwrap();
+        store.relocate_doc("a", "b.wemd", FILE).unwrap();
+        assert_eq!(store.doc_by_path("a.wemd").unwrap(), None);
+        assert_eq!(
+            store.doc_by_path("b.wemd").unwrap().unwrap().doc_id,
+            "a",
+            "路径上是挪过来的那一篇"
+        );
+        assert_eq!(
+            store.doc_of_block("b-p2").unwrap(),
+            None,
+            "被顶替的那一篇让位"
+        );
+        assert_eq!(store.doc_by_id("b").unwrap(), None);
     }
 
     #[test]

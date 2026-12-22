@@ -26,34 +26,27 @@ pub(super) fn normalize_name(name: &str) -> String {
 }
 
 /// 把模型给的工具名映射到这批工具里的规范名：先认拼写差异（大小写 / - / _），
-/// 再查别名表；都不中返回 None（调用方按「未知工具」处理）。命中别名时带一句
-/// 说明，执行成功后随结果回灌给模型——下一轮它直接用规范名
+/// 再查别名表；都不中返回 None（调用方按「未知工具」处理）。别名指向的工具不在
+/// 这批里就不映射——否则等于给出「已知但不可用」的错误答案。
+/// 写的不是规范名时带一句说明，执行成功后随结果回灌给模型
 pub(super) fn resolve_tool_name(
     name: &str,
     available: &[String],
     aliases: &BTreeMap<String, String>,
 ) -> Option<(String, Option<String>)> {
     let wanted = normalize_name(name);
-    if let Some(hit) = available
+    let hit = available
         .iter()
         .find(|candidate| normalize_name(candidate) == wanted)
-    {
-        let note = (hit.as_str() != name)
-            .then(|| format!("工具名 {name} 不是本工具集的写法，已按 {hit} 执行"));
-        return Some((hit.clone(), note));
-    }
-    let target = aliases.get(&wanted)?;
-    // 目标工具不一定在本 step 可用（按权限/角色过滤）：不可用就不映射，
-    // 走「未知工具」路径——否则等于给出「已知但不可用」的错误答案
-    available
-        .iter()
-        .find(|candidate| candidate.as_str() == target.as_str())
-        .map(|hit| {
-            (
-                hit.clone(),
-                Some(format!("工具名 {name} 不是本工具集的写法，已按 {hit} 执行")),
-            )
-        })
+        .or_else(|| {
+            let target = aliases.get(&wanted)?;
+            available
+                .iter()
+                .find(|candidate| candidate.as_str() == target.as_str())
+        })?;
+    let note = (hit.as_str() != name)
+        .then(|| format!("工具名 {name} 不是本工具集的写法，已按 {hit} 执行"));
+    Some((hit.clone(), note))
 }
 
 pub(crate) struct ParsedArgs {

@@ -90,6 +90,11 @@ impl SessionRegistry {
             },
             components,
         );
+        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+        crate::agent::assembly::warn_findings(
+            &main_agent_id,
+            &crate::agent::assembly::readiness(&config, &self.deps.tools, &catalog),
+        );
         // 会话存的是运行时（审批、投递、休眠都经它）；句柄上其余动作用不着
         let main_runtime = main_agent.runtime().clone();
         let session = Arc::new(Session::new(crate::agent::sessions::session::SessionInit {

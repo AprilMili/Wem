@@ -4,9 +4,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use wem_db::{DbInitError, KnowledgeIndex, RepoError};
+use wem_db::{DbInitError, DocRows, KnowledgeIndex, RepoError};
 
-use wem_db::DocRows;
 pub use wem_db::{DocEntry, FileFacts, SearchHit};
 
 // ─── 错误 ────────────────────────────────────────────────────────

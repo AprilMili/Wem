@@ -134,6 +134,52 @@ fn a_first_format_package_reads_as_the_first_format() {
     );
 }
 
+/// 同一个资源 ID 出现两次（扩展名不同）：先来的那一条当资源，多出来的条目原样留着。
+/// 写回时一个条目都不丢，这是「读进来是什么，写回去还是什么」
+#[test]
+fn a_second_entry_for_the_same_asset_stays_in_the_package() {
+    let second = format!("assets/{ASSET}.jpg");
+    let bytes = pack(&[
+        ("manifest.json", br#"{"text":"doc.json"}"#.as_slice()),
+        ("doc.json", BODY.as_bytes()),
+        (format!("assets/{ASSET}.png").as_str(), PNG),
+        (&second, PNG),
+    ]);
+
+    let document = Document::from_bytes(&bytes).expect("样本读得出来");
+    assert_eq!(document.assets().len(), 1, "一份内容只有一个资源");
+    let asset = document
+        .asset(&AssetId::from_hex(ASSET).expect("样例里的资源 ID"))
+        .expect("资源在文档里");
+    assert_eq!(asset.extension, "png", "先来的那一条定扩展名");
+    assert_eq!(document.unrecognized().entries.len(), 1, "多出来的条目留着");
+    assert_eq!(
+        entries(&document.to_bytes().expect("写到内存不会失败")),
+        entries(&bytes),
+        "写回时条目一个不少"
+    );
+}
+
+/// 别的工具存盘时在文件开头留了 BOM：清单和正文都读得下来，写回去是规范形式，不带 BOM
+#[test]
+fn entries_written_with_a_byte_order_mark_read_and_write_back_without_it() {
+    let bom = |bytes: &[u8]| [&[0xEF, 0xBB, 0xBF], bytes].concat();
+    let bytes = pack(&[
+        ("manifest.json", bom(br#"{"text":"doc.json"}"#).as_slice()),
+        ("doc.json", bom(BODY.as_bytes()).as_slice()),
+    ]);
+
+    let document = Document::from_bytes(&bytes).expect("带 BOM 的包读得出来");
+    assert_eq!(document.id(), "20261201090000-d0c0000");
+    let written = entries(&document.to_bytes().expect("写到内存不会失败"));
+    assert_eq!(written[0].1, br#"{"text":"doc.json"}"#);
+    assert_eq!(
+        written[1].1,
+        BODY.as_bytes(),
+        "正文是规范形式，BOM 不在里面"
+    );
+}
+
 #[test]
 fn the_queries_see_what_the_sample_says() {
     let document = Document::from_bytes(&sample()).expect("样本读得出来");

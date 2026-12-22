@@ -1,4 +1,5 @@
-//! 审批窗口 —— 要用户点头的调用依次问、依次执行；取消 / 超时 / 断线按拒绝。
+//! 审批窗口 —— 要用户点头的调用挨个问、挨个执行（同批的审批由调度层的闸门
+//! 排成一列）；取消 / 超时 / 断线按拒绝。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,31 +15,13 @@ use crate::agent::tools::{AgentToolSet, EventSink, ToolResult};
 use super::ClearedCall;
 use super::ToolCallOutcome;
 use super::ToolGate;
-use super::judge::{CandidateCall, Scheduled};
+use super::judge::CandidateCall;
 
 impl ToolGate {
-    pub(super) async fn run_asking(
-        &self,
-        scheduled: &[Scheduled<'_>],
-        tool_set: &AgentToolSet,
-        working_dir: &std::path::Path,
-        scope_id: &str,
-        results: &mut Vec<ToolCallOutcome>,
-    ) {
-        for item in scheduled {
-            if self.cancel.is_cancelled() {
-                break;
-            }
-            if let Scheduled::Ask { call, ask } = item {
-                results.push(
-                    self.ask_then_run(call, ask, tool_set, working_dir, scope_id)
-                        .await,
-                );
-            }
-        }
-    }
-
-    /// 第二步的等待面（单个调用）：等审批、落规则、取凭据、执行
+    /// 一个要审批的调用：等审批、落规则、取凭据、执行。调用点把它放回调度层
+    /// 的路径链上（见 run_calls）——它占的位置与不用审批的调用一样。
+    /// None = 已取消（取消已到，或等待期间取消）：调用没跑，结果留给
+    /// fill_cancelled 补
     pub(super) async fn ask_then_run(
         &self,
         call: &CandidateCall<'_>,
@@ -46,7 +29,11 @@ impl ToolGate {
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
-    ) -> ToolCallOutcome {
+    ) -> Option<ToolCallOutcome> {
+        // 取消已到：不必再挂一次审批（挂出来也没人等到），调用不跑
+        if self.cancel.is_cancelled() {
+            return None;
+        }
         // 要问的三件事随 Ask 载荷带下来，随事件广播给客户端呈现
         let message = ask.message.clone();
         let reason = ask.reason.clone();
@@ -84,14 +71,21 @@ impl ToolGate {
         )
         .await
         else {
-            return ToolCallOutcome::refused(
+            return Some(ToolCallOutcome::refused(
                 call.call.id.clone(),
                 call.name().to_string(),
                 call.footprint.clone(),
-                ToolResult::error("Another tool approval is already pending"),
+                // 槽被别的交互占着是并发撞车，不是这次调用干错了：走拒绝档，
+                // 不计入连续失败保护
+                ToolResult::denied("Another tool approval is already pending"),
                 format!("{} 审批冲突（已有挂起审批）", call.name()),
-            );
+            ));
         };
+        // 取消：审批的兜底是拒绝，但这不是用户的决定。调用没跑，结果与「没轮到
+        // 的那几条」同一份文案，由 fill_cancelled 补
+        if self.cancel.is_cancelled() {
+            return None;
+        }
 
         // 落规则并取凭据：AllowAlways 与 DenyAlways 生效，AllowOnce 与 Deny 没有
         // 规则副作用；只有允许的两档拿到凭据
@@ -102,13 +96,14 @@ impl ToolGate {
             .await
             .apply_approval(&approval);
         let Some(clearance) = clearance else {
-            return ToolCallOutcome::refused(
+            return Some(ToolCallOutcome::refused(
                 call.call.id.clone(),
                 call.name().to_string(),
                 call.footprint.clone(),
                 ToolResult::denied(format!("Permission denied for tool: {}", call.name())),
-                format!("工具 {} 被用户拒绝", call.name()),
-            );
+                // 走到这里的三种来由（被拒 / 窗口到点 / 通道关闭）都不是放行
+                format!("工具 {} 未获批准", call.name()),
+            ));
         };
 
         let cleared = ClearedCall {
@@ -119,8 +114,10 @@ impl ToolGate {
             note: call.note.clone(),
             footprint: call.footprint.clone(),
         };
-        self.run_cleared(&cleared, tool_set, working_dir, scope_id)
-            .await
+        Some(
+            self.run_cleared(&cleared, tool_set, working_dir, scope_id)
+                .await,
+        )
     }
 }
 

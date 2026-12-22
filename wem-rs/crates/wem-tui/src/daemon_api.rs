@@ -168,7 +168,7 @@ pub trait DaemonApi: Send + Sync {
     ) -> Result<wem_protocol::wire::agent::context::ContextSnapshot, String>;
 
     /// 切换模型。agent_id = None 是主 agent；Some(子 agent id) 只换那个子
-    /// agent 的模型（下一轮生效，不打断它正在跑的一轮）
+    /// agent 的模型（下一步生效，不打断正在进行的这次模型调用）
     async fn set_session_model(
         &self,
         session_id: &str,

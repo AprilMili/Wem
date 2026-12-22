@@ -22,15 +22,8 @@ use tokio::sync::Mutex;
 
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::message::MessageSender;
-use crate::agent::runtime::run_ended::{RunEnded, RunOutcome};
-
-/// 一次落定的记账分类（完成/取消/失败），settle_run 按它记一笔
-enum RunStat {
-    Completed,
-    Cancelled,
-    Failed,
-}
 use crate::agent::runtime::component_set::{ComponentHandle, ComponentSet, ResolvedModel, load};
+use crate::agent::runtime::run_ended::RunOutcome;
 use crate::agent::runtime::{
     AssembleRequest, CompactMode, ContextHandle, ContextProjector, ProviderInput,
 };
@@ -38,7 +31,7 @@ use crate::agent::runtime::{
 use crate::agent::message::AgentMessage;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::recorder::{ModelOutputFact, ToolResultFact, ToolUseFact};
-use crate::agent::tools::{EventSink, ToolResult};
+use crate::agent::tools::EventSink;
 use crate::model::retry::{self, RetryPolicy};
 use crate::model::vocabulary::{Usage, has_any};
 use crate::model::{GenerationEvent, ModelApiError};
@@ -64,30 +57,33 @@ const MAX_REPORT_NUDGES: u32 = 3;
 const MAX_INVALID_TOOL_CALL_NUDGES: u32 = 3;
 
 /// 一次模型调用的完整输入（step 级定格快照）。
-/// 装本 Turn 已解析的 api 与本 Step 的上下文。工作目录不在快照里，执行侧
+/// 装本 Step 解析的 api 与本 Step 的上下文。工作目录不在快照里，执行侧
 /// 自己从运行时的出生档案现取；工具集合随上下文冻结，声明与执行共用同一份
 struct StepInput {
     model: String,
-    /// 本 Turn 解析出的协议适配器；None = 模型未注册
-    api: Option<Arc<dyn crate::model::ModelApi>>,
+    /// 本 Step 解析出的协议适配器（step 级定格：路由器只在每个 step 边界重问）
+    api: Arc<dyn crate::model::ModelApi>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + 工具声明面）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
     context: crate::agent::runtime::ModelContext,
 }
 
-/// 一个 Turn 开始时定格的东西，Turn 内所有读写组件的地方共用这一份：组件集快照、
-/// 解析出的模型、按这份快照造的执行门。收尾前又排进新输入就开下一个 Turn 重新拍
+/// 一个 Turn 开始时定格的组件集快照与执行门，Turn 内所有读写组件的地方共用这一份。
+/// 模型（含上下文预算）不是 Turn 级定格：每个 step 边界重新解析一次（见
+/// resolve_step_model），运行中切模型、改思考档位、热重载供应商配置都从下一个
+/// step 起生效。收尾前又排进新输入就开下一个 Turn 重新拍
 struct Turn {
     components: Arc<ComponentSet>,
     model: ResolvedModel,
     tool_runner: Arc<dyn ToolRunner>,
 }
 
-/// 一段 step 循环跑完后的去处：这一轮已落定；同一个 Turn 接着跑（催回报、Stop hook
-/// 拦下，模型与组件集都不换）；收尾前又排进了新输入，下一个 Turn 重新拍快照、重新解析
+/// 一段 step 循环跑完后的去处：这一轮结束，结局交给监督者落定（循环自己不落定，
+/// 完成与取消只有这一条出口）；同一个 Turn 接着跑（催回报、Stop hook 拦下，组件集
+/// 与执行门不换）；收尾前又排进了新输入，下一个 Turn 重新拍快照、重新解析
 enum StepFlow {
-    Settled,
+    Settled(RunOutcome),
     Continue,
     NextTurn,
 }
@@ -120,23 +116,16 @@ enum GenerationFailure {
     EmptyStream(ModelApiError),
 }
 
-impl retry::Retryable for GenerationFailure {
-    fn is_retryable(&self) -> bool {
+impl GenerationFailure {
+    /// 可重试的两档包着底层错误。重试的三个问题（重不重试、等多久、为什么）都
+    /// 从它取，哪几档可重试只在这一处写
+    fn retryable_error(&self) -> Option<&ModelApiError> {
         match self {
-            Self::Build(error) | Self::EmptyStream(error) => error.is_retryable(),
-            _ => false,
-        }
-    }
-
-    fn retry_after(&self) -> Option<std::time::Duration> {
-        match self {
-            Self::Build(error) | Self::EmptyStream(error) => error.retry_after(),
+            Self::Build(error) | Self::EmptyStream(error) => Some(error),
             _ => None,
         }
     }
-}
 
-impl GenerationFailure {
     fn into_agent_error(self) -> AgentError {
         match self {
             Self::ContextTooLong(message) => AgentError::ContextTooLong(message),
@@ -149,6 +138,44 @@ impl GenerationFailure {
             Self::EmptyStream(error) => AgentError::StreamError(error.to_string()),
         }
     }
+}
+
+impl retry::Retryable for GenerationFailure {
+    fn is_retryable(&self) -> bool {
+        self.retryable_error()
+            .is_some_and(|error| error.is_retryable())
+    }
+
+    fn retry_after(&self) -> Option<std::time::Duration> {
+        self.retryable_error().and_then(|error| error.retry_after())
+    }
+}
+
+/// 重试事件里的原因上限（字符数）。阶段行扣掉阶段词、用时与中断键约 60 列，
+/// 100 个字符在一行 160 列以上的终端放得下；再长就只剩省略号
+const RETRY_REASON_MAX_CHARS: usize = 100;
+
+/// 重试事件里的原因：错误原文的首个非空行，空白压平，超过上限按字符边界截断。
+/// 服务商的报错正文可能是一整页 JSON 或 HTML，事件与 header 只要一句「为什么」
+fn retry_reason(failure: &GenerationFailure) -> String {
+    let Some(error) = failure.retryable_error() else {
+        // 只有可重试的失败才会决定重试（见 Retryable），可重试的两档都带着底层错误
+        unreachable!("a retry is only decided for a retryable failure, which wraps the error")
+    };
+    let mut reason = error
+        .to_string()
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some((cut, _)) = reason.char_indices().nth(RETRY_REASON_MAX_CHARS) {
+        // 按字符边界截：切在多字节字符中间会 panic
+        reason.truncate(cut);
+        reason.push('…');
+    }
+    reason
 }
 
 /// 一次消息的循环执行体：每条消息新建实例，跑完即弃（上层 spawn 后自生自灭）。
@@ -258,8 +285,7 @@ impl AgentLoop {
         }
     }
 
-    /// 投递排队的输入（待投递队列的消费点）：每条走正常 user 消息路径
-    /// 取走的排队输入：事实交业务（销账 + 落记录），回来进窗口、再广播销账事件。
+    /// 取走的排队输入：事实交业务（销账 + 落记录），回来进窗口，再广播销账事件。
     /// 顺序即不变量：事件发出时事实已在记录里，重建不会双份
     async fn record_claimed_inputs(
         &self,
@@ -288,6 +314,7 @@ impl AgentLoop {
         }
         Ok(())
     }
+
     /// 模型输出事实：交业务落记录（assistant 消息在业务侧拼装），回来进上下文
     async fn record_model_output(
         &self,
@@ -318,6 +345,7 @@ impl AgentLoop {
         self.context_manager.append(vec![message]).await;
         Ok(())
     }
+
     /// 这就是子 agent 的「等待」状态：允许它结束本轮、回 Idle，
     /// 任务完成通知（steer）会在下一步边界唤醒它继续
     async fn has_running_background_tasks(&self, components: &ComponentSet) -> bool {
@@ -331,9 +359,10 @@ impl AgentLoop {
     // ─── 主干 ──────────────────────────────────────────────────────────────
 
     /// 输入已由调用方入队（AgentRuntime::deliver 写待投递队列），循环从队列接管。
-    /// panic 隔离在此收口：循环或工具里未捕获的 panic 转成普通失败
-    ///（错误事件 + 落定 + 状态回退），会话不再悬挂在 Running。
-    pub async fn run(&self) -> Result<(), AgentError> {
+    /// 只交回结局，不落定：落定（状态、终态记录、收口信号、队列接力）归监督者的
+    /// 收尾函数，完成、取消、失败、强制中止都走那一条路。panic 隔离在此收口：
+    /// 循环或工具里未捕获的 panic 转成普通失败交回去，会话不再悬挂在 Running。
+    pub async fn run(&self) -> Result<RunOutcome, AgentError> {
         let started = std::time::Instant::now();
         let inner = std::panic::AssertUnwindSafe(self.run_inner());
         let result = match futures::FutureExt::catch_unwind(inner).await {
@@ -341,9 +370,14 @@ impl AgentLoop {
             Err(payload) => {
                 let reason = panic_message(&payload);
                 tracing::error!(reason = %reason, "agent loop panicked");
-                let err = AgentError::Internal(format!("panic: {reason}"));
-                let components = load(&self.components);
-                Err(self.settle_failed(&components, err).await)
+                // 阶段直接切失败：panic 时不知道循环停在哪一步，没有合法转移可查
+                load(&self.components)
+                    .sink
+                    .emit(AgentUpdate::PhaseChanged {
+                        phase: LoopPhase::Failed,
+                    })
+                    .await;
+                Err(AgentError::Internal(format!("panic: {reason}")))
             }
         };
         // 收口日志：所有终结点（完成/取消/失败/panic）都经过这里——
@@ -364,9 +398,8 @@ impl AgentLoop {
         self.runtime.lock().await.agent_name()
     }
 
-    /// 循环本体，在 run 的隔离外壳之内。出错一律交给这里收口：切到失败阶段、落定、
-    /// 把会话状态退回去。循环内部不各写一遍，也就没有哪条失败路径会漏掉收口
-    async fn run_inner(&self) -> Result<(), AgentError> {
+    /// 循环本体，在 run 的隔离外壳之内。出错切到失败阶段后原样交回，落定归收尾
+    async fn run_inner(&self) -> Result<RunOutcome, AgentError> {
         let agent = self.agent_name().await;
         tracing::info!(
             session = %self.scope_id,
@@ -374,28 +407,30 @@ impl AgentLoop {
             "loop start"
         );
         let mut phase = LoopPhase::Initializing;
-        if let Err(error) = self.run_turn(&mut phase).await {
-            // 失败路径没有 Turn 可用：事件出口只能运行中换之外的组件，读当前快照即可
-            let components = load(&self.components);
-            self.advance_phase(&components, &mut phase, LoopPhase::Failed)
-                .await?;
-            return Err(self.settle_failed(&components, error).await);
+        match self.run_turn(&mut phase).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                // 失败路径没有 Turn 可用：事件出口只能运行中换之外的组件，读当前快照即可
+                let components = load(&self.components);
+                self.advance_phase(&components, &mut phase, LoopPhase::Failed)
+                    .await?;
+                Err(error)
+            }
         }
-        Ok(())
     }
 
     /// 跑完这次 Run：每个 Turn 开始拍一张组件集快照、取走排队输入、解析模型、造执行门，
-    /// 进 step 循环推进到这一轮结束；收尾前又排进新输入就开下一个 Turn。正常结束
-    /// （完成、取消）在循环里落定后返回 Ok，出错抛给 run_inner
-    async fn run_turn(&self, phase: &mut LoopPhase) -> Result<(), AgentError> {
+    /// 进 step 循环推进到这一轮结束；收尾前又排进新输入就开下一个 Turn。结局交回
+    /// run_inner，出错抛给它
+    async fn run_turn(&self, phase: &mut LoopPhase) -> Result<RunOutcome, AgentError> {
         let budget = self.runtime.lock().await.budget_tokens;
         let mut state = LoopState::new(budget);
         let mut turn = self.open_turn().await?;
         self.advance_phase(&turn.components, phase, LoopPhase::PreparingStep)
             .await?;
         loop {
-            match self.run_steps(&turn, phase, &mut state).await? {
-                StepFlow::Settled => return Ok(()),
+            match self.run_steps(&mut turn, phase, &mut state).await? {
+                StepFlow::Settled(outcome) => return Ok(outcome),
                 StepFlow::Continue => {}
                 StepFlow::NextTurn => turn = self.open_turn().await?,
             }
@@ -412,7 +447,7 @@ impl AgentLoop {
         self.record_claimed_inputs(&components, drained).await?;
         self.runtime.lock().await.set_state(AgentRunState::Running);
         self.announce_tool_surface(&components).await?;
-        let model = self.resolve_turn_model(&components).await;
+        let model = self.resolve_step_model(&components).await?;
         // 执行门是 Turn 级对象：按这一拍的组件集快照新造，带本轮的取消令牌
         let tool_runner: Arc<dyn ToolRunner> = Arc::new(ToolGate::new(
             components.clone(),
@@ -452,16 +487,20 @@ impl AgentLoop {
     /// hook 连拒、催回报与 token 预算这几道保护都记在 LoopState
     async fn run_steps(
         &self,
-        turn: &Turn,
+        turn: &mut Turn,
         phase: &mut LoopPhase,
         state: &mut LoopState,
     ) -> Result<StepFlow, AgentError> {
         let components = turn.components.clone();
         loop {
             if self.cancel.is_cancelled() {
-                self.finish_cancelled(&components, phase).await?;
-                return Ok(StepFlow::Settled);
+                return self.finish_cancelled(&components, phase).await;
             }
+
+            // 模型与上下文预算每个 step 边界现解析：运行中切模型、改思考档位、
+            // 热重载供应商配置（端点、模型清单、上下文窗口）从这里起生效，不打断
+            // 已在进行的调用。选择器没变时回的是同一个接口对象（不重建连接）
+            turn.model = self.resolve_step_model(&components).await?;
 
             // 运行中、审批挂起期间入队的即时纠正，在这个安全点并入本轮输入
             let steered = { self.runtime.lock().await.inbox.claim_next_step() };
@@ -482,7 +521,7 @@ impl AgentLoop {
             self.advance_phase(&components, phase, LoopPhase::GeneratingModel)
                 .await?;
             let mut output = self
-                .generate_with_recovery(&components, &input, turn, state)
+                .generate_with_recovery(&components, &input, turn)
                 .await?;
 
             canonicalize_tool_names(&mut output.tool_calls, &input.context.tool_set);
@@ -497,12 +536,12 @@ impl AgentLoop {
             // 取消：不跑工具；assistant 已落盘的 tool_use 补配对后收尾
             //（配对约束见 record_cancelled_tool_results）
             if self.cancel.is_cancelled() {
-                if !output.tool_calls.is_empty() {
-                    self.record_cancelled_tool_results(&components, &output.tool_calls)
-                        .await?;
-                }
-                self.finish_cancelled(&components, phase).await?;
-                return Ok(StepFlow::Settled);
+                super::run_settlement::record_cancelled_tool_results(
+                    &components,
+                    &self.context_manager,
+                )
+                .await?;
+                return self.finish_cancelled(&components, phase).await;
             }
 
             self.account_usage(&components, &output, &input, state)
@@ -555,23 +594,29 @@ impl AgentLoop {
         }
     }
 
+    /// 协作取消的出口：切到 Cancelled 阶段，把结局交回收尾（落定不在这里）。
+    /// 循环里取消的安全点有两处（排干输入前、模型输出落盘后），走同一个出口
     async fn finish_cancelled(
         &self,
         components: &ComponentSet,
         phase: &mut LoopPhase,
-    ) -> Result<(), AgentError> {
+    ) -> Result<StepFlow, AgentError> {
         self.advance_phase(components, phase, LoopPhase::Cancelled)
             .await?;
-        self.finish_completed(components, RunOutcome::Cancelled)
-            .await;
-        Ok(())
+        Ok(StepFlow::Settled(RunOutcome::Cancelled))
     }
 
     // ─── 问模型 ────────────────────────────────────────────────────────────
 
-    /// 在 Turn 开始时解析模型路由与上下文预算。运行期间修改会话模型，
-    /// 只影响下一个 Turn。
-    async fn resolve_turn_model(&self, components: &ComponentSet) -> ResolvedModel {
+    /// 解析这一步的模型路由与上下文预算：Turn 开始时跑一次（open_turn），
+    /// 之后每个 step 边界再跑一次。运行期间切换会话模型、改思考档位、热重载
+    /// 供应商配置（端点、模型清单、上下文窗口）都从下一个 step 起生效。
+    /// 路由不上就交回业务给的原因：这一步不组装、不问模型，按普通失败收场
+    ///（不进重试与坏调用计数）
+    async fn resolve_step_model(
+        &self,
+        components: &ComponentSet,
+    ) -> Result<ResolvedModel, AgentError> {
         // 主 agent 没有 id（只是关联键）：空串就是「主」
         let (agent_key, context_max_tokens) = {
             let rt = self.runtime.lock().await;
@@ -580,7 +625,9 @@ impl AgentLoop {
                 rt.context_max_tokens,
             )
         };
-        components.resolve_model(&agent_key, context_max_tokens)
+        components
+            .resolve_model(&agent_key, context_max_tokens)
+            .map_err(AgentError::ModelRouteFailed)
     }
 
     /// 上下文怎么组装、超限怎么压、token 怎么计量，全部委托 ContextManager
@@ -615,13 +662,12 @@ impl AgentLoop {
                 api: api.clone(),
             }
         };
-        // 上下文只有一个出口：统一走组装器。模型未注册时 api 为 None，
-        // 组装照常产出合法上下文，到 generate_model_output 再报「模型未注册」
+        // 上下文只有一个出口：统一走组装器
         let assembled = self
             .context_manager
             .assemble(request)
             .await
-            .map_err(AgentError::EventLog)?;
+            .map_err(AgentError::ContextNotSent)?;
 
         // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发
         if let Some(notice) = self.context_manager.take_stalled_notice().await {
@@ -631,7 +677,7 @@ impl AgentLoop {
                 .await;
         }
         // assemble 出口估算也触发一次：冷启动首步没有真实 usage，这是兜底信号
-        self.trigger_background_compaction(api.as_ref()).await;
+        self.trigger_background_compaction(&api).await;
 
         Ok(StepInput {
             model,
@@ -641,13 +687,12 @@ impl AgentLoop {
     }
 
     /// 拿到这一步的模型输出，连同两条兜底：超窗就压缩后重发一次；断流先保住已生成
-    /// 的内容再收尾。模型调用失败照常上抛（换模型由业务在下一轮决定）
+    /// 的内容再收尾。模型调用失败照常上抛（换模型由业务决定，下一个 step 边界生效）
     async fn generate_with_recovery(
         &self,
         components: &ComponentSet,
         input: &StepInput,
         turn: &Turn,
-        _state: &mut LoopState,
     ) -> Result<ModelOutput, AgentError> {
         let first = match self.generate_model_output(components, input).await {
             Ok(output) => return Ok(output),
@@ -656,15 +701,11 @@ impl AgentLoop {
         match first {
             AgentError::ContextTooLong(message) => {
                 tracing::warn!(%message, "上下文超长：填账 + 就地压缩后重发一次");
-                // 没有可用的 api 就压不成：按普通失败路径上抛
-                let recovered = match input.api.as_ref() {
-                    Some(api) => self
-                        .context_manager
-                        .compact(CompactMode::Recover, api.clone())
-                        .await
-                        .unwrap_or(false),
-                    None => false,
-                };
+                let recovered = self
+                    .context_manager
+                    .compact(CompactMode::Recover, input.api.clone())
+                    .await
+                    .unwrap_or(false);
                 if !recovered {
                     return Err(AgentError::ContextTooLong(message));
                 }
@@ -679,11 +720,22 @@ impl AgentLoop {
                 // 不自动重放，内容会重复
                 self.record_interrupted_output(components, text, thinking)
                     .await?;
-                Err(AgentError::ModelApiError(
+                Err(AgentError::StreamError(
                     "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
                 ))
             }
-            error => Err(error),
+            // 剩下的档位一概不重试、不恢复：路由不上、组装不成、预算到顶、记录
+            // 写不进、内部错误——重发一次都不会换来别的结果。列全是为了加新档位
+            // 时这里编译不过，逼着先回答「这一档要不要重试」
+            error @ (AgentError::InvalidPhaseTransition(_)
+            | AgentError::ModelApiError(_)
+            | AgentError::ModelRouteFailed(_)
+            | AgentError::ContextNotSent(_)
+            | AgentError::StreamError(_)
+            | AgentError::Stopped(_)
+            | AgentError::BudgetExceeded { .. }
+            | AgentError::Internal(_)
+            | AgentError::Record(_)) => Err(error),
         }
     }
 
@@ -694,20 +746,32 @@ impl AgentLoop {
         components: &ComponentSet,
         input: &StepInput,
     ) -> Result<ModelOutput, AgentError> {
-        // api 从 StepInput 拿（step 级定格，不在每步现查）；None = 模型未注册，这里报错
-        let api = input.api.clone().ok_or_else(|| {
-            AgentError::ModelApiError(format!("模型 '{}' 未注册（无对应端点）", input.model))
-        })?;
+        // api 从 StepInput 拿（step 级定格，不在每步现查）
+        let api = input.api.clone();
         // 有序 ContextEntry 只在请求边界投影一次，重试继续借用这份 wire 输入。
         let ProviderInput { system, messages } = ContextProjector.project(&input.context);
         let tool_defs = input.context.tool_set.defs();
         // 一次尝试 = 建流 + 读流，整体交给一个 retry：计数器只有一份
         // （建流失败与「流中断且尚无产出」都按底层错误的重试建议走）。
         // 建流内部再套一层 retry 的话，两层相乘最坏 36 次请求
-        let failure = retry::retry(&self.retry_policy, || async {
-            self.attempt_generation(components, &api, &system, &messages, tool_defs)
-                .await
-        })
+        // 每次退避等待先广播一条 Retry：最坏半分钟的沉默里，界面靠它说明不是卡死
+        let failure = retry::retry_with(
+            &self.retry_policy,
+            |attempt, max_attempts, delay, error: GenerationFailure| {
+                let update = AgentUpdate::Retry {
+                    attempt,
+                    max_attempts,
+                    delay_ms: delay.as_millis() as u64,
+                    reason: retry_reason(&error),
+                };
+                // 同步进广播：观察者不能是带引用参数的异步闭包（见 retry_with）
+                components.sink.send(update);
+            },
+            || async {
+                self.attempt_generation(components, &api, &system, &messages, tool_defs)
+                    .await
+            },
+        )
         .await;
         failure.map_err(GenerationFailure::into_agent_error)
     }
@@ -876,7 +940,7 @@ impl AgentLoop {
         };
         if state.failure.consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
             self.record_tool_results(&turn.components, results).await?;
-            return Err(AgentError::ModelApiError(format!(
+            return Err(AgentError::Stopped(format!(
                 "已停止：连续 {} 步工具调用全部失败（模型可能陷入错误循环）",
                 MAX_CONSECUTIVE_TOOL_FAILURES
             )));
@@ -918,28 +982,6 @@ impl AgentLoop {
         }
         Ok(())
     }
-    ///（取消分支见 run_steps）。
-    /// 取消补配对：流式输出被取消时，assistant 消息里的 tool_use 可能已经
-    /// 落盘，但工具没有执行。给每个未执行的调用补一条「已取消」的错误
-    /// tool_result 落盘。
-    /// Anthropic 系协议要求两者一一配对，缺了下次请求直接被端点拒绝
-    ///（取消分支见 run_steps）。
-    async fn record_cancelled_tool_results(
-        &self,
-        components: &ComponentSet,
-        tool_calls: &[PendingToolCall],
-    ) -> Result<(), AgentError> {
-        let facts: Vec<ToolResultFact> = tool_calls
-            .iter()
-            .map(|tc| ToolResultFact {
-                call_id: tc.id.clone(),
-                outcome: ToolResult::error(components.prompt.cancelled_tool_result()),
-            })
-            .collect();
-        let message = components.recorder.tool_results(&facts).await?;
-        self.context_manager.append(vec![message]).await;
-        Ok(())
-    }
 
     // ─── 收工 ──────────────────────────────────────────────────────────────
 
@@ -954,7 +996,7 @@ impl AgentLoop {
     ) -> Result<(), AgentError> {
         state.failure.invalid_calls += 1;
         if state.failure.invalid_calls >= MAX_INVALID_TOOL_CALL_NUDGES {
-            return Err(AgentError::ModelApiError(format!(
+            return Err(AgentError::Stopped(format!(
                 "模型连续 {} 次返回不完整的工具调用，最后错误：{}",
                 MAX_INVALID_TOOL_CALL_NUDGES,
                 malformed.join("；")
@@ -991,26 +1033,18 @@ impl AgentLoop {
         if self.stop_hook_blocks(components, state).await? {
             return Ok(StepFlow::Continue);
         }
-        // 判空与落定必须在同一把锁内：先判空、后落定之间进来的 steer 没有人再取
-        let leftover = {
-            let mut runtime = self.runtime.lock().await;
-            let leftover = runtime.inbox.drain();
-            if leftover.is_empty() {
-                runtime.inbox.finish_request();
-                runtime.set_state(AgentRunState::Settled);
-            }
-            leftover
-        };
+        // 判空在这里、落定在收尾函数。两处之间进来的 steer 不会漏接：收尾置完
+        // 终态接力队列，起下一轮把积压当本轮输入
+        let leftover = self.runtime.lock().await.inbox.drain();
         if !leftover.is_empty() {
             self.record_claimed_inputs(components, leftover).await?;
             // 新输入可能换了模型、换组件可能改了工具面：下一个 Turn 重新拍快照、重新解析
             return Ok(StepFlow::NextTurn);
         }
+        // 落定不在这里：状态、幂等账、收口信号、队列接力都归收尾函数
         self.advance_phase(components, phase, LoopPhase::Completed)
             .await?;
-        self.finish_completed(components, RunOutcome::Completed)
-            .await;
-        Ok(StepFlow::Settled)
+        Ok(StepFlow::Settled(RunOutcome::Completed))
     }
 
     /// 子 agent 结束前必须回报，没回报就催一次并继续。等后台任务时允许先结束，
@@ -1089,89 +1123,6 @@ impl AgentLoop {
         Ok(false)
     }
 
-    /// 落定公共段（完成/取消/失败共用）。差异由三个包装表达，这里只有一份流程
-    ///
-    /// 收口信号不在这里挑：一轮的终态在 RunEnded 里已经写下，事件从同一个
-    /// 字段派生，所以成功、取消、失败发出去的必然是同一个 RunSettled，只有
-    /// outcome 不同。
-    /// 让每条路径各自带一个事件进来，等于把「什么算收口」的判断散回调用点：
-    /// 失败路径只发 Error 不发收口信号，客户端只能等事件流关闭才知道这一轮结束了
-    async fn settle_run(
-        &self,
-        components: &ComponentSet,
-        run: RunEnded,
-        state: AgentRunState,
-        stat: RunStat,
-    ) {
-        let outcome = run.outcome;
-        if let Err(error) = components.recorder.run_ended(run).await {
-            tracing::warn!(%error, "RunEnded 写入失败");
-        }
-        {
-            // 一次锁内双操作，不留中间态窗口
-            let mut rt = self.runtime.lock().await;
-            rt.inbox.finish_request();
-            rt.set_state(state);
-        }
-        components
-            .sink
-            .emit(AgentUpdate::RunSettled { outcome })
-            .await;
-        let stats = components.stats.as_ref();
-        match stat {
-            RunStat::Completed => stats.record_completed(),
-            RunStat::Cancelled => stats.record_cancelled(),
-            RunStat::Failed => stats.record_error(),
-        }
-    }
-
-    /// 失败落定：先广播 Error（出了什么事），再走公共落定段（这一轮结束了）；
-    /// 错误原样返回，文案直达调用方
-    ///
-    /// 两个事件职责不重叠：Error 是内容，RunSettled 是收口信号。失败因此和
-    /// 成功、取消一样只有一个收口出口，客户端不必再判断「Error 算不算结束」
-    async fn settle_failed(&self, components: &ComponentSet, err: AgentError) -> AgentError {
-        let message = err.to_string();
-        components
-            .sink
-            .emit(AgentUpdate::Error {
-                message: message.clone(),
-            })
-            .await;
-        self.settle_run(
-            components,
-            RunEnded {
-                outcome: RunOutcome::Failed,
-                error: Some(message),
-                at: crate::agent::time::now_iso(),
-            },
-            AgentRunState::Error,
-            RunStat::Failed,
-        )
-        .await;
-        err
-    }
-
-    /// 落定（完成/取消共用）。终止判定（try_to_finish）已把「队列判空 +
-    /// 置 Settled」放在同一把锁内完成，这里的置位是幂等的第二道；
-    /// 取消路径没有队列判定，靠这里的置位收尾
-    async fn finish_completed(&self, components: &ComponentSet, outcome: RunOutcome) {
-        self.settle_run(
-            components,
-            RunEnded {
-                outcome,
-                error: None,
-                at: crate::agent::time::now_iso(),
-            },
-            AgentRunState::Settled,
-            match outcome {
-                RunOutcome::Cancelled => RunStat::Cancelled,
-                _ => RunStat::Completed,
-            },
-        )
-        .await;
-    }
-
     // ─── 算账 ──────────────────────────────────────────────────────────────
 
     /// 记这一步的用量。有服务商回报就拿它校准估算、计入统计与预算；占用照样广播，
@@ -1217,16 +1168,12 @@ impl AgentLoop {
         self.broadcast_usage(components, input, reported, output.endpoint.clone())
             .await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
-        self.trigger_background_compaction(input.api.as_ref()).await;
+        self.trigger_background_compaction(&input.api).await;
         Ok(())
     }
 
-    /// 触发点的后台压缩：模型未注册就不触发；实现承诺这一档不报错，报了就是
-    /// 实现的 bug，留痕不中断
-    async fn trigger_background_compaction(&self, api: Option<&Arc<dyn crate::model::ModelApi>>) {
-        let Some(api) = api else {
-            return;
-        };
+    /// 触发点的后台压缩：实现承诺这一档不报错，报了就是实现的 bug，留痕不中断
+    async fn trigger_background_compaction(&self, api: &Arc<dyn crate::model::ModelApi>) {
         if let Err(reason) = self
             .context_manager
             .compact(CompactMode::Background, api.clone())
@@ -1378,6 +1325,7 @@ mod tests {
             AgentUpdate::PermissionRequired { .. } => "PermissionRequired".to_string(),
             AgentUpdate::StepProgress { step } => format!("StepProgress({step})"),
             AgentUpdate::PhaseChanged { phase } => format!("PhaseChanged({phase:?})"),
+            AgentUpdate::Retry { attempt, .. } => format!("Retry({attempt})"),
             AgentUpdate::Usage { .. } => "Usage".to_string(),
             AgentUpdate::SystemNotice { .. } => "SystemNotice".to_string(),
             AgentUpdate::UserQuestionRequired { .. } => "UserQuestionRequired".to_string(),
@@ -1393,20 +1341,23 @@ mod tests {
         runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
         /// 组件集的共享句柄：与 runtime 里的同一个，钩子热替换经它
         components: ComponentHandle,
-        cancel: tokio_util::sync::CancellationToken,
         context_manager: ContextHandle,
         recorder: Arc<RecordingStream>,
     }
 
     impl LoopRig {
-        fn loop_runner(&self) -> AgentLoop {
-            AgentLoop::new(
-                self.scope_id.clone(),
-                self.components.clone(),
-                self.cancel.clone(),
-                self.context_manager.clone(),
+        /// 经监督者跑一轮并等它收尾：完成、取消、失败都走同一条收尾路，
+        /// 收口信号（RunSettled）只从那里发出
+        async fn run_settled(&self) {
+            crate::agent::runtime::AgentRuntime::prepare_run(
                 self.runtime.clone(),
+                self.scope_id.clone(),
+                None,
             )
+            .await
+            .spawn()
+            .wait()
+            .await;
         }
 
         /// 取走至今记录的全部事件（断言之间清空，两轮互不掺和）
@@ -1419,19 +1370,44 @@ mod tests {
     async fn loop_rig(
         script: Vec<Result<GenerationEventStream, ModelApiError>>,
     ) -> (LoopRig, tempfile::TempDir) {
+        loop_rig_with(Arc::new(ScriptedProvider::new(script))).await
+    }
+
+    /// 同 loop_rig，模型实现由用例给（建流卡住、先卡后答这类脚本化不了的形状）
+    async fn loop_rig_with(
+        provider: Arc<dyn crate::model::ModelApi>,
+    ) -> (LoopRig, tempfile::TempDir) {
+        loop_rig_with_selector(Arc::new(crate::tests::TestSelector::with(
+            "mock-1", provider,
+        )))
+        .await
+    }
+
+    /// 同 loop_rig，组件集的选择器由用例给（模型要在中途改口这类）
+    async fn loop_rig_with_selector(
+        selector: Arc<dyn crate::agent::runtime::ModelSelector>,
+    ) -> (LoopRig, tempfile::TempDir) {
+        loop_rig_with_context(selector, Arc::new(crate::tests::TestContextFactory)).await
+    }
+
+    /// 同 loop_rig，上下文管理器工厂由用例给（组装必失败这类形状替身造不出来）
+    async fn loop_rig_with_context(
+        selector: Arc<dyn crate::agent::runtime::ModelSelector>,
+        context: Arc<dyn crate::agent::runtime::ContextManagerFactory>,
+    ) -> (LoopRig, tempfile::TempDir) {
         crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let provider = Arc::new(ScriptedProvider::new(script));
-        let selector = crate::tests::TestSelector::with("mock-1", provider);
         let recorder = Arc::new(RecordingStream::default());
         let sink = recorder.stream();
         let mut components = ComponentSet::new(
-            Arc::new(selector),
-            Arc::new(crate::tests::TestContextFactory),
+            selector,
+            context,
             Arc::new(crate::tests::TestPrompt::default()),
         );
         components.sink = sink;
         components.recorder = Arc::new(crate::tests::NoopRecorder);
+        // 探针工具箱：循环要真跑工具才看得到结果档位（连续失败保护只数 Fault）
+        components.tools = Arc::new(crate::tests::probe_registry());
         let runtime = Arc::new(Mutex::new(crate::tests::test_runtime(
             components,
             dir.path(),
@@ -1452,22 +1428,306 @@ mod tests {
                 },
             });
         }
-        let (cancel, context_manager) = {
-            let rt = runtime.lock().await;
-            (rt.cancel.clone(), rt.context_manager.clone())
-        };
+        let context_manager = runtime.lock().await.context_handle();
         let components = runtime.lock().await.components.clone();
         (
             LoopRig {
                 scope_id: "sink-order".to_string(),
                 runtime,
                 components,
-                cancel,
                 context_manager,
                 recorder,
             },
             dir,
         )
+    }
+
+    /// 一次调用后改口的选择器：A 被调用过（共享状态被置为 "b"）之后，
+    /// 下一次 resolve 交回 B
+    struct SwitchableSelector {
+        current: Arc<std::sync::Mutex<&'static str>>,
+        a: Arc<dyn crate::model::ModelApi>,
+        b: Arc<dyn crate::model::ModelApi>,
+    }
+
+    impl crate::agent::runtime::ModelSelector for SwitchableSelector {
+        fn resolve(
+            &self,
+            _: &str,
+        ) -> Result<crate::model::Model, crate::agent::runtime::ResolveFailure> {
+            let name = *self.current.lock().unwrap_or_else(|e| e.into_inner());
+            let api = if name == "a" {
+                self.a.clone()
+            } else {
+                self.b.clone()
+            };
+            Ok(crate::model::Model {
+                name: name.to_string(),
+                api,
+                capabilities: crate::tests::test_capabilities(None),
+            })
+        }
+    }
+
+    /// A 的端点：被调用的那一刻把共享状态改成 "b"（模拟「第一步跑着的时候
+    /// 模型配置被换了」），其余照脚本吐流
+    struct SwitchAfterCall {
+        current: Arc<std::sync::Mutex<&'static str>>,
+        inner: Arc<ScriptedProvider>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::model::ModelApi for SwitchAfterCall {
+        async fn stream_generation(
+            &self,
+            system: &str,
+            messages: &[crate::model::vocabulary::ModelMessage],
+            tools: &[crate::model::ToolDef],
+        ) -> Result<crate::model::GenerationStream, ModelApiError> {
+            *self.current.lock().unwrap_or_else(|e| e.into_inner()) = "b";
+            self.inner.stream_generation(system, messages, tools).await
+        }
+
+        async fn complete_generation(
+            &self,
+            system: &str,
+            messages: &[crate::model::vocabulary::ModelMessage],
+            tools: &[crate::model::ToolDef],
+        ) -> Result<String, ModelApiError> {
+            self.inner
+                .complete_generation(system, messages, tools)
+                .await
+        }
+    }
+
+    /// 模型在每个 step 边界重新解析：第一步用 A，A 的调用一结束选择器改口 B，
+    /// 同一个 Turn 的第二步就用 B——不等下一个 Turn
+    #[tokio::test]
+    async fn a_model_switch_lands_on_the_next_step() {
+        let current = Arc::new(std::sync::Mutex::new("a"));
+        let a: Arc<dyn crate::model::ModelApi> = Arc::new(SwitchAfterCall {
+            current: current.clone(),
+            inner: Arc::new(ScriptedProvider::new(vec![call_stream(
+                "current_time",
+                "{}",
+            )])),
+        });
+        let b: Arc<dyn crate::model::ModelApi> =
+            Arc::new(ScriptedProvider::new(vec![reply_stream("", "B 的回答")]));
+        let (rig, _dir) = loop_rig_with_selector(Arc::new(SwitchableSelector {
+            current: current.clone(),
+            a,
+            b,
+        }))
+        .await;
+
+        rig.run_settled().await;
+
+        let models: Vec<String> = rig
+            .recorder
+            .take_updates()
+            .into_iter()
+            .filter_map(|update| match update {
+                AgentUpdate::Usage { model, .. } => Some(model),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            models.first().map(String::as_str),
+            Some("a"),
+            "第一步还在用旧模型：{models:?}"
+        );
+        assert_eq!(
+            models.last().map(String::as_str),
+            Some("b"),
+            "第二步应已用上改口后的模型：{models:?}"
+        );
+    }
+
+    /// 路由失败的选择器：交回带原因的 ResolveFailure（与业务侧目录同一个形状）
+    struct MissingModelSelector {
+        message: String,
+    }
+
+    impl crate::agent::runtime::ModelSelector for MissingModelSelector {
+        fn resolve(
+            &self,
+            _: &str,
+        ) -> Result<crate::model::Model, crate::agent::runtime::ResolveFailure> {
+            Err(crate::agent::runtime::ResolveFailure {
+                requested: "ghost".to_string(),
+                capabilities: None,
+                message: self.message.clone(),
+            })
+        }
+    }
+
+    /// 解析不出模型：报给用户的是选择器给的原因（连同可用模型清单），不是内核
+    /// 自编一句；这一步就此收场——不组装、不广播这一圈的占用与步号
+    #[tokio::test]
+    async fn a_missing_model_reports_the_reason_the_selector_gave() {
+        let reason = "模型 'ghost' 未注册（没有端点声明它）；可用的模型：mock-1、mock-2";
+        let (rig, _dir) = loop_rig_with_selector(Arc::new(MissingModelSelector {
+            message: reason.to_string(),
+        }))
+        .await;
+
+        rig.run_settled().await;
+
+        let updates = rig.recorder.take_updates();
+        let kinds: Vec<String> = updates.iter().map(kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "InputClaimed",
+                "PhaseChanged(Failed)",
+                "Error",
+                "RunSettled(Failed)"
+            ],
+            "路由不上就没有这一步：不组装、不广播 Usage 与步号"
+        );
+        let errors: Vec<&String> = updates
+            .iter()
+            .filter_map(|update| match update {
+                AgentUpdate::Error { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|message| message.as_str())
+                .collect::<Vec<_>>(),
+            vec![reason],
+            "给用户的是选择器给的那句原文（不套「Model API request failed」）"
+        );
+    }
+
+    /// 组装失败：报的是业务给的那句原文（不套「Event log write failed」的壳），
+    /// 这一步没发送——不广播这一圈的占用与步号
+    #[tokio::test]
+    async fn an_assembly_failure_reports_the_business_text_without_a_prefix() {
+        let reason = "上下文装不下（已用 210000 / 上限 200000）：压过之后仍超上限";
+        let (rig, _dir) = loop_rig_with_context(
+            Arc::new(crate::tests::TestSelector::with(
+                "mock-1",
+                Arc::new(ScriptedProvider::new(Vec::new())),
+            )),
+            Arc::new(crate::tests::FailingAssembleFactory(reason.to_string())),
+        )
+        .await;
+
+        rig.run_settled().await;
+
+        let updates = rig.recorder.take_updates();
+        let kinds: Vec<String> = updates.iter().map(kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "InputClaimed",
+                "PhaseChanged(PreparingStep)",
+                "PhaseChanged(Failed)",
+                "Error",
+                "RunSettled(Failed)"
+            ],
+            "组装失败：这一步没发送，不广播 Usage 与步号"
+        );
+        let errors: Vec<&String> = updates
+            .iter()
+            .filter_map(|update| match update {
+                AgentUpdate::Error { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|message| message.as_str())
+                .collect::<Vec<_>>(),
+            vec![reason],
+            "报的就是业务原文（不套「Event log write failed」）"
+        );
+    }
+
+    /// 这一轮 Error 事件的文案（按发生顺序；取出即清空）
+    fn error_messages(rig: &LoopRig) -> Vec<String> {
+        rig.recorder
+            .take_updates()
+            .into_iter()
+            .filter_map(|update| match update {
+                AgentUpdate::Error { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 产出一段正文之后断流：断流保全那条路的输入
+    fn interrupted_stream(text: &str) -> Result<GenerationEventStream, ModelApiError> {
+        Ok(Box::pin(futures::stream::iter(vec![
+            Ok(crate::model::GenerationEvent::TextDelta {
+                text: text.to_string(),
+            }),
+            Err(ModelApiError::Network("connection reset".to_string())),
+        ])))
+    }
+
+    /// 断流保全：本轮以可恢复错误收尾，报给用户的是那句提示原文（不叫 API 请求失败）
+    #[tokio::test]
+    async fn an_interrupted_stream_reports_the_keep_content_hint() {
+        let (rig, _dir) = loop_rig(vec![interrupted_stream("写了一半")]).await;
+
+        rig.run_settled().await;
+
+        assert_eq!(
+            error_messages(&rig),
+            vec!["网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string()],
+            "断流保全是给用户的提示，不是「Model API request failed」"
+        );
+    }
+
+    /// 连续 4 步工具调用全部失败：循环叫停本轮，报的是停机原文
+    #[tokio::test]
+    async fn consecutive_tool_failures_stop_the_run_with_its_own_wording() {
+        let missing = r#"{"path":"nowhere.txt"}"#;
+        let (rig, _dir) = loop_rig(vec![
+            call_stream("read_file", missing),
+            call_stream("read_file", missing),
+            call_stream("read_file", missing),
+            call_stream("read_file", missing),
+        ])
+        .await;
+
+        rig.run_settled().await;
+
+        assert_eq!(
+            error_messages(&rig),
+            vec!["已停止：连续 4 步工具调用全部失败（模型可能陷入错误循环）".to_string()],
+            "停机文案就是那一句，不套「Model API request failed」"
+        );
+    }
+
+    /// 模型连续 3 次返回不完整的工具调用：循环叫停本轮，报的是停机原文
+    #[tokio::test]
+    async fn consecutive_incomplete_tool_calls_stop_the_run_with_its_own_wording() {
+        let (rig, _dir) = loop_rig(vec![
+            call_stream("current_time", "{\""),
+            call_stream("current_time", "{\""),
+            call_stream("current_time", "{\""),
+        ])
+        .await;
+
+        rig.run_settled().await;
+
+        let broken = crate::agent::tools::args::parse("{\"")
+            .err()
+            .expect("半截 JSON 解析不过");
+        assert_eq!(
+            error_messages(&rig),
+            vec![format!(
+                "模型连续 3 次返回不完整的工具调用，最后错误：current_time: {broken}"
+            )],
+            "停机文案带最后一条错误原文，不套「Model API request failed」"
+        );
     }
 
     /// 循环发出的每一种事件都经 sink，且顺序与逐条广播一致：一轮里从 claim
@@ -1486,7 +1746,7 @@ mod tests {
         ])
         .await;
 
-        rig.loop_runner().run().await.expect("第一轮正常收尾");
+        rig.run_settled().await;
         assert_eq!(
             rig.recorded_kinds(),
             vec![
@@ -1517,8 +1777,8 @@ mod tests {
             ]
         );
 
-        let result = rig.loop_runner().run().await;
-        assert!(result.is_err(), "模型建立失败：这一轮以错误收尾");
+        // 第二轮建立即失败：结局经监督者收尾，失败从事件序列断言
+        rig.run_settled().await;
         assert_eq!(
             rig.recorded_kinds(),
             vec![
@@ -1530,6 +1790,73 @@ mod tests {
                 "Error",
                 "RunSettled(Failed)",
             ]
+        );
+    }
+
+    /// 模型先失败一次再成功：退避等待之前 sink 收到一条 Retry（第几次、上限、
+    /// 要等多久、为什么），它排在问模型之后、第一个增量之前；随后照常完成，
+    /// 不发 Error——重试对用户是可见的等待，不是失败
+    #[tokio::test(start_paused = true)]
+    async fn a_transient_failure_emits_one_retry_before_the_run_completes() {
+        let (rig, _dir) = loop_rig(vec![
+            Err(crate::model::api_error(503, "上游暂时不可用".into())),
+            reply_stream("", "第二次成功了"),
+        ])
+        .await;
+
+        rig.run_settled().await;
+
+        let updates = rig.recorder.take_updates();
+        let kinds: Vec<String> = updates.iter().map(kind).collect();
+        let position = |needle: &str| {
+            kinds
+                .iter()
+                .position(|k| k == needle)
+                .unwrap_or_else(|| panic!("{needle} 应在事件流里: {kinds:?}"))
+        };
+        assert_eq!(
+            kinds.iter().filter(|k| k.starts_with("Retry(")).count(),
+            1,
+            "失败一次恰好一条 Retry: {kinds:?}"
+        );
+        assert!(
+            position("PhaseChanged(GeneratingModel)") < position("Retry(1)")
+                && position("Retry(1)") < position("TextDelta"),
+            "Retry 排在问模型之后、重试成功的第一个增量之前: {kinds:?}"
+        );
+        assert_eq!(
+            kinds.last().map(String::as_str),
+            Some("RunSettled(Completed)"),
+            "重试成功照常完成"
+        );
+        assert!(
+            !kinds.iter().any(|k| k == "Error"),
+            "可重试的失败不冒成用户可见的错误: {kinds:?}"
+        );
+
+        let retries: Vec<&AgentUpdate> = updates
+            .iter()
+            .filter(|update| matches!(update, AgentUpdate::Retry { .. }))
+            .collect();
+        let [
+            AgentUpdate::Retry {
+                attempt,
+                max_attempts,
+                delay_ms,
+                reason,
+            },
+        ] = retries.as_slice()
+        else {
+            panic!("应恰好一条 Retry: {retries:?}")
+        };
+        assert_eq!((*attempt, *max_attempts), (1, 5), "第一次重试，上限五次");
+        assert!(
+            (800..=1_200).contains(delay_ms),
+            "等待是 1s 退避加 ±20% 抖动: {delay_ms}"
+        );
+        assert_eq!(
+            reason, "API error (status 503): 上游暂时不可用",
+            "原因是错误 Display 的一句话"
         );
     }
 
@@ -1546,7 +1873,7 @@ mod tests {
         ])
         .await;
 
-        rig.loop_runner().run().await.expect("第一轮正常收尾");
+        rig.run_settled().await;
         assert!(
             !rig.recorded_kinds()
                 .iter()
@@ -1562,10 +1889,7 @@ mod tests {
                 command: "exit 2".into(),
                 applies: None,
             }])));
-        rig.loop_runner()
-            .run()
-            .await
-            .expect("连拒到上限后放行，第二轮仍以完成收尾");
+        rig.run_settled().await;
 
         // 三次拒绝各往上下文注入一条带理由的通知（TestPrompt 的可辨认 token），
         // 不发事件；第四次放行并广播一条 SystemNotice
@@ -1587,5 +1911,196 @@ mod tests {
             .filter(|kind| kind == "SystemNotice")
             .count();
         assert_eq!(broadcasts, 1, "第四次放行并广播一次");
+    }
+
+    // ─── 取消的期限契约 ──────────────────────────────────────────────────
+
+    /// 建流永不返回的假模型：模拟服务端不回。进入时通知一次，用例据此知道
+    /// 已经卡在建流上再取消
+    struct HangingProvider {
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::model::ModelApi for HangingProvider {
+        async fn stream_generation(
+            &self,
+            _system: &str,
+            _messages: &[crate::model::vocabulary::ModelMessage],
+            _tools: &[crate::model::ToolDef],
+        ) -> Result<crate::model::GenerationStream, ModelApiError> {
+            self.entered.notify_one();
+            std::future::pending().await
+        }
+
+        async fn complete_generation(
+            &self,
+            _system: &str,
+            _messages: &[crate::model::vocabulary::ModelMessage],
+            _tools: &[crate::model::ToolDef],
+        ) -> Result<String, ModelApiError> {
+            std::future::pending().await
+        }
+    }
+
+    /// 第一次建流卡住，之后正常回答：取消后队列里的输入要由新一轮接力，
+    /// 新一轮的模型调用得能跑完
+    struct HangOnceProvider {
+        calls: std::sync::atomic::AtomicU32,
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::model::ModelApi for HangOnceProvider {
+        async fn stream_generation(
+            &self,
+            _system: &str,
+            _messages: &[crate::model::vocabulary::ModelMessage],
+            _tools: &[crate::model::ToolDef],
+        ) -> Result<crate::model::GenerationStream, ModelApiError> {
+            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                self.entered.notify_one();
+                std::future::pending().await
+            } else {
+                let stream = reply_stream("", "接力那一轮的回答")
+                    // 脚本化回复只打包事件，不会失败
+                    .expect("脚本化回复构造成功");
+                Ok(crate::model::GenerationStream::new(stream))
+            }
+        }
+
+        async fn complete_generation(
+            &self,
+            _system: &str,
+            _messages: &[crate::model::vocabulary::ModelMessage],
+            _tools: &[crate::model::ToolDef],
+        ) -> Result<String, ModelApiError> {
+            Ok(String::new())
+        }
+    }
+
+    /// 等事件流上出现某种收口信号（上限到了按失败报）
+    async fn await_settled(
+        events: &mut tokio::sync::broadcast::Receiver<
+            crate::agent::events::event_stream::SequencedUpdate,
+        >,
+        expected: &str,
+    ) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let event = tokio::time::timeout(remaining, events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("等不到 {expected}"));
+            let update = event.expect("事件流没关").update;
+            if kind(&update) == expected {
+                return;
+            }
+        }
+    }
+
+    /// 取消的期限：建流卡住（服务端不回、循环看不到令牌）时取消，监督者等满期限
+    /// 中止任务，按取消收尾——不再等 HTTP 空闲超时。Cancelling 先于 RunSettled 到达。
+    /// 暂停时钟：期限一到即走，用例不花真实的等待时间，用时的下限也就是期限本身
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_run_stuck_in_stream_setup_settles_within_the_grace_period() {
+        use crate::agent::runtime::AgentRunState;
+        use crate::agent::runtime::agent::CANCEL_GRACE;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (rig, _dir) = loop_rig_with(Arc::new(HangingProvider {
+            entered: entered.clone(),
+        }))
+        .await;
+        let started = tokio::time::Instant::now();
+        let handle = crate::agent::runtime::AgentRuntime::prepare_run(
+            rig.runtime.clone(),
+            rig.scope_id.clone(),
+            None,
+        )
+        .await
+        .spawn();
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .expect("应进入建流");
+
+        rig.runtime.lock().await.cancel.cancel();
+        tokio::time::timeout(
+            CANCEL_GRACE + std::time::Duration::from_secs(5),
+            handle.wait(),
+        )
+        .await
+        .expect("取消后应在期限附近收尾");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= CANCEL_GRACE,
+            "卡在建流上只能等满期限再中止，实际 {elapsed:?}"
+        );
+        assert_eq!(
+            rig.runtime.lock().await.state(),
+            AgentRunState::Settled,
+            "强制中止也按取消落定，不留在 Running"
+        );
+        let kinds = rig.recorded_kinds();
+        let cancelling = kinds
+            .iter()
+            .position(|k| k == "PhaseChanged(Cancelling)")
+            .expect("取消请求一到就该广播 Cancelling");
+        let settled = kinds
+            .iter()
+            .position(|k| k == "RunSettled(Cancelled)")
+            .expect("按取消收尾");
+        assert!(cancelling < settled, "{kinds:?}");
+    }
+
+    /// 取消中排队的输入由收尾接力：卡住建流的那轮被中止后，新一轮带着排队的输入
+    /// 起跑并跑完——用户按 Esc 之后说的活不会滞留
+    #[tokio::test(start_paused = true)]
+    async fn an_input_queued_while_cancelling_is_relayed_after_the_run_settles() {
+        use crate::agent::inbox::{DeliveryTiming, InputOrigin, PendingMessage, QueuedInput};
+        use crate::agent::message::AgentMessage;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let provider = Arc::new(HangOnceProvider {
+            calls: std::sync::atomic::AtomicU32::new(0),
+            entered: entered.clone(),
+        });
+        let (rig, _dir) = loop_rig_with(provider.clone() as Arc<dyn crate::model::ModelApi>).await;
+        let mut events = rig.recorder.stream().subscribe();
+        let _handle = crate::agent::runtime::AgentRuntime::prepare_run(
+            rig.runtime.clone(),
+            rig.scope_id.clone(),
+            None,
+        )
+        .await
+        .spawn();
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .expect("应进入建流");
+
+        // 取消前排队一条：它在收尾后被接力
+        rig.runtime.lock().await.inbox.enqueue(PendingMessage {
+            id: "queued-while-cancelling".to_string(),
+            input: QueuedInput {
+                message: AgentMessage::user("取消后接着做"),
+                priority: 1,
+                timing: DeliveryTiming::NextStep,
+                origin: InputOrigin {
+                    kind: "user".into(),
+                    id: None,
+                    display_name: None,
+                },
+            },
+        });
+        rig.runtime.lock().await.cancel.cancel();
+
+        await_settled(&mut events, "RunSettled(Cancelled)").await;
+        await_settled(&mut events, "RunSettled(Completed)").await;
+        let calls = provider.calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(calls, 2, "接力那一轮真的问了模型（实际 {calls} 次）");
+        assert!(
+            rig.runtime.lock().await.inbox.is_empty(),
+            "排队的输入已投递，队列应清空"
+        );
     }
 }

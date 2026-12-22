@@ -1,9 +1,9 @@
 //! stall — 运行状态的「为何在等」
 //!
-//! 长跑时输入框标题只有「● working · 47s」：用户唯一想知道的是「卡没卡、
-//! 卡在哪」，而这些答案本来就在手边——压缩状态、名册里的并行单元与后台
-//! 任务、当前视图的工具卡。这里把它们归拢成一句短因：判据只有这一处，
-//! 渲染只负责拼进标题。
+//! 长跑时状态行只有「working · 47s」：用户唯一想知道的是「卡没卡、卡在哪」，
+//! 而这些答案本来就在手边——压缩状态、名册里的并行单元与后台任务、当前
+//! 视图的工具卡。这里把它们归拢成一句短因：判据只有这一处，header 的阶段行
+//! 只负责把它接在行尾。
 //!
 //! 只在静默够久时才说话。正常节奏下每隔几秒就有增量，逐帧解释等于噪音。
 
@@ -31,8 +31,8 @@ impl App {
     /// 判据按优先级取第一条命中的，越靠前越是「确实在干活，只是不在主对话
     /// 流上」：
     /// 压缩上下文中 > N 个单元并行 > 后台任务 N 个在跑 > 工具执行中 >
-    /// 等待模型响应（兜底，永不为空——忙且一点动静都没有，只能是模型那边
-    /// 还没吐字）
+    /// 等待模型响应（兜底——忙且一点动静都没有，只能是模型那边还没吐字）。
+    /// 重试等待期间不给兜底这句：事实是重试，阶段行已经写着第几次、还要多久
     ///
     /// 全部是几个字段的比对（名册行数、压缩态、当前视图的工具标记），
     /// 逐帧渲染标题时调一次没有额外开销
@@ -70,6 +70,14 @@ impl App {
         if self.active_view().is_some_and(|v| v.chat.tools_running) {
             return Some("工具执行中".to_string());
         }
+        // 只管倒计时还没走完的那段：重试已发出、只是在等首字时，兜底那句是事实
+        if self
+            .retry
+            .as_ref()
+            .is_some_and(|retry| retry.remaining(Instant::now()).is_some())
+        {
+            return None;
+        }
         Some("等待模型响应".to_string())
     }
 }
@@ -83,25 +91,18 @@ mod tests {
 
     use super::STALL_AFTER;
     use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
-    use crate::tests::test_app;
+    use crate::tests::{roster_entry, test_app};
 
     /// 把最近活动时刻推到阈值之前（模拟「静默了 31 秒以上」）
     fn silent_for_ages(app: &mut App) {
         app.last_activity = Instant::now() - STALL_AFTER - Duration::from_secs(1);
     }
 
+    /// 一行名册：状态与它名下的后台任务数（后台任务数按各行求和）
     fn row(id: &str, status: RosterStatus, running_tasks: u32) -> RosterEntryView {
         RosterEntryView {
-            id: id.to_string(),
-            agent_id: Some(id.to_string()),
-            name: id.to_string(),
-            summary: String::new(),
-            status,
-            model: String::new(),
             running_tasks,
-            started_at: None,
-            finished_at: None,
-            exit_code: None,
+            ..roster_entry(id, status)
         }
     }
 
@@ -208,5 +209,45 @@ mod tests {
         // 没有名册（尚未收到首次推送）时不 panic，落到兜底
         app.units.roster = None;
         assert_eq!(app.stall_reason().as_deref(), Some("等待模型响应"));
+    }
+
+    /// 重试等待期间不补「等待模型响应」：事实是重试，阶段行已经写着第几次、还要
+    /// 多久。等待一结束，静默够久照旧落到兜底那句
+    #[tokio::test]
+    async fn a_retry_wait_replaces_the_waiting_for_the_model_fallback() {
+        use crate::app::RetryWait;
+
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        app.retry = Some(RetryWait {
+            attempt: 1,
+            max_attempts: 5,
+            since: Instant::now(),
+            delay: Duration::from_secs(1),
+            reason: "API error (status 503)".into(),
+        });
+        silent_for_ages(&mut app);
+        assert_eq!(
+            app.stall_reason(),
+            None,
+            "重试期间事实已在阶段行，不补兜底那句"
+        );
+
+        // 倒计时走完（重试已发出，只在等首字）：兜底那句回来
+        if let Some(retry) = app.retry.as_mut() {
+            retry.since = Instant::now() - Duration::from_secs(10);
+        }
+        assert_eq!(
+            app.stall_reason().as_deref(),
+            Some("等待模型响应"),
+            "等待走完后静默由兜底解释"
+        );
+
+        app.retry = None;
+        assert_eq!(
+            app.stall_reason().as_deref(),
+            Some("等待模型响应"),
+            "重试结束后静默够久，兜底那句回来"
+        );
     }
 }

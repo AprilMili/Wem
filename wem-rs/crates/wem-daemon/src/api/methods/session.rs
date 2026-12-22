@@ -3,6 +3,9 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use wem_agent::agent::sessions::types::{
+    ResolvePermissionError, ResolveQuestionError, UpdateContextError,
+};
 use wem_protocol::wire::ack::Ack;
 use wem_protocol::wire::agent::context::UserContextView;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
@@ -143,7 +146,9 @@ pub(crate) async fn abort(params: &Value, state: &WsState) -> Result<Value, AppE
         .session_manager
         .abort_session(&p.session_id)
         .await
-        .map_err(AppError::Internal)?;
+        // 中止只失败在两件事上：会话没有装载的活现场、或者正在关闭。都是「这一轮
+        // 现在没有可中止的」，不是这台机器出了故障
+        .map_err(AppError::BadRequest)?;
     to_value(Ack::DONE)
 }
 
@@ -207,11 +212,20 @@ pub(crate) async fn resolve_permission(params: &Value, state: &WsState) -> Resul
             inbound::approval_decision(p.decision),
         )
         .await
-        .map_err(|e| {
-            AppError::BadRequest(format!(
-                "审批 ID 不存在、已处理或不属于该会话：{}（{e}）",
+        // 三种失败都是「这次点的审批已经过去了」：会话不在内存、没有这一条挂起槽、
+        // 等待端已经关掉。客户端重取快照之后照常用，不是服务器故障
+        .map_err(|error| match error {
+            ResolvePermissionError::SessionNotFound => {
+                AppError::NotFound(format!("session {}", p.session_id))
+            }
+            ResolvePermissionError::NoPendingApproval => AppError::BadRequest(format!(
+                "没有待处理的审批：{}（可能已处理或属于别的会话）",
                 p.approval_id
-            ))
+            )),
+            ResolvePermissionError::ApprovalChannelClosed => AppError::BadRequest(format!(
+                "审批 {} 的等待端已关闭（这一轮已经结束）",
+                p.approval_id
+            )),
         })?;
     to_value(Ack::DONE)
 }
@@ -224,7 +238,18 @@ pub(crate) async fn resolve_question(params: &Value, state: &WsState) -> Result<
         .session_manager
         .resolve_question(&p.session_id, question_reply(&p.reply))
         .await
-        .map_err(|e| AppError::Internal(format!("{e}")))?;
+        // 同审批：会话不在内存、没有挂起的提问、等待端已关，都是这次回执来晚了
+        .map_err(|error| match error {
+            ResolveQuestionError::SessionNotFound => {
+                AppError::NotFound(format!("session {}", p.session_id))
+            }
+            ResolveQuestionError::NoPendingQuestion => {
+                AppError::BadRequest("没有等待中的提问（可能已超时或被别处答过）".to_string())
+            }
+            ResolveQuestionError::QuestionChannelClosed => {
+                AppError::BadRequest("提问的等待端已关闭（这一轮已经结束）".to_string())
+            }
+        })?;
     to_value(Ack::DONE)
 }
 
@@ -330,6 +355,110 @@ pub(crate) async fn update_context(params: &Value, state: &WsState) -> Result<Va
         .session_manager
         .update_user_context(&p.session_id, inbound::user_context(p.context))
         .await
-        .map_err(|e| AppError::Internal(format!("{e}")))?;
+        .map_err(|error| match error {
+            UpdateContextError::SessionNotFound => {
+                AppError::NotFound(format!("session {}", p.session_id))
+            }
+            UpdateContextError::SessionClosing => {
+                AppError::BadRequest("会话正在关闭，上下文没有更新".to_string())
+            }
+        })?;
     to_value(Ack::DONE)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use dashmap::DashMap;
+    use serde_json::json;
+
+    use wem_agent::agent::SessionRegistry;
+    use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
+
+    use super::*;
+    use crate::config::settings::SettingsState;
+    use crate::knowledge::Knowledge;
+
+    /// 空内核 + 空知识库 + 临时数据目录：只为把回执一路跑到会话层
+    async fn state_in(home: &std::path::Path) -> WsState {
+        WsState {
+            daemon: Arc::new(crate::DaemonState {
+                session_manager: Arc::new(SessionRegistry::new(home, home)),
+                mcp_align: crate::mcp_align::McpAligner::spawn(
+                    Arc::new(McpRegistry::new()),
+                    Arc::new(ToolRegistry::new()),
+                ),
+            }),
+            knowledge: Knowledge::load(&home.join("workspaces.json")),
+            connections: Arc::new(DashMap::new()),
+            next_conn_id: Arc::new(AtomicUsize::new(0)),
+            settings: SettingsState {
+                data_dir: home.to_path_buf(),
+            },
+        }
+    }
+
+    /// 审批、提问、上下文三条回执的失败都是「这次来晚了」：会话不在就是找不到，
+    /// 挂起槽不在就是参数错——都不能报成服务器内部故障
+    #[tokio::test]
+    async fn late_receipts_are_not_reported_as_internal_errors() {
+        let home = tempfile::tempdir().unwrap();
+        let state = state_in(home.path()).await;
+
+        let permission = resolve_permission(
+            &json!({
+                "session_id": "s99",
+                "approval_id": "a1",
+                "decision": { "action": "allow_once" },
+            }),
+            &state,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(permission, AppError::NotFound(_)), "{permission}");
+        let question = resolve_question(
+            &json!({ "session_id": "s99", "reply": { "answers": [] } }),
+            &state,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(question, AppError::NotFound(_)), "{question}");
+        let context = update_context(&json!({ "session_id": "s99", "context": {} }), &state)
+            .await
+            .unwrap_err();
+        assert!(matches!(context, AppError::NotFound(_)), "{context}");
+
+        // 会话在、只是没有挂起项：审批 ID 对不上就是参数错
+        let session_id = state
+            .daemon
+            .session_manager
+            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .expect("建会话");
+        let stale_approval = resolve_permission(
+            &json!({
+                "session_id": session_id,
+                "approval_id": "a1",
+                "decision": { "action": "deny" },
+            }),
+            &state,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(stale_approval, AppError::BadRequest(_)),
+            "{stale_approval}"
+        );
+        let stale_question = resolve_question(
+            &json!({ "session_id": session_id, "reply": { "answers": [] } }),
+            &state,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(stale_question, AppError::BadRequest(_)),
+            "{stale_question}"
+        );
+    }
 }

@@ -137,7 +137,7 @@ pub(crate) fn lookup(params: &Value, knowledge: &Knowledge) -> Result<Value, App
 }
 
 /// blocks.to_markdown：几个块写成 Markdown。复制、导出走这里，换算只有内核这一份。
-pub(crate) fn to_markdown(params: &Value, _knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) fn to_markdown(params: &Value) -> Result<Value, AppError> {
     let p: BlocksToMarkdownParams = decode(params)?;
     let blocks: Vec<_> = p.blocks.into_iter().map(inbound::block_node).collect();
     to_value(BlocksToMarkdownResult {
@@ -146,7 +146,7 @@ pub(crate) fn to_markdown(params: &Value, _knowledge: &Knowledge) -> Result<Valu
 }
 
 /// blocks.from_markdown：一段 Markdown 写成块序列。粘贴、导入走这里；块的 ID 是新的。
-pub(crate) fn from_markdown(params: &Value, _knowledge: &Knowledge) -> Result<Value, AppError> {
+pub(crate) fn from_markdown(params: &Value) -> Result<Value, AppError> {
     let p: BlocksFromMarkdownParams = decode(params)?;
     let blocks = wem_knowledge::transform::from_markdown(&p.markdown)
         .map_err(|error| AppError::BadRequest(error.to_string()))?;
@@ -370,11 +370,8 @@ mod tests {
     /// 复制粘贴两头都走内核：Markdown 解析成块，块写回 Markdown，和原文一样。
     #[tokio::test]
     async fn markdown_goes_in_as_blocks_and_comes_back_out_as_the_same_text() {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(root.path());
         let parsed = from_markdown(
             &json!({ "markdown": "## 标题\n\n- 一\n  - 二\n\n```rust\nfn f() {}\n```\n" }),
-            &fixture.knowledge,
         )
         .unwrap();
         assert_eq!(parsed["blocks"][0]["type"], "heading");
@@ -386,7 +383,7 @@ mod tests {
         );
         assert_eq!(parsed["blocks"][2]["props"]["language"], "rust");
 
-        let back = to_markdown(&json!({ "blocks": parsed["blocks"] }), &fixture.knowledge).unwrap();
+        let back = to_markdown(&json!({ "blocks": parsed["blocks"] })).unwrap();
         assert_eq!(
             back["markdown"],
             "## 标题\n\n- 一\n  - 二\n\n```rust\nfn f() {}\n```"

@@ -13,31 +13,27 @@ pub struct HookConfig {
     pub matcher: Option<String>,
 }
 
-impl HookConfig {
-    /// 两边都有名字才比 glob；事件不带工具名（Stop）时不过滤
-    pub fn matches(&self, tool_name: Option<&str>) -> bool {
-        match (&self.matcher, tool_name) {
-            (Some(pattern), Some(name)) => glob_match(pattern, name),
-            _ => true,
-        }
-    }
-}
-
 impl From<HookConfig> for Hook {
     fn from(config: HookConfig) -> Self {
         // matcher 的语义（glob 整名锚定）归业务：翻成判定闭包交给内核，
         // 内核只调它，不认识 glob
-        let applies = config.matcher.clone().map(|pattern| {
-            Arc::new(move |tool_name: Option<&str>| match tool_name {
-                Some(name) => glob_match(&pattern, name),
-                None => true,
-            }) as Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>
+        let applies = config.matcher.map(|pattern| {
+            Arc::new(move |tool_name: Option<&str>| matcher_applies(Some(&pattern), tool_name))
+                as Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>
         });
         Self {
             event: config.event,
             command: config.command,
             applies,
         }
+    }
+}
+
+/// matcher 的判定：两边都有名字才比 glob；事件不带工具名（Stop）时不过滤
+fn matcher_applies(pattern: Option<&str>, tool_name: Option<&str>) -> bool {
+    match (pattern, tool_name) {
+        (Some(pattern), Some(name)) => glob_match(pattern, name),
+        _ => true,
     }
 }
 
@@ -55,27 +51,18 @@ mod tests {
     use super::*;
     use wem_agent_core::agent::hook::{HookDecision, HookEngine};
 
-    fn with_matcher(matcher: Option<&str>) -> HookConfig {
-        HookConfig {
-            event: HookEvent::PreToolUse,
-            command: String::new(),
-            matcher: matcher.map(str::to_string),
-        }
-    }
-
     #[test]
     fn matcher_filters_by_tool_name_only_when_both_sides_have_one() {
-        assert!(with_matcher(None).matches(Some("read_file")));
-        assert!(with_matcher(None).matches(None));
-        let files = with_matcher(Some("file_*"));
-        assert!(files.matches(Some("file_read")));
+        assert!(matcher_applies(None, Some("read_file")));
+        assert!(matcher_applies(None, None));
+        assert!(matcher_applies(Some("file_*"), Some("file_read")));
         assert!(
-            !files.matches(Some("read_file")),
+            !matcher_applies(Some("file_*"), Some("read_file")),
             "glob 整名锚定，不按子串匹配"
         );
-        assert!(with_matcher(Some("*file*")).matches(Some("read_file")));
+        assert!(matcher_applies(Some("*file*"), Some("read_file")));
         assert!(
-            files.matches(None),
+            matcher_applies(Some("file_*"), None),
             "Stop 事件没有工具名，带 matcher 的也跑"
         );
     }

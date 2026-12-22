@@ -40,7 +40,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `temperature` | 采样温度的全局默认。三层取第一个有值的：端点写死的、会话创建时显式给的、这里 | 0.3 | 热重载 |
 | `endpoints` | 端点列表（见下一节）。**空 = 没有可用模型**：daemon 照常启动，只是没有模型可调；界面保存空列表会被拒 | 空 | 热重载 |
 | `routes` | 具名路由：`[routes.auto] = { "endpoints": ["deepseek", "openai"] }`（数组顺序 = 试的顺序，一家失败换下一家） | 空 | 热重载 |
-| `compaction` | 压缩这一路：`compaction.model = "<端点或路由>/<模型>"`（与 `model` 同一种写法）；缺省沿用会话模型 | 空 | 热重载 |
+| `compaction` | 压缩这一路：`compaction.model` 与 `model` 同一种写法（含裸模型名）；写错与 `model` 同一档，注册当场报 `[agent].compaction.model = "…" 无效：…`；缺省或空串才是沿用会话模型 | 空 | 热重载 |
 | `reasoning_effort` / `thinking_enabled` / `thinking_budget` | 思考参数的全局默认（端点同名覆盖） | 无（用服务端默认） | 热重载 |
 | `custom_headers` | 全局静态 HTTP 头；端点的 headers 先占位，同名时全局只补缺、不覆盖 | 空 | 热重载 |
 | `hooks` | 生命周期钩子（`event` / `command` / `matcher`） | 空 | 热重载（整个引擎替换） |
@@ -105,9 +105,13 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 ### 模型与路由的选择串
 
-`[agent].model` 与 `[agent].compaction.model` 都是 `"<端点或路由>/<模型>"`：按第一个 `/` 切开，左边先查 `[routes]` 里的路由名、再查端点 id。写 `"openai/gpt-4o"` = 固定 `openai` 这一家（失败不换）；写 `"auto/gpt-4o"` = 按 `[routes.auto].endpoints` 的顺序逐家试；查不到就点名「不认识的路由/端点：x，可用的是 …」。
+`[agent].model` 与 `[agent].compaction.model` 有三种写法：`"<端点 id>/<模型>"` = 固定那一家（失败不换）；`"<路由名>/<模型>"` = 按 `[routes.<名字>].endpoints` 的顺序逐家试；裸模型名 = 全目录只有一家声明它时用它（多家声明是歧义，报错点名各家、要求写全名）。按第一个 `/` 切开时只有第一段当端点，所以模型 id 自带 `/`（`vendor/model-x`）照原样留在右边。完整规则与各条报错见 `agent-service/03-model-endpoints/01-endpoints-and-selection.md`。
 
-客户端读到的模型清单（`agent.model.list` 的 `models`）与 `/model` 浮层、模型下拉显示的是同一种选择串 `"<端点 id>/<模型>"`（带端点前缀，方便区分同名模型）；切模型与建会话（`sessions.create` 的 `model`）都认这个串，原样发回即可，daemon 落到会话配置里的始终是裸模型名（roster、发给 API 的名字都读它）。
+同一个模型名可以声明在多个端点上（同一端点内重复才算错），路由的候选就是名单里声明了这个模型的那几家，没声明的跳过。
+
+路由名不能与端点 id 同名（撞了的话选择串只会认路由，那个端点就选不到），也不能含 `/`；`[routes.<名字>].endpoints` 至少列一个、列的都得是已配置的端点 id。这几条与选择本身的校验都在注册时查（启动装配、写盘、热重载三处同一个入口）：端点没声明、路由里没人声明、裸模型名多命中都报 `[agent].model = "…" 无效：…` 并点名具体是谁，不拖到第一轮。
+
+客户端读到的模型清单（`agent.model.list` 的 `models`）与 `/model` 浮层、模型下拉显示的是同一种选择串 `"<端点 id>/<模型>"`（带端点前缀，区分同名模型，同名模型在多个端点上就各占一条）；切模型与建会话（`sessions.create` 的 `model`）都认这个串，原样发回即可。daemon 落到会话配置里的是能唯一指到那个模型的最短写法：全目录只有一家声明它时是裸模型名，多家声明同一模型时是 `<端点 id>/<模型>`（roster 与界面照它显示）。
 
 ```json
 {
@@ -125,7 +129,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 ### 报错与迁移（旧键不再被接受）
 
-`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`）都在读取时直接报错，错误里点名旧键与它的新写法。
+`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
 
 ### mcp_servers 列表
 
@@ -184,7 +188,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 
 生效时机是**下一步**：正在跑的一轮不打断，`prepare_step` 每一步都从共享句柄重新解析，所以重载完成后，下一次模型调用就用新配置。
 
-配置界面保存走 `config::file::edit_section`：先构建并应用，成功才落盘；落盘失败就把运行时回滚回旧配置。写盘和热重载共用同一条提交路径，语义不会各写一遍而漂移。
+配置界面保存走 `config::commit::edit_section`：先构建并应用，成功才落盘；落盘失败就把运行时回滚回旧配置。写盘和热重载共用同一条提交路径，语义不会各写一遍而漂移。
 
 **MCP 对齐不在提交链上。** 换运行时成功后，新的 `mcp_servers` 只投给后台的一条对齐循环（`mcp_align` 的 `McpAligner`），保存与热重载立刻返回，不等连接握手和 `tools/list` 发现——配置里躺着几个挂死的端点，保存也不会卡住。同一时刻至多一路对齐在跑；跑的过程中又保存了一次，就等这一轮结束后用最新那份再对齐一次，中间的版本直接丢弃。
 
@@ -215,5 +219,4 @@ flowchart TB
 
 ## 现状里的边界
 
-
-- 并发写没有锁：两个客户端（或客户端与手改文件）同时保存，后写的覆盖先写的。
+- 进程内的两次提交（表单保存与热重载）串行：`config/commit.rs` 的提交锁把「读全文 → 改段 → 应用 → 写回」整段握住，不会互相覆盖，也不会落成「运行时是新的、进程内快照是旧的」。**与手改文件之间仍是读-改-写**：手改与界面保存撞在同一刻，后写的覆盖先写的。

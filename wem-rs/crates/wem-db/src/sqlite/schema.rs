@@ -273,7 +273,7 @@ pub(crate) fn ensure_knowledge_schema(conn: &Connection) -> Result<(), DbInitErr
             what: "读索引表结构的版本",
             source,
         })?;
-    if stored.as_deref() == Some(KNOWLEDGE_SCHEMA_VERSION.to_string().as_str()) {
+    if stored.and_then(|version| version.parse::<u32>().ok()) == Some(KNOWLEDGE_SCHEMA_VERSION) {
         return Ok(());
     }
     // 没有版本号是第一次打开，有而不对是旧结构：两种情况都把表整个换掉——

@@ -129,7 +129,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App)  // 读状态，往 area 这
 flowchart TB
     header["header<br/>你在哪：wem + 模型 + 用了多少上下文"]
     main["主区<br/>对话流 / 观察视图（中间一大块）"]
-    queue["队列区<br/>queue：有排队消息时才显示"]
+    queue["队列区<br/>queue：主视图且有排队消息时才显示"]
     panel["提问面板<br/>panel：模型提问时才显示"]
     input["输入框<br/>input"]
     units["执行单元条<br/>units：谁在跑"]

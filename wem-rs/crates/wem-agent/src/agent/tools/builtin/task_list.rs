@@ -58,7 +58,6 @@ impl Tool for TaskList {
         };
         let tasks = ctx
             .tasks()
-            .clone()
             .list_active_for_agent(&ctx.ident.agent_id)
             .into_iter()
             .filter(|task| {

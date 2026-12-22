@@ -522,6 +522,7 @@ mod tests {
             started_at: None,
             finished_at: None,
             exit_code: None,
+            readiness: Vec::new(),
         };
         app.units.apply_roster(SessionRosterView {
             main_agent: e("main", RosterStatus::Idle),

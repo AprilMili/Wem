@@ -106,9 +106,9 @@ pub struct PendingQuestion {
 }
 
 impl PendingQuestion {
-    /// 由会话快照恢复（断线 / 滞后 / TUI 重启后事件已经丢了，挂起的提问
-    /// 只剩快照这一个来源）。快照只记「问了什么、自动解决窗口多长」——
-    /// 现场一律回到题目起点：用户尚未作答的部分本来就没有记录可言
+    /// 由事件或会话快照起一张空的提问面板（断线 / 滞后 / TUI 重启后，挂起的
+    /// 提问只剩快照这一个来源）。两处都只带「问了什么、自动解决窗口多长」——
+    /// 现场一律从题目起点开始，用户尚未作答的部分本来就没有记录可言
     pub fn from_snapshot(
         questions: Vec<wem_protocol::wire::agent::event::UserQuestionView>,
         auto_resolution_ms: Option<u64>,
@@ -290,6 +290,8 @@ pub struct AgentComm {
     /// 已作答待发送的状态在它自己的 submitted 字段里——同一份数据承载
     /// 「答题中 / 已答待发」两个阶段，面板的存续不另设判据
     pub pending_question: Option<PendingQuestion>,
+    /// 取消起点：取消硬超时的计时起点（本地按键与 PhaseChanged(Cancelling)
+    /// 都记它——别的客户端发起的取消没有本地按键那一下）
     pub cancel_started: Option<Instant>,
     /// 排队中的输入（InputQueued/InputClaimed 事件维护）——
     /// Alt+↑ 逐条撤回编辑；只有用户输入可撤回（机器事件没有「取回」语义）

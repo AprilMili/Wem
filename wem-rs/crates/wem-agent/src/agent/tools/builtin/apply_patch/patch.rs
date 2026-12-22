@@ -96,12 +96,15 @@ pub(super) fn parse_patch(patch: &str) -> Result<Vec<FileOp>, String> {
     Ok(ops)
 }
 
-/// 从 *** Header: path 行提取 path
+/// 从 *** Header: path 行提取 path。
+/// 空路径不算头：*** Update File: 后面什么都没写时，放过去会解析成工作目录本身，
+/// 报错时指向一个模型没写过的目标
 fn parse_header(line: &str, header: &str) -> Option<String> {
     let trimmed = line.trim_start();
     trimmed
         .strip_prefix(header)
         .map(|rest| rest.trim().to_string())
+        .filter(|path| !path.is_empty())
 }
 
 /// 解析 Update File 的 hunks，返回 (hunks, next_line_index)
@@ -452,6 +455,13 @@ garbage
     #[test]
     fn parse_empty_patch_errors() {
         assert!(parse_patch("*** Begin Patch\n*** End Patch").is_err());
+    }
+
+    #[test]
+    fn a_header_without_a_path_is_rejected_with_its_line_number() {
+        let error =
+            parse_patch("*** Begin Patch\n*** Update File:\n-x\n+y\n*** End Patch").unwrap_err();
+        assert!(error.contains("第 2 行"), "{error}");
     }
 
     #[test]

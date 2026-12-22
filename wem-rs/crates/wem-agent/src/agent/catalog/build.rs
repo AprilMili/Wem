@@ -4,12 +4,11 @@
 //! 入口，再组装成目录与路由表。配置文件的读取与热重载在 daemon；
 //! 这里只收合流前的 ModelSettings，不认识产品设置。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::agent::catalog::catalog::Catalog;
 use crate::agent::catalog::declaration::EndpointInfo;
-use crate::agent::catalog::model_settings::ModelSettings;
-use crate::agent::catalog::selection::parse_model_selection;
+use crate::agent::catalog::model_settings::{ModelSettings, RouteConfig};
 
 use crate::agent::config::AgentConfig;
 use wem_agent_core::agent::runtime::ResolveFailure;
@@ -24,23 +23,11 @@ pub(crate) fn resolve_configured(
     registry: &Catalog,
     key: &str,
 ) -> Result<Model, ResolveFailure> {
-    // agent 自己点名的模型：非空按模型名走；空则交给这一版的默认选择（[agent].model）
-    let named_model = if config.model.trim().is_empty() {
-        registry
-            .default_selection()
-            .map(|selection| selection.model.clone())
-            .unwrap_or_default()
-    } else {
-        config.model.clone()
-    };
-    // 窗口/名字都按这个模型查：空模型时它是默认选择的模型（再退默认模型）
-    let (requested, _) = registry.resolve_window(&named_model);
-    let requested = requested.to_string();
-    // 交给 route 的仍是「有没有点名」的原始事实：空 = 走默认选择
+    // 交给 route 的仍是「有没有点名」的原始事实：空 = 走这一版的默认选择（[agent].model）
     let lookup = if config.model.trim().is_empty() {
         ""
     } else {
-        named_model.as_str()
+        config.model.trim()
     };
     match registry.resolve_turn(
         lookup,
@@ -48,23 +35,16 @@ pub(crate) fn resolve_configured(
         config.thinking.as_deref(),
         Some(key),
     ) {
-        Ok((_endpoint, model, api)) => {
-            let Some(capabilities) = registry.capabilities(&model) else {
-                return Err(ResolveFailure {
-                    message: format!("模型 '{model}' 的能力查不到（登记表不一致）"),
-                    requested,
-                    capabilities: None,
-                });
-            };
-            Ok(Model {
-                name: model,
-                api,
-                capabilities,
-            })
-        }
+        Ok(resolved) => Ok(Model {
+            name: resolved.model,
+            api: resolved.api,
+            capabilities: resolved.capabilities,
+        }),
+        // 失败也把「请求的是哪个模型、它声明了什么窗口」交下去：预算按声明窗口算，
+        // 查不到（没注册、裸模型名有歧义）才退全局额度
         Err(message) => Err(ResolveFailure {
-            capabilities: registry.capabilities(&requested),
-            requested,
+            requested: registry.requested_name(lookup).to_string(),
+            capabilities: registry.capabilities(registry.requested_name(lookup)),
             message,
         }),
     }
@@ -73,19 +53,66 @@ pub(crate) fn resolve_configured(
 /// 从模型设置构建目录（装配链唯一入口：daemon 启动装配与热重载都走它）。
 pub fn build_catalog(settings: &ModelSettings) -> Result<Catalog, String> {
     let endpoints = build_endpoints(settings)?;
-    let ids: Vec<String> = endpoints.iter().map(|(_, info)| info.id.clone()).collect();
+    let catalog = Catalog::from_endpoints(endpoints)?;
+    validate_routes(&settings.routes, &catalog.provider_ids())?;
+    let catalog = catalog.with_routes(settings.routes.clone());
+    // [agent].model 在这里就解析成具体选择：写法错、模型没声明、裸模型名多命中都在
+    // 注册时点名（不等第一轮），解析出来的选择一定指到确定的端点或路由
     let selection = if settings.model.trim().is_empty() {
         None
     } else {
-        Some(parse_model_selection(
-            &settings.routes,
-            &ids,
-            settings.model.trim(),
-        )?)
+        Some(
+            catalog
+                .parse_selection(settings.model.trim())
+                .map_err(|error| {
+                    format!(
+                        "[agent].model = \"{}\" 无效：{error}",
+                        settings.model.trim()
+                    )
+                })?,
+        )
     };
-    Ok(Catalog::from_endpoints(endpoints)?
-        .with_routes(settings.routes.clone())
-        .with_default_selection(selection))
+    Ok(catalog.with_default_selection(selection))
+}
+
+/// 路由表自身要立得住：名字能写进选择串（非空、不含 "/"、不跟端点 id 同名），候选端点
+/// 都在配置里、且至少列一个。留到取接口那一轮才炸，用户只会看到「不认识的路由」——
+/// 写的明明就是它
+fn validate_routes(
+    routes: &BTreeMap<String, RouteConfig>,
+    endpoint_ids: &[String],
+) -> Result<(), String> {
+    for (name, route) in routes {
+        if name.trim().is_empty() {
+            return Err("路由名不能为空：[routes] 的键就是选择串 \"/\" 左边那一半".to_string());
+        }
+        if name.contains('/') {
+            return Err(format!(
+                "路由名 '{name}' 含 \"/\"：选择串按第一个 \"/\" 切开，路由名里不能有 \"/\""
+            ));
+        }
+        if endpoint_ids.iter().any(|id| id == name) {
+            return Err(format!(
+                "路由名 '{name}' 与端点 id 同名：选择串 \"{name}/<模型>\" 只会认路由，那个端点就选不到了；改掉其中一个名字"
+            ));
+        }
+        if route.endpoints.is_empty() {
+            return Err(format!(
+                "路由 '{name}' 没列端点：[routes.{name}].endpoints 至少写一个端点 id"
+            ));
+        }
+        if let Some(missing) = route
+            .endpoints
+            .iter()
+            .find(|id| !endpoint_ids.iter().any(|existing| existing == *id))
+        {
+            return Err(format!(
+                "路由 '{name}' 列的端点 '{missing}' 不存在；配置里的端点是：{}",
+                endpoint_ids.join("、")
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 端点条目：EndpointConfig 模板 + 它的端点描述
@@ -96,6 +123,21 @@ fn build_endpoints(settings: &ModelSettings) -> Result<Vec<EndpointRoute>, Strin
 
     let mut providers = Vec::new();
     for info in infos {
+        // 漏了 scheme 的地址（api.deepseek.com）到发请求那一刻才报「连接失败」，看不出是
+        // 配置写错
+        let base_url = info.base_url.trim();
+        if base_url != info.base_url {
+            return Err(format!(
+                "端点 '{}' 的 base_url '{}' 带首尾空白：写成 \"{base_url}\"",
+                info.id, info.base_url
+            ));
+        }
+        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+            return Err(format!(
+                "端点 '{}' 的 base_url '{}' 要以 http:// 或 https:// 开头",
+                info.id, info.base_url
+            ));
+        }
         let headers = merge_headers(settings, &info);
         if let Some((name, _)) = headers
             .iter()
@@ -183,6 +225,13 @@ mod tests {
         ModelSettings::default()
     }
 
+    fn catalog_error(result: Result<Catalog, String>) -> String {
+        match result {
+            Ok(_) => panic!("expected catalog error"),
+            Err(error) => error,
+        }
+    }
+
     fn deepseek_like() -> EndpointInfo {
         EndpointInfo {
             id: "deepseek".into(),
@@ -200,6 +249,16 @@ mod tests {
             env_http_headers: Default::default(),
             models: vec![test_model("deepseek-v4-flash", None)],
             allow_empty_signature: false,
+        }
+    }
+
+    /// 与 deepseek_like 声明同一批模型的第二家端点（路由 failover 的另一头）
+    fn gateway_like() -> EndpointInfo {
+        EndpointInfo {
+            id: "gateway".into(),
+            name: "Gateway".into(),
+            base_url: "https://gateway.invalid".into(),
+            ..deepseek_like()
         }
     }
 
@@ -261,5 +320,132 @@ mod tests {
         assert_eq!(endpoint.reasoning_effort.as_deref(), Some("max"));
         // 局域 None → 全局兜底
         assert_eq!(endpoint.thinking_budget, Some(2048));
+    }
+
+    /// 端点要写一个 http(s) 地址：漏了 scheme 的地址到发请求那一刻才报「连接失败」
+    #[test]
+    fn endpoint_base_url_must_be_http() {
+        let mut cfg = settings();
+        let mut info = deepseek_like();
+        info.base_url = "api.deepseek.com".into();
+        cfg.endpoints = vec![info];
+        let error = catalog_error(build_catalog(&cfg));
+        assert!(
+            error.contains("deepseek") && error.contains("base_url"),
+            "{error}"
+        );
+        assert!(error.contains("http"), "{error}");
+    }
+
+    /// 路由表自身的错在注册时按名字点名：同名、候选端点不存在、没列端点
+    #[test]
+    fn invalid_routes_are_rejected_by_name() {
+        let mut cfg = settings();
+        cfg.endpoints = vec![deepseek_like()];
+        cfg.routes.insert(
+            "deepseek".into(),
+            RouteConfig {
+                endpoints: vec!["deepseek".into()],
+            },
+        );
+        let error = catalog_error(build_catalog(&cfg));
+        assert!(
+            error.contains("同名") && error.contains("deepseek"),
+            "{error}"
+        );
+
+        let mut cfg = settings();
+        cfg.endpoints = vec![deepseek_like()];
+        cfg.routes.insert(
+            "auto".into(),
+            RouteConfig {
+                endpoints: vec!["nope".into()],
+            },
+        );
+        let error = catalog_error(build_catalog(&cfg));
+        assert!(error.contains("auto") && error.contains("nope"), "{error}");
+        assert!(error.contains("deepseek"), "要点名列可用的端点：{error}");
+
+        let mut cfg = settings();
+        cfg.endpoints = vec![deepseek_like()];
+        cfg.routes.insert("auto".into(), RouteConfig::default());
+        let error = catalog_error(build_catalog(&cfg));
+        assert!(error.contains("auto"), "{error}");
+    }
+
+    /// [agent].model 点名的模型要真有端点声明：模型名写错在注册时点名，不等到第一轮
+    #[test]
+    fn a_default_selection_naming_an_unknown_model_is_rejected_by_name() {
+        let mut cfg = settings();
+        cfg.endpoints = vec![deepseek_like()];
+        cfg.model = "deepseek/deepseek-v5".into();
+        let error = catalog_error(build_catalog(&cfg));
+        assert!(error.contains("[agent].model"), "{error}");
+        assert!(error.contains("端点 'deepseek'"), "{error}");
+        assert!(error.contains("deepseek-v5"), "{error}");
+        assert!(
+            error.contains("deepseek-v4-flash"),
+            "要点名这个端点声明了什么：{error}"
+        );
+
+        // 点名的端点与模型都对得上时才通过
+        cfg.model = "deepseek/deepseek-v4-flash".into();
+        assert!(build_catalog(&cfg).is_ok());
+    }
+
+    /// [agent].model 写裸模型名：全目录唯一命中就落到声明它的那个端点
+    #[test]
+    fn a_unique_bare_model_name_in_agent_model_is_accepted() {
+        use crate::agent::catalog::{ModelSelection, ModelSelectionPath};
+
+        let mut cfg = settings();
+        cfg.endpoints = vec![deepseek_like()];
+        cfg.model = "deepseek-v4-flash".into();
+        let catalog = build_catalog(&cfg).expect("裸模型名唯一命中应通过");
+        assert_eq!(
+            catalog.default_selection(),
+            Some(&ModelSelection {
+                path: ModelSelectionPath::Endpoint("deepseek".into()),
+                model: "deepseek-v4-flash".into(),
+            })
+        );
+    }
+
+    /// 同名模型声明在两个端点上、路由列两家：这正是 failover 的配置，注册通过；
+    /// 裸模型名有歧义，注册期就点名两家让人写全名（不等第一轮）
+    #[test]
+    fn a_route_over_two_endpoints_declaring_the_same_model_is_legal() {
+        use crate::agent::catalog::{ModelSelection, ModelSelectionPath};
+
+        let mut cfg = settings();
+        cfg.endpoints = vec![deepseek_like(), gateway_like()];
+        cfg.routes.insert(
+            "auto".into(),
+            RouteConfig {
+                endpoints: vec!["deepseek".into(), "gateway".into()],
+            },
+        );
+
+        cfg.model = "auto/deepseek-v4-flash".into();
+        let catalog = build_catalog(&cfg).expect("同名模型两端点 + 路由应合法");
+        assert_eq!(
+            catalog.default_selection(),
+            Some(&ModelSelection {
+                path: ModelSelectionPath::Route("auto".into()),
+                model: "deepseek-v4-flash".into(),
+            })
+        );
+        assert_eq!(
+            catalog.list_models(),
+            vec!["deepseek/deepseek-v4-flash", "gateway/deepseek-v4-flash"],
+            "同名模型在清单里各占一条（带端点前缀）"
+        );
+
+        cfg.model = "deepseek-v4-flash".into();
+        let error = catalog_error(build_catalog(&cfg));
+        assert!(error.contains("[agent].model"), "{error}");
+        assert!(error.contains("deepseek"), "{error}");
+        assert!(error.contains("gateway"), "{error}");
+        assert!(error.contains("请写"), "要点明怎么写全名：{error}");
     }
 }

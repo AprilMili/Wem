@@ -12,11 +12,25 @@ pub enum AgentError {
     #[error("Model API request failed: {0}")]
     ModelApiError(String),
 
-    #[error("Event log write failed: {0}")]
-    EventLog(String),
+    /// 这一步的模型路由不上（模型未注册、没有对应端点）：没有请求可发。里层是
+    /// 业务给的原文（点名请求的模型 + 可用模型清单），原样显示、不套壳
+    #[error("{0}")]
+    ModelRouteFailed(String),
 
-    #[error("Stream processing failed: {0}")]
+    /// 这一步的上下文装不下、压不成（组装判定的「不许发送」）：请求没发出去。
+    /// 里层是业务给的原文（已用 / 上限 / 原因）
+    #[error("{0}")]
+    ContextNotSent(String),
+
+    /// 流这一路没走成：读空了没拿到任何产出（里层是底层错误原文），或断流但已
+    /// 把产出落盘保全（里层是给用户的提示原文）。原样显示、不套壳
+    #[error("{0}")]
     StreamError(String),
+
+    /// 本轮被循环自己叫停（连续多步工具调用全部失败、模型连续多次返回不完整的
+    /// 工具调用）：防它死循环烧 token。里层是给用户看的停机说明原文
+    #[error("{0}")]
+    Stopped(String),
 
     /// 内部错误（panic 隔离的出口；正常路径不应产生）
     #[error("Internal error: {0}")]

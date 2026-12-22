@@ -1,7 +1,6 @@
 //! 文档在工作空间里的来去：新建、改标题、换文件夹、删除。
 //! 每个动作都是一次存盘加一次重建索引，文件名按标题定。
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::tree::DocTree;
@@ -50,13 +49,7 @@ impl Workspace {
             path: directory,
             source,
         })?;
-        let name = file_name(
-            &self.root,
-            folder,
-            &package.doc.title,
-            &package.doc.id,
-            &mut BTreeSet::new(),
-        );
+        let name = file_name(&self.root, folder, &package.doc.title, &package.doc.id);
         let path = relative_string(&folder.join(name));
         let absolute = self.root.join(&path);
         package

@@ -8,9 +8,31 @@ use crate::agent::tools::{AgentToolSet, EventSink, ToolEntry};
 use super::ToolGate;
 use super::{ClearedCall, ToolFootprint, merge_notes, usage_hint_for};
 
+/// 参数用不了的拒绝：说清楚哪里不对，再附这个工具的正确用法——校验不过最
+/// 常见的原因就是参数形状不对，模型下一轮自己改对
+fn invalid<'a>(call: &'a PendingToolCall, tool_set: &AgentToolSet, what: String) -> Scheduled<'a> {
+    let usage = usage_hint_for(tool_set, &call.name)
+        .map(|hint| format!("\n{hint}"))
+        .unwrap_or_default();
+    Scheduled::Refused {
+        call,
+        refusal: Refusal::Invalid(format!("{what}\n{usage}")),
+        footprint: ToolFootprint::default(),
+    }
+}
+
+/// 判定阶段的「调用开始了」事件：客户端先挂出卡片，结果随 ToolCallEnd 补齐
+fn tool_call_begin(call: &PendingToolCall, args: serde_json::Value) -> AgentUpdate {
+    AgentUpdate::ToolCallBegin {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        args,
+    }
+}
+
 /// 一次调用判定的去向。能不能跑只在这里出结论，执行阶段照着它走
 pub(super) enum Scheduled<'a> {
-    /// 过了权限门：可以执行（默认与同批的其他调用并行，见 run_parallel）
+    /// 过了权限门：可以执行（默认与同批的其他调用并行，见 run_calls）
     Cleared { cleared: ClearedCall<'a> },
     /// 要先问用户（审批通过后才换成 ClearedCall）
     Ask {
@@ -24,6 +46,18 @@ pub(super) enum Scheduled<'a> {
         refusal: Refusal,
         footprint: ToolFootprint,
     },
+}
+
+impl Scheduled<'_> {
+    /// 这条调用声明要碰的路径面，不执行的没有。同一批里相交的那些按声明顺序
+    /// 串行（见 run_calls）——要不要审批不影响它在链上的位置
+    pub(super) fn footprint(&self) -> Option<&ToolFootprint> {
+        match self {
+            Self::Cleared { cleared } => Some(&cleared.footprint),
+            Self::Ask { call, .. } => Some(&call.footprint),
+            Self::Refused { .. } => None,
+        }
+    }
 }
 
 /// 不执行的三种来由：各自的措辞与计数档位不同
@@ -60,7 +94,13 @@ impl<'a> CandidateCall<'a> {
 }
 
 impl ToolGate {
-    /// 第一步，拿着权限闸门的锁：解析并校验参数，再查权限引擎
+    /// 第一步：解析并校验参数、抽能力事实，再让权限引擎判。
+    ///
+    /// 引擎的锁只圈住第二趟（纯判决，中间没有 await）：第一趟要广播事件，而
+    /// emit 是 async、实现可能真 await——把 emit 关在临界区里，同会话别的 agent
+    /// 的审批（apply_approval 也要这把锁）就得等一次事件回调。整批仍在一把锁里
+    /// 判完：同批各条看到同一份规则，不会一条按旧规则要问、另一条按刚落下的
+    /// session allow 直接放行
     pub(super) async fn judge_calls<'a>(
         &self,
         tool_calls: &'a [PendingToolCall],
@@ -68,11 +108,11 @@ impl ToolGate {
         working_dir: &std::path::Path,
     ) -> (Vec<Scheduled<'a>>, Vec<(CandidateCall<'a>, Decision)>) {
         let mut scheduled = Vec::with_capacity(tool_calls.len());
-        let mut candidates = Vec::with_capacity(tool_calls.len());
-        let mut gate = self.components.permission.lock().await;
+        // 第一趟（不持锁）：解析、归一、校验、抽事实——都不需要权限引擎
+        let mut prepared = Vec::with_capacity(tool_calls.len());
         for call in tool_calls {
             // 先救能救的（双编码、尾巴脏、空参）。救不回来的是半截 JSON，输出被截断，
-            // 结果不可预期，判错回传让模型重发。此判定只此一处，上游不再预过滤
+            // 结果不可预期，判错回传让模型重发
             let (mut args, mut note) = match crate::agent::tools::args::parse(&call.args_json) {
                 Ok(parsed) => (
                     parsed.value,
@@ -93,25 +133,28 @@ impl ToolGate {
                     );
                     self.components
                         .sink
-                        .emit(AgentUpdate::ToolCallBegin {
-                            id: call.id.clone(),
-                            name: call.name.clone(),
-                            args: serde_json::Value::Null,
-                        })
+                        .emit(tool_call_begin(call, serde_json::Value::Null))
                         .await;
-                    let usage = usage_hint_for(tool_set, &call.name)
-                        .map(|hint| format!("\n{hint}"))
-                        .unwrap_or_default();
-                    scheduled.push(Scheduled::Refused {
+                    scheduled.push(invalid(
                         call,
-                        refusal: Refusal::Invalid(format!(
-                            "参数无效（疑似输出被截断）：{error}。请重新发起该调用\n{usage}"
-                        )),
-                        footprint: ToolFootprint::default(),
-                    });
+                        tool_set,
+                        format!("参数无效（疑似输出被截断）：{error}。请重新发起该调用"),
+                    ));
                     continue;
                 }
             };
+            // 顶层不是对象就到此为止：解析器只负责把字符串读成值，「工具的参数是
+            // JSON 对象」是交给任何工具之前的契约，执行门自己守住它——上游怎么调
+            // 都到不了工具本体
+            if !args.is_object() {
+                self.components.sink.emit(tool_call_begin(call, args)).await;
+                scheduled.push(invalid(
+                    call,
+                    tool_set,
+                    "参数不是 JSON 对象。请重新发起该调用".to_string(),
+                ));
+                continue;
+            }
             // 参数形状归一（单数 path 变成 files 的第一项这类）：由工具自己声明，
             // 搬过就并进同一份提示。未知工具没有声明可跑，事件照旧先发
             let known = tool_set.get(&call.name);
@@ -123,11 +166,7 @@ impl ToolGate {
 
             self.components
                 .sink
-                .emit(AgentUpdate::ToolCallBegin {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    args: args.clone(),
-                })
+                .emit(tool_call_begin(call, args.clone()))
                 .await;
 
             let Some(entry) = known else {
@@ -147,14 +186,7 @@ impl ToolGate {
 
             // 校验排在权限之前。失败回灌模型并附用法：校验不过最常见的原因就是参数形状不对
             if let Err(message) = entry.tool().validate_input(&args) {
-                scheduled.push(Scheduled::Refused {
-                    call,
-                    refusal: Refusal::Invalid(format!(
-                        "{message}\n{}",
-                        crate::agent::tools::args::usage_hint(entry.tool())
-                    )),
-                    footprint: ToolFootprint::default(),
-                });
+                scheduled.push(invalid(call, tool_set, message));
                 continue;
             }
 
@@ -162,35 +194,42 @@ impl ToolGate {
             // 同一份事实也是审计要记的东西，判定完随调用带下去
             let paths = entry.path_targets(&args, working_dir);
             let command = entry.command_target(&args);
-            let decision = gate.check(&ToolFacts {
-                name: &call.name,
-                paths: &paths,
-                command: command.as_deref(),
-                provider_verdict: entry.provider_verdict().cloned(),
+            prepared.push(CandidateCall {
+                call,
+                entry,
+                args,
+                note,
+                footprint: ToolFootprint { paths, command },
             });
-            let footprint = ToolFootprint { paths, command };
+        }
+        // 第二趟（只在判决时持锁）：整批一次判完，判决之外的活一样都不做
+        let mut candidates = Vec::with_capacity(prepared.len());
+        let mut gate = self.components.permission.lock().await;
+        for candidate in prepared {
+            let decision = gate.check(&ToolFacts {
+                name: &candidate.call.name,
+                paths: &candidate.footprint.paths,
+                command: candidate.footprint.command.as_deref(),
+                provider_verdict: candidate.entry.provider_verdict.clone(),
+            });
             match decision {
                 Decision::Deny { .. } => scheduled.push(Scheduled::Refused {
-                    call,
-                    refusal: Refusal::Denied(format!("Permission denied for tool: {}", call.name)),
-                    footprint,
+                    call: candidate.call,
+                    refusal: Refusal::Denied(format!(
+                        "Permission denied for tool: {}",
+                        candidate.call.name
+                    )),
+                    footprint: candidate.footprint,
                 }),
-                decision => candidates.push((
-                    CandidateCall {
-                        call,
-                        entry,
-                        args,
-                        note,
-                        footprint,
-                    },
-                    decision,
-                )),
+                decision => candidates.push((candidate, decision)),
             }
         }
         (scheduled, candidates)
     }
-    /// 第二趟，锁外：跑 PreToolUse 钩子，把它的结论和权限引擎的判定合成一条。
-    /// 询问只有一条通道，一次只等一个审批，所以在这里一次问清，执行时不再把关
+    /// 锁外（judge_calls 之后）：跑 PreToolUse 钩子，把它的结论与引擎的判定合成
+    /// 一条。钩子只能收紧：Block 直接拒绝，Ask 只在引擎没在问时补上（引擎那份
+    /// 带着命中的规则，理由更完整，不叠第二问）。放行的在这里换成可执行的形态，
+    /// 要问的带上提问载荷——执行阶段不再把关
     pub(super) async fn apply_pre_hooks<'a>(
         &self,
         candidates: Vec<(CandidateCall<'a>, Decision)>,
@@ -207,15 +246,6 @@ impl ToolGate {
                 note,
                 footprint,
             } = candidate;
-            // 引擎已经拒绝：钩子只能收紧，收不动一个拒绝，脚本不必再跑
-            if let Decision::Deny { .. } = decision {
-                scheduled.push(Scheduled::Refused {
-                    call,
-                    refusal: Refusal::Denied(format!("Permission denied for tool: {}", call.name)),
-                    footprint,
-                });
-                continue;
-            }
             // 脚本做实质检查（拦命令、审参数）要看得见上下文
             let payload = serde_json::json!({
                 "event": "pre_tool_use",
@@ -253,9 +283,9 @@ impl ToolGate {
                 }
                 crate::agent::hook::HookDecision::Pass => {}
             }
-            // 引擎已放行：凭据就在判决里，调用当场换成可执行的形态
-            if let Decision::Allow { clearance, .. } = decision {
-                scheduled.push(Scheduled::Cleared {
+            match decision {
+                // 引擎已放行：凭据就在判决里，调用当场换成可执行的形态
+                Decision::Allow { clearance, .. } => scheduled.push(Scheduled::Cleared {
                     cleared: ClearedCall {
                         clearance,
                         entry,
@@ -264,17 +294,12 @@ impl ToolGate {
                         note,
                         footprint,
                     },
-                });
-                continue;
-            }
-            // 只剩 Ask：Deny 与 Allow 在上面已经出局
-            if let Decision::Ask {
-                message,
-                reason,
-                suggestions,
-            } = decision
-            {
-                scheduled.push(Scheduled::Ask {
+                }),
+                Decision::Ask {
+                    message,
+                    reason,
+                    suggestions,
+                } => scheduled.push(Scheduled::Ask {
                     call: CandidateCall {
                         call,
                         entry,
@@ -287,7 +312,12 @@ impl ToolGate {
                         reason,
                         suggestions,
                     },
-                });
+                }),
+                // 引擎的拒绝在判定那一趟就出了结果（judge_calls），不进钩子这一趟；
+                // 留着这一臂是为了让上层加决策档位时这里编译不过，而不是悄悄少一条结果
+                Decision::Deny { .. } => {
+                    unreachable!("denied calls are refused during judging, before the hook pass")
+                }
             }
         }
     }

@@ -96,51 +96,43 @@ impl ComponentSet {
 
 // ─── 按路由解析 ────────────────────────────────────────────────────────
 
-/// 当前路由解析出的模型与上下文预算。Turn 开始时解析一次、Turn 内不变；
-/// 模型切换落地后也解析一次，用来立刻广播新预算
+/// 当前路由解析出的模型与上下文预算。Turn 开始与每个 step 边界各解析一次
+///（loop_runner::resolve_step_model）；模型切换落地后也解析一次，用来立刻广播新预算
 #[derive(Clone)]
 pub struct ResolvedModel {
     pub model: String,
-    /// 协议适配器；None = 模型未注册
-    pub api: Option<Arc<dyn crate::model::ModelApi>>,
+    pub api: Arc<dyn crate::model::ModelApi>,
     pub context_budget_tokens: u32,
 }
 
 impl ComponentSet {
     /// 按关联键问选择器要模型，窗口取模型声明、配置上限只能往小收。
-    /// 路由失败时预算按失败回报里带的窗口算（没有就按默认），下游照常报「模型未注册」
-    pub fn resolve_model(&self, agent_key: &str, context_max_tokens: Option<u32>) -> ResolvedModel {
-        let (model, api, model_window) = match self.model.resolve(agent_key) {
-            Ok(route) => (
-                route.name,
-                Some(route.api),
-                Some(route.capabilities.context_window),
-            ),
+    /// 路由失败交回业务给的那句原因（含可用模型清单）——内核不自己编一句，也不
+    /// 产出「没有接口」的半份路由：解析不出就没有这一步，组装与调用都不发生
+    pub fn resolve_model(
+        &self,
+        agent_key: &str,
+        context_max_tokens: Option<u32>,
+    ) -> Result<ResolvedModel, String> {
+        let route = match self.model.resolve(agent_key) {
+            Ok(route) => route,
             Err(failure) => {
-                // 路由失败的原因要留痕：模型未注册或没有对应端点，
-                // 下游 generate_model_output 只报「模型未注册」，因只在日志里
                 tracing::warn!(
                     model = %failure.requested,
                     %failure.message,
                     "模型路由失败"
                 );
-                (
-                    failure.requested,
-                    None,
-                    failure
-                        .capabilities
-                        .map(|capabilities| capabilities.context_window),
-                )
+                return Err(failure.message);
             }
         };
-        ResolvedModel {
-            model,
-            api,
+        Ok(ResolvedModel {
+            model: route.name,
+            api: route.api,
             context_budget_tokens: effective_context_budget_tokens(
-                model_window,
+                Some(route.capabilities.context_window),
                 context_max_tokens,
             ),
-        }
+        })
     }
 }
 
@@ -187,5 +179,36 @@ mod tests {
 
         replace(&handle, Arc::new(empty()));
         assert!(!Arc::ptr_eq(&before, &load(&handle)), "换过就是新的一份");
+    }
+
+    /// 路由失败原样交回业务给的那句原因（点名请求的模型 + 可用清单），不产出
+    /// 一份没有接口的路由
+    #[test]
+    fn a_failed_route_returns_the_reason_the_selector_gave() {
+        struct NoModel;
+
+        impl ModelSelector for NoModel {
+            fn resolve(
+                &self,
+                _: &str,
+            ) -> Result<crate::model::Model, crate::agent::runtime::ResolveFailure> {
+                Err(crate::agent::runtime::ResolveFailure {
+                    requested: "ghost".into(),
+                    capabilities: None,
+                    message: "模型 'ghost' 未注册（没有端点声明它）；可用的模型：mock-1".into(),
+                })
+            }
+        }
+        let components = ComponentSet::new(
+            Arc::new(NoModel),
+            Arc::new(crate::tests::TestContextFactory),
+            Arc::new(crate::tests::TestPrompt::default()),
+        );
+
+        assert_eq!(
+            components.resolve_model("", None).err(),
+            Some("模型 'ghost' 未注册（没有端点声明它）；可用的模型：mock-1".to_string()),
+            "失败原因不能丢在日志里"
+        );
     }
 }

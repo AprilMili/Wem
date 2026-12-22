@@ -50,11 +50,7 @@ pub fn data_root() -> PathBuf {
     if is_dev() {
         return dev_data_root();
     }
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
-    home.join(".wem")
+    wem_home()
 }
 
 /// 开发模式的数据根：可执行文件所属文件夹（从 exe 往上找含 .git 的目录，
@@ -154,7 +150,7 @@ fn within(base: &std::path::Path, joined: &std::path::Path) -> bool {
 
 /// 去掉 Windows 的长路径 / 设备前缀（`\\?\`、`\\.\`）：它不是路径的一部分，
 /// 只是 canonicalize 的一种写法
-fn strip_verbatim(path: &std::path::Path) -> PathBuf {
+pub(super) fn strip_verbatim(path: &std::path::Path) -> PathBuf {
     let text = path.to_string_lossy();
     match text
         .strip_prefix(r"\\?\")
@@ -205,11 +201,16 @@ pub fn config_path() -> PathBuf {
 
 /// wem 全局配置目录（~/.wem；多端一致的 USERPROFILE/HOME 解析）
 pub fn wem_home() -> PathBuf {
-    let home = std::env::var("USERPROFILE")
+    home_dir().join(".wem")
+}
+
+/// 用户主目录。两个环境变量都没有（服务环境里跑）时退回当前目录，
+/// 和开发模式找不到 .git 时退回启动目录同一个道理
+fn home_dir() -> PathBuf {
+    std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join(".wem")
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
 }
 
 /// 全局助手的默认工作区（~/.wem/workspace；相对路径的草稿/临时产物落点，

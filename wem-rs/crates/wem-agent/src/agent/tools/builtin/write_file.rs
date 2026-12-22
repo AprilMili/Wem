@@ -101,15 +101,13 @@ impl Tool for FileWrite {
         let agent = ctx.ident.agent_id.as_str();
         let _ = self.edit_snapshots.open_point(scope, agent);
         let _ = self.edit_snapshots.save_file(scope, agent, &path);
-        // 原文读出供 diff 回显；读不到 = 新建文件，无 diff
+        // 原文读出供 diff 回显。存在与否单独取：读不成文本（二进制旧内容）的既有文件
+        // 也走覆盖写，报成「新建」会让模型以为覆盖没有发生
+        let existed = tokio::fs::try_exists(&path).await.unwrap_or(false);
         let original = tokio::fs::read_to_string(&path).await.ok();
 
-        if let Some(parent) = path.parent()
-            && let Err(e) = tokio::fs::create_dir_all(parent).await
-        {
-            return ToolResult::soft_error(format!("Failed to create dirs: {}", e));
-        }
-        // 与 fs.write 共用同一个原子写：临时文件 + rename，落盘不会出现半截文件
+        // 与 fs.write 共用同一个原子写：临时文件 + rename，落盘不会出现半截文件；
+        // 父目录也由它建，建目录与写文件是同一步
         match crate::agent::tools::shared::atomic_write(&path, args.content.as_bytes()) {
             Ok(()) => {
                 crate::agent::tools::shared::edit_guard::touch_after_edit(
@@ -119,19 +117,24 @@ impl Tool for FileWrite {
                 )
                 .await;
                 // 覆盖写回带 diff（模型自查改了什么，与 apply_patch 同款回显）
-                let body = match &original {
-                    Some(old) if old != &args.content => format!(
+                let body = match (&original, existed) {
+                    (Some(old), _) if old != &args.content => format!(
                         "Written {} bytes to {}:\n{}",
                         args.content.len(),
                         path.display(),
                         crate::agent::tools::shared::edit_guard::compute_diff(old, &args.content),
                     ),
-                    Some(_) => format!(
+                    (Some(_), _) => format!(
                         "Written {} bytes to {} (content unchanged)",
                         args.content.len(),
                         path.display()
                     ),
-                    None => format!(
+                    (None, true) => format!(
+                        "Written {} bytes to {} (previous content was not text; no diff)",
+                        args.content.len(),
+                        path.display()
+                    ),
+                    (None, false) => format!(
                         "Written {} bytes to {} (new file)",
                         args.content.len(),
                         path.display()
@@ -207,5 +210,44 @@ mod tests {
             .await;
         assert!(!r.is_error());
         assert!(r.content.contains("new file"), "{}", r.content);
+    }
+
+    /// 覆盖一个非文本的既有文件：不给 diff，但也不能报成「新建」——
+    /// 那会让模型以为这次调用没有覆盖任何东西
+    #[tokio::test]
+    async fn overwriting_a_binary_file_is_not_reported_as_a_new_file() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let target = dir.path().join("blob.bin");
+        std::fs::write(&target, [0xff, 0xfe, 0x00]).unwrap();
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = crate::tests::test_ctx(dir.path(), sessions_root.path());
+        let tool = FileWrite {
+            file_tracker: std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            edit_snapshots: std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            prompt: std::sync::Arc::new(DefaultPrompt),
+        };
+        let bytes = std::fs::read(&target).unwrap();
+        tool.file_tracker.touch(
+            "main",
+            &target,
+            &ctx.env.working_dir,
+            bytes.len() as u64,
+            crate::agent::storage::file_tracker::content_hash(&bytes),
+        );
+
+        let r = tool
+            .execute(
+                serde_json::json!({"path": "blob.bin", "content": "text now"}),
+                &ctx,
+            )
+            .await;
+
+        assert!(!r.is_error(), "{}", r.content);
+        assert!(
+            r.content.contains("previous content was not text"),
+            "{}",
+            r.content
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "text now");
     }
 }

@@ -225,12 +225,13 @@ impl Session {
             None => {
                 current
                     .catalog
-                    .resolve_route(
+                    .resolve_turn(
                         &agent_config.model,
                         agent_config.temperature,
                         agent_config.thinking.as_deref(),
+                        None,
                     )?
-                    .1
+                    .api
             }
         };
 

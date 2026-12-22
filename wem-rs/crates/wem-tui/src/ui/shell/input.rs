@@ -91,10 +91,14 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         if app.phase.is_busy() {
             // 跑着的时候说清楚回车是入队（steer：下一步并入当前轮），
             // 而不是打断正在进行的那一步
-            Some(if app.agent.queued_inputs.is_empty() {
+            // 取回键只在排队区真的显示着的时候提：观察子 agent 时主队列既不
+            // 显示也不响应（判据与排队区同一个），提它就是假话
+            Some(if crate::ui::shell::queue::height(app) > 0 {
+                " 回车提交，Alt+↑ 取回排队消息".to_string()
+            } else if app.is_main_queue_shown() {
                 " 回车提交，下一步并入本轮（Alt+↑ 取回）".to_string()
             } else {
-                " 回车提交，Alt+↑ 取回排队消息".to_string()
+                " 回车提交，下一步并入本轮".to_string()
             })
         } else {
             // 换行键写 Alt+Enter 而不是 Shift+Enter：Windows Terminal 在 VT 输入模式下
@@ -219,5 +223,39 @@ mod tests {
         let title = title_text(&terminal);
         assert!(!title.contains("Esc/Ctrl+C"), "中断提示不占框顶: {title}");
         assert!(!title.contains("等待模型响应"), "静默原因不占框顶: {title}");
+    }
+
+    /// 输入引导里的取回键跟着排队区走：观察子 agent 时输入发给它，主 agent 的
+    /// 队列既不显示也不响应，引导语里不能再提「Alt+↑ 取回」
+    #[tokio::test]
+    async fn the_queue_hint_follows_the_view() {
+        use crate::app::ObserveTarget;
+        use crate::tests::screen_row;
+
+        fn hint(app: &mut crate::app::App) -> String {
+            let area = Rect::new(0, 0, 80, 3);
+            let mut terminal = Terminal::new(TestBackend::new(80, 3)).unwrap();
+            terminal.draw(|f| render(f, app, area)).unwrap();
+            // 宽字符在缓冲里占两格、第二格是空白：比对前去掉所有空白
+            screen_row(terminal.backend().buffer(), 1)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        }
+
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        app.input_focused = true;
+        let main = hint(&mut app);
+        assert!(
+            main.contains("下一步并入本轮"),
+            "主视图照常说清回车去向: {main}"
+        );
+        assert!(main.contains("取回"), "主视图照常提示取回键: {main}");
+
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        let sub = hint(&mut app);
+        assert!(sub.contains("回车提交，下一步并入本轮"), "{sub}");
+        assert!(!sub.contains("取回"), "子 agent 视图不提取回键: {sub}");
     }
 }

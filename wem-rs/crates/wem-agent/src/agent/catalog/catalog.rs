@@ -1,9 +1,10 @@
-//! 模型声明与路由表。
+//! 模型目录：类型、从端点声明登记、索引的读法。
 //!
-//! 从各 EndpointInfo 建出「模型名到端点配置」的路由：模型名 → 走哪条 wire
-//! （EndpointConfig 模板）+ 声明的上下文预算。每个 Turn 开始时取一份配置模板，
-//! 写入本次模型和会话级生成参数，再交给造法得到这一轮用的 Provider。
-//! 造实例是 factory 的事：登记表只交出配置模板，不认识具体的协议。
+//! 从各 EndpointInfo 建出「(端点, 模型) → 端点配置」的表：同一个模型名可以声明在
+//! 多个端点上（路由 failover 的前提），端点 id 把同名模型分开。造实例是 factory 的
+//! 事：登记表只交出配置模板，不认识具体的协议。
+//!
+//! 名字怎么在表里落地在 resolve，取这一轮的模型接口在 api，报错文案在 errors。
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -12,23 +13,23 @@ use wem_agent_core::model::ModelCapabilities;
 use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiFactory};
 use wem_agent_core::model::{ModelApiKind, build_model_api, normalize_model};
 
+use super::declaration::EndpointInfo;
+use super::errors::missing_capability;
+use super::model_settings::RouteConfig;
+use super::selection::ModelSelection;
+
 /// 默认的造法：按报文种类现造。它只是把 `build_model_api` 包成一个 `ModelApiFactory`
 fn default_factory() -> Arc<dyn ModelApiFactory> {
     Arc::new(|kind: ModelApiKind, config: &EndpointConfig| build_model_api(kind, config.clone()))
 }
 
-use super::declaration::EndpointInfo;
-use super::model_settings::RouteConfig;
-use super::route::{AutoRouteProvider, Credential, Endpoint};
-use super::selection::{ModelSelection, ModelSelectionPath};
-
 #[derive(Clone)]
 pub struct ModelEntry {
-    config: EndpointConfig,
+    pub(super) config: EndpointConfig,
     pub info: EndpointInfo,
-    model: String,
+    pub(super) model: String,
     /// 注册时校验过的能力声明：只有声明过的值，不再从别处兜底
-    capabilities: ModelCapabilities,
+    pub(super) capabilities: ModelCapabilities,
 }
 
 impl ModelEntry {
@@ -38,33 +39,44 @@ impl ModelEntry {
     }
 }
 
+/// 一次解析的结果：这一轮用哪个模型（名字与能力按首选条目算）+ 交给内核的接口。
+///
+/// 交给内核的始终是一个 `ModelApi`；`endpoint` 是自报家门的名字（固定端点与裸模型
+/// 是端点 id，路由是路由名）。
+pub struct ResolvedTurn {
+    pub endpoint: String,
+    pub model: String,
+    pub capabilities: ModelCapabilities,
+    pub api: Arc<dyn ModelApi>,
+}
+
+/// 目录里的模型键：端点 id + 归一模型名
+type ModelKey = (String, String);
+
 #[derive(Clone)]
 pub struct Catalog {
-    entries: HashMap<String, ModelEntry>,
-    /// 规范化选择串（`<端点 id>/<模型>`）→ entries 的键：带前缀的输入一次查到条目。
-    /// 模型 id 可以含 `/`，端点 id 不含，所以左边的端点 id 与模型部分按第一个 `/` 分开
-    selection_keys: HashMap<String, String>,
-    /// 配置注册的端点（按配置里的顺序；auto 与「指定某家」的候选就是它们）
-    endpoints: Vec<(EndpointConfig, EndpointInfo)>,
+    /// 端点 id → 归一模型名 → 条目。同一个模型名可以出现在多个端点下
+    entries: HashMap<String, HashMap<String, ModelEntry>>,
+    /// 配置注册的端点（按配置里的顺序；路由的候选与报错里的端点清单都靠它稳定）
+    pub(super) endpoints: Vec<(EndpointConfig, EndpointInfo)>,
     /// 这一版的默认选择（`[agent].model` 解析出来的）。它跟着路由表一起被热重载
     /// 整份换掉，所以改了配置下一轮交回的就是另一个对象
     pub(crate) default_selection: Option<ModelSelection>,
     /// 具名路由：路由名 → 它包住的端点（按配置里的顺序）
     pub(crate) routes: BTreeMap<String, RouteConfig>,
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
-    fallback_key: Option<String>,
-    factory: Arc<dyn ModelApiFactory>,
+    fallback: Option<ModelKey>,
+    pub(super) factory: Arc<dyn ModelApiFactory>,
 }
 
 impl Catalog {
     pub fn empty() -> Self {
         Self {
             entries: HashMap::new(),
-            selection_keys: HashMap::new(),
             endpoints: Vec::new(),
             default_selection: None,
             routes: BTreeMap::new(),
-            fallback_key: None,
+            fallback: None,
             factory: default_factory(),
         }
     }
@@ -76,43 +88,79 @@ impl Catalog {
     /// 同 from_endpoints，模型实现由调用方给的造法提供：测试可以给一个现成的
     /// 假实现（闭包直接当造法，见 ModelApiFactory）。
     ///
-    /// 每个 EndpointInfo 的模型映射到同一份 EndpointConfig 模板；模型名按 API
-    /// 使用的规范名去重；同名模型来自多个端点时拒绝构建，避免静默覆盖。
+    /// 每个 EndpointInfo 的模型映射到同一份 EndpointConfig 模板，按 `(端点, 归一模型名)`
+    /// 登记：同名模型声明在多个端点是合法的（路由在它们之间 failover），同一个端点里
+    /// 重复声明同一个模型才是配置错
     pub fn from_endpoints_with(
         endpoints: Vec<(EndpointConfig, EndpointInfo)>,
         factory: Arc<dyn ModelApiFactory>,
     ) -> Result<Self, String> {
-        let mut entries: HashMap<String, ModelEntry> = HashMap::new();
-        let mut selection_keys: HashMap<String, String> = HashMap::new();
-        let mut fallback_key = None;
+        let mut entries: HashMap<String, HashMap<String, ModelEntry>> = HashMap::new();
+        let mut endpoint_ids: Vec<&str> = Vec::with_capacity(endpoints.len());
+        let mut fallback: Option<ModelKey> = None;
         for (config, info) in &endpoints {
+            // 端点 id 是选择串左边那一半：空、带空白、含 "/" 都定位不到它，重复的会互相
+            // 顶掉条目——都在注册时点名，不留到取接口那一轮
+            let endpoint = info.id.trim();
+            if endpoint.is_empty() {
+                return Err(
+                    "端点缺少 id：选择串 \"<端点或路由>/<模型>\" 靠它定位，每个端点都要写 id"
+                        .to_string(),
+                );
+            }
+            if info.id != endpoint {
+                return Err(format!(
+                    "端点 id '{}' 带首尾空白：选择串里写的是 \"{endpoint}\"",
+                    info.id
+                ));
+            }
+            if endpoint.contains('/') {
+                return Err(format!(
+                    "端点 id '{endpoint}' 含 \"/\"：选择串按第一个 \"/\" 切开，端点 id 里不能有 \"/\""
+                ));
+            }
+            if endpoint_ids.contains(&endpoint) {
+                return Err(format!(
+                    "端点 id '{endpoint}' 重复：每个端点的 id 要唯一（选择串靠它定位）"
+                ));
+            }
+            endpoint_ids.push(endpoint);
             for m in &info.models {
                 let model = m.id().to_string();
-                let key = normalize_model(&model);
-                if let Some(existing) = entries.get(&key) {
+                if model.trim().is_empty() {
                     return Err(format!(
-                        "模型 '{key}' 重复注册：provider '{}' 的 '{}' 与 provider '{}' 的 '{}' 冲突",
-                        existing.info.id, existing.model, info.id, model
+                        "端点 '{endpoint}' 里有一条模型声明没写 id（models 列表的每一项都要 id）"
+                    ));
+                }
+                if model.trim() != model {
+                    return Err(format!(
+                        "模型 id '{model}'（端点 '{endpoint}'）带首尾空白：模型 id 会原样发给 API，写成 \"{}\"",
+                        model.trim()
+                    ));
+                }
+                let key = normalize_model(&model);
+                let models = entries.entry(endpoint.to_string()).or_default();
+                if let Some(existing) = models.get(&key) {
+                    return Err(format!(
+                        "端点 '{endpoint}' 里模型 '{key}' 重复声明：'{}' 与 '{}' 是同一个模型名（[1M] 这类标注不算数）",
+                        existing.model, model
                     ));
                 }
                 // 能力必填：整块没写、或窗口/输出上限为 0 都是配置错，按模型点名
                 let Some(capabilities) = m.capabilities.clone() else {
                     return Err(format!(
-                        "模型 '{model}'（端点 '{}'）缺能力声明：capabilities 没写",
-                        info.id
+                        "模型 '{model}'（端点 '{endpoint}'）缺能力声明：capabilities 整块没写（模型条目必须写明 capabilities）"
                     ));
                 };
                 let missing = missing_capability(&capabilities);
                 if !missing.is_empty() {
                     return Err(format!(
-                        "模型 '{model}'（端点 '{}'）的能力声明缺项：{}",
-                        info.id,
+                        "模型 '{model}'（端点 '{endpoint}'）的 capabilities 缺项：{}（窗口与输出上限要写正数）",
                         missing.join("、")
                     ));
                 }
-                fallback_key.get_or_insert_with(|| key.clone());
-                selection_keys.insert(format!("{}/{}", info.id, key), key.clone());
-                entries.insert(
+                fallback.get_or_insert_with(|| (endpoint.to_string(), key.clone()));
+                models.insert(
                     key,
                     ModelEntry {
                         config: config.clone(),
@@ -125,11 +173,10 @@ impl Catalog {
         }
         Ok(Self {
             entries,
-            selection_keys,
             endpoints,
             default_selection: None,
             routes: BTreeMap::new(),
-            fallback_key,
+            fallback,
             factory,
         })
     }
@@ -150,198 +197,38 @@ impl Catalog {
         self.default_selection.as_ref()
     }
 
-    /// 空模型名回退默认模型。除裸模型名外也认 `<端点 id>/<模型>`——清单里的选择串
-    /// 可以原样发回来；带错端点前缀的串不认（选择索引查不到就只按裸名查）
-    pub fn resolve(&self, model: &str) -> Option<&ModelEntry> {
-        if model.is_empty() {
-            return self.resolve_default();
-        }
-        let normalized = normalize_model(model);
-        let key = self.selection_keys.get(&normalized).unwrap_or(&normalized);
-        self.entries.get(key)
+    // ─── 索引的读法 ────────────────────────────────────────────
+
+    /// 端点 id + 归一模型名 → 条目
+    pub(super) fn lookup(&self, endpoint: &str, normalized: &str) -> Option<&ModelEntry> {
+        self.entries.get(endpoint)?.get(normalized)
     }
 
-    /// 为一个 Turn 构造 Provider。模型、温度和思考档位在这里一次性写入
-    /// EndpointConfig；该 ModelApi 随这个 Turn 的生命周期存在。
-    ///
-    /// 生成参数按值收（温度 + 思考档位），不收会话说给模型的那份配置——
-    /// 那是上层的东西，provider 只认自己这一层的输入
-    pub fn resolve_route(
-        &self,
-        model: &str,
-        temperature: Option<f32>,
-        thinking: Option<&str>,
-    ) -> Result<(String, Arc<dyn ModelApi>), String> {
-        let requested = if model.is_empty() {
-            "（未配置模型）"
-        } else {
-            model
-        };
-        let entry = self
-            .resolve(model)
-            .ok_or_else(|| format!("模型 '{requested}' 未注册（无对应端点）"))?;
-        let config = entry
-            .config
-            .clone()
-            .for_turn(entry.model.clone(), temperature, thinking);
-        Ok((
-            entry.model.clone(),
-            self.factory.build(entry.info.protocol, &config),
-        ))
-    }
-
-    /// 这一轮交给内核的 provider 对象：模型 + 全局供应商选择一起定。
-    ///
-    /// - 缺省：声明该模型的端点，包上它的 id（自报家门要知道名字）
-    /// - `"auto"`：配置注册的每一家包成一个 `AutoRouteProvider`（按顺序试，失败换
-    ///   下一家；每家都用本轮请求的那个模型）
-    /// - 某个端点 id：固定那一家，失败不换
-    ///
-    /// 交了哪一家是装配的事——内核拿到的始终是一个 `ModelApi`
-    ///
-    /// 返回（端点 id, 模型名, 这一轮的协议适配器）
-    pub fn resolve_turn(
-        &self,
-        model: &str,
-        temperature: Option<f32>,
-        thinking: Option<&str>,
-        prompt_cache_key: Option<&str>,
-    ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
-        // 显式点了模型名（或这一版没配选择）：按模型名找声明它的端点
-        if !model.trim().is_empty() {
-            return self.resolve_by_model(model, temperature, thinking, prompt_cache_key);
-        }
-        // 没点模型名：走这一版的默认选择（`[agent].model` 解析出来的那一条）
-        match self.default_selection.clone() {
-            Some(selection) => {
-                self.resolve_selection(&selection, temperature, thinking, prompt_cache_key)
-            }
-            None => self.resolve_by_model(model, temperature, thinking, prompt_cache_key),
-        }
-    }
-
-    /// 按模型名交对象：声明该模型的端点，包上它的 id（自报家门要知道名字）
-    fn resolve_by_model(
-        &self,
-        model: &str,
-        temperature: Option<f32>,
-        thinking: Option<&str>,
-        prompt_cache_key: Option<&str>,
-    ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
-        let requested = if model.is_empty() {
-            "（未配置模型）"
-        } else {
-            model
-        };
-        let entry = self
-            .resolve(model)
-            .ok_or_else(|| format!("模型 '{requested}' 未注册（无对应端点）"))?;
-        let turn_model = entry.model.clone();
-        let config = entry
-            .config
-            .clone()
-            .for_turn(turn_model.clone(), temperature, thinking)
-            .with_prompt_cache_key(prompt_cache_key);
-        let api: Arc<dyn ModelApi> = Arc::new(Endpoint {
-            id: entry.info.id.clone(),
-            base_url: entry.info.base_url.clone(),
-            credential: credential_of(&entry.info),
-            api: self.factory.build(entry.info.protocol, &config),
-        });
-        Ok((entry.info.id.clone(), turn_model, api))
-    }
-
-    /// 按选择交对象：`Endpoint(id)` 固定那一家，`Route(name)` 打包成
-    /// `AutoRouteProvider`（候选 = 该路由列出的端点，顺序不变）
-    pub(crate) fn resolve_selection(
-        &self,
-        selection: &ModelSelection,
-        temperature: Option<f32>,
-        thinking: Option<&str>,
-        prompt_cache_key: Option<&str>,
-    ) -> Result<(String, String, Arc<dyn ModelApi>), String> {
-        let entry = self
-            .resolve(&selection.model)
-            .ok_or_else(|| format!("模型 '{}' 未注册（无对应端点）", selection.model))?;
-        let turn_model = entry.model.clone();
-        match &selection.path {
-            ModelSelectionPath::Endpoint(id) => {
-                let (config, info) = self.endpoint_route(id)?;
-                if !info
-                    .models
-                    .iter()
-                    .any(|m| normalize_model(m.id()) == normalize_model(&turn_model))
-                {
-                    return Err(format!(
-                        "端点 '{id}' 没声明模型 '{turn_model}'（它声明的是：{}）",
-                        info.models
-                            .iter()
-                            .map(|m| m.id())
-                            .collect::<Vec<_>>()
-                            .join("、")
-                    ));
-                }
-                let config = config
-                    .clone()
-                    .for_turn(turn_model.clone(), temperature, thinking)
-                    .with_prompt_cache_key(prompt_cache_key);
-                let api: Arc<dyn ModelApi> = Arc::new(Endpoint {
-                    id: info.id.clone(),
-                    base_url: info.base_url.clone(),
-                    credential: credential_of(info),
-                    api: self.factory.build(entry.info.protocol, &config),
-                });
-                Ok((id.clone(), turn_model, api))
-            }
-            ModelSelectionPath::Route(name) => {
-                let route = self
-                    .routes
-                    .get(name)
-                    .ok_or_else(|| self.unknown_path(name))?;
-                if route.endpoints.is_empty() {
-                    return Err(format!("路由 '{name}' 没列端点"));
-                }
-                let mut candidates: Vec<(String, Arc<dyn ModelApi>)> =
-                    Vec::with_capacity(route.endpoints.len());
-                for id in &route.endpoints {
-                    let (config, info) = self.endpoint_route(id)?;
-                    candidates.push((
-                        info.id.clone(),
-                        self.factory.build(
-                            info.protocol,
-                            &config
-                                .clone()
-                                .for_turn(turn_model.clone(), temperature, thinking)
-                                .with_prompt_cache_key(prompt_cache_key),
-                        ),
-                    ));
-                }
-                let api: Arc<dyn ModelApi> = Arc::new(AutoRouteProvider::new(candidates));
-                Ok((name.clone(), turn_model, api))
-            }
-        }
-    }
-
-    /// 按端点 id 找注册的端点（找不到就把可用的路由/端点都点名）
-    fn endpoint_route(&self, id: &str) -> Result<&(EndpointConfig, EndpointInfo), String> {
+    /// 声明了这个归一模型名的端点（按配置里的端点顺序：报错清单与候选顺序都靠它稳定）
+    pub(super) fn declaring_endpoints(&self, normalized: &str) -> Vec<&str> {
         self.endpoints
             .iter()
-            .find(|(_, info)| info.id == id)
-            .ok_or_else(|| self.unknown_path(id))
+            .filter(|(_, info)| {
+                info.models
+                    .iter()
+                    .any(|declared| normalize_model(declared.id()) == normalized)
+            })
+            .map(|(_, info)| info.id.as_str())
+            .collect()
     }
 
-    fn unknown_path(&self, name: &str) -> String {
-        let mut available = self.provider_ids();
-        available.extend(self.routes.keys().cloned());
-        format!(
-            "不认识的路由/端点：{name}，可用的是 {}",
-            available.join("、")
-        )
+    pub(super) fn is_endpoint(&self, id: &str) -> bool {
+        self.endpoints.iter().any(|(_, info)| info.id == id)
     }
 
-    /// 一个模型的能力声明：只读注册时校验过的那一份，没有兜底。未注册返回 None
-    pub fn capabilities(&self, model: &str) -> Option<ModelCapabilities> {
-        self.resolve(model).map(|entry| entry.capabilities.clone())
+    /// 没点名模型时回退到的第一个注册模型
+    pub(super) fn fallback_entry(&self) -> Option<&ModelEntry> {
+        let (endpoint, model) = self.fallback.as_ref()?;
+        self.lookup(endpoint, model)
+    }
+
+    pub fn default_entry(&self) -> Option<&ModelEntry> {
+        self.resolve_default().ok()
     }
 
     /// 配置注册的端点 id（按配置里的顺序）
@@ -352,122 +239,153 @@ impl Catalog {
             .collect()
     }
 
-    /// 没点名模型时的回退：第一个成功注册的模型（顺序稳定）
-    fn resolve_default(&self) -> Option<&ModelEntry> {
-        self.fallback_key
-            .as_ref()
-            .and_then(|key| self.entries.get(key))
+    /// 端点数量（reload 摘要用）：配置里写了几个端点就是几个，没声明模型的端点也算
+    pub fn provider_count(&self) -> usize {
+        self.endpoints.len()
     }
 
-    pub fn default_entry(&self) -> Option<&ModelEntry> {
-        self.resolve_default()
-    }
+    // ─── 配置写法、窗口与清单 ──────────────────────────────────
 
-    /// 按 agent 配置解析实际使用的模型名与声明窗口：配置为空串即第一个已注册模型。
-    /// 「空串落默认」这一判据只此一家——runtime 出生（fork 也是一次出生）、Turn 路由
-    /// 共用，不许各自再写一遍 if is_empty
-    pub fn resolve_window<'a>(&'a self, config_model: &'a str) -> (&'a str, Option<u32>) {
-        let model = if config_model.is_empty() {
-            self.resolve_default()
-                .map(|entry| entry.model.as_str())
-                .unwrap_or("")
+    /// 一个条目在配置里的写法（会话与子 agent 的 model 字段存的就是它）：全目录只有
+    /// 这一家声明这个模型时是裸模型名（与原配置一致，roster 好读）；多家声明同一模型
+    /// 时写 `<端点 id>/<模型>`——只有它能唯一指到那一家
+    pub fn model_reference(&self, entry: &ModelEntry) -> String {
+        let declared = normalize_model(&entry.model);
+        if self.declaring_endpoints(&declared).len() > 1 {
+            format!("{}/{}", entry.info.id, entry.model)
         } else {
-            config_model
-        };
-        (model, self.context_budget_tokens(model))
+            entry.model.clone()
+        }
     }
 
-    /// 全部可路由模型的选择串（`<端点 id>/<模型>`，/model 命令列出）；按串排序
+    /// 配置里「请求的那个模型」的写法：空串 = 这一版默认选择点名的模型（没配就是第一
+    /// 个注册模型的名字，再没有就是空串）；其余原样（去首尾空白）。解析失败时回报里的
+    /// requested 与界面显示用它
+    pub fn requested_name<'a>(&'a self, model: &'a str) -> &'a str {
+        let model = model.trim();
+        if !model.is_empty() {
+            return model;
+        }
+        self.default_selection
+            .as_ref()
+            .map(|selection| selection.model.as_str())
+            .or_else(|| self.fallback_entry().map(|entry| entry.model.as_str()))
+            .unwrap_or("")
+    }
+
+    /// 按 agent 配置解析实际使用的模型名与声明窗口：空串走这一版的默认（`[agent].model`
+    /// 的选择，没配就退第一个注册的模型），其余走与 resolve 同一条规则（`<端点>/<模型>`
+    /// 或裸模型名）。
+    ///
+    /// 窗口取解析到的那个端点的声明（路由按首选候选的声明）。解析不了时——没注册、
+    /// 或裸模型名被多个端点声明（歧义）——名字回配置里的写法、窗口为 None：界面照实
+    /// 显示配置，预算退回全局额度，真正取接口那一轮（resolve_turn）会把同一句报错
+    /// 交给人。多命中的裸名不猜，要窗口就得写全名
+    pub fn resolve_window<'a>(&'a self, config_model: &'a str) -> (&'a str, Option<u32>) {
+        match self.resolve(config_model) {
+            Ok(entry) => (entry.model(), Some(entry.capabilities.context_window)),
+            Err(_) => (self.requested_name(config_model), None),
+        }
+    }
+
+    /// 全部可路由模型的选择串（`<端点 id>/<模型>`，/model 命令列出）：同名模型在多个
+    /// 端点上就各占一条。按串排序，大小写不敏感——端点 id 大小写混写时，人读到的仍是
+    /// 字典序
     pub fn list_models(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .entries
             .values()
+            .flat_map(|models| models.values())
             .map(|entry| format!("{}/{}", entry.info.id, entry.model))
             .collect();
-        names.sort();
+        names.sort_by(|a, b| {
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        });
         names
     }
 
-    /// 模型声明的上下文窗口（未注册返回 None）。
+    /// 一个模型的能力声明：只读注册时校验过的那一份，没有兜底。未注册、或裸模型名
+    /// 有歧义时返回 None（要窗口就写全名）
+    pub fn capabilities(&self, model: &str) -> Option<ModelCapabilities> {
+        self.resolve(model)
+            .ok()
+            .map(|entry| entry.capabilities.clone())
+    }
+
+    /// 模型声明的上下文窗口（未注册或裸名有歧义返回 None）。
     pub fn context_budget_tokens(&self, model: &str) -> Option<u32> {
         self.resolve(model)
+            .ok()
             .map(|entry| entry.capabilities.context_window)
-    }
-
-    /// 端点数量（reload 摘要用；按 provider id 去重）
-    pub fn provider_count(&self) -> usize {
-        self.entries
-            .values()
-            .map(|e| e.info.id.as_str())
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-    }
-}
-
-/// 能力里不能缺的项：窗口与输出上限必须写正数（窗口 0 = 什么都装不下，输出 0 =
-/// 发不出请求）；不满足就点名是哪一项，不用默认值补齐
-fn missing_capability(capabilities: &ModelCapabilities) -> Vec<&'static str> {
-    let mut missing = Vec::new();
-    if capabilities.context_window == 0 {
-        missing.push("context_window");
-    }
-    if capabilities.max_output == 0 {
-        missing.push("max_output");
-    }
-    missing
-}
-
-/// 端点配置里的凭据二选一：明文 key 非空就用它，否则取 env_key 指的环境变量名；
-/// 两者都没有 = 这一家不要鉴权（`Inline("")`，ollama / vLLM 那档）
-fn credential_of(info: &EndpointInfo) -> Credential {
-    match info.api_key.as_deref().filter(|key| !key.is_empty()) {
-        Some(key) => Credential::Inline(key.to_string()),
-        None => match info.env_key.as_deref().filter(|name| !name.is_empty()) {
-            Some(name) => Credential::Env(name.to_string()),
-            None => Credential::Inline(String::new()),
-        },
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::*;
     use super::*;
     use crate::agent::catalog::declaration::{ModelInfo, test_model};
-    use wem_agent_core::model::GenerationEvent;
+    use crate::agent::catalog::selection::ModelSelectionPath;
 
-    fn config() -> EndpointConfig {
-        EndpointConfig::default()
-    }
-
-    fn info(id: &str, models: Vec<ModelInfo>) -> EndpointInfo {
-        let mut info = EndpointInfo::blank(id);
-        info.models = models;
-        info
-    }
-
-    fn registry_error(result: Result<Catalog, String>) -> String {
-        match result {
-            Ok(_) => panic!("expected registry error"),
-            Err(error) => error,
-        }
-    }
-
+    /// 同名模型声明在两个端点上合法（路由 failover 的前提）：各占一条，清单里两条都
+    /// 带端点前缀；裸模型名多命中是歧义，点名两家让人写全名
     #[test]
-    fn rejects_duplicate_models_across_providers() {
-        let error = registry_error(Catalog::from_endpoints(vec![
+    fn models_may_be_declared_by_several_endpoints() {
+        let registry = Catalog::from_endpoints(vec![
             (
                 config(),
-                info("official", vec![test_model("deepseek-v4", None)]),
+                info("official", vec![test_model("deepseek-v4[1M]", None)]),
             ),
             (
                 config(),
-                info("gateway", vec![test_model("deepseek-v4[1M]", None)]),
+                info("gateway", vec![test_model("deepseek-v4", None)]),
             ),
-        ]));
+        ])
+        .expect("同名模型两端点并存");
 
-        assert!(error.contains("deepseek-v4"));
-        assert!(error.contains("official"));
-        assert!(error.contains("gateway"));
+        assert_eq!(
+            registry.list_models(),
+            vec!["gateway/deepseek-v4", "official/deepseek-v4[1M]"]
+        );
+        assert_eq!(
+            registry
+                .resolve("official/deepseek-v4")
+                .map(|entry| (entry.info.id.as_str(), entry.model())),
+            Ok(("official", "deepseek-v4[1M]")),
+            "写全名就固定那一家的那一份声明"
+        );
+        assert_eq!(
+            registry
+                .resolve("gateway/deepseek-v4")
+                .map(|entry| entry.model()),
+            Ok("deepseek-v4")
+        );
+
+        let error = resolve_error(registry.resolve("deepseek-v4"));
+        assert!(error.contains("deepseek-v4"), "{error}");
+        assert!(error.contains("official"), "{error}");
+        assert!(error.contains("gateway"), "{error}");
+        assert!(error.contains("请写"), "要点明怎么写全名：{error}");
+    }
+
+    /// 同一个端点里重复声明同一个模型（标注不算数）仍是配置错
+    #[test]
+    fn duplicate_models_within_one_endpoint_are_rejected() {
+        let error = registry_error(Catalog::from_endpoints(vec![(
+            config(),
+            info(
+                "official",
+                vec![
+                    test_model("deepseek-v4", None),
+                    test_model("deepseek-v4[1M]", None),
+                ],
+            ),
+        )]));
+        assert!(error.contains("official"), "{error}");
+        assert!(error.contains("deepseek-v4"), "{error}");
+        assert!(error.contains("重复声明"), "{error}");
     }
 
     #[test]
@@ -508,71 +426,42 @@ mod tests {
         );
     }
 
-    /// 裸模型名与带端点前缀的选择串都认；模型 id 自带 `/` 时前缀只按第一个 `/` 切；
-    /// 带错端点前缀的串不认
+    /// 配置没点名模型时，resolve_window 与 resolve_turn 落在同一个模型上：
+    /// 有默认选择（[agent].model）就跟它，哪怕它不是第一个注册的模型——
+    /// roster 显示的模型名与预算分母必须是本轮真正用的那个
     #[test]
-    fn resolve_accepts_bare_names_and_prefixed_selections() {
+    fn an_empty_model_follows_the_default_selection_in_window_and_turn_alike() {
         let registry = Catalog::from_endpoints(vec![
-            (config(), info("GLM", vec![test_model("glm-5.3", None)])),
             (
                 config(),
-                info("openrouter", vec![test_model("vendor/model-x", None)]),
+                info("first", vec![test_model("first-model", Some(8_192))]),
+            ),
+            (
+                config(),
+                info("chosen", vec![test_model("chosen-model", Some(1_000_000))]),
             ),
         ])
-        .expect("registry");
-        assert_eq!(
-            registry.resolve("glm-5.3").map(|entry| entry.model()),
-            Some("glm-5.3"),
-            "裸名"
-        );
-        assert_eq!(
-            registry.resolve("GLM/glm-5.3").map(|entry| entry.model()),
-            Some("glm-5.3"),
-            "带端点前缀"
-        );
-        assert_eq!(
-            registry
-                .resolve("openrouter/vendor/model-x")
-                .map(|entry| entry.model()),
-            Some("vendor/model-x"),
-            "模型 id 自带的 / 不当成分隔符"
-        );
-        assert_eq!(
-            registry
-                .resolve("vendor/model-x")
-                .map(|entry| entry.model()),
-            Some("vendor/model-x"),
-            "裸的带 / 模型名"
-        );
-        assert!(
-            registry.resolve("openrouter/glm-5.3").is_none(),
-            "端点没声明这个模型：不认"
-        );
-        assert!(
-            registry.resolve("nope/glm-5.3").is_none(),
-            "不认识的端点前缀：不认"
-        );
-    }
+        .expect("registry")
+        .with_default_selection(Some(ModelSelection {
+            path: ModelSelectionPath::Endpoint("chosen".into()),
+            model: "chosen-model".into(),
+        }));
 
-    #[test]
-    fn normalized_name_finds_model_and_context_budget_tokens() {
-        let registry = Catalog::from_endpoints(vec![(
+        let (model, window) = registry.resolve_window("");
+        assert_eq!(model, "chosen-model");
+        assert_eq!(window, Some(1_000_000));
+        let resolved = registry
+            .resolve_turn("", None, None, None)
+            .expect("默认选择");
+        assert_eq!(resolved.model, model, "界面与预算的模型就是本轮用的模型");
+
+        // 没配默认选择才退第一个注册模型
+        let bare = Catalog::from_endpoints(vec![(
             config(),
-            info("test", vec![test_model("deepseek-v4[1M]", Some(1_000_000))]),
+            info("first", vec![test_model("first-model", Some(8_192))]),
         )])
         .expect("registry");
-        let (model, _) = registry
-            .resolve_route("deepseek-v4", None, None)
-            .expect("route");
-        assert_eq!(model, "deepseek-v4[1M]");
-        assert_eq!(
-            registry.context_budget_tokens("deepseek-v4"),
-            Some(1_000_000)
-        );
-        // 能力只读声明：窗口就是声明的那一份，没有「没写就 200k」的兜底
-        let capabilities = registry.capabilities("deepseek-v4").expect("能力");
-        assert_eq!(capabilities.context_window, 1_000_000);
-        assert_eq!(capabilities.max_output, 8_192);
+        assert_eq!(bare.resolve_window("").0, "first-model");
     }
 
     /// 缺能力就报错：整块没写、窗口或输出上限为 0 都点名是哪个模型、缺哪一项
@@ -611,172 +500,128 @@ mod tests {
         assert!(error.contains("context_window"), "{error}");
     }
 
-    /// 路由选择：候选 = 路由列出的端点（顺序不变），第一家失败就换下一家，
-    /// 成功的那家报自己的名字
-    #[tokio::test]
-    async fn a_route_selection_yields_an_auto_route_over_its_endpoints_in_order() {
-        use wem_agent_core::model::vocabulary::ModelMessage;
-        use wem_agent_core::model::{EndpointConfig, GenerationStream, ModelApi, ModelApiError};
+    /// 端点 id 是选择串左边那一半：空、含 "/"、带空白、重复都当场按 id 点名
+    #[test]
+    fn malformed_endpoint_ids_are_rejected_by_name() {
+        let blank = registry_error(Catalog::from_endpoints(vec![(
+            config(),
+            info("  ", vec![test_model("m", None)]),
+        )]));
+        assert!(blank.contains("id"), "{blank}");
 
-        /// 按端点配置的 base_url 分派：坏的那家直接失败，好的那家回一句话
-        struct ByEndpoint;
+        let slash = registry_error(Catalog::from_endpoints(vec![(
+            config(),
+            info("my/endpoint", vec![test_model("m", None)]),
+        )]));
+        assert!(slash.contains("my/endpoint"), "{slash}");
 
-        struct Stub(Result<&'static str, &'static str>);
+        let spaced = registry_error(Catalog::from_endpoints(vec![(
+            config(),
+            info(" glm ", vec![test_model("m", None)]),
+        )]));
+        assert!(spaced.contains("首尾空白"), "{spaced}");
 
-        #[async_trait::async_trait]
-        impl ModelApi for Stub {
-            async fn stream_generation(
-                &self,
-                _system: &str,
-                _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model::ToolDef],
-            ) -> Result<GenerationStream, ModelApiError> {
-                // 与 complete_generation 同一口径：坏的那家失败、好的那家回一句话——
-                // auto 的「谁服务的」要建流才知道，替身得能建流
-                let text = self
-                    .0
-                    .map(str::to_string)
-                    .map_err(|reason| ModelApiError::Network(reason.to_string()))?;
-                Ok(GenerationStream::new(Box::pin(futures::stream::once(
-                    async { Ok(GenerationEvent::TextDelta { text }) },
-                ))))
-            }
-
-            async fn complete_generation(
-                &self,
-                _system: &str,
-                _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model::ToolDef],
-            ) -> Result<String, ModelApiError> {
-                self.0
-                    .map(str::to_string)
-                    .map_err(|reason| ModelApiError::Network(reason.to_string()))
-            }
-        }
-
-        impl ModelApiFactory for ByEndpoint {
-            fn build(
-                &self,
-                _kind: wem_agent_core::model::ModelApiKind,
-                config: &EndpointConfig,
-            ) -> Arc<dyn ModelApi> {
-                Arc::new(if config.base_url.contains("broken") {
-                    Stub(Err("broken endpoint"))
-                } else {
-                    Stub(Ok("hello"))
-                })
-            }
-        }
-
-        let endpoint = |id: &str, base_url: &str, model: &str| {
-            let mut info = info(id, vec![test_model(model, None)]);
-            info.base_url = base_url.to_string();
-            (
-                EndpointConfig {
-                    base_url: base_url.to_string(),
-                    ..config()
-                },
-                info,
-            )
-        };
-        let registry = Catalog::from_endpoints_with(
-            vec![
-                endpoint("broken-one", "https://broken.invalid", "m-a"),
-                endpoint("healthy-one", "https://healthy.invalid", "m-b"),
-            ],
-            Arc::new(ByEndpoint),
-        )
-        .expect("registry");
-
-        let mut routes = BTreeMap::new();
-        routes.insert(
-            "auto".to_string(),
-            crate::agent::catalog::model_settings::RouteConfig {
-                endpoints: vec!["broken-one".to_string(), "healthy-one".to_string()],
-            },
+        let duplicated = registry_error(Catalog::from_endpoints(vec![
+            (config(), info("glm", vec![test_model("m-1", None)])),
+            (config(), info("glm", vec![test_model("m-2", None)])),
+        ]));
+        assert!(
+            duplicated.contains("重复") && duplicated.contains("glm"),
+            "{duplicated}"
         );
-        let routed = registry
-            .clone()
-            .with_routes(routes)
-            .with_default_selection(Some(ModelSelection {
-                path: ModelSelectionPath::Route("auto".to_string()),
-                model: "m-a".to_string(),
-            }));
-        let (endpoint, model, api) = routed.resolve_turn("", None, None, None).expect("路由选择");
-        assert_eq!((endpoint.as_str(), model.as_str()), ("auto", "m-a"));
-        // 第一家（broken-one）失败，按配置顺序换第二家（healthy-one）；
-        // 交回的 endpoint 是路由名，真正服务的那一家由流自己带
-        let stream = api.stream_generation("s", &[], &[]).await.expect("建流");
-        assert_eq!(
-            stream.endpoint(),
-            Some("healthy-one"),
-            "流要报出真正服务的那一家"
-        );
-        assert_eq!(stream.finish().await.unwrap().text, "hello");
     }
 
-    /// 端点选择：固定那一家，交回的 endpoint 就是那个端点 id
-    #[tokio::test]
-    async fn an_endpoint_selection_pins_that_endpoint() {
-        use wem_agent_core::model::vocabulary::ModelMessage;
-        use wem_agent_core::model::{EndpointConfig, GenerationStream, ModelApi, ModelApiError};
+    /// 模型 id 也要立得住：没写 id、带首尾空白的都点名端点
+    #[test]
+    fn malformed_model_ids_are_rejected_by_name() {
+        let blank = registry_error(Catalog::from_endpoints(vec![(
+            config(),
+            info("glm", vec![test_model("  ", None)]),
+        )]));
+        assert!(blank.contains("glm"), "{blank}");
 
-        struct Fixed;
+        let spaced = registry_error(Catalog::from_endpoints(vec![(
+            config(),
+            info("glm", vec![test_model(" glm-5 ", None)]),
+        )]));
+        assert!(spaced.contains("首尾空白"), "{spaced}");
+    }
 
-        #[async_trait::async_trait]
-        impl ModelApi for Fixed {
-            async fn stream_generation(
-                &self,
-                _system: &str,
-                _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model::ToolDef],
-            ) -> Result<GenerationStream, ModelApiError> {
-                // 流式给一段固定文本：auto 的「谁服务的」要建流才知道，替身得能建流
-                Ok(GenerationStream::new(Box::pin(futures::stream::once(
-                    async {
-                        Ok(GenerationEvent::TextDelta {
-                            text: "hello".to_string(),
-                        })
-                    },
-                ))))
-            }
-
-            async fn complete_generation(
-                &self,
-                _system: &str,
-                _messages: &[ModelMessage],
-                _tools: &[wem_agent_core::model::ToolDef],
-            ) -> Result<String, ModelApiError> {
-                Ok("ok".to_string())
-            }
-        }
-
-        impl ModelApiFactory for Fixed {
-            fn build(
-                &self,
-                _: wem_agent_core::model::ModelApiKind,
-                _: &EndpointConfig,
-            ) -> Arc<dyn ModelApi> {
-                Arc::new(Fixed)
-            }
-        }
-
-        let endpoint = |id: &str, model: &str| {
+    /// 大小写混写的端点 id 读起来仍是字典序：GLM 排在 deepseek 后面（按字节排会倒过来）
+    #[test]
+    fn list_models_sorts_case_insensitively() {
+        let registry = Catalog::from_endpoints(vec![
+            (config(), info("GLM", vec![test_model("glm-5.3", None)])),
             (
-                EndpointConfig::default(),
-                info(id, vec![test_model(model, None)]),
-            )
-        };
-        let registry = Catalog::from_endpoints_with(
-            vec![endpoint("openai", "gpt-x"), endpoint("gateway", "gw-model")],
-            Arc::new(Fixed),
-        )
+                config(),
+                info("deepseek", vec![test_model("deepseek-v4", None)]),
+            ),
+        ])
         .expect("registry");
-        let pinned = registry.with_default_selection(Some(ModelSelection {
-            path: ModelSelectionPath::Endpoint("gateway".to_string()),
-            model: "gw-model".to_string(),
-        }));
-        let (endpoint, model, _api) = pinned.resolve_turn("", None, None, None).expect("端点选择");
-        assert_eq!((endpoint.as_str(), model.as_str()), ("gateway", "gw-model"));
+        assert_eq!(
+            registry.list_models(),
+            vec!["deepseek/deepseek-v4", "GLM/glm-5.3"]
+        );
+    }
+
+    /// 端点数量按配置里的端点算：没声明模型的端点也算一个（reload 摘要要跟配置对得上）
+    #[test]
+    fn provider_count_counts_every_configured_endpoint() {
+        let registry = Catalog::from_endpoints(vec![
+            (config(), info("glm", vec![test_model("glm-5.3", None)])),
+            (config(), info("pending", Vec::new())),
+        ])
+        .expect("registry");
+        assert_eq!(registry.provider_count(), 2);
+    }
+
+    /// 同名模型在两个端点上且窗口不同：裸名有歧义，resolve_window 不猜——回写下来的
+    /// 名字、窗口 None（要窗口就得写全名）；写全名按那一家的声明取值
+    #[test]
+    fn resolve_window_requires_a_full_name_when_a_bare_name_is_shared() {
+        let registry = Catalog::from_endpoints(vec![
+            (
+                config(),
+                info("official", vec![test_model("deepseek-v4", Some(1_000_000))]),
+            ),
+            (
+                config(),
+                info("gateway", vec![test_model("deepseek-v4", Some(200_000))]),
+            ),
+        ])
+        .expect("registry");
+
+        assert_eq!(
+            registry.resolve_window("deepseek-v4"),
+            ("deepseek-v4", None)
+        );
+        assert_eq!(
+            registry.resolve_window("official/deepseek-v4"),
+            ("deepseek-v4", Some(1_000_000))
+        );
+        assert_eq!(
+            registry.resolve_window("gateway/deepseek-v4"),
+            ("deepseek-v4", Some(200_000))
+        );
+    }
+
+    /// 配置里存哪个写法：全目录唯一时是裸模型名，多家声明时是 `<端点>/<模型>`
+    #[test]
+    fn model_reference_is_bare_when_unique_and_prefixed_when_shared() {
+        let registry = Catalog::from_endpoints(vec![
+            (
+                config(),
+                info(
+                    "official",
+                    vec![test_model("shared", None), test_model("only-here", None)],
+                ),
+            ),
+            (config(), info("gateway", vec![test_model("shared", None)])),
+        ])
+        .expect("registry");
+        let shared = registry.resolve("gateway/shared").expect("全名");
+        assert_eq!(registry.model_reference(shared), "gateway/shared");
+        let unique = registry.resolve("only-here").expect("裸名");
+        assert_eq!(registry.model_reference(unique), "only-here");
     }
 }

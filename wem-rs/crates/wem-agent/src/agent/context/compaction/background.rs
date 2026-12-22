@@ -44,13 +44,7 @@ pub(crate) async fn run(
     ) = cm.summary_snapshot().await;
     let result = tokio::select! {
         _ = job.cancel.cancelled() => None,
-        r = summarize(
-            &messages,
-            Some(&request),
-            job.api.as_ref(),
-            request.keep_tail_messages,
-            prompt.as_ref(),
-        ) => Some(r),
+        r = summarize(&messages, &request, job.api.as_ref(), prompt.as_ref()) => Some(r),
     };
     cm.settle_summary(job_id, result.and_then(|r| r.ok())).await;
 }

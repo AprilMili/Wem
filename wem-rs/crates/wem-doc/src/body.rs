@@ -94,6 +94,7 @@ impl Document {
 }
 
 pub(super) fn read(text: &str) -> Result<Body, BodyError> {
+    let text = without_bom(text);
     let mut value: Value =
         serde_json::from_str(text).map_err(|error| BodyError::Json(error.to_string()))?;
     take_root_kind(&mut value)?;
@@ -114,6 +115,11 @@ pub(super) fn read(text: &str) -> Result<Body, BodyError> {
         props: root.props,
         children: root.children,
     })
+}
+
+/// 去掉文字开头的 BOM（字节顺序标记）。别的工具存盘时常把它留在开头，它不是正文的一部分。
+pub(super) fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 /// 文件里根块的 type 必须写出来且只能是 doc。核对完把它从对象里拿掉：树里不存这个字段，

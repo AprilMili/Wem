@@ -8,6 +8,9 @@ use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema
 
 /// 单文件读取上限（超过跳过：生成代码、压缩产物不搜）
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// 结果上限的缺省值（模型不传 head_limit 时）：够看清一处改动的全部命中，
+/// 又不至于把一条工具结果撑爆上下文
+const DEFAULT_HEAD_LIMIT: usize = 250;
 
 pub(crate) struct Grep;
 
@@ -60,8 +63,8 @@ impl Tool for Grep {
            (file list — cheapest way to answer \"which files use X\"), `count` (per-file counts).\n\
          - `glob` limits file types (e.g. `*.rs`); `path` limits to a subdir.\n\
          - `context` (N) shows N lines before/after each match.\n\
-         - `head_limit` caps results (default 250) — when truncated the summary tells you \
-           the true total so you can narrow down.\n\
+         - `head_limit` caps results (default 250). When truncated it says so — narrow the \
+           pattern instead of raising the cap.\n\
          - Respects .gitignore and skips hidden files/dirs."
     }
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
@@ -89,7 +92,7 @@ impl Tool for Grep {
                 "Invalid output_mode '{mode}': use content, files_with_matches, or count"
             ));
         }
-        let limit = args.head_limit.unwrap_or(250).max(1);
+        let limit = args.head_limit.unwrap_or(DEFAULT_HEAD_LIMIT).max(1);
         let re = match regex::RegexBuilder::new(&args.pattern)
             .case_insensitive(args.case_insensitive.unwrap_or(false))
             .build()
@@ -163,7 +166,12 @@ impl Tool for Grep {
                     total += 1;
                     match mode.as_str() {
                         "files_with_matches" => {
-                            files.push(rel_s.clone());
+                            // 收满 limit 个文件之后又撞上命中，才是真截断
+                            if files.len() >= limit {
+                                truncated = true;
+                            } else {
+                                files.push(rel_s.clone());
+                            }
                             break; // 每文件一次
                         }
                         "count" => {}
@@ -198,13 +206,12 @@ impl Tool for Grep {
                     }
                 }
                 if mode == "count" && file_hits > 0 {
-                    counts.push((rel_s, file_hits));
+                    // 同 files 模式：收满之后再撞上命中才算截断
                     if counts.len() >= limit {
                         truncated = true;
+                    } else {
+                        counts.push((rel_s, file_hits));
                     }
-                }
-                if mode == "files_with_matches" && files.len() >= limit {
-                    truncated = true;
                 }
                 if truncated {
                     break 'outer;
@@ -219,7 +226,8 @@ impl Tool for Grep {
             Err(_) => return ToolResult::error("grep 任务失败".to_string()),
         };
 
-        // 按模式组装输出；截断时给出真实总数（模型据此判断「只有这些」是否成立）
+        // 按模式组装输出。截断时只说「还有更多」：提前停在哪由命中的位置决定，
+        // 报出来的数字不是真总数（拿它当总数看会误判「只有这些」）
         let mut out = match mode.as_str() {
             "files_with_matches" => files.join("\n"),
             "count" => {
@@ -247,9 +255,10 @@ impl Tool for Grep {
             };
         } else if truncated {
             out.push_str(&format!(
-                "\n... {total} hits total, showing first {limit}——narrow the pattern"
+                "\n... 还有更多命中，只列出前 {limit} 条——narrow the pattern"
             ));
-        } else if total > 0 && mode != "count" {
+        } else if total > 0 && mode == "content" {
+            // count 模式自己的汇总在正文里（每条给的是命中数），files 模式的清单就是全部
             out.push_str(&format!("\n... {total} hits total"));
         }
         if cancelled {
@@ -264,4 +273,90 @@ pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
         crate::agent::tools::tool_source::ToolSource::builtin("search"),
         std::sync::Arc::new(Grep),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests;
+
+    /// 三种输出模式各自的形状：content 带行号、files_with_matches 只有清单、
+    /// count 带每文件命中数与汇总
+    #[tokio::test]
+    async fn output_modes_shape_the_result() {
+        let (dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        std::fs::write(dir.path().join("a.txt"), "needle\nother\nneedle\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "nothing\n").unwrap();
+
+        let content = Grep
+            .execute(serde_json::json!({ "pattern": "needle" }), &ctx)
+            .await;
+        assert_eq!(
+            content.content,
+            "a.txt:1: needle\na.txt:3: needle\n... 2 hits total"
+        );
+
+        let files = Grep
+            .execute(
+                serde_json::json!({ "pattern": "needle", "output_mode": "files_with_matches" }),
+                &ctx,
+            )
+            .await;
+        assert_eq!(files.content, "a.txt", "文件清单本身就是全部，没有额外汇总");
+
+        let counts = Grep
+            .execute(
+                serde_json::json!({ "pattern": "needle", "output_mode": "count" }),
+                &ctx,
+            )
+            .await;
+        assert_eq!(counts.content, "a.txt: 2\n(2 matches across 1 files)");
+    }
+
+    /// 超过 head_limit 时明说还有更多，且不假装报出的数字是总数
+    #[tokio::test]
+    async fn a_truncated_result_says_there_is_more() {
+        let (dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        std::fs::write(dir.path().join("a.txt"), "needle\nneedle\n").unwrap();
+
+        let out = Grep
+            .execute(
+                serde_json::json!({ "pattern": "needle", "head_limit": 1 }),
+                &ctx,
+            )
+            .await;
+
+        assert_eq!(
+            out.content,
+            "a.txt:1: needle\n... 还有更多命中，只列出前 1 条——narrow the pattern"
+        );
+    }
+
+    /// 写错的模式与正则各报各的错，且不启动遍历
+    #[tokio::test]
+    async fn bad_patterns_are_rejected_before_walking() {
+        let (_dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        let bad_regex = Grep
+            .execute(serde_json::json!({ "pattern": "(" }), &ctx)
+            .await;
+        assert!(bad_regex.is_error(), "{:?}", bad_regex);
+        assert!(
+            bad_regex.content.contains("Invalid regex"),
+            "{:?}",
+            bad_regex
+        );
+
+        let bad_mode = Grep
+            .execute(
+                serde_json::json!({ "pattern": "x", "output_mode": "lines" }),
+                &ctx,
+            )
+            .await;
+        assert!(bad_mode.is_error(), "{:?}", bad_mode);
+        assert!(
+            bad_mode.content.contains("Invalid output_mode"),
+            "{:?}",
+            bad_mode
+        );
+    }
 }

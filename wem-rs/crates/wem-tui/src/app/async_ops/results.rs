@@ -1,6 +1,5 @@
 //! 后台结果怎么落回界面：过期结果在此丢弃，合法结果按种类回填。
 
-use wem_protocol::wire::agent::model::model_part;
 use wem_protocol::wire::agent::session::SessionSnapshot;
 
 use super::command::{BackendCommand, CommandOutcome, CommandResult};
@@ -144,15 +143,16 @@ impl App {
                 match result {
                     Ok(()) => {
                         let text = match agent_id.as_deref() {
-                            // 主 agent：本地 env.model 就是它，直接对齐
+                            // 主 agent：env.model 落成配置写法（同名模型多家声明时
+                            // 是全名，退成裸名就分不清换的是哪一家）
                             None => {
-                                self.env.model = model_part(&model).to_string();
+                                self.env.model = self.model_reference(&model);
                                 format!("✓ 模型已切为 {model}")
                             }
                             // 子 agent：芯片读 roster 推送（内核改完即推），这里
                             // 只负责回执点名目标——不本地猜它的状态
                             Some(id) => format!(
-                                "✓ 子 agent {} 的模型已切为 {model}（下一轮生效）",
+                                "✓ 子 agent {} 的模型已切为 {model}（下一步生效）",
                                 self.units.agent_label(id)
                             ),
                         };
@@ -440,6 +440,14 @@ impl App {
         // 同会话重订阅（断线恢复 / 事件滞后触发的快照重取）保留本地已显示的 ctx%。
         // 无条件 reset 再回填，快照缺用量时会显示 0%
         let switched = self.agent.session_id != session_id;
+        // 切会话 = 上一轮的现场全部作废：流式残余、本轮用时、重试倒计时与取消
+        // 态都属于上一个会话，留着就串台——倒计时不到点不走、阶段行的用时从
+        // 上一轮算起、取消超时到点又把新会话打回空闲。走同一条收尾，下面
+        // set_entries 随即用新快照的历史替换掉整张表。同会话重建（断线恢复 /
+        // 事件滞后）不清：快照里没有流式缓冲，清掉就等于把模型正在输出的字抹了
+        if switched {
+            self.finish_run(None);
+        }
         if !content.main_agent.config.model.is_empty() {
             self.env.model = content.main_agent.config.model.clone();
         }
@@ -468,12 +476,6 @@ impl App {
             self.request_main_agent(prompt);
         }
         self.history_window = history_window;
-        // 同一个会话的重建（事件滞后/断线恢复）不能砸掉正在跑的现场：
-        // 快照里没有流式缓冲，清掉就等于把模型正在输出的字抹了
-        if switched {
-            self.main.chat.streaming_text.clear();
-            self.main.chat.streaming_thinking.clear();
-        }
         // 「会话已就位」与「换了会话」是两件事，别混在一起：
         // 落地页必须无条件收起（重启后首次进入时 session_id 没变、
         // switched 为假，若只在 switch 分支收，picker 会一直盖着、
@@ -571,21 +573,14 @@ impl App {
                 self.phase = AppPhase::Thinking;
                 self.run_started.get_or_insert_with(std::time::Instant::now);
             }
-            // 已收尾：空闲并清计时。
-            // 流式缓冲里若还剩着半句输出，那就是断线期间结束的那一轮。
-            // 落定成条目，否则它会永远挂在对话底部
+            // 已收尾：走同一条收尾回空闲并清计时。
+            // 流式缓冲里若还剩着半句输出，那就是断线期间结束的那一轮——
+            // 收尾把它落成条目，否则它会永远挂在对话底部。
             // 休眠（None）同样属于「没有在跑的一轮」：运行时已释放，照收尾处理
             Some(AgentRunStateView::Idle | AgentRunStateView::Settled) | None => {
-                self.main.chat.finalize_streaming();
-                self.main.chat.settle_run_details();
-                self.phase = AppPhase::Idle;
-                self.finish_run_timing();
+                self.finish_run(None);
             }
             Some(AgentRunStateView::Error) => {
-                self.main.chat.finalize_streaming();
-                self.main.chat.settle_run_details();
-                self.phase = AppPhase::Idle;
-                self.finish_run_timing();
                 // 历史重建只投影消息，错误原因不在里面：重建时补一条
                 // 否则用户看到的是「对话停在一半、什么原因也没说」
                 let detail = agent
@@ -593,9 +588,7 @@ impl App {
                     .as_ref()
                     .and_then(|run| run.error.clone())
                     .unwrap_or_else(|| "本轮以错误结束".to_string());
-                self.main.chat.push_entry(ChatEntry::Error {
-                    text: format!("上一轮以错误结束：{detail}"),
-                });
+                self.finish_run(Some(format!("上一轮以错误结束：{detail}")));
             }
         }
         self.needs_redraw = true;
@@ -631,34 +624,21 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::ObserveTarget;
-    use wem_protocol::wire::agent::event::AgentRunStateView;
+    use wem_protocol::wire::agent::event::{AgentEvent, AgentRunStateView};
     use wem_protocol::wire::agent::session::RosterStatus;
 
     /// 会话快照夹具：主 agent 取给定运行状态，名册里有一个子 agent sub1，
     /// 其余字段留空默认（重建只读它用到的那些）
     fn snapshot_fixture(session_id: &str, run_state: AgentRunStateView) -> SessionSnapshot {
-        let entry =
-            |id: &str, status: RosterStatus| wem_protocol::wire::agent::session::RosterEntryView {
-                id: id.to_string(),
-                agent_id: Some(id.to_string()),
-                name: String::new(),
-                summary: String::new(),
-                status,
-                model: "test".to_string(),
-                running_tasks: 0,
-                started_at: None,
-                finished_at: None,
-                exit_code: None,
-            };
         SessionSnapshot {
             session_id: session_id.to_string(),
             folder: None,
             roster: wem_protocol::wire::agent::session::SessionRosterView {
-                main_agent: entry(
+                main_agent: crate::tests::roster_entry(
                     wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
                     RosterStatus::Idle,
                 ),
-                sub_agents: vec![entry("sub1", RosterStatus::Idle)],
+                sub_agents: vec![crate::tests::roster_entry("sub1", RosterStatus::Idle)],
                 tasks: Vec::new(),
             },
             queued_inputs: Vec::new(),
@@ -720,12 +700,7 @@ mod tests {
         let session_id = app.agent.session_id.clone();
         app.agent
             .queued_inputs
-            .push(crate::app::root::agent_comm::QueuedInput {
-                id: "q1".into(),
-                text: "排队中".into(),
-                source: wem_protocol::wire::agent::run::InboundSourceView::User,
-                delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
-            });
+            .push(crate::tests::queued("q1", "排队中"));
         app.units.set_observe(ObserveTarget::Sub("sub1".into()));
         app.units
             .views
@@ -765,6 +740,72 @@ mod tests {
         );
         assert!(app.agent.queued_inputs.is_empty(), "切会话清空排队区");
         assert_eq!(app.units.observe, ObserveTarget::Main, "切会话回主视图");
+    }
+
+    /// 切会话 = 上一轮的现场全部作废：重试倒计时、本轮用时、流式残余（缓冲与
+    /// 匀速泵里还没显形的字）与取消态都属于上一个会话。留着就往新会话串台——
+    /// 倒计时不到点不走、用时从上一轮算起、取消超时到点把新会话打回空闲
+    #[tokio::test]
+    async fn switching_sessions_discards_the_previous_runs_live_state() {
+        let mut app = crate::tests::test_app().await;
+        app.phase = AppPhase::Cancelling;
+        app.agent.cancel_started = Some(std::time::Instant::now());
+        app.retry = Some(crate::app::RetryWait {
+            attempt: 2,
+            max_attempts: 5,
+            since: std::time::Instant::now(),
+            delay: std::time::Duration::from_secs(4),
+            reason: "API error (status 503)".into(),
+        });
+        app.main.chat.streaming_text = "上一轮的半句".into();
+        app.main.chat.apply_event(&AgentEvent::TextDelta {
+            text: "还在泵里".into(),
+        });
+
+        let other = "other-session";
+        app.apply_loaded_session(
+            other.to_string(),
+            Ok(Box::new(snapshot_fixture(other, AgentRunStateView::Idle))),
+        );
+
+        assert_eq!(
+            app.phase,
+            AppPhase::Idle,
+            "阶段按新会话的快照走，不留在上一轮的取消中"
+        );
+        assert!(app.agent.cancel_started.is_none(), "取消态属于上一轮");
+        assert!(app.retry.is_none(), "重试倒计时属于上一轮");
+        assert!(app.run_started.is_none(), "本轮用时属于上一轮");
+        assert!(
+            !app.main.chat.has_content(),
+            "上一轮的流式残余不落进新会话的对话: {:?}",
+            app.main.chat.entries
+        );
+    }
+
+    /// 新会话自己还在跑时，本轮用时从切进来这一刻起算——上一轮的起点已经作废，
+    /// 接着它算就是「刚进来就显示跑了十分钟」
+    #[tokio::test]
+    async fn switching_into_a_running_session_restarts_the_run_clock() {
+        let mut app = crate::tests::test_app().await;
+        app.run_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+
+        let other = "other-session";
+        let before = std::time::Instant::now();
+        app.apply_loaded_session(
+            other.to_string(),
+            Ok(Box::new(snapshot_fixture(
+                other,
+                AgentRunStateView::Running,
+            ))),
+        );
+
+        assert_eq!(app.phase, AppPhase::Thinking, "快照说新会话还在跑");
+        let started = app.run_started.expect("在跑就有本轮起点");
+        assert!(
+            started >= before,
+            "用时从切进来的这一刻算，不接上一轮的起点: {started:?}"
+        );
     }
 
     /// 快照重建补齐挂起交互并校正阶段：待审批的事件丢了本地就没有卡片、按键

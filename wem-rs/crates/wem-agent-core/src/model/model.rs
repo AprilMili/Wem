@@ -7,7 +7,8 @@ use crate::model::capabilities::ModelCapabilities;
 
 /// 这一轮用的模型：叫什么、能做什么、怎么跟它说话。
 ///
-/// 一个 Turn 内所有 Step 共用这一个对象；外部改模型只影响下一个 Turn。
+/// 每个 step 边界经 ModelSelector 解析一次：选择器没变时拿到的是同一个接口
+/// 对象；切模型、热重载供应商配置后从下一个 step 起换成新的。
 /// 它不问这个模型由哪家提供、走哪个端点——那是业务的账。
 #[derive(Clone)]
 pub struct Model {

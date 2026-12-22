@@ -219,7 +219,7 @@ core 只留协议适配这一层：把三家的报文收成同一套内部形状
 - `capabilities.rs`：能力声明 `ModelCapabilities`、`ModelInput`、`ModelCost`
 - `config.rs`：`EndpointConfig`（地址、凭据、模型、生成参数）、`normalize_model`
 - `vocabulary/`：内容块、角色、发给模型的消息（`ModelMessage`）、用量。引擎与三家报文共用
-- 端点、模型表与选择串在业务：`EndpointInfo` 是端点声明，`Endpoint` 把端点 id 挂在模型接口外面，`Catalog` 是模型名的表，`parse_model_selection` 读选择串，`ConfigSelector` 实现 core 的 `ModelSelector`
+- 端点、模型表与选择串在业务：`EndpointInfo` 是端点声明，`Endpoint` 把端点 id 挂在模型接口外面，`Catalog` 是「(端点, 模型)」的表、模型名的解析全在 `Catalog::resolve` 与 `Catalog::parse_selection`，`ConfigSelector` 实现 core 的 `ModelSelector`
 
 ```
 wem-rs/crates/wem-agent-core/src/model/

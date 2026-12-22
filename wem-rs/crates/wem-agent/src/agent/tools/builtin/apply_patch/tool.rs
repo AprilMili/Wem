@@ -66,11 +66,11 @@ impl Tool for ApplyPatch {
     }
 
     fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
-        // 结果正文首行是「Applied N file(s):」或错误信息，摘要直接取头部
+        // 结果正文首行是「All N file(s) updated successfully.」或错误头
         let first = result.content.lines().next().unwrap_or("(empty)");
-        let head = first.floor_char_boundary(first.len().min(120));
+        let head = &first[..first.floor_char_boundary(first.len().min(120))];
         if result.is_error() {
-            format!("应用补丁失败：{}", &first[..head])
+            format!("应用补丁失败：{head}")
         } else {
             head.to_string()
         }
@@ -115,9 +115,6 @@ impl Tool for ApplyPatch {
                 "\n{} succeeded, {} failed. Re-read failed files and retry.",
                 success_count, fail_count
             ));
-        }
-
-        if fail_count > 0 {
             // 有失败就标 error：agent 应重试失败的文件；也计入连续失败保护
             // （否则模型可无限发半失败 patch，MAX_CONSECUTIVE 兜底失效）
             // 计数与「怎么重试」只在 output 尾部说一遍，头里不重复。
@@ -281,6 +278,27 @@ mod tests {
                 .verify("main", &target, &ctx.env.working_dir, 4, 4)
                 .is_err(),
             "删除后条目应被清掉"
+        );
+    }
+
+    /// 成功的摘要取结果首行本身；把截断后的字节偏移写成摘要会让界面显示一个数字
+    #[test]
+    fn summary_shows_the_first_line_of_the_result() {
+        let tool = ApplyPatch {
+            file_tracker: std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
+            edit_snapshots: std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
+            prompt: std::sync::Arc::new(DefaultPrompt),
+        };
+        let ok =
+            ToolResult::ok("All 1 file(s) updated successfully.\n✅ a.txt — Applied 1 hunk(s)");
+        assert_eq!(
+            tool.summary(&serde_json::json!({}), &ok),
+            "All 1 file(s) updated successfully."
+        );
+        let failed = ToolResult::error("Patch failed:\n❌ a.txt — Hunk 1 failed");
+        assert_eq!(
+            tool.summary(&serde_json::json!({}), &failed),
+            "应用补丁失败：Patch failed:"
         );
     }
 }

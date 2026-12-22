@@ -14,11 +14,12 @@ use wem_protocol::wire::agent::session::SessionRosterView;
 #[cfg(test)]
 use wem_protocol::wire::agent::run::InboundSourceView;
 
-use crate::app::root::agent_comm::QueuedInput;
-use crate::app::{App, AppPhase, ChatEntry};
+use crate::app::root::agent_comm::{PendingQuestion, QueuedInput};
+use crate::app::{App, AppPhase, ChatEntry, RetryWait};
 
-/// 取消硬超时：Cancelling 超过此时长仍未收到 Done/Error，强制回 Idle
-/// （abort RPC 可能丢失，不能让 UI 永远停在 Cancelling）
+/// 取消硬超时：Cancelling 超过此时长仍未收到 RunSettled / Error 就强制回空闲。
+/// 服务端保证 2 秒内落定，这条只是兜底——abort RPC 丢了也不能让界面永远停在
+/// 「stopping」
 const CANCEL_FORCE_IDLE: Duration = Duration::from_secs(8);
 /// 断联放弃阈值：覆盖 WS 客户端的 1-10s 重连退避。
 /// 超过说明连接长时间未恢复：放弃本 loop（否则 UI 永久停在等待态）
@@ -54,6 +55,7 @@ fn drain_rx<T: Clone>(rx: &mut Option<broadcast::Receiver<T>>) -> (Vec<T>, bool)
 impl App {
     pub(crate) fn poll_agent_events(&mut self) {
         if !self.agent.client.connected() {
+            // 断线期间先立住重取标记：重连后的第一帧就拉一次原子快照
             self.agent.resync_needed = true;
         } else if self.agent.resync_needed && !self.agent.session_id.is_empty() {
             self.agent.resync_needed = false;
@@ -96,22 +98,31 @@ impl App {
             if session_id == sid {
                 // 名册变化 = 有单元被派发 / 收工：静默时钟跟着走
                 self.touch_activity();
-                // 名册回填子 agent 卡标题（派发参数不进事件流，建卡时可能只有
-                // 短 id，这里换成名字/任务首行）
+                // 名册回填子 agent 卡：标题（派发参数不进事件流，建卡时可能只有
+                // 短 id，这里换成名字/任务首行）与自检发现（卡片是名册行在对话里
+                // 的投影，两者一起跟着名册刷新）
                 for e in &roster.sub_agents {
                     let title = roster_title(e);
-                    if title.is_empty() {
-                        continue;
-                    }
-                    let title = title.clone();
+                    let readiness = e.readiness.clone();
                     self.main.chat.update_sub_agent(&e.id, |card| {
-                        if let ChatEntry::SubAgentCard { title: t, .. } = card
-                            && *t != title
-                        {
+                        let ChatEntry::SubAgentCard {
+                            title: t,
+                            readiness: r,
+                            ..
+                        } = card
+                        else {
+                            return false;
+                        };
+                        let mut changed = false;
+                        if !title.is_empty() && *t != title {
                             *t = title;
-                            return true;
+                            changed = true;
                         }
-                        false
+                        if *r != readiness {
+                            *r = readiness;
+                            changed = true;
+                        }
+                        changed
                     });
                 }
                 self.units.apply_roster(roster);
@@ -152,6 +163,13 @@ impl App {
                     .map(roster_title)
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| format!("子 agent {short}"));
+                let readiness = self
+                    .units
+                    .roster
+                    .as_ref()
+                    .and_then(|r| r.sub_agents.iter().find(|e| e.id == agent_id))
+                    .map(|e| e.readiness.clone())
+                    .unwrap_or_default();
                 self.main.chat.push_entry(ChatEntry::SubAgentCard {
                     id: agent_id.clone(),
                     title,
@@ -160,6 +178,7 @@ impl App {
                     tool_count: 0,
                     last_action: "初始化…".into(),
                     started: Instant::now(),
+                    readiness,
                 });
             }
             // 对话内容进子视图（与主对话同一投影）；落定收尾另记。
@@ -245,38 +264,45 @@ impl App {
         }
     }
 
-    /// 收尾本轮计时：清掉起点（耗时显示读 run_started，见输入框标题）。
-    /// 三条收尾路径（RunSettled / Error / 取消超时）共用这一处。
-    /// 漏一条，下一轮就会带着上一轮的起点，耗时从上一轮开始算
-    pub(crate) fn finish_run_timing(&mut self) {
+    /// 主对话的一轮收尾，唯一入口：收掉流式残余、折叠过程、计时与重试提示，
+    /// 阶段回空闲。正常落定、失败、取消超时、断联放弃、取消中再按一次中断
+    /// 都不另写一套——漏一步，取消后还在飞的字就留在缓冲里并进下一轮
+    pub(crate) fn finish_run(&mut self, error: Option<String>) {
+        self.main.chat.finalize_streaming();
+        self.main.chat.settle_run_details();
+        if let Some(message) = error {
+            self.main
+                .chat
+                .push_entry(ChatEntry::Error { text: message });
+        }
+        // 本轮起点（header 阶段行的用时读它）与重试提示都只活到这一轮结束：
+        // 漏一条，下一轮的耗时就从上一轮开始算
         self.run_started = None;
+        self.retry = None;
+        self.phase = AppPhase::Idle;
+        self.agent.cancel_started = None;
+        // 收尾常发生在没有事件的 tick 上（取消超时 / 断联放弃）：阶段变了画面
+        // 就得跟着变，否则「stopping」留在屏幕上直到下一次按键
+        self.needs_redraw = true;
     }
 
+    /// 取消兜底：超时直接走正常收尾，停在 Cancelling 的流式残余与工具卡一并落定
     fn check_cancel_timeout(&mut self) {
         if self.phase == AppPhase::Cancelling
             && let Some(started) = self.agent.cancel_started
             && started.elapsed() > CANCEL_FORCE_IDLE
         {
-            self.phase = AppPhase::Idle;
-            self.agent.cancel_started = None;
-            self.finish_run_timing();
+            self.finish_run(None);
         }
     }
 
     /// loop 进行中断联兜底：事件推送与连接解耦后，重连成功即接上事件流
-    /// （Done 能到，UI 自然恢复）；断联超过 DISCONNECT_GIVEUP 说明连接
+    /// （RunSettled 能到，UI 自然恢复）；断联超过 DISCONNECT_GIVEUP 说明连接
     /// 长时间未恢复——放弃本 loop，否则 UI 永久停在等待态。
     /// 健康连接下此检查零副作用。
     fn check_connection_lost(&mut self) {
-        let waiting = matches!(
-            self.phase,
-            AppPhase::Thinking
-                | AppPhase::Streaming
-                | AppPhase::ExecutingTools
-                | AppPhase::WaitingPermission
-                | AppPhase::WaitingQuestion
-        );
-        if !waiting || self.agent.client.connected() {
+        // 空闲以外的每个阶段都是「本轮还没收尾」：这一份等待断了线只能等回来
+        if self.phase == AppPhase::Idle || self.agent.client.connected() {
             self.agent.disconnected_since = None;
             return;
         }
@@ -285,14 +311,8 @@ impl App {
             .disconnected_since
             .get_or_insert_with(Instant::now);
         if started.elapsed() > DISCONNECT_GIVEUP {
-            self.main.chat.finalize_streaming();
-            self.main.chat.settle_run_details();
-            self.main.chat.push_entry(ChatEntry::Error {
-                text: "连接中断，回复已停止（重连后可继续对话）".into(),
-            });
             self.agent.disconnected_since = None;
-            self.phase = AppPhase::Idle;
-            self.finish_run_timing();
+            self.finish_run(Some("连接中断，回复已停止（重连后可继续对话）".into()));
         }
     }
 
@@ -314,25 +334,20 @@ impl App {
             &event,
             AgentEvent::InputQueued { .. } | AgentEvent::InputClaimed { .. }
         );
+        // 重试提示只活到这次生成有了结果：成功后的第一个增量、再次失败的下一个
+        // Retry、最终失败的 Error。队列记账不是结果——退避等待中你发一条消息，
+        // InputQueued 不能让倒计时消失
+        if !queue_bookkeeping {
+            self.retry = None;
+        }
         if !queue_bookkeeping && self.phase == AppPhase::Cancelling {
             // 取消中只认终局事件：其余编排副作用（推进阶段、弹审批/提问
-            // 浮层）不做——取消是用户发起的，不该被半路事件改回别的状态
+            // 浮层）不做——取消是用户发起的，不该被半路事件改回别的状态。
+            // 通配是故意的：协议加新事件时默认落进「不处理」，最坏是慢到
+            // CANCEL_FORCE_IDLE（8 秒）才回空闲，不是永久卡在取消中
             match event {
-                AgentEvent::RunSettled { .. } => {
-                    self.main.chat.settle_run_details();
-                    self.finish_run_timing();
-                    self.phase = AppPhase::Idle;
-                    self.agent.cancel_started = None;
-                }
-                AgentEvent::Error { message } => {
-                    self.main.chat.settle_run_details();
-                    self.main
-                        .chat
-                        .push_entry(ChatEntry::Error { text: message });
-                    self.finish_run_timing();
-                    self.phase = AppPhase::Idle;
-                    self.agent.cancel_started = None;
-                }
+                AgentEvent::RunSettled { .. } => self.finish_run(None),
+                AgentEvent::Error { message } => self.finish_run(Some(message)),
                 _ => {}
             }
             return;
@@ -397,8 +412,36 @@ impl App {
                 PhaseView::PreparingStep => self.phase = AppPhase::Thinking,
                 PhaseView::GeneratingModel => self.phase = AppPhase::Streaming,
                 PhaseView::ExecutingTools => self.phase = AppPhase::ExecutingTools,
-                _ => {}
+                // daemon 的监督者收到取消请求：与本地按键置的 Cancelling 同一个阶段。
+                // 取消起点也要记——超时兜底只认它，别的客户端发起的取消没有本地按键那一下
+                PhaseView::Cancelling => {
+                    self.phase = AppPhase::Cancelling;
+                    self.agent.cancel_started.get_or_insert_with(Instant::now);
+                }
+                // 循环起止与终态都不是收工信号：这一轮只有 RunSettled / Error
+                // 一个收口。拿阶段广播落定，Cancel 之后迟到的 PhaseChanged 就会
+                // 把收工后的界面又写回忙碌态
+                PhaseView::Initializing
+                | PhaseView::Completed
+                | PhaseView::Cancelled
+                | PhaseView::Failed => {}
             },
+            // 模型调用失败、循环在退避重试：header 阶段行据此说明在等什么。
+            // 倒计时从到达这一刻起算，而不是把时长原样挂到下一条事件
+            AgentEvent::Retry {
+                attempt,
+                max_attempts,
+                delay_ms,
+                reason,
+            } => {
+                self.retry = Some(RetryWait {
+                    attempt,
+                    max_attempts,
+                    since: Instant::now(),
+                    delay: Duration::from_millis(delay_ms),
+                    reason,
+                });
+            }
             // 权限审批必须强制跳底：不跳用户看不到审批提示，
             // 对话会卡在 WaitingPermission 无法继续
             AgentEvent::PermissionRequired {
@@ -467,39 +510,17 @@ impl App {
             } => {
                 self.phase = AppPhase::WaitingQuestion;
                 self.context_view.close();
-                let n = questions.len();
-                self.agent.pending_question = Some(crate::app::root::agent_comm::PendingQuestion {
+                self.agent.pending_question = Some(PendingQuestion::from_snapshot(
                     questions,
-                    current: 0,
-                    cursor: 0,
-                    selected: vec![Vec::new(); n],
-                    custom: vec![None; n],
-                    typing: false,
                     auto_resolution_ms,
-                    auto_resolve_at: auto_resolution_ms
-                        .map(|ms| Instant::now() + Duration::from_millis(ms)),
-                    interacted: false,
-                    submitted: None,
-                    confirm_armed: false,
-                });
+                ));
                 self.main.scroll.auto_follow = true;
             }
             AgentEvent::RunSettled { .. } => {
-                self.main.chat.finalize_streaming();
-                self.main.chat.settle_run_details();
-                self.finish_run_timing();
-                self.phase = AppPhase::Idle;
-                self.agent.cancel_started = None;
+                self.finish_run(None);
             }
             AgentEvent::Error { message } => {
-                self.main.chat.finalize_streaming();
-                self.main.chat.settle_run_details();
-                self.main
-                    .chat
-                    .push_entry(ChatEntry::Error { text: message });
-                self.finish_run_timing();
-                self.phase = AppPhase::Idle;
-                self.agent.cancel_started = None;
+                self.finish_run(Some(message));
             }
         }
     }
@@ -518,17 +539,7 @@ fn roster_title(entry: &wem_protocol::wire::agent::session::RosterEntryView) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::test_app;
-
-    /// 排队条目夹具：用户输入（最常用的一条来源）
-    fn queued(id: &str, text: &str) -> QueuedInput {
-        QueuedInput {
-            id: id.to_string(),
-            text: text.to_string(),
-            source: InboundSourceView::User,
-            delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
-        }
-    }
+    use crate::tests::{queued, test_app};
 
     /// 排队条目被服务端消费（InputClaimed）时，才把它转成正式用户消息进对话流
     #[tokio::test]
@@ -747,6 +758,155 @@ mod tests {
         app.handle_agent_event(AgentEvent::TextDelta { text: "字".into() });
         assert!(app.stall_reason().is_none(), "增量到达即重新计时");
     }
+
+    /// 重试事件落成一条等待（第几次、上限、原因、从到达起倒数），只保留到下一条
+    /// 事件：再次失败的下一个 Retry 换成下一条，成功后的第一个增量结束它
+    #[tokio::test]
+    async fn a_retry_event_is_kept_only_until_the_next_event() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        let before = Instant::now();
+        app.handle_agent_event(AgentEvent::Retry {
+            attempt: 2,
+            max_attempts: 5,
+            delay_ms: 4_000,
+            reason: "API error (status 503)".into(),
+        });
+        let retry = app.retry.clone().expect("重试事件落成一条等待");
+        assert_eq!(
+            (retry.attempt, retry.max_attempts, retry.reason.as_str()),
+            (2, 5, "API error (status 503)")
+        );
+        assert_eq!(
+            retry.secs_left(Instant::now()),
+            Some(4),
+            "刚到达：还要等 4 秒"
+        );
+        assert!(retry.since >= before, "等待从到达这一刻起算");
+
+        app.handle_agent_event(AgentEvent::Retry {
+            attempt: 3,
+            max_attempts: 5,
+            delay_ms: 8_000,
+            reason: "again".into(),
+        });
+        assert_eq!(
+            app.retry.as_ref().map(|retry| retry.attempt),
+            Some(3),
+            "再次失败：换成下一条等待"
+        );
+
+        app.handle_agent_event(AgentEvent::InputQueued {
+            id: "q1".into(),
+            text: "排队的话".into(),
+            source: InboundSourceView::User,
+            delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
+        });
+        assert_eq!(
+            app.retry.as_ref().map(|retry| retry.attempt),
+            Some(3),
+            "等待中用户发消息（InputQueued）不算结果，倒计时照旧"
+        );
+
+        app.handle_agent_event(AgentEvent::TextDelta { text: "好".into() });
+        assert!(app.retry.is_none(), "重试成功后的第一个增量结束它");
+    }
+
+    /// 阶段广播到界面阶段的对应只有这一张表：每个 PhaseView 都显式落位。
+    /// 循环起止与终态不改阶段——这一轮的收口只认 RunSettled / Error
+    #[tokio::test]
+    async fn every_phase_change_lands_on_its_own_ui_phase() {
+        let mut app = test_app().await;
+        for (view, expected) in [
+            (PhaseView::PreparingStep, AppPhase::Thinking),
+            (PhaseView::GeneratingModel, AppPhase::Streaming),
+            (PhaseView::ExecutingTools, AppPhase::ExecutingTools),
+        ] {
+            app.phase = AppPhase::Idle;
+            app.handle_agent_event(AgentEvent::PhaseChanged { phase: view });
+            assert_eq!(app.phase, expected, "{view:?}");
+        }
+
+        app.handle_agent_event(AgentEvent::PhaseChanged {
+            phase: PhaseView::Cancelling,
+        });
+        assert_eq!(app.phase, AppPhase::Cancelling);
+        assert!(
+            app.agent.cancel_started.is_some(),
+            "监督者发起的取消也要记取消起点（超时兜底只认它）"
+        );
+
+        for view in [
+            PhaseView::Initializing,
+            PhaseView::Completed,
+            PhaseView::Cancelled,
+            PhaseView::Failed,
+        ] {
+            app.phase = AppPhase::Streaming;
+            app.handle_agent_event(AgentEvent::PhaseChanged { phase: view });
+            assert_eq!(app.phase, AppPhase::Streaming, "{view:?} 不是收工信号");
+        }
+    }
+
+    /// 取消兜底走同一个收尾入口：卡在 Cancelling 超时后，流式残余、工具卡、
+    /// 计时与重试一起落定，阶段回空闲，并且要请求重绘（否则「stopping」留在
+    /// 屏幕上直到下一次按键）
+    #[tokio::test]
+    async fn cancel_timeout_settles_through_the_same_finish_path() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Cancelling;
+        app.agent.cancel_started =
+            Some(Instant::now() - CANCEL_FORCE_IDLE - Duration::from_secs(1));
+        app.run_started = Some(Instant::now() - Duration::from_secs(30));
+        app.retry = Some(RetryWait {
+            attempt: 2,
+            max_attempts: 5,
+            since: Instant::now(),
+            delay: Duration::from_secs(4),
+            reason: "API error (status 503)".into(),
+        });
+        app.main.chat.streaming_text = "半句".into();
+        app.main.chat.push_entry(ChatEntry::ToolCard {
+            id: "c1".into(),
+            name: "read_file".into(),
+            args_summary: "a.md".into(),
+            status: crate::app::ToolCallStatus::Running,
+            result: None,
+            summary: None,
+            progress: None,
+            started: Instant::now(),
+            duration: None,
+        });
+        app.needs_redraw = false;
+
+        app.poll_agent_events();
+
+        assert_eq!(app.phase, AppPhase::Idle, "超时后回空闲");
+        assert!(app.agent.cancel_started.is_none());
+        assert!(app.run_started.is_none(), "本轮计时起点收掉");
+        assert!(app.retry.is_none(), "重试倒计时作废");
+        assert!(app.main.chat.streaming_text.is_empty(), "流式残余已落定");
+        assert!(
+            app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::AssistantText { text, .. } if text == "半句")),
+            "还在飞的字落成条目"
+        );
+        assert!(
+            app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::ToolCard {
+                    status: crate::app::ToolCallStatus::Error,
+                    ..
+                }
+            )),
+            "没收尾的工具卡不能留下转圈"
+        );
+        assert!(app.needs_redraw, "阶段变了要重绘");
+    }
+
     /// 调用发出前的那条用量只带占用估算，没有服务商的回报。它不能把上一次
     /// 真实的上报冲掉：否则 cache 芯片在整个生成期间是空的
     #[tokio::test]

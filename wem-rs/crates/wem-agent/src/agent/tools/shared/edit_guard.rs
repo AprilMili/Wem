@@ -85,12 +85,7 @@ pub(crate) async fn refresh_for_patch(
             );
             Ok(true)
         }
-        Err(err) => Err(match err {
-            VerifyError::NotRead => prompt.file_not_read(),
-            VerifyError::Modified { recorded, current } => {
-                prompt.file_modified_since_read(recorded, current)
-            }
-        }),
+        Err(VerifyError::NotRead) => Err(prompt.file_not_read()),
     }
 }
 

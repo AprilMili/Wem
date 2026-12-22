@@ -1,4 +1,4 @@
-﻿//! Agent 工具面——把进程级工具箱解析成某个 Agent 在当前 Step 可用的工具。
+//! Agent 工具面——把进程级工具箱解析成某个 Agent 在当前 Step 可用的工具。
 //!
 //! 哪些工具给哪个 agent 是业务决定（主 / 子、harness 配置差异），由 ToolSurface
 //! 的实现给出名单；这里只按名单吸附，内核不认识任何具体工具名。
@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::agent::estimate::estimate_tool;
 use crate::agent::tools::tool_source::ToolSource;
 use crate::model::ToolDef;
 
@@ -87,55 +86,48 @@ impl AgentToolSet {
         agent_id: &str,
         schema_budget: u32,
     ) -> Self {
-        let mut discoverable_sources = BTreeSet::new();
         let mut selected: BTreeMap<String, ToolEntry> = BTreeMap::new();
         let mut optional_sources: BTreeMap<String, Vec<ToolEntry>> = BTreeMap::new();
         // 名字按注册表别名归一到规范名：旧写法（file_read 之类）要能命中
-        for name in registry.canonicalize_names(names) {
+        let canonical = registry.resolve_names(names, |name| {
+            tracing::warn!(tool = %name, agent = %agent_id, "工具名未注册，已剔除");
+        });
+        for name in canonical {
+            // 归一时还在册、取时已被换下（MCP 在线替换）：当它不在本步可用
             let Some(entry) = registry.get(&name) else {
-                tracing::warn!(tool = %name, agent = %agent_id, "工具名未注册，已剔除");
                 continue;
             };
             let Some(source) = entry.source.as_ref() else {
-                selected.insert(name.clone(), entry.clone());
+                selected.insert(name, entry.clone());
                 continue;
             };
             let source_key = source.as_str().to_string();
-            discoverable_sources.insert(source_key.clone());
             // 核心来源直接进声明面；其余（可选来源）按 budget 决定，进不进的
             // 候选资格已由业务名单决定
             if is_core_source(&source_key) {
-                selected.insert(name.clone(), entry.clone());
+                selected.insert(name, entry.clone());
             } else {
                 optional_sources.entry(source_key).or_default().push(entry);
             }
         }
-        // 没装成的来源没有工具条目，但目录查询要能问到它为什么不可用：
-        // 可发现 = 有工具条目，或安装方交代过它没装成
-        // （按注册表全量算：目录查询要能问到「没进本步名单」的来源）
-        for name in registry.all_names() {
-            if let Some(entry) = registry.get(&name) {
-                if let Some(source) = entry.source.as_ref() {
-                    discoverable_sources.insert(source.as_str().to_string());
-                }
-            }
-        }
-        discoverable_sources.extend(
-            registry
-                .source_failures()
-                .into_keys()
-                .map(|source| source.as_str().to_string()),
-        );
+        // 可发现 = 注册表里出现过的来源，加上安装方交代过没装成的来源（它们没有
+        // 工具条目）。按注册表全量算：目录查询要能问到「没进本步名单」的来源
+        let discoverable_sources: BTreeSet<String> = registry
+            .source_ids()
+            .into_iter()
+            .chain(registry.source_failures().into_keys())
+            .map(|source| source.as_str().to_string())
+            .collect();
 
         let mut used_tokens = selected
             .values()
-            .map(|entry| estimate_tool(&entry.spec.model_def()))
+            .map(|entry| entry.spec.estimate_tokens())
             .sum::<u32>();
         let mut deferred_sources = Vec::new();
         for (source, entries) in optional_sources {
             let source_tokens: u32 = entries
                 .iter()
-                .map(|entry| estimate_tool(&entry.spec.model_def()))
+                .map(|entry| entry.spec.estimate_tokens())
                 .sum();
             let fits = schema_budget == 0 || used_tokens + source_tokens <= schema_budget;
             if fits {
@@ -143,7 +135,7 @@ impl AgentToolSet {
                 selected.extend(
                     entries
                         .into_iter()
-                        .map(|entry| (entry.spec.name.clone(), entry.clone())),
+                        .map(|entry| (entry.spec.name.clone(), entry)),
                 );
             } else {
                 deferred_sources.push(source);
@@ -271,8 +263,9 @@ mod tests {
         assert!(names.contains(&"grep".to_string()), "名单外的也在");
     }
 
+    /// 注册表里没有的名字进不了本步的工具集（留痕在 registry 的 resolve_names 上）
     #[test]
-    fn unknown_names_are_silently_dropped() {
+    fn unknown_names_are_dropped_from_the_set() {
         let registry = crate::tests::probe_registry();
         let set = AgentToolSet::resolve(&registry, &s(&["read_file", "nope"]), "", 0);
         assert!(set.contains("read_file"));

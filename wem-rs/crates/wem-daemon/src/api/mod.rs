@@ -95,10 +95,8 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::BLOCKS_DELETE => reply::answer(id, blocks::delete(&params, &state.knowledge)),
         m::BLOCKS_SEARCH => reply::answer(id, blocks::search(&params, &state.knowledge)),
         m::BLOCKS_LOOKUP => reply::answer(id, blocks::lookup(&params, &state.knowledge)),
-        m::BLOCKS_TO_MARKDOWN => reply::answer(id, blocks::to_markdown(&params, &state.knowledge)),
-        m::BLOCKS_FROM_MARKDOWN => {
-            reply::answer(id, blocks::from_markdown(&params, &state.knowledge))
-        }
+        m::BLOCKS_TO_MARKDOWN => reply::answer(id, blocks::to_markdown(&params)),
+        m::BLOCKS_FROM_MARKDOWN => reply::answer(id, blocks::from_markdown(&params)),
         m::ASSETS_PUT => reply::answer(id, assets::put(&params, &state.knowledge)),
         // ─── 设置与语音（settings.* / audio.*）───────────────────
         m::SETTINGS_GET => reply::answer(id, settings::get(&state.settings)),
@@ -113,9 +111,9 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::FOLDER_INFO => reply::answer(id, info::folder_info(&params).await),
         m::DAEMON_ACTIVITY => reply::answer(id, info::daemon_activity(state)),
         // ─── 文件系统只读视图（fs.*）────────────────────────────
-        m::FS_LIST => reply::answer(id, fs::list(&params, state).await),
-        m::FS_READ => reply::answer(id, fs::read(&params, state).await),
-        m::FS_WRITE => reply::answer(id, fs::write(&params, state).await),
+        m::FS_LIST => reply::answer(id, fs::list(&params).await),
+        m::FS_READ => reply::answer(id, fs::read(&params).await),
+        m::FS_WRITE => reply::answer(id, fs::write(&params).await),
         _ => error::to_response(
             id,
             AppError::MethodNotFound(format!("未知 method: {method}")),

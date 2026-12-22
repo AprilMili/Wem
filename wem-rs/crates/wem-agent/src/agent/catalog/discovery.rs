@@ -5,6 +5,7 @@
 //! 列表端点返回 {"data":[{"id":...}]}；Chat/Responses 是 GET {base_url}/models
 //! 配 Bearer，Anthropic 兼容端点有几种地址形态，候选列表见 anthropic_candidates。
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use wem_agent_core::model::ModelApiKind;
@@ -76,6 +77,100 @@ fn status_error(status: u16, body: &str) -> String {
     }
 }
 
+/// 翻页上限：只在响应说 has_more 时继续往后翻（Anthropic 的 /v1/models 一页默认只回
+/// 20 个）。20 页远超任何单个网关的模型数——这个数防的是服务端游标原地打转
+const MAX_PAGES: usize = 20;
+
+/// 一次探测请求要带的东西：自定义 header（含 Authorization = 用户接管鉴权，不再自动
+/// 加 Bearer；`${session_id}` 占位的头探测时没有会话，按「拿不到标识就不发」处理）
+/// 与协议对应的认证头
+struct Probe<'a> {
+    http: &'a reqwest::Client,
+    headers: &'a HashMap<String, String>,
+    info: &'a EndpointInfo,
+    auth: ListAuth,
+    api_key: &'a str,
+    has_authorization_header: bool,
+}
+
+impl Probe<'_> {
+    fn get(&self, url: &str) -> reqwest::RequestBuilder {
+        let mut req = self.http.get(url).header("Accept", "application/json");
+        for (k, v) in self.headers {
+            if let Some(value) = wem_agent_core::model::http::resolve_session_placeholder(v, None) {
+                req = req.header(k, value);
+            }
+        }
+        let bearer = |req: reqwest::RequestBuilder| {
+            if !self.api_key.is_empty() && !self.has_authorization_header {
+                req.header("Authorization", format!("Bearer {}", self.api_key))
+            } else {
+                req
+            }
+        };
+        match self.auth {
+            ListAuth::Bearer => bearer(req),
+            ListAuth::Protocol => match self.info.protocol {
+                ModelApiKind::AnthropicMessages => {
+                    // Anthropic 消息端点的鉴权头组合，列表端点同款
+                    req.header("x-api-key", self.api_key)
+                        .header("anthropic-version", "2023-06-01")
+                }
+                ModelApiKind::Chat | ModelApiKind::Responses => bearer(req),
+            },
+        }
+    }
+}
+
+/// 一页名单：`(模型 id, 下一页游标)`。游标只在 has_more 为真且给了 last_id 时才有
+///（Anthropic GET /v1/models 的分页形态：响应 has_more + last_id，请求 after_id）
+fn page_of(page: &serde_json::Value) -> (Vec<String>, Option<String>) {
+    let ids = page
+        .get("data")
+        .and_then(|data| data.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("id").and_then(|id| id.as_str()))
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let more = page
+        .get("has_more")
+        .and_then(|more| more.as_bool())
+        .unwrap_or(false);
+    let next = if more {
+        page.get("last_id")
+            .and_then(|last| last.as_str())
+            .map(str::to_string)
+    } else {
+        None
+    };
+    (ids, next)
+}
+
+/// 翻页地址：在原查询串上追加 after_id（用 Url 拼，原本带查询参数的端点不会被顶掉，
+/// 模型 id 里的字符按 URL 规则转义）
+fn with_after_id(url: &str, after_id: &str) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(url).ok()?;
+    parsed.query_pairs_mut().append_pair("after_id", after_id);
+    Some(parsed.to_string())
+}
+
+/// 名单排序与去重：大小写不敏感地排（网关把模型名大小写混写时仍是一段一段的），
+/// 完全相同的 id 只留一个（翻页交界处可能重来一条）
+fn sorted_unique(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    ids.dedup();
+    ids
+}
+
 /// 从服务商的模型列表接口拉名字。
 ///
 /// 只回名字、不带能力——这些名字只是表单的候选，不能当能力来源（能力必须由用户
@@ -98,96 +193,92 @@ pub async fn fetch_model_list(info: &EndpointInfo) -> Result<Vec<String>, String
 
     let candidates = candidates_of(info);
     let mut last_err: Option<String> = None;
-    let mut body: Option<serde_json::Value> = None;
     // 所有候选都 404：这个地址根本没有列表接口（不是地址写错），报错里点明怎么办
     let mut all_not_found = true;
     for (url, auth) in &candidates {
-        let mut req = http.get(url);
-        for (k, v) in &headers {
-            // 探测没有会话：带 ${session_id} 的头按「拿不到标识就不发」处理，不发字面量
-            if let Some(value) = wem_agent_core::model::http::resolve_session_placeholder(v, None) {
-                req = req.header(k, value);
-            }
-        }
-        let bearer = |req: reqwest::RequestBuilder| {
-            if !api_key.is_empty() && !has_authorization_header {
-                req.header("Authorization", format!("Bearer {api_key}"))
-            } else {
-                req
-            }
+        let probe = Probe {
+            http: &http,
+            headers: &headers,
+            info,
+            auth: *auth,
+            api_key: &api_key,
+            has_authorization_header,
         };
-        req = match auth {
-            ListAuth::Bearer => bearer(req),
-            ListAuth::Protocol => match info.protocol {
-                ModelApiKind::AnthropicMessages => {
-                    // Anthropic 消息端点的鉴权头组合，列表端点同款
-                    req.header("x-api-key", &api_key)
-                        .header("anthropic-version", "2023-06-01")
+        let mut ids: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let page_url = match cursor.as_deref() {
+                None => url.clone(),
+                Some(after) => match with_after_id(url, after) {
+                    Some(next) => next,
+                    // 地址拼不出游标：手上这几页已经够用
+                    None => break,
+                },
+            };
+            let resp = match probe.get(&page_url).send().await {
+                Ok(resp) => resp,
+                // 一个候选连不上不等于地址写错：同一条 base_url 还有别的候选（/v1/models、
+                // 站点根），记下这一次的结果接着试
+                Err(error) => {
+                    all_not_found = false;
+                    last_err = Some(format!(
+                        "连接失败: {error}（请求 {page_url}；检查接口地址和网络）"
+                    ));
+                    break;
                 }
-                ModelApiKind::Chat | ModelApiKind::Responses => bearer(req),
-            },
-        };
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("连接失败: {e}（请求 {url}；检查接口地址和网络）"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            if status.as_u16() != 404 {
-                all_not_found = false;
+            };
+            let status = resp.status();
+            if !status.is_success() {
+                if status.as_u16() != 404 {
+                    all_not_found = false;
+                }
+                let body_text = resp.text().await.unwrap_or_default();
+                last_err = Some(format!(
+                    "{}（请求 {page_url} 返回 {status}）",
+                    status_error(status.as_u16(), &body_text)
+                ));
+                break;
             }
-            let body_text = resp.text().await.unwrap_or_default();
-            last_err = Some(format!(
-                "{}（请求 {url} 返回 {status}）",
-                status_error(status.as_u16(), &body_text)
-            ));
-            continue;
+            all_not_found = false;
+            let parsed: serde_json::Value = match resp.json().await {
+                Ok(parsed) => parsed,
+                // 200 却不是 JSON（网关的错误页）：换下一个候选再试
+                Err(error) => {
+                    last_err = Some(format!("响应不是合法 JSON: {error}（请求 {page_url}）"));
+                    break;
+                }
+            };
+            // 部分平台把 404 包在 200 响应体里（智谱 anthropic 端点返回
+            // {"code":500,"msg":"404"}，HTTP 层是 200）——data 为空说明端点
+            // 不对，继续试下一个候选；全部候选都空才报错
+            let (page_ids, next) = page_of(&parsed);
+            if page_ids.is_empty() {
+                if ids.is_empty() {
+                    last_err = Some(format!(
+                        "接口通了但没返回任何模型（data 数组为空，请求 {page_url}）"
+                    ));
+                }
+                break;
+            }
+            ids.extend(page_ids);
+            // 游标原地打转（服务端不认 after_id）就停：下一页只会是同一份
+            match next {
+                Some(after) if cursor.as_deref() != Some(after.as_str()) => {
+                    cursor = Some(after);
+                }
+                _ => break,
+            }
         }
-        all_not_found = false;
-        let parsed: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("响应不是合法 JSON: {e}"))?;
-        // 部分平台把 404 包在 200 响应体里（智谱 anthropic 端点返回
-        // {"code":500,"msg":"404"}，HTTP 层是 200）——data 为空说明端点
-        // 不对，继续试下一个候选；全部候选都空才报错
-        let has_data = parsed
-            .get("data")
-            .and_then(|d| d.as_array())
-            .map(|arr| !arr.is_empty())
-            .unwrap_or(false);
-        if has_data {
-            body = Some(parsed);
-            break;
+        if !ids.is_empty() {
+            return Ok(sorted_unique(ids));
         }
-        last_err = Some(format!(
-            "接口通了但没返回任何模型（data 数组为空，请求 {url}）"
-        ));
     }
-    let body = body.ok_or_else(|| {
-        let detail = last_err.unwrap_or_else(|| "所有候选端点均失败".into());
-        if all_not_found {
-            format!("{detail}（该地址没有模型列表接口：模型 id 请按服务商文档手工填写）")
-        } else {
-            detail
-        }
-    })?;
-
-    let mut ids: Vec<String> = body
-        .get("data")
-        .and_then(|d| d.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    ids.sort();
-    ids.dedup();
-    if ids.is_empty() {
-        return Err("接口通了但没返回任何模型（data 数组为空）".into());
-    }
-    Ok(ids)
+    let detail = last_err.unwrap_or_else(|| "所有候选端点均失败".into());
+    Err(if all_not_found {
+        format!("{detail}（该地址没有模型列表接口：模型 id 请按服务商文档手工填写）")
+    } else {
+        detail
+    })
 }
 
 #[cfg(test)]
@@ -391,6 +482,91 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("认证失败"), "404 不是认证问题：{error}");
+
+        server.abort();
+    }
+
+    /// Anthropic 的 /v1/models 一页默认只回 20 个（has_more + last_id）：按 after_id 把
+    /// 后面的页也拉回来，而不是停在第一页
+    #[tokio::test]
+    async fn fetch_follows_has_more_pages() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}/api/anthropic");
+
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                let body = if target.contains("after_id=glm-4.6") {
+                    r#"{"data":[{"id":"glm-5.2"}],"has_more":false}"#
+                } else if target.ends_with("/v1/models") {
+                    r#"{"data":[{"id":"glm-5.2"}],"has_more":false}"#
+                } else {
+                    r#"{"data":[{"id":"glm-4.6"}],"has_more":true,"last_id":"glm-4.6"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut info = EndpointInfo::blank("glm");
+        info.base_url = base;
+        info.protocol = ModelApiKind::AnthropicMessages;
+        info.api_key = Some("test-key".into());
+        let models = fetch_model_list(&info).await.unwrap();
+        assert_eq!(models, vec!["glm-4.6", "glm-5.2"]);
+
+        server.abort();
+    }
+
+    /// 一个候选回的不是 JSON（网关的 HTML 错误页）：换下一个候选，不把整次探测判死
+    #[tokio::test]
+    async fn a_non_json_candidate_falls_through_to_the_next_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}/api/anthropic");
+
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                let body = if target.ends_with("/v1/models") {
+                    r#"{"data":[{"id":"glm-5.2"}]}"#
+                } else {
+                    "<html>bad gateway</html>"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut info = EndpointInfo::blank("glm");
+        info.base_url = base;
+        info.protocol = ModelApiKind::AnthropicMessages;
+        info.api_key = Some("test-key".into());
+        let models = fetch_model_list(&info).await.unwrap();
+        assert_eq!(models, vec!["glm-5.2"]);
 
         server.abort();
     }

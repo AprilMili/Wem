@@ -333,6 +333,8 @@ pub(crate) struct TestContextManager {
     messages: std::sync::Mutex<Vec<crate::agent::message::AgentMessage>>,
     /// 最近一次组装请求里的额度：usage 的 max 从它来
     last_budget_tokens: std::sync::atomic::AtomicU32,
+    /// 组装必定交回这句 Err（None = 正常组装）：替「装不下、不许发送」那条业务回报
+    assemble_failure: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -366,6 +368,9 @@ impl ContextManager for TestContextManager {
         &self,
         req: crate::agent::runtime::AssembleRequest,
     ) -> Result<crate::agent::runtime::ModelContext, String> {
+        if let Some(message) = &self.assemble_failure {
+            return Err(message.clone());
+        }
         self.last_budget_tokens.store(
             req.context_budget_tokens,
             std::sync::atomic::Ordering::Relaxed,
@@ -456,6 +461,23 @@ impl crate::agent::runtime::ContextManagerFactory for TestContextFactory {
         Arc::new(TestContextManager {
             messages: std::sync::Mutex::new(init.initial_context),
             last_budget_tokens: std::sync::atomic::AtomicU32::new(0),
+            assemble_failure: None,
+        })
+    }
+}
+
+/// 组装必失败的管理器工厂：`assemble` 交回用例给的那句原因
+pub(crate) struct FailingAssembleFactory(pub(crate) String);
+
+impl crate::agent::runtime::ContextManagerFactory for FailingAssembleFactory {
+    fn create(
+        &self,
+        init: crate::agent::runtime::ContextManagerInit,
+    ) -> crate::agent::runtime::ContextHandle {
+        Arc::new(TestContextManager {
+            messages: std::sync::Mutex::new(init.initial_context),
+            last_budget_tokens: std::sync::atomic::AtomicU32::new(0),
+            assemble_failure: Some(self.0.clone()),
         })
     }
 }

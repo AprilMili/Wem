@@ -156,6 +156,8 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 历史来自 `AgentMessageLog` 的原始记录；模型上下文不会通过这个响应泄露。
 
+`roster` 的每一行带 `readiness`：装配自检的发现，空数组表示都过了；每项是 `{ "level": "error"|"warning", "message": "…" }`（`error` = 跑不起来，`warning` = 跑得起来、第一次用到那一块才会碰壁）。只有主 / 子 agent 行会填，任务行恒为空。`session.metadata` 通知里的 roster 是同一份。
+
 ### `sessions.destroy` — 销毁会话
 
 把会话从内存里卸载、从数据库里删掉，连同它名下所有子 agent 的执行记录一起。用户点「删除会话」的时候调用。
@@ -174,7 +176,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### `sessions.set_model` — 切换模型 / 思考档位
 
-运行中换模型，或者调思考档位。两个字段可以只给其中一个。换模型可以指定目标 agent（子 agent 也行），下一轮生效，不打断正在跑的一轮。
+运行中换模型，或者调思考档位。两个字段可以只给其中一个。换模型可以指定目标 agent（子 agent 也行），下一步生效，不打断正在进行的这次模型调用。
 
 **请求参数**
 
@@ -342,7 +344,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### `session.abort` — 中止当前这轮
 
-用户按 Ctrl+C 的时候调它。中止是幂等的：即使当前没在跑，也返回成功。
+用户按 Ctrl+C 的时候调它。中止是幂等的：即使当前没在跑，也返回成功。它是请求不是同步动作：答复只表示信号已经发出，这一轮的结束看 `run_settled`；这期间 `agent.event` 会来一条 `phase_changed(cancelling)`，界面据此显示「取消中」。
 
 **请求参数**：`{ "session_id": "s1" }` · **返回体**：`{ "ok": true }`
 
@@ -523,7 +525,7 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 ### `agent.model.list` — 可用模型列表
 
-**请求参数**：`{}` · **返回体**：`{ "models": [ /* <端点 id>/<模型> */ ], "model": "<端点或路由>/<模型>" }`（`models` 是客户端直接显示、选中后原样发回的选择串；`model` 是这一版的默认选择串，没配时是第一条已注册模型的名字）
+**请求参数**：`{}` · **返回体**：`{ "models": [ /* <端点 id>/<模型> */ ], "model": "<端点或路由>/<模型>" }`（`models` 是客户端直接显示、选中后原样发回的选择串，同名模型声明在多个端点时各占一条；`model` 是这一版的默认选择串，没配时是第一条已注册模型的名字）
 
 ### `agent.stats` — 统计快照
 
@@ -541,7 +543,7 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`model`、`endpoints`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
 
-`[agent].model` 是选择串 `"<端点或路由>/<模型>"`：写端点 id（如 `"openai/gpt-4o"`）= 固定那一家；写路由名（如 `"auto/gpt-4o"`，路由定义在 `[routes.auto] = { "endpoints": [...] }`）= 按路由列出的顺序逐家试、失败换下一家。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
+`[agent].model` 有三种写法：写端点 id（如 `"openai/gpt-4o"`）= 固定那一家；写路由名（如 `"auto/gpt-4o"`，路由定义在 `[routes.auto] = { "endpoints": [...] }`）= 按路由列出的顺序逐家试、失败换下一家，名单里没声明这个模型的端点跳过；写裸模型名（如 `"gpt-4o"`）= 全目录只有一家声明它时落到那一家，多家声明是歧义，写盘时就被拒并点名各家。同名模型可以声明在多个端点上。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
 
 `mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 
@@ -813,13 +815,16 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 { "type": "tool_call_begin", "id": "…", "name": "read_file", … }   // 要调工具了
 { "type": "permission_required", "approval_id": "…", "tool_name": "…", … } // 等审批；回执必须带同一 id
 { "type": "tool_call_end",   "id": "…", … }    // 工具调完了
-{ "type": "phase_changed", "…" }               // 阶段变化（准备中 / 执行工具 / …）
+{ "type": "phase_changed", "phase": "preparing_step" }   // 阶段变化（准备中 / 执行工具 / 取消中 / …）；取消请求到达时 daemon 会补报一条 cancelling（循环正在收尾），结局由随后的 run_settled 交代
+{ "type": "retry", "attempt": 2, "max_attempts": 5, "delay_ms": 4000, "reason": "API error (status 503): …" }    // 模型调用失败，循环在退避重试：第 2 次重试（上限 5），等 4000 毫秒后再发
 { "type": "usage", "model": "deepseek-chat", "endpoint": "auto", "context_used": 9000, "context_max": 200000 }    // 上下文占用：请求发出前先来一条估算
-{ "type": "usage", "model": "deepseek-chat", "endpoint": "deepseek", "context_used": 9300, "context_max": 200000, "request": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
-{ "type": "run_settled" }                       // 这一轮彻底结束，界面这时恢复可输入
+{ "type": "usage", "model": "deepseek-chat", "endpoint": "deepseek", "context_used": 9300, "context_max": 200000, "report": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
+{ "type": "run_settled", "outcome": "completed" } // 这一轮彻底结束，界面这时恢复可输入
 ```
 
-`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `request`；本步完成后那条才带 `request`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `request`：「没有」不写成 0。`model` 与 `endpoint` 是这一轮**实际**用的模型与端点（走路由换了一家之后 `endpoint` 报的是真正服务的那一家），界面按它们显示，不按配置猜。
+`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `report`；本步完成后那条才带 `report`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `report`：「没有」不写成 0。`model` 与 `endpoint` 是这一轮**实际**用的模型与端点（走路由换了一家之后 `endpoint` 报的是真正服务的那一家），界面按它们显示，不按配置猜。
+
+`retry` 只在模型调用失败、循环决定重试时出现（重试几次、怎么退避由模型层的 `RetryPolicy` 定）。`attempt` 从 1 数起，`max_attempts` 是重试上限，`delay_ms` 是这次实际要等的时长（已含 `Retry-After` 与抖动），`reason` 是错误的一句话摘要（原文的首个非空行，超过一百字符截断）。客户端要把它当成「在重试」显示出来，而不是显得卡死。等待期间同一条事件流上还可能夹着 `input_queued` / `input_claimed` 这类队列记账事件——它们不是重试的结果，不结束这条提示；说明结果的是成功后的增量、下一个 `retry`、或最终的 `error`。
 
 完整变体与字段以 `wem-protocol/src/wire/agent/event.rs` 为准。**关键的一点**：客户端遇到没见过的 `type` 不要报错。TUI 的读循环按 `AgentStreamEvent` 解析整条通知，解析失败就整条丢掉，界面不会崩，代价是这条事件看不见。新增事件因此不会让老客户端出错，只是老客户端看不到它。
 

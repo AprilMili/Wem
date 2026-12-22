@@ -32,6 +32,6 @@ pub use chat::{
 };
 pub use input::{InputState, split_image_refs};
 pub use overlay::{ContextSection, ContextViewState, OverlayKind, OverlayState};
-pub use root::{AgentComm, App, AppPhase, EnvInfo, Modal, PendingPermission};
+pub use root::{AgentComm, App, AppPhase, EnvInfo, Modal, PendingPermission, RetryWait};
 pub use session::{LandingScope, LandingState};
 pub use units::{ObserveTarget, UnitsState};

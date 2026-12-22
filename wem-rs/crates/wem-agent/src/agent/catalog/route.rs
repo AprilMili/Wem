@@ -20,6 +20,24 @@ pub enum Credential {
     Env(String),
 }
 
+impl Credential {
+    /// 这一份凭据现在拿不拿得到：自检在注册后问一次，别等第一次请求被拒。
+    ///
+    /// 明文非空可用，明文空串是「这一家不要鉴权」也算可用；`Env` 指向的环境变量在
+    /// 当前进程里读不到或为空就是错，点名变量与后果
+    pub fn available(&self) -> Result<(), String> {
+        match self {
+            Credential::Inline(_) => Ok(()),
+            Credential::Env(name) => match std::env::var(name) {
+                Ok(value) if !value.trim().is_empty() => Ok(()),
+                _ => Err(format!(
+                    "环境变量 {name} 没设置或为空：这一家的凭据取不到，第一次请求会被拒（设置 {name}，或在端点里直接写 api_key）"
+                )),
+            },
+        }
+    }
+}
+
 /// 一个具体入口：地址 + 凭据 + 用哪种协议。
 ///
 /// 它同时是交给内核的那个协议对象：把端点 id 挂在适配器外面，「现在实际用的是哪一家」
@@ -59,9 +77,9 @@ impl ModelApi for Endpoint {
 
 /// `auto`：一次调用里在几家之间挑一家，失败了换下一家。
 ///
-/// 候选就是配置注册的那几家（各带自己的端点配置，模型名用本轮请求的那个），
-/// 按配置里注册的顺序试——先写的那家先用。自报家门报的是最近一次真正服务的
-/// 那一家——还没发过请求时报 `auto` 本身。
+/// 候选 = 路由列出的端点里声明了这个模型的那几家（各带自己的端点配置与它自己声明的
+/// 模型名），按路由列的顺序试——先写的那家先用。自报家门报的是最近一次真正服务的
+/// 那一家——还没发过请求时报路由名本身。
 pub struct AutoRouteProvider {
     routes: Vec<(String, Arc<dyn ModelApi>)>,
 }
@@ -76,7 +94,7 @@ impl AutoRouteProvider {
     fn exhausted(failure: Option<ModelApiError>) -> ModelApiError {
         failure.unwrap_or_else(|| ModelApiError::Api {
             status: 0,
-            message: "auto：没有可用的供应商（配置里一家都没注册）".to_string(),
+            message: "auto：没有可用的候选端点（路由里没有声明这个模型的端点）".to_string(),
             retry_after_ms: None,
         })
     }
@@ -221,5 +239,23 @@ mod tests {
             .await
             .expect_err("指定的一家失败就是失败");
         assert!(error.to_string().contains("openai down"), "{error}");
+    }
+
+    /// 凭据自检：明文（含空串 = 不要鉴权）可用；`Env` 变量没设置点名环境变量与后果
+    #[test]
+    fn credential_availability_names_a_missing_env_var() {
+        assert_eq!(Credential::Inline("sk-x".to_string()).available(), Ok(()));
+        assert_eq!(
+            Credential::Inline(String::new()).available(),
+            Ok(()),
+            "空串是「这一家不要鉴权」，不是缺凭据"
+        );
+
+        let missing = "WEM_TEST_MISSING_CREDENTIAL_KEY";
+        let error = Credential::Env(missing.to_string())
+            .available()
+            .expect_err("没设置的环境变量要报错");
+        assert!(error.contains(missing), "{error}");
+        assert!(error.contains("第一次请求会被拒"), "{error}");
     }
 }

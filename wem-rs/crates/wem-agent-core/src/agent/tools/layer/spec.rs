@@ -67,6 +67,16 @@ impl ToolSpec {
             input_schema: self.input_schema.clone(),
         }
     }
+
+    /// 这份规格作为工具声明进请求时占多少 token，与上下文计量的 estimate_tool
+    /// 同一把尺子（同一份序列化形状）
+    pub fn estimate_tokens(&self) -> u32 {
+        crate::agent::estimate::estimate_tool_parts(
+            &self.name,
+            &self.description,
+            &self.input_schema,
+        )
+    }
 }
 
 fn first_sentence(text: &str) -> String {

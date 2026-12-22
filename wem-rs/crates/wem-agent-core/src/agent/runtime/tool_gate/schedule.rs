@@ -3,17 +3,15 @@
 use crate::agent::runtime::tool_batch::PendingToolCall;
 use crate::agent::tools::AgentToolSet;
 
-use super::ClearedCall;
+use super::ToolFootprint;
 use super::ToolGate;
 use super::judge::Scheduled;
 
-/// 两条调用是否声明了同一个路径。同批里相交的那些按声明顺序串行（见
-/// run_parallel）：后一条的写不能把前一条的改动盖掉，读也要看得见先前的写
-pub(super) fn shares_a_path(a: &ClearedCall<'_>, b: &ClearedCall<'_>) -> bool {
-    a.footprint
-        .paths
-        .iter()
-        .any(|path| b.footprint.paths.contains(path))
+/// 两条调用的路径面是否相交。同批里相交的那些按声明顺序串行（见 run_calls）：
+/// 后一条的写不能把前一条的改动盖掉，读也要看得见先前的写。要不要审批与这条
+/// 规则无关——审批调用同样占链上的一个位置
+pub(super) fn shares_a_path(a: &ToolFootprint, b: &ToolFootprint) -> bool {
+    a.paths.iter().any(|path| b.paths.contains(path))
 }
 impl ToolGate {
     pub(super) async fn schedule_calls<'a>(

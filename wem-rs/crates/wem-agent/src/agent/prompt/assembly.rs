@@ -29,6 +29,9 @@ pub trait AssemblyPrompt: LoopPrompt {
     fn environment_update(&self, snapshot: &EnvironmentSnapshot) -> String;
     /// 压缩多次仍接近窗口上限的警告
     fn compact_stalled(&self) -> String;
+    /// 上下文装不下上限、这一步又压不下来的说明：已用多少、上限多少、为什么、
+    /// 该怎么办。这一步不发送请求，用户看到的就是这一段
+    fn context_overflow(&self, overflow: &ContextOverflow) -> String;
     /// 编辑类工具的前置拒绝：这个文件本 agent 还没读过
     fn file_not_read(&self) -> String;
     /// 编辑类工具的前置拒绝：读之后文件变了（大小与上次记录不同）
@@ -84,4 +87,25 @@ pub struct FoldDigest {
 pub struct TaskLine<'a> {
     pub summary: &'a str,
     pub id: &'a str,
+}
+
+/// 装不下上限的上下文：已用 / 上限 + 为什么压不下来（数由判定方算，措辞归实现）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextOverflow {
+    pub used_tokens: u32,
+    pub budget_tokens: u32,
+    pub cause: OverflowCause,
+}
+
+/// 压不进上限的原因：四种情形各说各的，用户才知道下一步该动什么
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverflowCause {
+    /// 这一步的摘要没做成：调用失败、超时，或落地前视图变了（带原因）
+    SummaryFailed { error: String },
+    /// 自动压缩已经停了：连续压缩没有收益，不再为它花钱
+    AutoCompactionStalled,
+    /// 没有可压的范围：整段历史都在保留的热区里，或只剩一条可压
+    NothingToCompress,
+    /// 压过之后仍超上限：固定的 system、工具声明与热区那一段本身占满了窗口
+    StillOverBudget,
 }

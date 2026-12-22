@@ -4,8 +4,6 @@
 //! 类型——块树的 block_type 是 String，认不出的类型原样保留。所以这份枚举是
 //! 知识库自己的词汇表，不是协议形状。
 
-use serde::{Deserialize, Serialize};
-
 /// 一个父块能装什么子块。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildRule {
@@ -44,8 +42,7 @@ pub struct BlockSpec {
 /// 类型是纯枚举，类型自己的参数放在块的 props 里，所以换类型不用动属性。
 ///
 /// 文档不在这里。文档是树的根，指向别的文档用 document_ref 块。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BlockType {
     // ─── 容器：装子块，靠嵌套表达结构 ────────────────────────────
     /// ordered 和 tight 在 props 里。
@@ -228,7 +225,7 @@ impl BlockType {
     }
 
     pub fn from_tag(s: &str) -> Option<Self> {
-        serde_json::from_str(&format!("\"{s}\"")).ok()
+        Self::ALL.into_iter().find(|known| known.as_str() == s)
     }
 }
 

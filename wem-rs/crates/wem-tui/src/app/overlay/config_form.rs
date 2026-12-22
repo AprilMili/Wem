@@ -1836,7 +1836,7 @@ impl App {
         if !edited_after_request {
             self.config_form.dirty = false;
             self.config_form.exit_armed = false;
-            self.config_form.message = Some("✓ 已保存 · 热重载正在连（模型下一轮生效）".into());
+            self.config_form.message = Some("✓ 已保存 · 热重载正在连（模型下一步生效）".into());
         }
         if let Some(agent) = refreshed
             && !edited_after_request
@@ -1876,7 +1876,7 @@ impl App {
         }
         match switched {
             Some((model, Ok(()))) => {
-                self.env.model = wem_protocol::wire::agent::model::model_part(&model).to_string();
+                self.env.model = self.model_reference(&model);
                 self.config_form.message = Some(format!("✓ 已保存，模型已切换 → {model}"));
             }
             Some((_, Err(e))) => {
@@ -2550,7 +2550,7 @@ mod tests {
 
         assert_eq!(
             app.config_form.message.as_deref(),
-            Some("✓ 已保存 · 热重载正在连（模型下一轮生效）")
+            Some("✓ 已保存 · 热重载正在连（模型下一步生效）")
         );
         let commands = app.drain_backend_commands();
         assert!(

@@ -90,17 +90,37 @@ impl McpRegistry {
     }
 
     async fn refresh_server(&self, server: &str, registry: &ToolRegistry) -> Result<(), String> {
-        let handle = {
-            let servers = self.servers.read().unwrap_or_else(|e| e.into_inner());
-            servers
-                .iter()
-                .find(|(config, _)| config.name == server)
-                .map(|(_, handle)| handle.clone())
-        }
-        .ok_or_else(|| "server is not installed".to_string())?;
+        let handle = self
+            .installed(server)
+            .ok_or_else(|| "server is not installed".to_string())?;
         let catalog = capabilities::discover(&handle).await?;
         let (tools, verdicts) = capabilities::build_tools(server, &handle, catalog);
-        registry.replace_mcp_tools(server, tools, verdicts)
+        registry.replace_mcp_tools(server, tools, verdicts)?;
+        // 发现是一次网络往返（最长 discover 上界）：期间对齐可能把这个 server 移除了、
+        // 或按新配置换了一支连接。那时刚装回去的是一组指向退役连接的僵尸工具，
+        // 调用必失败——不再是当前安装就当场撤掉
+        if !self.is_current_installation(server, &handle) {
+            registry.remove_origin(&ToolOrigin::Mcp {
+                server: server.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 某个 server 当前的连接（None = 现在没装这个 server）
+    fn installed(&self, server: &str) -> Option<Arc<McpServiceHandle>> {
+        self.servers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(config, _)| config.name == server)
+            .map(|(_, handle)| handle.clone())
+    }
+
+    /// 这支连接还是不是该 server 当前的安装（同一支 Arc 才算）
+    fn is_current_installation(&self, server: &str, handle: &Arc<McpServiceHandle>) -> bool {
+        self.installed(server)
+            .is_some_and(|current| Arc::ptr_eq(&current, handle))
     }
 
     /// 让已连接的 server 集合与配置对齐。daemon 启动（此时一个都没连）与
@@ -425,15 +445,9 @@ mod tests {
         }
     }
 
-    /// 测试里用到的 handle：servers 是私有字段，同模块的测试直接读
+    /// 测试里用的 handle 取法：与刷新路径同一个入口
     fn handle_of(manager: &McpRegistry, name: &str) -> Option<Arc<McpServiceHandle>> {
-        manager
-            .servers
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .find(|(config, _)| config.name == name)
-            .map(|(_, handle)| handle.clone())
+        manager.installed(name)
     }
 
     /// 机器上有没有 node：真实链路的用例都起这个脚本当子进程

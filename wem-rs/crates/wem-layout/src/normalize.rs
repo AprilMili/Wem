@@ -2,8 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Windows canonicalize 的 UNC 前缀（verbatim 路径），比对前需剥掉
-const UNC_PREFIX: &str = "\\\\?\\";
+use super::paths::strip_verbatim;
 
 /// 工作目录规范化（canonicalize + 去 Windows UNC 前缀）。
 /// 文件夹锚定的唯一形态：所有 folder 写入/比对前必须过这一层
@@ -11,11 +10,7 @@ const UNC_PREFIX: &str = "\\\\?\\";
 /// 客户端启动时也算它——两端落到同一个字符串，会话归属才对得上
 pub fn normalize_folder(dir: &Path) -> PathBuf {
     match std::fs::canonicalize(dir) {
-        Ok(p) => {
-            let s = p.to_string_lossy();
-            let stripped = s.strip_prefix(UNC_PREFIX).unwrap_or(&s);
-            PathBuf::from(stripped)
-        }
+        Ok(path) => strip_verbatim(&path),
         Err(_) => dir.to_path_buf(),
     }
 }
@@ -32,7 +27,7 @@ mod tests {
         let base = tempfile::tempdir().expect("系统临时目录不可用");
         let n = normalize_folder(base.path());
         let s = n.to_string_lossy();
-        assert!(!s.starts_with(UNC_PREFIX), "verbatim 前缀应被剥掉: {s}");
+        assert!(!s.starts_with(r"\\?\"), "verbatim 前缀应被剥掉: {s}");
         assert!(n.ends_with(base.path().file_name().unwrap()));
     }
 }

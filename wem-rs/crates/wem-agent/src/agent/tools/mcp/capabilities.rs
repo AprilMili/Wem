@@ -269,8 +269,14 @@ impl Tool for McpTool {
             .filter_map(|c| c.raw.as_text().map(|t| t.text.clone()))
             .collect();
         let content = if text_parts.is_empty() {
-            serde_json::to_string(&call_result.structured_content)
-                .unwrap_or_else(|_| "(no text content)".to_string())
+            // 没有文本段时退到结构化结果；两者都没有才是真的空——
+            // 直接序列化 Option 会把「没有」印成 "null"
+            match &call_result.structured_content {
+                Some(value) => {
+                    serde_json::to_string(value).unwrap_or_else(|_| "(no text content)".to_string())
+                }
+                None => "(no text content)".to_string(),
+            }
         } else {
             text_parts.join("\n")
         };

@@ -45,17 +45,15 @@ impl Session {
         Ok(())
     }
 
-    /// 模型名的唯一入口校验：空串落全局默认，未注册当场拒绝（配置里留一个
-    /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）。带端点前缀的
-    /// 选择串也认，落回配置的始终是裸模型名（roster、发给 API 的名字不变）
+    /// 模型名的唯一入口校验：空串落全局默认，未注册、裸模型名多端点歧义当场拒绝
+    /// （配置里留一个解析不了的名字，之后每轮都只是「模型未注册」的失败轮）。
+    /// `<端点>/<模型>` 与唯一的裸模型名都认，落回配置的是能唯一指到那个模型的最短
+    /// 写法（全目录只一家声明时是裸模型名，多家声明同一模型时是 `<端点>/<模型>`）
     fn registered_model(&self, model: String) -> Result<String, String> {
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         let registry = &current.catalog;
-        let model = registry.resolve_window(&model).0.to_string();
-        match registry.resolve(&model) {
-            Some(entry) => Ok(entry.model().to_string()),
-            None => Err(format!("模型 '{model}' 未注册（无对应 provider 端点）")),
-        }
+        let entry = registry.resolve(&model)?;
+        Ok(registry.model_reference(entry))
     }
 
     async fn set_main_model(&self, model: String) -> Result<(), String> {
@@ -464,5 +462,48 @@ mod tests {
 
         let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
         assert_eq!(config.model, "glm-5.3", "会话配置里存裸模型名");
+    }
+
+    /// 未注册的模型当场拒绝，报错就是目录那一句：点名请求的模型，并列出可用的
+    /// 模型——这里不另写一句
+    #[tokio::test]
+    async fn an_unregistered_model_is_refused_with_the_catalog_hint() {
+        use crate::agent::catalog::Catalog;
+        use crate::agent::catalog::declaration::{EndpointInfo, test_model};
+        use wem_agent_core::model::EndpointConfig;
+
+        let registry = Catalog::from_endpoints(vec![(
+            EndpointConfig::default(),
+            EndpointInfo {
+                models: vec![test_model("glm-5.3", None)],
+                ..EndpointInfo::blank("GLM")
+            },
+        )])
+        .expect("测试注册表");
+        let db = crate::repo::init_memory_db();
+        let data_root = tempfile::tempdir().unwrap();
+        let mgr = SessionRegistry::with_db(
+            db,
+            CatalogSnapshot {
+                catalog: registry,
+                ..Default::default()
+            },
+            SessionSettings::default(),
+            crate::agent::tools::ToolRegistry::new(),
+            data_root.path(),
+            &data_root.path().join("assistant"),
+        );
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+
+        let error = session
+            .set_agent_model(None, "ghost".into())
+            .await
+            .expect_err("未注册的模型要拒");
+
+        assert!(error.contains("ghost"), "要点名请求的模型：{error}");
+        assert!(error.contains("glm-5.3"), "要列出可用的模型：{error}");
     }
 }

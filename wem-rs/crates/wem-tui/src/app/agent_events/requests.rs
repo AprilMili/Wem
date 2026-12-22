@@ -5,7 +5,6 @@
 use std::time::Instant;
 
 use wem_protocol::wire::agent::event::{QuestionReplyView, QuestionResolutionView};
-use wem_protocol::wire::agent::model::model_part;
 use wem_protocol::wire::agent::permission::ApprovalDecisionView;
 use wem_protocol::wire::agent::run::InboundSourceView;
 
@@ -179,6 +178,11 @@ impl App {
     /// 先删本地再 RPC，失败的那一刻用户打的那段字就没了。摘除放在结果回填里，
     /// 与「回填输入框」同一个原子动作。
     pub(crate) fn request_dequeue_all(&mut self) {
+        // 队列是主 agent 的安排：观察子 agent / 任务时它既不显示也不可取回
+        // （与排队区同一个判据）。取回来的字只会落进发给被观察单元的输入框
+        if !self.is_main_queue_shown() {
+            return;
+        }
         // 只有用户输入可撤回：机器事件（任务完成 / 定时唤醒）没有「取回编辑」
         // 的语义，撤回等于把它们从上下文里删掉——留在队列里照常投递
         let ids: Vec<String> = self
@@ -213,19 +217,20 @@ impl App {
 
     pub(crate) fn request_default_model(&mut self) {
         // [agent].model 要的是选择串（<端点>/<模型>）：清单里有当前模型的条目就发它，
-        // 没有才退回裸名
-        let current = self.env.model.clone();
-        let model = self
-            .agent
-            .models
-            .iter()
-            .find(|entry| model_part(entry) == current)
-            .cloned()
-            .unwrap_or(current);
+        // 指不到（离线拉不到清单 / 裸名被多个端点声明）才照抄当前写法——歧义时
+        // 挑第一家就是悄悄换了端点
+        let model = self.model_entry_index(&self.env.model).map_or_else(
+            || self.env.model.clone(),
+            |index| self.agent.models[index].clone(),
+        );
         let _ = self.request_backend(BackendCommand::SetDefaultModel { model });
     }
 
     /// 中止当前会话。取消走并发 lane，不被长 RPC 的有序 lane 挡住。
+    ///
+    /// 本地立刻进取消中：流式残余落定并插一条「（已取消）」，重试倒计时作废
+    ///（取消就是这次生成有了结局）。服务端 2 秒内落定并发 RunSettled，没来
+    /// 由 CANCEL_FORCE_IDLE 兜底（见 events.rs）
     pub(crate) fn request_abort(&mut self) {
         self.begin_cancel_epoch();
         let session_id = self.agent.session_id.clone();
@@ -236,6 +241,7 @@ impl App {
         self.main.chat.push_entry(ChatEntry::SystemInfo {
             text: "（已取消）".into(),
         });
+        self.retry = None;
         self.phase = AppPhase::Cancelling;
         self.agent.cancel_started = Some(Instant::now());
     }
@@ -244,19 +250,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::root::agent_comm::QueuedInput;
-    use crate::tests::test_app;
+    use crate::tests::{queued, test_app};
     use std::time::Duration;
-
-    /// 排队条目夹具：用户输入（最常用的一条来源）
-    fn queued(id: &str, text: &str) -> QueuedInput {
-        QueuedInput {
-            id: id.to_string(),
-            text: text.to_string(),
-            source: InboundSourceView::User,
-            delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
-        }
-    }
 
     /// 取消优先：Ctrl+C 已把本轮置为取消中（abort 会让服务端按拒绝收敛这条
     /// 审批），发送路径不得把它覆写回执行态，也不得再提交审批命令。
@@ -269,6 +264,50 @@ mod tests {
         assert_eq!(app.phase, AppPhase::Cancelling, "取消态不被发送覆写");
         assert!(app.drain_backend_commands().is_empty(), "这一票丢弃，不发");
     }
+
+    /// 取消就是这次生成有了结局：退避等待中的重试倒计时当场作废，
+    /// 阶段行不能一边写着「stopping」一边还挂着「3s 后重试」
+    #[tokio::test]
+    async fn aborting_drops_the_retry_countdown() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        app.run_started = Some(Instant::now());
+        app.retry = Some(crate::app::RetryWait {
+            attempt: 2,
+            max_attempts: 5,
+            since: Instant::now(),
+            delay: Duration::from_secs(4),
+            reason: "API error (status 503)".into(),
+        });
+
+        app.request_abort();
+
+        assert_eq!(app.phase, AppPhase::Cancelling, "进取消中");
+        assert!(app.retry.is_none(), "重试倒计时作废");
+        assert!(
+            app.run_started.is_some(),
+            "本轮开始时刻留着：取消要等落定，阶段行的用时照旧在走"
+        );
+    }
+
+    /// 排队区只属于主视图：观察子 agent 时取回主 agent 的排队是假话
+    /// （取回来的字会落进发给子 agent 的输入框），一条命令都不该发
+    #[tokio::test]
+    async fn dequeue_is_refused_while_observing_a_sub_agent() {
+        let mut app = test_app().await;
+        app.agent.queued_inputs.push(queued("q1", "排队消息"));
+        app.units
+            .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
+
+        app.request_dequeue_all();
+
+        assert!(
+            app.drain_backend_commands().is_empty(),
+            "非主视图不发 dequeue"
+        );
+        assert_eq!(app.agent.queued_inputs.len(), 1, "排队条目原样留着");
+    }
+
     /// 提问发送失败回到作答态：面板与答案都还在（ctx 未清、submitted 清空），
     /// 用户可再提交；single-flight 结束后才允许下一次提交。
     #[tokio::test]

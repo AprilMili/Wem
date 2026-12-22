@@ -55,16 +55,15 @@ impl Tool for SourceGet {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let sources = ctx
+        let Some(source) = ctx
             .resources
             .sources
             .source_views()
             .into_iter()
-            .filter(|source| ctx.resources.visible_sources.contains(source.id.as_str()))
-            .collect::<Vec<_>>();
-        let Some(source) = sources
-            .iter()
-            .find(|source| source.id.as_str() == a.source_id)
+            .find(|source| {
+                ctx.resources.visible_sources.contains(source.id.as_str())
+                    && source.id.as_str() == a.source_id
+            })
         else {
             return ToolResult::soft_error(format!(
                 "来源 {} 不存在；先用 source_list 查询可用来源",

@@ -31,8 +31,8 @@ use wem_protocol::wire::agent::run::{
     DeliveryMode, InboundSourceView, QueuedInputView, RunEnded, RunOutcome,
 };
 use wem_protocol::wire::agent::session::{
-    RosterEntryView, RosterStatus, SessionMetadataNotification, SessionRosterView, SessionSnapshot,
-    SessionSummary,
+    ReadinessFindingView, ReadinessLevelView, RosterEntryView, RosterStatus,
+    SessionMetadataNotification, SessionRosterView, SessionSnapshot, SessionSummary,
 };
 use wem_protocol::wire::agent::snapshot::AgentUsageSnapshotView;
 use wem_protocol::wire::agent::snapshot::{
@@ -278,7 +278,7 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
 
 // ─── 名册、元数据与挂起交互 ─────────────────────────────────────
 
-/// 登记条目 → 线上行：七个字段一一对应。
+/// 登记条目 → 线上行：字段一一对应，自检发现逐条翻档位。
 pub(crate) fn roster_entry_view(
     entry: &wem_agent::agent::sessions::session::RosterEntry,
 ) -> RosterEntryView {
@@ -293,6 +293,7 @@ pub(crate) fn roster_entry_view(
         started_at,
         finished_at,
         exit_code,
+        readiness,
     } = entry;
     RosterEntryView {
         id: id.clone(),
@@ -305,6 +306,24 @@ pub(crate) fn roster_entry_view(
         started_at: started_at.clone(),
         finished_at: finished_at.clone(),
         exit_code: *exit_code,
+        readiness: readiness.iter().map(readiness_finding_view).collect(),
+    }
+}
+
+/// 自检发现 → 线上那条：档位翻过去，话原样带走
+fn readiness_finding_view(finding: &wem_agent::agent::assembly::Finding) -> ReadinessFindingView {
+    ReadinessFindingView {
+        level: readiness_level_view(finding.level),
+        message: finding.message.clone(),
+    }
+}
+
+/// 自检档位：域枚举 → 线上枚举（一一对应）
+fn readiness_level_view(level: wem_agent::agent::assembly::Level) -> ReadinessLevelView {
+    use wem_agent::agent::assembly::Level as Domain;
+    match level {
+        Domain::Error => ReadinessLevelView::Error,
+        Domain::Warning => ReadinessLevelView::Warning,
     }
 }
 
@@ -1274,5 +1293,63 @@ mod tests {
             };
             assert_eq!(super::inbound_source_view(&origin), expected);
         }
+    }
+
+    /// 名册行的自检发现原样出线：档位一一对应、话不变；没有发现就是空表
+    #[test]
+    fn a_roster_row_carries_its_readiness_findings_to_the_wire() {
+        use wem_agent::agent::assembly::{Finding, Level};
+        use wem_agent::agent::sessions::session::{RosterEntry, RosterStatus as DomainStatus};
+
+        let entry = |readiness| RosterEntry {
+            id: "main".to_string(),
+            agent_id: Some("main".to_string()),
+            name: String::new(),
+            summary: String::new(),
+            status: DomainStatus::Idle,
+            model: "glm-5.3".to_string(),
+            running_tasks: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+            readiness,
+        };
+        let findings = vec![
+            Finding {
+                level: Level::Error,
+                message: "工作目录 /x 不存在".to_string(),
+            },
+            Finding {
+                level: Level::Warning,
+                message: "工具来源 mcp:github 没连上".to_string(),
+            },
+        ];
+
+        let value =
+            serde_json::to_value(super::roster_entry_view(&entry(findings))).expect("可序列化");
+        assert_eq!(
+            value,
+            json!({
+                "id": "main",
+                "agent_id": "main",
+                "name": "",
+                "summary": "",
+                "status": "idle",
+                "model": "glm-5.3",
+                "running_tasks": 0,
+                "started_at": null,
+                "finished_at": null,
+                "exit_code": null,
+                "readiness": [
+                    { "level": "error", "message": "工作目录 /x 不存在" },
+                    { "level": "warning", "message": "工具来源 mcp:github 没连上" },
+                ],
+            })
+        );
+        assert!(
+            super::roster_entry_view(&entry(Vec::new()))
+                .readiness
+                .is_empty()
+        );
     }
 }

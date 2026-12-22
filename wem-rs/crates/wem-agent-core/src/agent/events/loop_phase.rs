@@ -10,6 +10,9 @@ pub enum LoopPhase {
     PreparingStep,
     GeneratingModel,
     ExecutingTools,
+    /// 取消已请求、循环还没回来。由监督者在令牌触发时广播，不经循环的阶段转移；
+    /// 协作退出后循环照常切到 Cancelled，强制中止由收尾直接落定
+    Cancelling,
     Completed,
     Cancelled,
     Failed,

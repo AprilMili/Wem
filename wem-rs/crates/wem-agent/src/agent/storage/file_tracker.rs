@@ -15,8 +15,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use blake3;
-
 /// 由各编辑类工具持有（注册时注入），工具执行时交给 edit_guard。
 pub(crate) type ReadTrackerHandle = Arc<dyn ReadTracker>;
 

@@ -15,6 +15,7 @@ mod rows;
 mod sqlite;
 mod store;
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::Connection;
@@ -89,8 +90,8 @@ pub enum RepoError {
 // ─── 打开、建表与加锁 ──────────────────────────────────────────────
 
 /// 打开文件数据库：建目录、打开连接、设 PRAGMA。不建任何表。
-fn open(path: &str) -> Result<Connection, DbInitError> {
-    if let Some(parent) = std::path::Path::new(path).parent() {
+fn open(path: &Path) -> Result<Connection, DbInitError> {
+    if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(DbInitError::CreateDir)?;
     }
     let conn = Connection::open(path).map_err(DbInitError::Open)?;

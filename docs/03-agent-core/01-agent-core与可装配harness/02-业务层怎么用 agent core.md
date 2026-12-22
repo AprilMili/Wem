@@ -129,13 +129,28 @@ let main_runtime = main_agent.runtime().clone();
 
 子 agent 走同一条路，代码在 `agent/sessions/session/subagents/spawn.rs`。组件集由 `sub_components` 填：与主 agent 共享工具箱、执行资源、统计、文案、钩子、产物存储与权限引擎，只换记录器、事件流、工具面与模型路由；额度按子 agent 的档算。复制出来的子 agent（fork）把父 agent 此刻的消息账（修复配对后）、生效策略与用户上下文放进出生档案，一次出生就带上全部上下文。
 
-装好的 agent 在运行中可以换组件（`Agent::replace_components_with`，`set_model` 是它的糖）：每个 Turn 开始拍一张组件集快照，模型、工具箱、工具面、文案、钩子在下一个 Turn 生效；记录器、事件流、统计绑定 agent 的身份与账本，上下文管理器整轮持有，这四样只能在空闲时换——换上下文工厂时旧管理器的有效消息原样带到新管理器。没有产品的调用方用 `standalone(模型名, 端点)` 取一份默认组件集，改字段后再 `create_agent`（见 `wem-agent/src/agent/assembly/standalone.rs`）。
+装好的 agent 在运行中可以换组件（`Agent::replace_components_with`，`set_model` 是它的糖）：每个 Turn 开始拍一张组件集快照，工具箱、工具面、文案、钩子在下一个 Turn 生效（模型是每步向选择器现问的，产品的 `/model` 从下一个 Step 就生效；`Agent::set_model` 换的是组件集里的选择器，仍等下一个 Turn）；记录器、事件流、统计绑定 agent 的身份与账本，上下文管理器整轮持有，这四样只能在空闲时换——换上下文工厂时旧管理器的有效消息原样带到新管理器。没有产品的调用方用 `standalone(模型名, 端点)` 取一份默认组件集，改字段后再 `create_agent`（见 `wem-agent/src/agent/assembly/standalone.rs`）。
+
+### 装完自检：`assembly::readiness`
+
+装完之后调一次 `readiness(&config, &tools, &catalog)`（`wem-agent/src/agent/assembly/readiness.rs`），拿回一组 `Finding { level, message }`：`Error` 是跑不起来，`Warning` 是跑得起来、第一次用到那一块才会碰壁。四项检查各是一个小函数，加一项就加一个函数：
+
+| 检查 | 判据 | 档位 | message |
+| --- | --- | --- | --- |
+| 模型 | `Catalog::resolve(config.model)` 解不出来 | Error | 目录那句原文（点名模型与可用清单） |
+| 凭据 | 这一轮可能用到的每一家端点（路由的候选逐家，`Catalog::selection_endpoints`）`credential().available()` 不过 | Warning | 点名端点与环境变量；明文与 env_key 都没写 = 不要鉴权，不算缺 |
+| 工作目录 | `config.working_dir` 不是目录 | Error | 点名路径：shell 与文件工具第一次调用就会失败 |
+| 工具来源 | 工具箱的 `source_failures()` 非空 | Warning | 一个来源一条：工具来源 X 没连上：原因 |
+
+四项都现算、不缓存（内存判断加一次 stat）——它们说的是此刻的事实，roster 每次推送都重算。不做真发请求、试钩子、压缩模型（注册期已校验）。
+
+两个出口：装配点（主 agent 出生 `registry/birth.rs`、子 agent 派发与唤醒 `subagents/spawn.rs`）调 `warn_findings`，一次装配一条 warn 带上这个 agent 的全部发现；roster 每行带同一份发现（`Session::readiness_of`，线上是 `RosterEntryView.readiness`，任务行恒空）。
 
 ## core 回头问业务的几件事
 
 `ComponentSet` 里写成 `Arc<dyn …>` 的字段，是业务实现的接口。core 跑到相应的地方就回头问一次。每个接口看两段代码：core 定的 trait，业务的实现。
 
-**这一轮用哪个模型。** core 每个 Turn 开头问一次（`wem-agent-core/src/agent/runtime/model_selector.rs`）。Turn 是 Run 里的一段任务，一段做完后队列里还有话就接着开下一段。
+**这一轮用哪个模型。** core 每个 Step 开头问一次（`wem-agent-core/src/agent/runtime/model_selector.rs`）。Turn 是 Run 里的一段任务，一段做完后队列里还有话就接着开下一段；模型不等 Turn，每个 Step 都重新问。
 
 ```rust
 pub trait ModelSelector: Send + Sync {
@@ -296,7 +311,7 @@ pub fn subscribe(&self) -> broadcast::Receiver<SequencedUpdate> {
 
 返回的是 `broadcast::Receiver`：每个订阅者各自读一遍，互不影响。
 
-更新的种类在 `AgentUpdate`（`wem-agent-core/src/agent/events/update.rs`）。一次对话按这个顺序来：`PhaseChanged(准备)` → `ThinkingDelta*` → `TextDelta*` → `ToolCallBegin` → `PermissionRequired`? → `ToolCallEnd` → `PhaseChanged(准备)` … → `Usage` → `RunSettled`。前几种的形状：
+更新的种类在 `AgentUpdate`（`wem-agent-core/src/agent/events/update.rs`）。一次对话按这个顺序来：`PhaseChanged(准备)` → `Retry`*（问模型失败时的退避等待）→ `ThinkingDelta*` → `TextDelta*` → `ToolCallBegin` → `PermissionRequired`? → `ToolCallEnd` → `PhaseChanged(准备)` … → `Usage` → `RunSettled`。前几种的形状：
 
 ```rust
 pub enum AgentUpdate {
@@ -306,7 +321,7 @@ pub enum AgentUpdate {
     InputClaimed { id: String, text: String, origin: InputOrigin },
     ToolCallBegin { id: String, name: String, args: serde_json::Value },
     ToolProgress { call_id: String, text: String },
-    // …ToolCallEnd、PermissionRequired、StepProgress、Usage、SystemNotice、UserQuestionRequired、LoopEnd、RunSettled、Error
+    // …ToolCallEnd、PermissionRequired、StepProgress、Retry、Usage、SystemNotice、UserQuestionRequired、LoopEnd、RunSettled、Error
 }
 ```
 

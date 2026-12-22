@@ -18,7 +18,6 @@ use crate::agent::prompt::EnvironmentSnapshot;
 use crate::agent::runtime::{
     AssembleRequest, CompactStatus, ContextHandle, ContextManager, ContextManagerFactory,
     ContextManagerInit, ContextPolicy, ContextPreview, ModelContext, PreviewRequest, UsageSamples,
-    UserContext,
 };
 use wem_agent_core::agent::runtime::{CompactMode, RecorderBoundary, RunRecorder};
 use wem_agent_core::agent::tools::AgentToolSet;
@@ -85,9 +84,9 @@ pub(crate) struct DefaultContextManager {
 /// MessageView 是历史重放出的有效消息；环境更新、system 和工具声明在组装
 /// ModelContext 时现场合成
 pub(super) struct ContextState {
-    /// 最近一次组装请求带来的四样输入：生效策略、额度、用户上下文、名册。
-    /// 管理器不保管它们，只是组装链路与压缩判据要读，读完留在手里到下一次请求
+    /// 最近一次组装请求带来的生效策略：压缩判据、环境层开关与工具声明预算读它
     policy: ContextPolicy,
+    /// 最近一次组装请求带来的额度：压缩线、热区、快照分母与填账上限都按它算
     context_budget_tokens: u32,
     usage: ContextUsage,
     compact_state: CompactState,
@@ -101,11 +100,6 @@ pub(super) struct ContextState {
     env_baselined_at: Option<std::time::Instant>,
     /// 强制下次组装重建环境基线（压缩后置位：旧基线描述的是压缩前那份历史）
     env_rebaseline_pending: bool,
-    /// 子 agent 占用摘要（会话在成员变化时写入）。环境采集发生在组装链路里，
-    /// 那里只能看到上下文管理器，所以这份摘要跟着它走
-    agent_roster: String,
-    /// 用户上下文（打开的文档 / IDE 集成；环境层的来源）
-    user_context: UserContext,
     /// 文件夹说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
     /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
     folder_doc: Option<String>,
@@ -132,7 +126,8 @@ pub(super) struct ContextState {
 #[derive(Default)]
 struct CompactState {
     /// 压缩代际。新任务、清空、回退、模型/策略切换都会推进它；
-    /// 迟到的旧任务即使成功，也不能写入新代际的待应用槽。
+    /// 迟到的旧任务即使成功，也不能写入新代际的待应用槽。每次折叠也推进它——
+    /// 快照是折叠前那份的摘要，折叠之后就不能再落地。
     generation: u64,
     /// 后台摘要任务进行中的任务 ID（触发去重：进行中不再起第二个）。
     in_flight: Option<u64>,
@@ -187,8 +182,6 @@ impl ContextState {
             last_environment: None,
             env_baselined_at: None,
             env_rebaseline_pending: false,
-            agent_roster: String::new(),
-            user_context: UserContext::default(),
             folder_doc: None,
 
             turn_model: None,
@@ -265,6 +258,10 @@ impl ContextState {
             .await
             .map_err(|error| error.to_string())?;
         self.message_view.fold(fold);
+        // 折叠换了视图：按折叠前那份快照做的摘要在折叠之后就不能再落地。代际推进
+        // 一笔作废它们——只比快照长度不够，视图折叠后又长回原长度时，replaced 这个
+        // 下标指向的是另一段消息
+        self.compact_state.generation += 1;
         // 视图换了：锚点作废，并立刻按新视图重算。
         // 只作废不重算是错的。
         // 「占了多少」会继续返回折叠前的估算，直到下一次组装
@@ -341,12 +338,16 @@ impl ContextState {
     }
 
     /// 后台摘要成功：只有当前代际的在途任务才能进入待应用槽。
-    /// 返回 false 表示结果已因清空、回退、模型/策略切换或其他任务而失效。
+    /// 返回 false 表示结果已因清空、回退、模型/策略切换、别的折叠或其他任务而失效——
+    /// 在途位照样复位：任务已经结束，占着它闸门就永久停在 Busy
     pub(super) fn mark_compact_done(&mut self, job_id: u64, fold: MessageFold) -> bool {
-        if self.compact_state.in_flight != Some(job_id) || self.compact_state.generation != job_id {
+        if self.compact_state.in_flight != Some(job_id) {
             return false;
         }
         self.compact_state.in_flight = None;
+        if self.compact_state.generation != job_id {
+            return false;
+        }
         self.compact_state.pending = Some(PendingCompact { job_id, fold });
         true
     }
@@ -424,20 +425,14 @@ impl ContextState {
         self.guide_tools = Some(latest.clone());
     }
 
-    /// 记下本步请求带来的四样输入（生效策略由 observe_run_identity 记）。
-    /// 额度变化会作废旧代际的待应用压缩结果：旧结果是按另一个额度压的
-    pub(super) fn observe_step_inputs(
-        &mut self,
-        budget_tokens: u32,
-        user_context: &UserContext,
-        roster_summary: &str,
-    ) {
-        if budget_tokens != self.context_budget_tokens {
-            self.context_budget_tokens = budget_tokens;
+    /// 记下本步的额度（生效策略由 observe_run_identity 记）。
+    /// 额度变了压缩线与热区也跟着变，旧代际的待应用压缩结果是按另一个额度压的，
+    /// 必须整组作废
+    pub(super) fn observe_budget(&mut self, context_budget_tokens: u32) {
+        if context_budget_tokens != self.context_budget_tokens {
+            self.context_budget_tokens = context_budget_tokens;
             self.invalidate_compact();
         }
-        self.user_context = user_context.clone();
-        self.agent_roster = roster_summary.to_string();
     }
 
     /// 每个 Step 组装前记录当前模型与生效策略。模型名或策略发生变化时，
@@ -456,20 +451,22 @@ impl ContextState {
         self.turn_model = Some(model.to_string());
     }
 
-    /// 作废所有在途/待应用的压缩结果。代际单调推进，不能归零，
+    /// 作废所有在途/待应用/挂起的压缩。代际单调推进，不能归零，
     /// 否则旧任务 ID 可能在新状态里重新变得“有效”。
+    /// 挂起的请求一起丢掉：它带着旧 system 与工具定义，前缀换了就是另一份请求
     pub(super) fn invalidate_compact(&mut self) {
         self.compact_state.generation += 1;
         self.compact_state.in_flight = None;
         self.compact_state.pending = None;
+        self.compact_state.summary_request = None;
         self.compact_state.no_progress = 0;
         self.compact_state.stalled = false;
     }
 
     /// 对话清空（/clear）：内存上下文、计量、压缩状态、待注入队列一起归零。
-    /// policy / user_context / folder_doc 留着——它们是会话属性（模型、
-    /// 预算、文件夹说明书），清空的是对话，不是会话。环境基线也留着，省得清空后
-    /// 第一次组装又把环境快照拼进 system 尾部
+    /// policy / 额度 / folder_doc 留着——它们是会话属性（模型、预算、文件夹
+    /// 说明书），清空的是对话，不是会话。环境基线也留着，省得清空后第一次组装
+    /// 又把环境快照拼进 system 尾部
     pub(super) fn clear_conversation(&mut self) {
         self.message_view.clear();
         self.usage = ContextUsage::default();
@@ -517,11 +514,6 @@ impl ContextState {
     /// 压缩前那份历史，留着就是陈旧信息）
     pub(super) fn mark_environment_stale(&mut self) {
         self.env_rebaseline_pending = true;
-    }
-
-    /// 当前的子 agent 占用摘要（环境采集读取）
-    pub(super) fn agent_roster(&self) -> String {
-        self.agent_roster.clone()
     }
 
     /// 基线是否该重建：从未建过、刚压缩过、长时间空闲过。
@@ -635,11 +627,6 @@ impl ContextManager for DefaultContextManager {
 
     async fn assemble(&self, req: AssembleRequest) -> Result<ModelContext, String> {
         let mut state = self.state.lock().await;
-        state.observe_step_inputs(
-            req.context_budget_tokens,
-            &req.user_context,
-            &req.roster_summary,
-        );
         pipeline::assemble(&mut state, req).await
     }
 
@@ -657,13 +644,20 @@ impl ContextManager for DefaultContextManager {
     }
 
     async fn compact(&self, mode: CompactMode, run_api: Arc<dyn ModelApi>) -> Result<bool, String> {
+        // 压缩这一路用哪个接口只此一处定：[agent].compaction.model 配了就用快照里
+        // 造好的那份（接口与模型成对），没配才沿用本轮。三档共用它——用时读快照，
+        // 热重载即生效
+        let api = load_catalog(&self.catalog)
+            .compaction_api
+            .clone()
+            .unwrap_or(run_api);
         match mode {
             CompactMode::Background => {
-                self.trigger_background_compaction(run_api).await;
+                self.trigger_background_compaction(api).await;
                 Ok(false)
             }
-            CompactMode::Immediate => self.compact_in_place(run_api.as_ref()).await.map(|()| true),
-            CompactMode::Recover => Ok(self.recover_overflow(run_api.as_ref()).await),
+            CompactMode::Immediate => self.compact_in_place(api.as_ref()).await.map(|()| true),
+            CompactMode::Recover => Ok(self.recover_overflow(api.as_ref()).await),
         }
     }
 
@@ -679,13 +673,7 @@ impl ContextManager for DefaultContextManager {
 
 impl DefaultContextManager {
     /// 后台摘要：起了任务就返回，结果在下一个 step 边界应用
-    async fn trigger_background_compaction(&self, run_api: Arc<dyn ModelApi>) {
-        // 压缩模型配了就用快照里造好的接口（与模型成对；用时读，热重载即生效）；
-        // 没配 = 沿用本轮
-        let api = load_catalog(&self.catalog)
-            .compaction_api
-            .clone()
-            .unwrap_or(run_api);
+    async fn trigger_background_compaction(&self, api: Arc<dyn ModelApi>) {
         let Some(me) = self.me.upgrade() else {
             // 会话已销毁：没有可写回的对象，摘不起也不必摘
             return;
@@ -716,8 +704,13 @@ impl DefaultContextManager {
                 state.prompt().clone(),
             )
         };
-        let fold =
-            compact::summarize(&messages, None, api, keep_tail_messages, prompt.as_ref()).await?;
+        let fold = compact::summarize(
+            &messages,
+            &SummaryRequest::bare(keep_tail_messages),
+            api,
+            prompt.as_ref(),
+        )
+        .await?;
         let mut state = self.state.lock().await;
         if state.apply_compact(fold).await? {
             Ok(())
@@ -749,6 +742,7 @@ impl DefaultContextManager {
 mod tests {
     use super::*;
     use crate::agent::message::MessageKind;
+    use crate::agent::runtime::UserContext;
     use wem_agent_core::agent::runtime::ContextProjector;
     use wem_agent_core::agent::runtime::recorder::InMemoryRecorder;
     use wem_agent_core::agent::tools::ToolRegistry;
@@ -773,7 +767,7 @@ mod tests {
     /// 测试不走组装请求：直接把本步的输入种进状态（额度固定 1000、模型名 model-a）
     fn cm_with(policy: ContextPolicy) -> ContextState {
         let mut cm = ContextState::new(init_with(), test_deps());
-        cm.observe_step_inputs(1000, &UserContext::default(), "");
+        cm.observe_budget(1000);
         cm.observe_run_identity("model-a", &policy);
         cm
     }
@@ -905,6 +899,45 @@ mod tests {
         assert!(!cm.mark_compact_done(switched_job, MessageFold::new("old".into(), 0, 0)));
     }
 
+    /// 折叠换了视图，按折叠前那份快照做的摘要就不能再落地：视图折叠后又长回原
+    /// 长度时 replaced 这个下标指的是另一段消息，长度判据看不出来。判据是代际，
+    /// 且被丢弃的任务照样复位在途位——否则闸门永久停在 Busy
+    #[tokio::test]
+    async fn a_fold_invalidates_the_summary_computed_before_it() {
+        let mut cm = cm_with(ContextPolicy::default());
+        for i in 0..6 {
+            cm.append_message(AgentMessage::user(format!("m{i}")));
+        }
+        let job_id = cm.mark_compact_started();
+        // 摘要跑的过程中视图折叠过一次（取代前 4 条 → 只剩摘要 + 尾部），
+        // 之后又追加到原来的 6 条
+        assert!(
+            cm.apply_compact(MessageFold::new("summary".into(), 4, 6))
+                .await
+                .unwrap()
+        );
+        for i in 0..3 {
+            cm.append_message(AgentMessage::user(format!("n{i}")));
+        }
+        assert_eq!(cm.messages().len(), 6, "视图已长回快照长度");
+        assert!(
+            cm.message_view.accepts(6),
+            "长度判据看不出中间折过一次：只有代际判得出"
+        );
+
+        assert!(
+            !cm.mark_compact_done(job_id, MessageFold::new("stale".into(), 4, 6)),
+            "折叠前算出来的摘要必须被丢弃"
+        );
+        assert!(cm.take_pending_compact().is_none(), "待应用槽里没有东西");
+        assert_eq!(cm.compact_status(), CompactStatus::Idle);
+        assert_eq!(
+            cm.summary_gate(),
+            decide::SummaryGate::Allowed,
+            "在途位已复位：闸门重新打开"
+        );
+    }
+
     #[test]
     fn no_progress_counter_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
@@ -1007,7 +1040,7 @@ mod tests {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let (deps, ledger) = compact_ledger();
         let mut cm = ContextState::new(init_with(), deps);
-        cm.observe_step_inputs(1000, &UserContext::default(), "");
+        cm.observe_budget(1000);
         for i in 0..6 {
             cm.append_message(AgentMessage::user(format!("m{i}")));
         }
@@ -1139,12 +1172,134 @@ mod tests {
         };
         let handle = deps.born(init_with());
         // 本步的额度由组装请求带来：测试不走请求，直接种进状态
-        handle
-            .state
-            .lock()
-            .await
-            .observe_step_inputs(budget, &UserContext::default(), "");
+        handle.state.lock().await.observe_budget(budget);
         (handle, compacts)
+    }
+
+    /// 计数的摘要替身：只数被调用几次
+    struct CountingProvider(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl ModelApi for CountingProvider {
+        async fn stream_generation(
+            &self,
+            _system: &str,
+            _messages: &[wem_agent_core::model::vocabulary::ModelMessage],
+            _tools: &[wem_agent_core::model::ToolDef],
+        ) -> Result<wem_agent_core::model::GenerationStream, wem_agent_core::model::ModelApiError>
+        {
+            unreachable!("压缩不走流式生成");
+        }
+
+        async fn complete_generation(
+            &self,
+            _system: &str,
+            _messages: &[wem_agent_core::model::vocabulary::ModelMessage],
+            _tools: &[wem_agent_core::model::ToolDef],
+        ) -> Result<String, wem_agent_core::model::ModelApiError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok("摘要".into())
+        }
+    }
+
+    /// 压缩这一路用哪个模型接口只有一处判：[agent].compaction.model 配了就用
+    /// 快照里造好的那份，三档都不例外——超窗恢复原先吃的本轮接口，配置被无视
+    #[tokio::test]
+    async fn every_compact_mode_uses_the_configured_compaction_model() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let compaction_calls = Arc::new(AtomicUsize::new(0));
+        let compaction_api: Arc<dyn ModelApi> =
+            Arc::new(CountingProvider(compaction_calls.clone()));
+        let catalog = crate::agent::catalog::snapshot::handle(
+            crate::agent::catalog::snapshot::CatalogSnapshot {
+                compaction_api: Some(compaction_api),
+                ..Default::default()
+            },
+        );
+        let handle = ContextManagerDeps {
+            catalog,
+            ..test_deps()
+        }
+        .born(init_with());
+        handle.state.lock().await.observe_budget(1_000);
+
+        let run_calls = Arc::new(AtomicUsize::new(0));
+        let run_api: Arc<dyn ModelApi> = Arc::new(CountingProvider(run_calls.clone()));
+        let overflowed = || -> Vec<AgentMessage> {
+            (0..6)
+                .map(|_| AgentMessage::user("字".repeat(200)))
+                .collect()
+        };
+
+        // ① 手动（/compact）
+        handle.replace_all(overflowed()).await;
+        assert!(
+            handle
+                .compact(CompactMode::Immediate, run_api.clone())
+                .await
+                .unwrap(),
+            "六条 200 字的正文装得下压缩范围，摘要应成功"
+        );
+        // ② 超窗恢复
+        handle.replace_all(overflowed()).await;
+        assert!(
+            handle
+                .compact(CompactMode::Recover, run_api.clone())
+                .await
+                .unwrap()
+        );
+
+        assert_eq!(
+            compaction_calls.load(Ordering::SeqCst),
+            2,
+            "手动与超窗恢复都用配好的压缩模型"
+        );
+        assert_eq!(
+            run_calls.load(Ordering::SeqCst),
+            0,
+            "本轮接口一次都不该被用"
+        );
+    }
+
+    /// 没配 [agent].compaction.model：压缩沿用本轮接口（会话主模型，命中前缀缓存）
+    #[tokio::test]
+    async fn compacting_without_a_configured_model_uses_the_run_api() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 快照里的 compaction_api 默认就是 None：没配压缩模型
+        let handle = test_deps().born(init_with());
+        handle.state.lock().await.observe_budget(1_000);
+
+        let run_calls = Arc::new(AtomicUsize::new(0));
+        let run_api: Arc<dyn ModelApi> = Arc::new(CountingProvider(run_calls.clone()));
+        let overflowed = || -> Vec<AgentMessage> {
+            (0..6)
+                .map(|_| AgentMessage::user("字".repeat(200)))
+                .collect()
+        };
+
+        handle.replace_all(overflowed()).await;
+        assert!(
+            handle
+                .compact(CompactMode::Immediate, run_api.clone())
+                .await
+                .unwrap(),
+            "六条 200 字的正文装得下压缩范围，摘要应成功"
+        );
+        handle.replace_all(overflowed()).await;
+        assert!(
+            handle
+                .compact(CompactMode::Recover, run_api.clone())
+                .await
+                .unwrap()
+        );
+
+        assert_eq!(
+            run_calls.load(Ordering::SeqCst),
+            2,
+            "没配压缩模型：手动与超窗恢复都走本轮接口"
+        );
     }
 
     /// 六条 20k 的正文（120k，装不进 100k 窗口）

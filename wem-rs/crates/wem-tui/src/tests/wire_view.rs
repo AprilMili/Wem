@@ -249,6 +249,7 @@ pub(crate) fn roster_entry_view(
         started_at,
         finished_at,
         exit_code,
+        readiness,
     } = entry;
     RosterEntryView {
         id: id.clone(),
@@ -261,6 +262,22 @@ pub(crate) fn roster_entry_view(
         started_at: started_at.clone(),
         finished_at: finished_at.clone(),
         exit_code: *exit_code,
+        readiness: readiness.iter().map(readiness_finding_view).collect(),
+    }
+}
+
+/// 自检发现：域形状 → 线上形状（与 daemon 的投影同一份对应关系）
+fn readiness_finding_view(
+    finding: &wem_agent::agent::assembly::Finding,
+) -> wem_protocol::wire::agent::session::ReadinessFindingView {
+    use wem_agent::agent::assembly::Level;
+    use wem_protocol::wire::agent::session::ReadinessLevelView as Wire;
+    wem_protocol::wire::agent::session::ReadinessFindingView {
+        level: match finding.level {
+            Level::Error => Wire::Error,
+            Level::Warning => Wire::Warning,
+        },
+        message: finding.message.clone(),
     }
 }
 

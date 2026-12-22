@@ -88,12 +88,18 @@ fn build_runtime(cfg: &Config, db: Db, tools: ToolRegistry) -> Arc<SessionRegist
     let model = crate::config::translate::model_settings(&cfg.agent);
     let settings = crate::config::translate::session_settings(&cfg.agent);
     // 与热重载同一条路：目录、压缩选择在 build 里一次解析
-    let catalog = CatalogSnapshot::build(&model).unwrap_or_else(|error| {
-        // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
-        // 用户是在界面里配供应商的；真用模型时再给「未配置供应商」的明确错误
-        tracing::warn!("{error}；以内核空注册表启动，配置供应商后自动生效");
-        CatalogSnapshot::with_empty_catalog(&model)
-    });
+    let catalog = CatalogSnapshot::build(&model)
+        .or_else(|error| {
+            // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
+            // 用户是在界面里配供应商的；真用模型时再给「未配置供应商」的明确错误
+            tracing::warn!("{error}；以内核空注册表启动，配置供应商后自动生效");
+            CatalogSnapshot::with_empty_catalog(&model)
+        })
+        .unwrap_or_else(|error| {
+            // 目录与压缩模型都不可用：照常启动但当场留痕（不是悄悄降级）
+            tracing::error!("{error}；压缩模型这次用不了，修好配置后热重载即生效");
+            CatalogSnapshot::default()
+        });
     // 数据根与全局助手工作区是本机的布局：daemon 是唯一认识 wem_layout 的地方，
     // 算好路径交给会话表
     Arc::new(SessionRegistry::with_db(

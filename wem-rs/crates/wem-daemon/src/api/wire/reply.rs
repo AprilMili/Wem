@@ -14,7 +14,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T
     T::deserialize(params).map_err(|e| AppError::BadRequest(format!("参数错误: {e}")))
 }
 
-/// URL-safe 与标准两种字母表都接受（客户端实现自由）。音频和资源都用它解。
+/// URL-safe 与标准两种字母表都接受（客户端实现自由）。资源上传用它解。
 pub(crate) fn decode_base64(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
     use base64::Engine;
     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text) {

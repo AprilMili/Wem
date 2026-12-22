@@ -32,9 +32,10 @@ pub enum AppPhase {
 }
 
 impl AppPhase {
-    /// 画面是否在动（spinner / 状态词点点）。按需帧调度的依据：只有这些
-    /// 阶段需要 80ms 节拍持续重绘，其余阶段（含审批、提问两个静态等待）
-    /// 与空闲一样降慢 tick
+    /// 本轮在跑、画面在动（spinner / 状态词点点）。按需帧调度只给这些阶段
+    /// 80ms 节拍，其余阶段（含审批、提问两个静态等待）与空闲一样降慢 tick；
+    /// 阶段行与静默原因也只在这些阶段出现。
+    /// 它不管「本轮是否已经收尾」：那件事比它宽，审批与提问同样没收尾
     pub fn is_busy(self) -> bool {
         matches!(
             self,
@@ -43,6 +44,33 @@ impl AppPhase {
                 | AppPhase::ExecutingTools
                 | AppPhase::Cancelling
         )
+    }
+}
+
+/// 模型调用失败后的重试等待（Retry 事件带来）。线上带的是「这次要等多久」，
+/// 界面要的是「此刻还剩多久」：等待从事件到达起算，倒计时走完即失效——
+/// 重试已经发出、只是在等首字的那几十秒不能再写「Ns 后」
+#[derive(Debug, Clone)]
+pub struct RetryWait {
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub since: std::time::Instant,
+    pub delay: std::time::Duration,
+    pub reason: String,
+}
+
+impl RetryWait {
+    /// 退避还要等多久；走完返回 None
+    pub fn remaining(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.delay
+            .checked_sub(now.saturating_duration_since(self.since))
+            .filter(|remaining| !remaining.is_zero())
+    }
+
+    /// 还要等几秒（向上取整）；走完返回 None
+    pub fn secs_left(&self, now: std::time::Instant) -> Option<u64> {
+        let remaining = self.remaining(now)?;
+        Some(remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0))
     }
 }
 
@@ -78,8 +106,11 @@ pub struct App {
     pub phase: AppPhase,
     pub running: bool,
     pub tick_frame: u32,
-    /// 本轮 loop 起点与「做过工具」标记（轮次耗时本地计，不动协议）
+    /// 本轮起点（header 阶段行的用时读它）；本地计时，不动协议
     pub run_started: Option<std::time::Instant>,
+    /// 模型调用失败后的重试等待：倒计时没走完期间 header 阶段行写明第几次、
+    /// 还要多久，原因接在行尾
+    pub retry: Option<RetryWait>,
     /// 最近一次「有进展」的时刻（任何流式增量 / 工具事件 / 阶段变化 / 名册
     /// 推送，以及用户把控制权交回 agent 的动作）。只在事件入口与提交处打点，
     /// tick 不打点——它是「静默了多久」的起点（判据见 stall.rs）
@@ -162,6 +193,14 @@ impl App {
     /// 上下文页前面；借它判「盖没盖住」，/context 上的拖选会落到背后的对话
     pub fn page_open(&self) -> bool {
         self.picker.open || self.context_view.open
+    }
+
+    /// 主 agent 的排队区此刻是否成立。排队区面板、Alt+↑ 取回、输入引导里那句
+    /// 「Alt+↑ 取回」共用这一个判据：队列是主 agent 的安排，观察子 agent / 任务
+    /// 时既不显示也不响应——取回来的字只会落进发给被观察单元的输入框。
+    /// 子 agent 自己的排队 TUI 不收，所以没有第二份队列可显示
+    pub fn is_main_queue_shown(&self) -> bool {
+        matches!(self.units.observe, ObserveTarget::Main)
     }
 
     /// 输入框此刻是否可编辑。两个判据并列：
@@ -333,6 +372,7 @@ impl App {
             running: true,
             tick_frame: 0,
             run_started: None,
+            retry: None,
             last_activity: std::time::Instant::now(),
             toast: restored_truncated.then(|| {
                 (

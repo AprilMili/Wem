@@ -14,8 +14,8 @@ pub struct RouteConfig {
     pub endpoints: Vec<String>,
 }
 
-/// 压缩这一路的配置：`model` 与 `[agent].model` 同一种写法（`<endpoint>/<model-id>`），
-/// 缺省 = 沿用会话模型
+/// 压缩这一路的配置：`model` 与 `[agent].model` 同一种写法（`<端点或路由>/<模型>`，
+/// 或全目录唯一的裸模型名），缺省 = 沿用会话模型
 #[derive(Debug, Clone, Default)]
 pub struct CompactionConfig {
     pub model: Option<String>,
@@ -25,7 +25,7 @@ pub struct CompactionConfig {
 /// EndpointInfo）同名字段优先覆盖，合并点在 catalog 的 build_catalog
 #[derive(Debug, Clone)]
 pub struct ModelSettings {
-    /// 默认走哪一路：`<endpoint>/<model-id>`（`<endpoint>` 位可写端点 id 或路由名）
+    /// 默认用哪个模型：`<端点或路由>/<模型>`，或全目录唯一声明它的裸模型名
     pub model: String,
     /// 具名路由：`[routes.auto] = { endpoints = ["…"] }`
     pub routes: std::collections::BTreeMap<String, RouteConfig>,

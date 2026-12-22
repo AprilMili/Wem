@@ -94,15 +94,16 @@ impl Tool for Glob {
                     continue;
                 }
                 let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
-                if glob.is_match(rel)
-                    && let Some(s) = rel.to_str()
-                {
-                    hits.push(s.to_string());
+                if !glob.is_match(rel) {
+                    continue;
                 }
+                let Some(name) = rel.to_str() else { continue };
+                // 收满 MAX_GLOB_RESULTS 个之后还有命中才算截断：恰好这么多条的清单是完整的
                 if hits.len() >= MAX_GLOB_RESULTS {
                     truncated = true;
                     break;
                 }
+                hits.push(name.to_string());
             }
             (hits, truncated, cancelled)
         })
@@ -137,4 +138,76 @@ pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
         crate::agent::tools::tool_source::ToolSource::builtin("search"),
         std::sync::Arc::new(Glob),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests;
+
+    #[tokio::test]
+    async fn matches_files_and_reports_none_plainly() {
+        let (dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.path().join("readme.md"), "hi").unwrap();
+
+        let hits = Glob
+            .execute(serde_json::json!({ "pattern": "**/*.rs" }), &ctx)
+            .await;
+        // 输出用平台自己的路径写法（Windows 上是反斜杠）
+        assert_eq!(
+            hits.content,
+            std::path::Path::new("src")
+                .join("main.rs")
+                .to_string_lossy()
+        );
+
+        let sub = Glob
+            .execute(serde_json::json!({ "pattern": "*.md", "path": "." }), &ctx)
+            .await;
+        assert_eq!(sub.content, "readme.md");
+
+        let none = Glob
+            .execute(serde_json::json!({ "pattern": "**/*.zip" }), &ctx)
+            .await;
+        assert_eq!(none.content, "No files matched.");
+    }
+
+    /// 截断只发生在「收到上限之后还有命中」时：结果仍带提示，模型据此收窄模式
+    #[tokio::test]
+    async fn an_over_limit_result_is_marked_as_truncated() {
+        let (dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        for index in 0..=MAX_GLOB_RESULTS {
+            std::fs::write(dir.path().join(format!("f{index:04}.txt")), "x").unwrap();
+        }
+
+        let out = Glob
+            .execute(serde_json::json!({ "pattern": "*.txt" }), &ctx)
+            .await;
+        assert_eq!(
+            out.content
+                .lines()
+                .filter(|line| !line.starts_with("..."))
+                .count(),
+            MAX_GLOB_RESULTS
+        );
+        assert!(
+            out.content.ends_with(&format!(
+                "... (at least {MAX_GLOB_RESULTS} files, refine pattern)"
+            )),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_pattern_is_reported_as_an_error() {
+        let (_dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        let out = Glob
+            .execute(serde_json::json!({ "pattern": "[" }), &ctx)
+            .await;
+        assert!(out.is_error(), "{:?}", out);
+        assert!(out.content.contains("Invalid pattern"), "{:?}", out);
+    }
 }

@@ -1,4 +1,4 @@
-//! 执行 —— 并行批、执行本体（panic 隔离）、结果收尾。
+//! 执行 —— 并行池（路径相交的按声明顺序串成链）、执行本体（panic 隔离）、结果收尾。
 
 use futures::{FutureExt, StreamExt};
 
@@ -10,33 +10,41 @@ use super::ClearedCall;
 use super::ToolGate;
 use super::judge::Scheduled;
 use super::schedule::shares_a_path;
-use super::{CallAudit, ToolCallOutcome};
+use super::{CallAudit, ToolCallOutcome, ToolFootprint, cancelled_outcome};
 
 impl ToolGate {
-    pub(super) async fn run_parallel(
+    /// 调度 + 执行。三条不变量：
+    ///
+    /// - 同路径相交的调用按声明顺序串行：后一条等前一条整个跑完（审批与执行）才
+    ///   开始，要不要审批不影响它在链上的位置
+    /// - 要审批的调用排成一列，按声明顺序逐个问——挂起槽只有一个，一次只问一个
+    /// - 取消后不再开始新的调用：没拿到结果的由 fill_cancelled 补「已取消」
+    ///
+    /// 链上的后继拿到释放信号时若令牌已置位，执行那一步自己回「已取消」
+    ///（见 run_cleared 与 ask_then_run）
+    pub(super) async fn run_calls(
         &self,
         scheduled: &[Scheduled<'_>],
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
     ) -> Vec<ToolCallOutcome> {
-        let cleared: Vec<&ClearedCall<'_>> = scheduled
+        // 要执行的调用按声明顺序排：被拒绝的不占链上的位置
+        let runnable: Vec<(usize, &ToolFootprint)> = scheduled
             .iter()
-            .filter_map(|item| match item {
-                Scheduled::Cleared { cleared } => Some(cleared),
-                _ => None,
-            })
+            .enumerate()
+            .filter_map(|(index, item)| item.footprint().map(|footprint| (index, footprint)))
             .collect();
 
         // 路径相交的调用串成一条链：后面的等前面的那条结束。释放凭据用 oneshot
         // 的发送端表示——它随先者的 future 结束（或被丢弃）一起失效，后来者拿到
         // Err 就往下走，取消时不会有谁挂在一条永远不来的信号上
         let mut releases: Vec<Vec<tokio::sync::oneshot::Sender<()>>> =
-            cleared.iter().map(|_| Vec::new()).collect();
+            runnable.iter().map(|_| Vec::new()).collect();
         let mut waits: Vec<Vec<tokio::sync::oneshot::Receiver<()>>> =
-            cleared.iter().map(|_| Vec::new()).collect();
-        for (later, call) in cleared.iter().enumerate() {
-            for (earlier, other) in cleared[..later].iter().enumerate() {
+            runnable.iter().map(|_| Vec::new()).collect();
+        for (later, (_, call)) in runnable.iter().enumerate() {
+            for (earlier, (_, other)) in runnable[..later].iter().enumerate() {
                 if shares_a_path(other, call) {
                     let (release, wait) = tokio::sync::oneshot::channel();
                     releases[earlier].push(release);
@@ -45,49 +53,86 @@ impl ToolGate {
             }
         }
 
-        let futs: Vec<_> = cleared
-            .iter()
-            .enumerate()
-            .map(|(index, cleared)| {
-                let holds = std::mem::take(&mut releases[index]);
-                let gates = std::mem::take(&mut waits[index]);
-                async move {
-                    // 凭据活到本次调用结束：链上的后来者据此才开始
-                    let _holds = holds;
-                    for gate in gates {
-                        // 等前一条链上的调用结束：发送端丢了说明它已经结束
-                        let _ = gate.await;
-                    }
-                    self.run_cleared(cleared, tool_set, working_dir, scope_id)
-                        .await
+        // 两条道一起跑：不用问的进并行池（无序，上限 MAX_TOOL_CONCURRENCY），要问的
+        // 排成一列按声明顺序逐个跑。链把两条道串在一起——要问的轮到之前先等自己的
+        // 前序（前序可能是另一条道上的）
+        let mut cleared = Vec::new();
+        let mut asks = Vec::new();
+        for (position, (index, _)) in runnable.iter().enumerate() {
+            let gates = std::mem::take(&mut waits[position]);
+            let holds = std::mem::take(&mut releases[position]);
+            match &scheduled[*index] {
+                Scheduled::Cleared { cleared: call } => cleared.push((call, gates, holds)),
+                Scheduled::Ask { call, ask } => asks.push((call, ask, gates, holds)),
+                // footprint() 只给要执行的两种调用，被拒绝的进不到这里
+                Scheduled::Refused { .. } => {
+                    unreachable!("refused calls are not scheduled for execution")
                 }
-            })
-            .collect();
+            }
+        }
+        let mut cleared_futs = Vec::new();
+        for (call, gates, holds) in cleared {
+            cleared_futs.push(async move {
+                // 凭据活到本次调用结束：链上的后来者据此才开始
+                let _holds = holds;
+                for gate in gates {
+                    // 等前一条链上的调用结束：发送端丢了说明它已经结束
+                    let _ = gate.await;
+                }
+                Some(
+                    self.run_cleared(call, tool_set, working_dir, scope_id)
+                        .await,
+                )
+            });
+        }
+        let mut ask_futs = Vec::new();
+        for (call, ask, gates, holds) in asks {
+            ask_futs.push(async move {
+                let _holds = holds;
+                for gate in gates {
+                    let _ = gate.await;
+                }
+                self.ask_then_run(call, ask, tool_set, working_dir, scope_id)
+                    .await
+            });
+        }
+        let pool = futures::stream::iter(cleared_futs).buffer_unordered(MAX_TOOL_CONCURRENCY);
+        // buffered(1)：一次只跑一个（问一个跑一个），按声明顺序
+        let queue = futures::stream::iter(ask_futs).buffered(1);
 
         let mut results = Vec::new();
         // 与取消赛跑。MCP 与网络类工具自己不看取消，这是它们唯一的可中断出口
-        let mut stream = futures::stream::iter(futs).buffer_unordered(MAX_TOOL_CONCURRENCY);
+        let mut stream = Box::pin(futures::stream::select(pool, queue));
         let cancelled = loop {
             tokio::select! {
                 biased;
                 _ = self.cancel.cancelled() => break true,
                 outcome = stream.next() => match outcome {
-                    Some(outcome) => results.push(outcome),
+                    Some(Some(outcome)) => results.push(outcome),
+                    // None = 这条没跑（审批窗口里取消），结果留给 fill_cancelled 补
+                    Some(None) => {}
                     None => break false,
                 },
             }
         };
         if cancelled {
             // 收下已就绪的结果，不阻塞；未完成的随流丢弃，IO 中的 future 放开即释放
-            while let Some(Some(outcome)) = stream.next().now_or_never() {
-                results.push(outcome);
+            while let Some(ready) = stream.next().now_or_never() {
+                let Some(item) = ready else { break };
+                if let Some(outcome) = item {
+                    results.push(outcome);
+                }
             }
         }
         results
     }
 
     /// 第三种也是最后一步：执行本体 + 收尾 + 审计事实。全 crate 唯一调用工具
-    /// 本体的地方——手里必须有一张已放行的凭据
+    /// 本体的地方——手里必须有一张已放行的凭据。
+    ///
+    /// 取消语义：凭据到手之后、本体开始之前恰好取消（审批放行与用户按 Esc 撞在
+    /// 一起），工具一次也不调，结果按「已取消」交回；已经跑起来的取消听工具
+    /// 自己的取消检查（ToolEnv.cancel）
     pub(super) async fn run_cleared(
         &self,
         cleared: &ClearedCall<'_>,
@@ -95,6 +140,14 @@ impl ToolGate {
         working_dir: &std::path::Path,
         scope_id: &str,
     ) -> ToolCallOutcome {
+        if self.cancel.is_cancelled() {
+            return cancelled_outcome(
+                cleared.id.clone(),
+                cleared.name(),
+                cleared.footprint.clone(),
+                &self.components.prompt.cancelled_tool_result(),
+            );
+        }
         let started = std::time::Instant::now();
         let hooks = self.hooks_snapshot();
         let ctx = self

@@ -33,6 +33,7 @@ pub mod profile;
 pub mod recorder;
 pub mod resources;
 pub mod run_ended;
+pub mod run_settlement;
 pub mod stats_sink;
 pub mod tool_batch;
 pub mod tool_gate;

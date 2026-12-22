@@ -794,6 +794,7 @@ test result: ok. 328 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\
             tool_count: 3,
             last_action: "读取 crates/wem-tui/src/ui/chat/view.rs".into(),
             started: std::time::Instant::now(),
+            readiness: Vec::new(),
         });
         chat.tool_expanded.insert(2);
         chat.streaming_thinking = "流式思考：一段推理".into();

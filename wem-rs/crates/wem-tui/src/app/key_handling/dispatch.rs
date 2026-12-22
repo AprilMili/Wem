@@ -50,7 +50,8 @@ impl App {
         // 不加这道闸，「只读」就只是渲染层的样子。
         // 字符照旧改草稿、回车照旧把消息静默发给主 agent（用户以为发给了这个任务）。
         // Esc 必须放行：它是观察视图的退出口（handle_esc 里「退一层回主
-        // 对话」）——闸把它一并吞掉，用户在任务页里就真的退不出来了
+        // 对话」）——闸把它一并吞掉，用户在任务页里就真的退不出来了。
+        // 往下所有按键都在「输入可编辑」的前提下处理，不必再问一遍
         if !self.input_editable() {
             if matches!(key.code, KeyCode::Esc) {
                 self.handle_esc();
@@ -66,7 +67,7 @@ impl App {
         // 焦点：输入框失焦时（点过对话流），裸方向键 / 翻页键滚对话流——终端常把
         // 滚轮转成方向键，失焦态下这就是滚轮的主用键。其余普通键（字符、退格、
         // 回车、Tab）重获焦点，照常编辑
-        if !self.input_focused && self.input_editable() {
+        if !self.input_focused {
             let bare = !ctrl && !alt;
             // 失焦态裸 ↑/↓ 也算滚动（聚焦时 ↑/↓ 归输入历史与光标）
             if bare && self.view_scroll_key(key, true) {
@@ -81,8 +82,7 @@ impl App {
         // 命令输入期间：懒刷新自定义命令。1 秒节流——目录 read_dir + 每
         // 文件 stat 是文件系统调用，不该每个按键都做（签名比对省的是解析，
         // 目录枚举省不掉）
-        if self.input_editable()
-            && self.input.text.starts_with('/')
+        if self.input.text.starts_with('/')
             && self
                 .custom_cmds_checked_at
                 .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
@@ -189,7 +189,8 @@ impl App {
                     self.input.delete_word_back();
                     return;
                 }
-                // Alt+↑：取回排队的输入（Pi 的 edit-queued 范式）
+                // Alt+↑：取回排队的输入（Pi 的 edit-queued 范式）。队列是主 agent
+                // 的，观察别的单元时这条命令自己会拒绝（见 request_dequeue_all）
                 KeyCode::Up => {
                     self.request_dequeue_all();
                     return;
@@ -219,7 +220,7 @@ impl App {
             // 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿＝不抢键
             KeyCode::Esc => self.handle_esc(),
             // ?：输入为空时打开帮助浮层；输入中是普通字符
-            KeyCode::Char('?') if self.input_editable() && self.input.text.is_empty() => {
+            KeyCode::Char('?') if self.input.text.is_empty() => {
                 self.open_help_overlay();
             }
             // 字符插入 / 删除：输入变了，命令浮层选中重置回第一项（用户
@@ -234,9 +235,7 @@ impl App {
                 self.input.insert_char(c);
                 self.input.cmd_selected = 0;
             }
-            KeyCode::Tab if self.input_editable() && self.input.text.starts_with('/') => {
-                self.complete_command()
-            }
+            KeyCode::Tab if self.input.text.starts_with('/') => self.complete_command(),
             KeyCode::Backspace => {
                 self.input.backspace();
                 self.input.cmd_selected = 0;
@@ -286,5 +285,40 @@ impl App {
             .map_or(0, |scroll| scroll.chat_area.height)
             .saturating_sub(1)
             .max(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use crate::app::ObserveTarget;
+    use crate::app::async_ops::BackendCommand;
+    use crate::tests::{queued, test_app};
+
+    /// Alt+↑ 取回只属于主视图：观察子 agent 时取回的是主 agent 的排队，文字却
+    /// 落进发给那个子 agent 的输入框。两个视图各按一次，命令该有只有一条
+    #[tokio::test]
+    async fn alt_up_dequeues_only_in_the_main_view() {
+        let alt_up = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
+        let mut app = test_app().await;
+        app.agent.queued_inputs.push(queued("q1", "排队消息"));
+
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        app.handle_key(alt_up);
+        assert!(
+            app.drain_backend_commands().is_empty(),
+            "子 agent 视图按 Alt+↑ 不发取回命令"
+        );
+
+        app.units.set_observe(ObserveTarget::Main);
+        app.handle_key(alt_up);
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::Dequeue { .. })
+            ),
+            "主视图照常取回"
+        );
     }
 }

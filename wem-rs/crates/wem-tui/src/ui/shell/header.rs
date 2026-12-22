@@ -32,31 +32,37 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(theme::error()),
         ));
     }
-    // 运行阶段（谁在跑、多久、怎么中断、为何在等）是全局事实，放全局那一行。
+    // 运行阶段（谁在跑、跑多久、重试到第几次、为何在等）是全局事实，放全局那一行。
     // 常驻输入框的上边框左角的话，长起来会把边框挤成一条消息、还把输入框
     // 顶得更高；框顶只留与输入本身相关的标签（审批 / 回执）
+    // 阶段行分两段：必写段（阶段词、本轮用时、重试次数与倒计时）先拼；可让位段
+    //（静默原因、重试原因）等右侧芯片按优先级定好后再吃剩下的宽度
+    let now = std::time::Instant::now();
+    // 重试倒计时过期就整段收起：重试已发出，倒计时走完还写「Ns 后」就是假话
+    let retry_wait = app
+        .retry
+        .as_ref()
+        .and_then(|retry| retry.secs_left(now).map(|secs| (retry, secs)));
+    let mut state = String::new();
+    let mut state_color = None;
     if app.phase.is_busy() {
         let (label, color) = crate::ui::shell::units::phase_label(app.phase);
-        let elapsed = app
-            .run_started
-            .map(|t| t.elapsed())
-            .map(crate::ui::base::text::fmt_elapsed)
-            .unwrap_or_default();
-        // 没有起始时刻（刚进阶段）就不写「· ·」，只留阶段词
         let lead = if spans.is_empty() { " " } else { "  · " };
-        let mut state = format!("{lead}{label}");
-        if !elapsed.is_empty() {
-            state.push_str(&format!(" · {elapsed}"));
+        state.push_str(lead);
+        state.push_str(label);
+        // 没有起始时刻（刚进阶段）就不写用时，只留阶段词
+        if let Some(started) = app.run_started {
+            state.push_str(" · ");
+            state.push_str(&crate::ui::base::text::fmt_elapsed(started.elapsed()));
         }
-        state.push_str(" · Esc/Ctrl+C 中断");
-        // 静默够久才补一句「为何在等」（判据在 app::root::stall，这里只拼接）
-        if let Some(reason) = app.stall_reason() {
-            state.push_str(&format!(" · {reason}"));
+        // 重试等待：第几次、还要多久（从事件到达起倒数）。原因在可让位段
+        if let Some((retry, secs)) = retry_wait {
+            state.push_str(&format!(
+                " · 重试 {}/{} · {secs}s 后",
+                retry.attempt, retry.max_attempts
+            ));
         }
-        spans.push(Span::styled(
-            state,
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ));
+        state_color = Some(color);
     }
 
     // 右侧环境芯片：model / context%，按显示顺序建表
@@ -64,11 +70,12 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 整组不画——60 列上一个长分支名就能把 model 和红色 ctx 预警一起
     // 吞掉，屏幕上只剩文件夹名
     //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%、
-    //   3 = cache 命中率（省钱信号，最先让位——比上下文占用次要）
+    //   3 = cache 命中率（省钱信号，比上下文占用次要）、4 = 输出速率 tok/s
+    //   （「此刻多快」，最先让位）
     // 上下文阈值与上下文页进度条同源（app::env::CONTEXT_*_PCT），占用率也只
     // 在 app::env::context_percent 算一次（主视图与子 agent 共用这一份算式）；
     // 缓存命中率的阈值只此处用，留本地。
-    // 颜色规则同步在 docs/12-clients/tui/06-visuals.md
+    // 颜色规则同步在 docs/06-clients/tui/06-visuals.md
     const CACHE_HIT_GOOD_PCT: u32 = 50;
     // 环境芯片的来源由观察目标决定：主视图读会话环境；观察子 agent 时换成
     // 「它自己」的事实——模型取该 agent roster 行（App::viewpoint_model），
@@ -85,8 +92,19 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         // 任务视图不跑模型（后台命令没有 model/窗口），环境维持主视图口径
         _ => (app.env.context_percent(), app.env.last_cache_hit_percent()),
     };
+    // 输出速率同理跟着视角走：观察子 agent 时读它自己的流，不拿主 agent 的速度
+    // 冒充；有增量在到达时才有值，停下即无（判据在 StreamRate）。任务视图与
+    // ctx% / cache% 同口径，读会话环境
+    let tokens_per_second = match &app.units.observe {
+        crate::app::ObserveTarget::Sub(id) => app
+            .units
+            .views
+            .get(id)
+            .and_then(|view| view.chat.stream_rate.tokens_per_second(now)),
+        _ => app.main.chat.stream_rate.tokens_per_second(now),
+    };
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
-    // 芯片按语义顺序摆放（model → ctx → cache），优先级只决定宽度不够时
+    // 芯片按语义顺序摆放（model → ctx → cache → tok/s），优先级只决定宽度不够时
     // 先丢谁，不改变顺序——按优先级排列的话，宽屏上读起来是「ctx · cache ·
     // model」，与环境信息的主次关系相反
     let (model_text, model_style) = match app.viewpoint_model() {
@@ -115,15 +133,24 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         };
         chips.push((3, format!("cache {hit}%"), Style::default().fg(color)));
     }
+    if let Some(rate) = tokens_per_second {
+        chips.push((
+            4,
+            format!("{rate} tok/s"),
+            Style::default().fg(theme::text()),
+        ));
+    }
+    const SEP_W: usize = 2;
+    // 芯片按优先级定在必写段之后：必写段之外先满足芯片，剩余宽度才轮到可让位段。
     // 观察目标不在这里重复点名：一屏一身份——观察视图的标题已经写清
     //「在看哪个单元」，header 只提供环境数据（模型 / ctx%）。再挂一枚
     //「▸ 🧩 名字」芯片，就与标题、单元条、输入框目标芯片同说一件事
     // 取舍：先丢优先级最低的，至少留一项
-    let left_w: usize = spans.iter().map(|s| s.width()).sum();
+    let base_left_w: usize =
+        spans.iter().map(|s| s.width()).sum::<usize>() + UnicodeWidthStr::width(state.as_str());
     // 预留：1 空格间隔 + 1 列右侧边距（芯片不与终端右边缘贴死；面板背景
     // 仍铺满整行）
-    let budget = w.saturating_sub(left_w + 2);
-    const SEP_W: usize = 2;
+    let budget = w.saturating_sub(base_left_w + 2);
     let mut keep = vec![true; chips.len()];
     let used = |keep: &Vec<bool>| -> usize {
         let n = keep.iter().filter(|k| **k).count();
@@ -146,6 +173,33 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         }
         keep[i] = false;
     }
+
+    // 可让位段（静默原因在前：它说的是此刻在等什么）是整行最不重要的文字：
+    // 芯片定下来之后的余量给它。每个词自带「 · 」占 3 列，正文只拿余量减 3；
+    // 余量自己还得留出芯片前的 1 列间隔与右侧的 1 列边距——少留一列，原因写满
+    // 余量时 padding 就成了 0，整组芯片在装配那一步被静默丢掉
+    if app.phase.is_busy() {
+        let mut spare = w.saturating_sub(base_left_w + used(&keep) + 2);
+        let mut yieldable: Vec<String> = app.stall_reason().into_iter().collect();
+        if let Some((retry, _)) = retry_wait {
+            yieldable.push(retry.reason.clone());
+        }
+        for text in yieldable {
+            let text = crate::ui::base::text::truncate_width(&text, spare.saturating_sub(3));
+            if text.is_empty() {
+                continue;
+            }
+            spare = spare.saturating_sub(UnicodeWidthStr::width(text.as_str()) + 3);
+            state.push_str(&format!(" · {text}"));
+        }
+    }
+    if let Some(color) = state_color {
+        spans.push(Span::styled(
+            state,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    let left_w: usize = spans.iter().map(|s| s.width()).sum();
 
     // 装配（唯一幸存者还超宽时按列截断——超长分支名不该撑破 header）
     let survivors = keep.iter().filter(|k| **k).count();
@@ -182,26 +236,20 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::roster_entry;
+    use wem_protocol::wire::agent::session::{RosterEntryView, RosterStatus, SessionRosterView};
 
     /// 观测到上报后状态栏出现缓存命中率芯片（没有上报时不显示）
     #[tokio::test]
     async fn cache_hit_chip_shows_after_usage() {
         let mut app = crate::tests::test_app().await;
-        let render_text = |app: &App| -> String {
-            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1))
-                .expect("test backend");
-            term.draw(|f| render_header(f, f.area(), app))
-                .expect("render");
-            let buf = term.backend().buffer();
-            (0..100).map(|x| buf[(x, 0)].symbol()).collect()
-        };
-        assert!(!render_text(&app).contains("cache"), "无上报时不显示命中率");
+        assert!(!render_once(&app).contains("cache"), "无上报时不显示命中率");
 
         app.env.total_input_tokens = 10_000;
         app.env.total_cached_input_tokens = 7_500;
         // 芯片取最近一次上报：光有累计值不够
         app.env.record_usage_report(10_000, 7_500, 10);
-        let text = render_text(&app);
+        let text = render_once(&app);
         assert!(text.contains("cache 75%"), "应显示缓存命中率: {text:?}");
     }
 
@@ -210,63 +258,55 @@ mod tests {
     #[tokio::test]
     async fn context_chip_uses_the_single_percent() {
         let mut app = crate::tests::test_app().await;
-        let render_text = |app: &App| -> String {
-            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1))
-                .expect("test backend");
-            term.draw(|f| render_header(f, f.area(), app))
-                .expect("render");
-            let buf = term.backend().buffer();
-            (0..100).map(|x| buf[(x, 0)].symbol()).collect()
-        };
 
         app.env.context_used = 0;
         app.env.context_max = 0;
-        assert!(!render_text(&app).contains("ctx"), "窗口未知时不显示芯片");
+        assert!(!render_once(&app).contains("ctx"), "窗口未知时不显示芯片");
 
         app.env.context_used = 90_000;
         app.env.context_max = 100_000;
         assert!(
-            render_text(&app).contains("ctx 90%"),
+            render_once(&app).contains("ctx 90%"),
             "芯片应显示 context_percent 的值"
         );
     }
 
-    fn render_once(app: &App) -> String {
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1))
+    fn render_at(app: &App, width: u16) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 1))
             .expect("test backend");
         term.draw(|f| render_header(f, f.area(), app))
             .expect("render");
         let buf = term.backend().buffer();
-        (0..100).map(|x| buf[(x, 0)].symbol()).collect()
+        (0..width).map(|x| buf[(x, 0)].symbol()).collect()
     }
 
-    fn roster_with_sub(model: &str) -> wem_protocol::wire::agent::session::SessionRosterView {
-        let entry =
-            |id: &str, status: wem_protocol::wire::agent::session::RosterStatus, model: &str| {
-                wem_protocol::wire::agent::session::RosterEntryView {
-                    id: id.into(),
-                    agent_id: Some(id.into()),
-                    name: "修复登录".into(),
-                    summary: String::new(),
-                    status,
-                    model: model.into(),
-                    running_tasks: 0,
-                    started_at: None,
-                    finished_at: None,
-                    exit_code: None,
-                }
-            };
-        wem_protocol::wire::agent::session::SessionRosterView {
-            main_agent: entry(
-                "main",
-                wem_protocol::wire::agent::session::RosterStatus::Idle,
-                "main-model",
-            ),
-            sub_agents: vec![entry(
-                "s1",
-                wem_protocol::wire::agent::session::RosterStatus::Running,
-                model,
-            )],
+    fn render_once(app: &App) -> String {
+        render_at(app, 100)
+    }
+
+    /// 缓冲区里宽字符占两格、第二格是空的：去掉所有空白再比对
+    fn flat_at(app: &App, width: u16) -> String {
+        render_at(app, width)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    fn flat(app: &App) -> String {
+        flat_at(app, 100)
+    }
+
+    /// 名册夹具：主 agent（idle，模型 main-model）与一个运行中的子 agent s1，
+    /// 两行都带名字；子 agent 的模型由参数给（空串 = 首次推送还没带上模型）
+    fn roster_with_sub(model: &str) -> SessionRosterView {
+        let row = |id: &str, status: RosterStatus, model: &str| RosterEntryView {
+            name: "修复登录".into(),
+            model: model.into(),
+            ..roster_entry(id, status)
+        };
+        SessionRosterView {
+            main_agent: row("main", RosterStatus::Idle, "main-model"),
+            sub_agents: vec![row("s1", RosterStatus::Running, model)],
             tasks: Vec::new(),
         }
     }
@@ -351,29 +391,169 @@ mod tests {
         );
     }
 
-    /// 运行阶段在 header：阶段词 + 中断提示常驻，静默够久才补「为何在等」。
-    /// 挂在输入框上边框的话，长起来会把边框挤成消息条
+    /// 运行阶段在 header：阶段词常驻，静默够久才补「为何在等」。不写中断键提示——
+    /// 跑起来时用户知道 Esc，常驻文字只在挤宽度
     #[tokio::test]
     async fn running_state_lives_in_header() {
         let mut app = crate::tests::test_app().await;
-        // 缓冲区里宽字符占两格、第二格是空的，比较前去掉所有空白
-        let plain = |app: &App| -> String {
-            render_once(app)
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect()
-        };
-        assert!(!plain(&app).contains("Esc/Ctrl+C"), "空闲不显示运行态");
+        assert!(!flat(&app).contains("responding"), "空闲不显示运行态");
         app.phase = crate::app::AppPhase::Streaming;
-        let fresh = plain(&app);
-        assert!(fresh.contains("Esc/Ctrl+C中断"), "中断提示: {fresh:?}");
+        let fresh = flat(&app);
+        assert!(fresh.contains("responding"), "阶段词: {fresh:?}");
+        assert!(!fresh.contains("Esc/Ctrl+C"), "不写中断键提示: {fresh:?}");
         assert!(!fresh.contains("等待模型响应"), "30 秒内不解释: {fresh:?}");
 
         app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(31);
-        let stalled = plain(&app);
+        let stalled = flat(&app);
         assert!(
             stalled.contains("等待模型响应"),
             "静默够久要解释: {stalled:?}"
         );
+    }
+
+    fn retrying(app: &mut App, reason: &str) {
+        app.phase = crate::app::AppPhase::Streaming;
+        app.retry = Some(crate::app::RetryWait {
+            attempt: 2,
+            max_attempts: 5,
+            since: std::time::Instant::now(),
+            delay: std::time::Duration::from_millis(4_000),
+            reason: reason.into(),
+        });
+    }
+
+    /// 重试期间阶段行写明第几次、还要多久、为什么；静默再久也不补「等待模型响应」
+    #[tokio::test]
+    async fn a_retry_wait_is_written_into_the_phase_line() {
+        let mut app = crate::tests::test_app().await;
+        app.phase = crate::app::AppPhase::Streaming;
+        assert!(!flat(&app).contains("重试"), "没有重试就不写");
+
+        retrying(&mut app, "API error (status 503): 上游暂时不可用");
+        let text = flat(&app);
+        assert!(text.contains("重试2/5·4s后"), "第几次、还要多久: {text:?}");
+        assert!(
+            text.contains("APIerror(status503):上游暂时不可用"),
+            "原因摘要接在阶段行里: {text:?}"
+        );
+
+        app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(31);
+        assert!(
+            !flat(&app).contains("等待模型响应"),
+            "事实是重试，不再补兜底那句"
+        );
+    }
+
+    /// 原因是整行最可以让位的文字：放不下按宽度截断，但不挤掉右侧芯片
+    /// （写满余量的那一刻才是最容易把芯片挤没的，所以 64 列正好压在这里）
+    #[tokio::test]
+    async fn a_long_retry_reason_is_cut_to_the_spare_width_without_starving_the_last_chip() {
+        let mut app = crate::tests::test_app().await;
+        retrying(&mut app, "API error (status 503): 上游暂时不可用");
+
+        let text = flat_at(&app, 64);
+        assert!(text.contains("APIerror"), "原因前半截留着: {text:?}");
+        assert!(!text.contains("上游"), "放不下的尾部不写: {text:?}");
+        assert!(text.contains('…'), "截断要给出省略号: {text:?}");
+        assert!(text.contains("test"), "model 芯片仍在: {text:?}");
+        assert!(text.contains("ctx0%"), "ctx% 芯片仍在: {text:?}");
+    }
+
+    /// 重试等待有期限：倒计时走完就不再写「Ns 后」、原因收起，静默够久后兜底的
+    /// 「等待模型响应」回来——重试已发出，阶段行不能一直停在「1s 后」
+    #[tokio::test]
+    async fn an_expired_retry_wait_stops_claiming_a_countdown() {
+        let mut app = crate::tests::test_app().await;
+        retrying(&mut app, "API error (status 503): 上游暂时不可用");
+        if let Some(retry) = app.retry.as_mut() {
+            retry.since = std::time::Instant::now() - std::time::Duration::from_secs(10);
+        }
+        app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(31);
+        let text = flat(&app);
+        assert!(!text.contains("重试"), "等待已走完，不再写倒计时: {text:?}");
+        assert!(!text.contains("APIerror"), "原因随之收起: {text:?}");
+        assert!(text.contains("等待模型响应"), "兜底那句回来: {text:?}");
+    }
+
+    /// 阶段行里的用时只有本轮：从发出去那一刻起常驻，没有起始时刻就不写
+    #[tokio::test]
+    async fn the_phase_line_shows_the_run_elapsed_only() {
+        let mut app = crate::tests::test_app().await;
+        app.phase = crate::app::AppPhase::Streaming;
+        let text = flat(&app);
+        assert!(!text.contains("·"), "没有起点只留阶段词: {text:?}");
+
+        app.run_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(62));
+        let text = flat(&app);
+        assert!(text.contains("responding·1m2s"), "本轮用时: {text:?}");
+    }
+
+    /// tok/s 芯片只在有流式输出时出现：增量到达后出现，流一结束（工具开跑、本轮
+    /// 落定）就消失——阶段行还在，证明不是整行没画
+    #[tokio::test]
+    async fn tokens_per_second_chip_shows_only_while_the_stream_is_arriving() {
+        use wem_protocol::wire::agent::event::AgentEvent;
+
+        let mut app = crate::tests::test_app().await;
+        app.phase = crate::app::AppPhase::Streaming;
+        app.main.chat.apply_event(&AgentEvent::TextDelta {
+            text: String::new(),
+        });
+        assert!(!render_once(&app).contains("tok/s"), "没有增量就没有速率");
+
+        // 400 个 ASCII 字符 = 100 token，起步按最短一秒计 → 100 tok/s
+        app.main.chat.apply_event(&AgentEvent::TextDelta {
+            text: "x".repeat(400),
+        });
+        let text = render_once(&app);
+        assert!(text.contains("100 tok/s"), "{text:?}");
+
+        // 模型转去调工具：这条流结束，芯片消失
+        app.phase = crate::app::AppPhase::ExecutingTools;
+        app.main.chat.apply_event(&AgentEvent::ToolCallBegin {
+            id: "t1".into(),
+            name: "read_file".into(),
+            args: serde_json::json!({"path": "a.md"}),
+        });
+        let text = render_once(&app);
+        assert!(text.contains("working"), "阶段行还在: {text:?}");
+        assert!(!text.contains("tok/s"), "流结束芯片就消失: {text:?}");
+
+        // 思考增量也是模型在出的 token；落定同样作废
+        app.phase = crate::app::AppPhase::Streaming;
+        app.main.chat.apply_event(&AgentEvent::ThinkingDelta {
+            text: "想".repeat(100),
+        });
+        assert!(render_once(&app).contains("100 tok/s"), "思考期间也报速率");
+        app.main.chat.finalize_streaming();
+        assert!(!render_once(&app).contains("tok/s"), "落定后消失");
+    }
+
+    /// tok/s 是优先级最低的芯片：窄宽度下它先于 ctx%、model 让位。
+    /// 逐列收窄到它刚消失的那一列，而不是写死一个宽度——基准宽度与芯片宽度
+    /// 一变，写死的列就会跑到「什么都还没丢」的地方去
+    #[tokio::test]
+    async fn tokens_per_second_is_the_first_chip_dropped_when_narrow() {
+        use wem_protocol::wire::agent::event::AgentEvent;
+
+        let mut app = crate::tests::test_app().await;
+        app.phase = crate::app::AppPhase::Streaming;
+        app.main.chat.apply_event(&AgentEvent::TextDelta {
+            text: "x".repeat(400),
+        });
+        let wide = render_at(&app, 60);
+        assert!(wide.contains("100 tok/s"), "放得下就显示: {wide:?}");
+
+        let mut width = 60;
+        while width > 20 && render_at(&app, width).contains("tok/s") {
+            width -= 1;
+        }
+        let narrow = render_at(&app, width);
+        assert!(
+            !narrow.contains("tok/s"),
+            "{width} 列上先丢 tok/s: {narrow:?}"
+        );
+        assert!(narrow.contains("ctx"), "ctx% 留着: {narrow:?}");
+        assert!(narrow.contains("test"), "model 留着: {narrow:?}");
     }
 }

@@ -7,6 +7,8 @@
 //! 这里只有定位和结构。链接从 ref 字段和行内链接里抽出来，全文条目从文本块里来。
 //! 位置就是一个整数：df 是阅读顺序，一棵子树是一段连续的区间。
 
+use std::collections::BTreeSet;
+
 use sha2::{Digest, Sha256};
 
 use wem_db::{BlockRow, DocRows, RefKind, RefRow, SearchRow};
@@ -61,25 +63,25 @@ fn walk(node: &BlockNode, parent_id: Option<&str>, depth: u16, out: &mut Rows) {
     });
     out.next_df += 1;
 
-    if let Some((kind, target)) = reference_of(node, block_type) {
-        out.refs.push(RefRow {
-            target,
-            kind,
-            from: node.id.clone(),
-        });
-    }
+    // 一个块提到的引用：ref 字段说的那一条，加上正文行内链接里的。同一个块里引用同一个
+    // 目标只记一条，不管它在正文里出现几次
+    let mut found: BTreeSet<(RefKind, String)> = BTreeSet::new();
+    found.extend(reference_of(node, block_type));
     if block_type.is_some_and(BlockType::is_text) {
         let body = node.content.as_deref().unwrap_or("");
         out.search.push(SearchRow {
             block_id: node.id.clone(),
             body: body.to_string(),
         });
-        out.refs.extend(links(body).map(|(kind, target)| RefRow {
+        found.extend(links(body));
+    }
+    out.refs
+        .extend(found.into_iter().map(|(kind, target)| RefRow {
             target,
             kind,
             from: node.id.clone(),
         }));
-    }
+
     for child in &node.children {
         walk(child, Some(&node.id), depth + 1, out);
     }
@@ -143,8 +145,6 @@ fn short_hash(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::wemd::{Asset, AssetId, parse};
 
@@ -242,6 +242,32 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["h1", "p1", "i1", "i2"]);
         assert_eq!(rows.search[0].body, "标题");
+    }
+
+    /// 一个块里提到同一个目标几次都只记一条：反链里一个块就是一条引用方
+    #[test]
+    fn a_target_mentioned_twice_by_one_block_is_one_row() {
+        let tree = parse(
+            r#"{"id":"d1","type":"doc","title":"","children":[
+  {"id":"p1","type":"paragraph","content":"先看 [存储篇](wem://doc/d2)，还是 [存储篇](wem://doc/d2)，再看 [别篇](wem://doc/d3)"},
+  {"id":"e1","type":"embed","ref":"p1"}
+]}"#,
+        )
+        .unwrap();
+        let rows = of(&Package::new(tree)).unwrap();
+        let refs: Vec<(&str, &str, &str)> = rows
+            .refs
+            .iter()
+            .map(|row| (row.from.as_str(), row.kind.as_str(), row.target.as_str()))
+            .collect();
+        assert_eq!(
+            refs,
+            vec![
+                ("p1", "doc", "d2"),
+                ("p1", "doc", "d3"),
+                ("e1", "block", "p1")
+            ]
+        );
     }
 
     #[test]

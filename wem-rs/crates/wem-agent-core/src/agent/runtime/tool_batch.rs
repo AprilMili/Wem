@@ -10,8 +10,11 @@ use crate::agent::tools::result::{SPILL_PREVIEW_CHARS, tool_message_budget};
 
 use super::tool_gate::ToolCallOutcome;
 
-/// 同一批工具调用中，并发执行（只读批）的最大并行度；也是结果批预算的批宽
-///（一封消息里可能出现的 tool_result 条数上限）
+/// 并行池里同时在跑的工具调用上限。
+///
+/// 同时是产出侧批级落盘的批宽：出口侧按消息里的实际条数算同一个式子
+///（tool_message_budget），条数不超过批宽时两边额度相同，超过时出口额度更大
+/// ——批闸门定下的形状不会被出口再切一刀
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 
 pub(crate) struct PendingToolCall {
@@ -100,8 +103,9 @@ pub(super) async fn enforce_batch_budget(
         .iter()
         .map(|outcome| outcome.result.content.chars().count())
         .collect::<Vec<_>>();
-    // 额度按批宽（并发上限）算：出口侧按消息里实际条数算同一个式子，批宽是
-    // 一封消息里可能出现的条数上限，两者不会互相切对方的正文
+    // 单条结果在产出时已按单条阈值落盘过，留下的都不超过一条阈值；额度按批宽
+    // 算，出口侧按实际条数算同一个式子——实际条数不超过批宽时两处额度一样，
+    // 超过时出口额度更大。批闸门切下去的形状，出口不会再切第二次
     let budget = tool_message_budget(context_budget_tokens, MAX_TOOL_CONCURRENCY);
     let plan = batch_spill_plan(&lengths, spillable, budget);
     for (outcome, preview) in results.iter_mut().zip(plan) {

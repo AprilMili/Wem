@@ -337,7 +337,7 @@ impl SessionRegistry {
     }
 
     /// 切换模型（agent_id 缺省 = 主 agent；子 agent 按 id 或名字寻址）。
-    /// 语义见 Session::set_agent_model：下一轮生效，不打断运行中的一轮
+    /// 语义见 Session::set_agent_model：下一步生效，不打断正在进行的这次模型调用
     pub async fn set_session_model(
         &self,
         id: &str,

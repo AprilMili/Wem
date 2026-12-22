@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::archive::{self, ArchiveEntry, ArchiveError};
-use crate::body::{self, BodyError};
+use crate::body::{self, BodyError, without_bom};
 use crate::document::{ASSET_DIR, Asset, Document, Unrecognized, asset_of_entry_name};
 use crate::manifest::{MANIFEST_ENTRY, Manifest};
 
@@ -60,7 +60,9 @@ impl Document {
                 .strip_prefix(ASSET_DIR)
                 .and_then(asset_of_entry_name)
             {
-                Some((id, extension)) => {
+                // 包里一份内容一个条目；同一个 ID 的第二个条目（扩展名不同）认不出该是哪一个，
+                // 当认不出的条目原样留着，写回时一个都不丢
+                Some((id, extension)) if !assets.contains_key(&id) => {
                     assets.insert(
                         id,
                         Asset {
@@ -69,7 +71,7 @@ impl Document {
                         },
                     );
                 }
-                None => unknown_entries.push(entry),
+                _ => unknown_entries.push(entry),
             }
         }
         let mut document = Document::new(
@@ -101,7 +103,7 @@ fn lookup<'a>(entries: &'a [ArchiveEntry], name: &str) -> Option<&'a [u8]> {
 
 /// 读一行清单。认不出的键进 unknown，写回时带回去。
 fn read_manifest(text: &str) -> Result<Manifest, ParseError> {
-    let mut object: Map<String, Value> = match serde_json::from_str(text) {
+    let mut object: Map<String, Value> = match serde_json::from_str(without_bom(text)) {
         Ok(Value::Object(object)) => object,
         Ok(_) => return Err(ParseError::BadManifest("清单不是一个对象".to_string())),
         Err(error) => return Err(ParseError::BadManifest(error.to_string())),

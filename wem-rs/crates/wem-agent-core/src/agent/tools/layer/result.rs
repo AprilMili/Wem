@@ -5,11 +5,11 @@ use super::artifact::ArtifactStore;
 
 use crate::agent::estimate::tokens_to_chars;
 
-/// 工具结果的两种落点。
+/// 工具结果的三种落点。
 ///
 /// 区分它们的原因：连续失败保护只数 Fault——「模型在重复犯同一个操作错误」；
 /// 命令跑了退出码非零、文件没找到这类坏消息是正常工作的一部分，模型据此
-/// 换招，不该被失败保护误杀。is_error() 是给模型看的投影：Fault 与
+/// 换招，不该被失败保护误杀。is_error() 是给模型看的投影：Fault、Denied 与
 /// Done{bad} 都标红。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

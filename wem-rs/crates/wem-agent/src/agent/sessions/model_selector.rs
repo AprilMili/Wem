@@ -3,13 +3,21 @@
 //! 目录热重载是整份快照换掉，这里持句柄就够：热重载后下一次问就是新表。
 
 use std::collections::HashMap;
-use std::sync::{Arc, LockResult, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, LockResult, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::agent::catalog::build::resolve_configured;
-use crate::agent::catalog::snapshot::{CatalogHandle, load};
+use crate::agent::catalog::snapshot::{CatalogHandle, CatalogSnapshot, load};
 use crate::agent::config::AgentConfig;
 use wem_agent_core::agent::runtime::{ModelSelector, ResolveFailure};
 use wem_agent_core::model::Model;
+
+/// 上一次给某个 agent 解析出的模型，连同它依据的两样事实（快照与配置）：
+/// 两者都没变就复用这个模型对象
+struct ResolvedOnce {
+    snapshot: Arc<CatalogSnapshot>,
+    config: AgentConfig,
+    model: Model,
+}
 
 /// 内核的问路口：拿目录快照回答「这一轮用哪个模型」
 pub struct ConfigSelector {
@@ -21,6 +29,10 @@ pub struct ConfigSelector {
     /// 主 agent 在表里的键（业务约定：main_agent_key(会话 id)）。内核传空串
     /// 表示「主 agent」，这里换成表里的键
     main_key: String,
+    /// 上一次的解析结果。内核每个 step 边界都会问一次：快照没换、配置没变就把
+    /// 同一个模型对象还回去——每次重解析都会现造一份协议适配器（新的 HTTP
+    /// 客户端，丢掉连接复用），没变的步骤不该付这份代价
+    resolved: Mutex<HashMap<String, ResolvedOnce>>,
 }
 
 /// 逐 agent 的活配置表：会话创建/派发时写入，`/model`、`/thinking` 与配置
@@ -49,6 +61,7 @@ impl ConfigSelector {
             catalog,
             configs,
             main_key,
+            resolved: Mutex::new(HashMap::new()),
         }
     }
 
@@ -70,7 +83,29 @@ impl ModelSelector for ConfigSelector {
             agent_id
         };
         let config = self.config_of(key).unwrap_or_default();
-        resolve_configured(&config, &load(&self.catalog).catalog, &key)
+        let snapshot = load(&self.catalog);
+        {
+            let resolved = self.resolved.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = resolved.get(key)
+                && Arc::ptr_eq(&cached.snapshot, &snapshot)
+                && cached.config == config
+            {
+                return Ok(cached.model.clone());
+            }
+        }
+        let model = resolve_configured(&config, &snapshot.catalog, key)?;
+        self.resolved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                key.to_string(),
+                ResolvedOnce {
+                    snapshot,
+                    config,
+                    model: model.clone(),
+                },
+            );
+        Ok(model)
     }
 }
 
@@ -95,7 +130,7 @@ mod tests {
             models: vec![test_model(model, None)],
             ..EndpointInfo::blank(id)
         };
-        let catalog = |provider: Option<&str>| {
+        let catalog = |provider: Option<&str>| -> Result<CatalogSnapshot, String> {
             let mut settings = ModelSettings::default();
             settings.model = provider.map(str::to_string).unwrap_or_default();
             // 具名路由 auto：包住这两家（顺序 = 试的顺序）
@@ -109,11 +144,12 @@ mod tests {
                 endpoint("openai", "https://api.openai.com", "gpt-x"),
                 endpoint("gateway", "https://gateway.invalid", "gw-model"),
             ];
-            CatalogSnapshot {
-                catalog: build_catalog(&settings).expect("装配测试用的模型目录"),
+            Ok(CatalogSnapshot {
+                catalog: build_catalog(&settings)?,
                 ..CatalogSnapshot::default()
-            }
+            })
         };
+        let loaded = |provider: Option<&str>| catalog(provider).expect("装配测试用的模型目录");
         let configs = AgentConfigTable::empty();
         configs.write().unwrap_or_else(|e| e.into_inner()).insert(
             "main-s1".to_string(),
@@ -123,7 +159,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let catalog_handle = handle(catalog(Some("auto/gpt-x")));
+        let catalog_handle = handle(loaded(Some("auto/gpt-x")));
         let selector = ConfigSelector::new(catalog_handle.clone(), configs, "main-s1".to_string());
         let name_of = |selector: &ConfigSelector| {
             selector
@@ -134,21 +170,89 @@ mod tests {
 
         assert_eq!(name_of(&selector), "gpt-x", "认路由名，交回这一轮的模型");
         // 热重载 = 整份快照换掉：下一轮换成指定的那一家
-        replace(&catalog_handle, catalog(Some("openai/gpt-x")));
+        replace(&catalog_handle, loaded(Some("openai/gpt-x")));
         assert_eq!(name_of(&selector), "gpt-x");
         // 点名端点 + 它声明的模型：固定那一家
-        replace(&catalog_handle, catalog(Some("gateway/gw-model")));
+        replace(&catalog_handle, loaded(Some("gateway/gw-model")));
         assert_eq!(name_of(&selector), "gw-model", "热重载后换的是另一个模型");
-        // 点名的端点没声明选中的模型：当场点名，不静默换别家
-        replace(&catalog_handle, catalog(Some("gateway/gpt-x")));
-        let failure = selector
-            .resolve("")
-            .err()
-            .expect("点名的端点没声明选中的模型应报错");
-        assert!(failure.message.contains("gateway"), "{}", failure.message);
-        assert!(failure.message.contains("gpt-x"), "{}", failure.message);
+        // 点名的端点没声明选中的模型：注册时就点名（热重载拒收、旧快照留着），不静默换别家
+        let error = match catalog(Some("gateway/gpt-x")) {
+            Ok(_) => panic!("点名的端点没声明选中的模型应在注册时被拒"),
+            Err(error) => error,
+        };
+        assert!(error.contains("gateway"), "{error}");
+        assert!(error.contains("gpt-x"), "{error}");
         // 不点名端点时由模型名找到声明它的端点
-        replace(&catalog_handle, catalog(None));
+        replace(&catalog_handle, loaded(None));
         assert_eq!(name_of(&selector), "gpt-x");
+    }
+
+    /// 内核每个 Step 边界都会问一次：快照与配置都没变时拿回同一个接口对象
+    ///（不重建 HTTP 客户端）；换快照或改配置才重新解析
+    #[test]
+    fn an_unchanged_resolution_reuses_the_same_model_object() {
+        let catalog = |model: &str| {
+            let mut settings = ModelSettings::default();
+            settings.endpoints = vec![EndpointInfo {
+                id: "openai".into(),
+                name: "openai".into(),
+                base_url: "https://api.openai.com".into(),
+                protocol: ModelApiKind::Chat,
+                models: vec![test_model(model, None)],
+                ..EndpointInfo::blank("openai")
+            }];
+            CatalogSnapshot {
+                catalog: build_catalog(&settings).expect("装配测试用的模型目录"),
+                ..CatalogSnapshot::default()
+            }
+        };
+        let configs = AgentConfigTable::empty();
+        configs.write().unwrap_or_else(|e| e.into_inner()).insert(
+            "main-s1".to_string(),
+            AgentConfig {
+                model: "openai/gpt-x".to_string(),
+                ..Default::default()
+            },
+        );
+        let catalog_handle = handle(catalog("gpt-x"));
+        let selector = ConfigSelector::new(
+            catalog_handle.clone(),
+            configs.clone(),
+            "main-s1".to_string(),
+        );
+
+        let resolved = |selector: &ConfigSelector, what: &str| {
+            selector
+                .resolve("")
+                .unwrap_or_else(|failure| panic!("{what}应成功：{}", failure.message))
+        };
+        let first = resolved(&selector, "首次解析");
+        let again = resolved(&selector, "没变时再解析");
+        assert!(
+            Arc::ptr_eq(&first.api, &again.api),
+            "快照与配置都没变时应复用同一个接口对象"
+        );
+        assert_eq!(first.name, again.name);
+
+        replace(&catalog_handle, catalog("gpt-x"));
+        let reloaded = resolved(&selector, "热重载后解析");
+        assert!(
+            !Arc::ptr_eq(&first.api, &reloaded.api),
+            "整份快照换掉后要重新解析"
+        );
+
+        configs.write().unwrap_or_else(|e| e.into_inner()).insert(
+            "main-s1".to_string(),
+            AgentConfig {
+                model: "openai/gpt-x".to_string(),
+                temperature: Some(0.3),
+                ..Default::default()
+            },
+        );
+        let retuned = resolved(&selector, "改配置后解析");
+        assert!(
+            !Arc::ptr_eq(&reloaded.api, &retuned.api),
+            "配置变了要重新解析"
+        );
     }
 }

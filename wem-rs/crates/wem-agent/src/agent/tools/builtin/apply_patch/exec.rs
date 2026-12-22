@@ -1,6 +1,7 @@
 //! 落盘执行与定位：编辑守卫 → 快照 → 逐 hunk 匹配 → 写盘，逐文件原子。
 
 use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::tools::shared::atomic_write;
 use crate::agent::tools::shared::paths::resolve_path;
 use crate::agent::tools::{ToolContext, shared::edit_guard};
 
@@ -152,8 +153,9 @@ async fn execute_update(
         }
     }
 
-    // 全部 hunk 成功 → 写入磁盘
-    match tokio::fs::write(&full_path, &content).await {
+    // 全部 hunk 成功 → 写入磁盘（与 write_file / fs.write 同一个原子写：
+    // 临时文件 + rename，落盘不会出现半截文件）
+    match atomic_write(&full_path, content.as_bytes()) {
         Ok(()) => {
             edit_guard::touch_after_edit(tracker, ctx, &full_path).await;
             // 读后被外部改过（fmt / 别的 agent）：补丁仍按当前内容应用成功了，
@@ -268,27 +270,30 @@ async fn execute_add(
     ctx: &ToolContext,
 ) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
-    if let Some(parent) = full_path.parent()
-        && let Err(e) = tokio::fs::create_dir_all(parent).await
-    {
-        return FileResult {
-            path: path.to_string(),
-            success: false,
-            message: format!("Failed to create dirs: {}", e),
-        };
-    }
     // 文件已存在 → 拒绝（Add 语义是新建，不是覆盖）
-    if tokio::fs::try_exists(&full_path).await.unwrap_or(false) {
-        return FileResult {
-            path: path.to_string(),
-            success: false,
-            message: "File already exists. Use Update File to modify it.".to_string(),
-        };
+    match tokio::fs::try_exists(&full_path).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return FileResult {
+                path: path.to_string(),
+                success: false,
+                message: "File already exists. Use Update File to modify it.".to_string(),
+            };
+        }
+        // 判不清存在与否就不能按「新建」写下去：那会静默覆盖一个可能存在的文件
+        Err(e) => {
+            return FileResult {
+                path: path.to_string(),
+                success: false,
+                message: format!("Failed to check {}: {}", full_path.display(), e),
+            };
+        }
     }
     // 新建也存快照：恢复时要知道「这个文件在编辑前不存在」（was_present = false）
     let _ = snapshots.open_point(&ctx.ident.scope_id, &ctx.ident.agent_id);
     let _ = snapshots.save_file(&ctx.ident.scope_id, &ctx.ident.agent_id, &full_path);
-    match tokio::fs::write(&full_path, content).await {
+    // 父目录由原子写自己建：建目录与写文件是同一步，不留「建了目录却没写成」的中间态
+    match atomic_write(&full_path, content.as_bytes()) {
         Ok(()) => {
             edit_guard::touch_after_edit(tracker, ctx, &full_path).await;
             FileResult {

@@ -72,10 +72,6 @@ impl ToolEntry {
             ToolHandler::Plain(_) | ToolHandler::Fs(_) => None,
         }
     }
-
-    pub(crate) fn provider_verdict(&self) -> Option<&ToolVerdict> {
-        self.provider_verdict.as_ref()
-    }
 }
 
 #[cfg(test)]
@@ -145,6 +141,24 @@ mod tests {
             registry.canonicalize_names(&["Read".into(), "rg".into(), "nope".into()]),
             ["read_file", "grep"]
         );
+    }
+
+    /// 认不出来的名字交给 unknown：静默剔掉会被读成「这个 agent 本来就没有这项
+    /// 能力」，要留痕的调用方（工具面解析）靠这个口报警
+    #[test]
+    fn unknown_names_are_reported_while_known_ones_are_canonicalized() {
+        let registry = crate::tests::probe_registry();
+        let mut unknown = Vec::new();
+        let resolved = registry.resolve_names(
+            &[
+                "Read".to_string(),
+                "nope".to_string(),
+                "read_file".to_string(),
+            ],
+            |name| unknown.push(name.to_string()),
+        );
+        assert_eq!(resolved, ["read_file", "read_file"]);
+        assert_eq!(unknown, ["nope"], "只有认不出来的那个名字被交出来");
     }
 
     /// 别名撞上别人的规范名、或两个工具声明同一个别名，注册失败并点名双方，
@@ -650,17 +664,30 @@ impl ToolRegistry {
     /// 为什么需要：清单是模型写的，模型在不同框架的训练下会把读/写叫成
     /// file_read、readFile……直接拿去做集合求交会被静默剔除，子 agent 因此
     /// 丢掉读文件这类工具（实测：一次工具改名之后，只有名字没动过的工具活了下来）。
-    /// 归一放在求交之前做，旧写法自愈。注册表里确实没有的名字仍然剔除
-    ///（拼写错误 / 已下架）。
-    pub fn canonicalize_names(&self, names: &[String]) -> Vec<String> {
+    /// 归一放在求交之前做，旧写法自愈。
+    ///
+    /// 注册表里确实没有的名字（拼写错误 / 已下架）不进结果，交给 unknown：
+    /// 静默剔掉会被读成「这个 agent 本来就没有这项能力」，要留痕的调用方接这个口
+    pub(crate) fn resolve_names(
+        &self,
+        names: &[String],
+        mut unknown: impl FnMut(&str),
+    ) -> Vec<String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         let all: Vec<String> = state.tools.keys().cloned().collect();
-        names
-            .iter()
-            .filter_map(|name| {
-                super::args::resolve_tool_name(name, &all, &state.aliases).map(|(c, _)| c)
-            })
-            .collect()
+        let mut resolved = Vec::with_capacity(names.len());
+        for name in names {
+            match super::args::resolve_tool_name(name, &all, &state.aliases) {
+                Some((canonical, _)) => resolved.push(canonical),
+                None => unknown(name),
+            }
+        }
+        resolved
+    }
+
+    /// 同 resolve_names，认不出来的名字直接丢掉（不留痕的调用方用）
+    pub fn canonicalize_names(&self, names: &[String]) -> Vec<String> {
+        self.resolve_names(names, |_| {})
     }
 
     pub fn get(&self, name: &str) -> Option<ToolEntry> {

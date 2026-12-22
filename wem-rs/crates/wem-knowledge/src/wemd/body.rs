@@ -150,7 +150,8 @@ pub(super) fn asset_id(id: &wem_doc::AssetId) -> AssetId {
 // ─── 校验 ────────────────────────────────────────────────────────
 
 /// 根块上有自己的含义、不能当属性用的键。
-const ROOT_RESERVED: [&str; 4] = ["id", "type", "title", "children"];
+/// format 也在里面：它写在根上，属性里再有一个写出来就是同名的两个键。
+const ROOT_RESERVED: [&str; 5] = ["id", "type", "format", "title", "children"];
 
 /// 其余块上有自己的含义、不能当属性用的键。
 const RESERVED: [&str; 5] = ["id", "type", "content", "ref", "children"];

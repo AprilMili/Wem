@@ -664,6 +664,44 @@ fn a_stale_copy_with_a_different_body_is_still_a_copy() {
     }
 }
 
+/// 一个文件被另一个文档盖掉了（在资源管理器里改名盖到另一篇上）：被盖的那一篇从索引里
+/// 消失，盖过去的那一篇只是换了路径。扫描不能因为一条路径上原来住着别的文档就整遍失败
+#[test]
+fn a_file_renamed_over_another_document_leaves_one_document_at_that_path() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "第一篇"));
+    save(
+        root.path(),
+        "乙.wemd",
+        &package("d-b", "乙", "第二篇，长一些"),
+    );
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+
+    // 甲.wemd 改名盖在乙.wemd 上：甲走了，乙被盖掉了
+    std::fs::rename(root.path().join("甲.wemd"), root.path().join("乙.wemd")).unwrap();
+
+    let scan = workspace.scan().unwrap();
+    assert_eq!(scan.relocated, vec!["d-a"], "甲只是换了路径");
+    assert_eq!(scan.removed, vec!["d-b"], "被盖掉的那一篇从索引里消失");
+    assert_eq!(paths(&workspace), vec!["乙.wemd"], "一条路径上只有一篇");
+    assert_eq!(
+        workspace.index().doc_by_id("d-a").unwrap().unwrap().path,
+        "乙.wemd"
+    );
+    assert_eq!(workspace.index().doc_by_id("d-b").unwrap(), None);
+    assert_eq!(
+        workspace.index().doc_of_block("d-b-p").unwrap(),
+        None,
+        "被盖掉的那一篇的块一起走"
+    );
+    assert_eq!(
+        workspace.scan().unwrap().unchanged,
+        1,
+        "再扫一遍什么都不用做"
+    );
+}
+
 /// Windows 上旧文件被别的程序开着删不掉，是留下这种一对文件最常见的来路
 #[cfg(windows)]
 #[test]

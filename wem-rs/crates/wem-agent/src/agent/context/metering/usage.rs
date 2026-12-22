@@ -200,7 +200,7 @@ fn tally_messages<'a>(
     let mut total = 0u32;
     let mut by_kind: Vec<(MessageKind, u32)> = Vec::new();
     for message in messages {
-        let tokens = estimate_tokens(std::slice::from_ref(message));
+        let tokens = estimate_message_tokens(message);
         total += tokens;
         match by_kind.iter_mut().find(|(kind, _)| kind == message.kind()) {
             Some((_, value)) => *value += tokens,
@@ -211,39 +211,42 @@ fn tally_messages<'a>(
     (total, by_kind)
 }
 
-pub(crate) fn estimate_tokens(messages: &[AgentMessage]) -> u32 {
+/// 单条消息的估算：分账、热区边界与总量估算共用这一个口径
+pub(crate) fn estimate_message_tokens(message: &AgentMessage) -> u32 {
     let mut total = 0u32;
-    for msg in messages {
-        for block in msg.content() {
-            match block {
-                ContentBlock::Text { text } => total += estimate_text_tokens(text),
-                // 思考链占真实 token（工具轮还会回传），按同口径估算
-                ContentBlock::Thinking { text, .. } => total += estimate_text_tokens(text),
-                ContentBlock::ToolUse { name, input, .. } => {
-                    total += estimate_text_tokens(name);
-                    total += estimate_text_tokens(&input.to_string());
-                }
-                ContentBlock::ToolResult {
-                    content, artifact, ..
-                } => {
-                    for sub in content {
-                        match sub {
-                            ContentBlock::Text { text } => total += estimate_text_tokens(text),
-                            ContentBlock::Image { .. } => total += IMAGE_TOKENS,
-                            _ => {}
-                        }
-                    }
-                    if let Some(artifact) = artifact {
-                        total += estimate_text_tokens(&artifact.model_reference());
-                    }
-                }
-                // 图片按张粗估：Anthropic (宽×高)/750、OpenAI 512px tile 制，
-                // 典型截图量级 1000+ token；此处只做预算预判，不做计费
-                ContentBlock::Image { .. } => total += IMAGE_TOKENS,
+    for block in message.content() {
+        match block {
+            ContentBlock::Text { text } => total += estimate_text_tokens(text),
+            // 思考链占真实 token（工具轮还会回传），按同口径估算
+            ContentBlock::Thinking { text, .. } => total += estimate_text_tokens(text),
+            ContentBlock::ToolUse { name, input, .. } => {
+                total += estimate_text_tokens(name);
+                total += estimate_text_tokens(&input.to_string());
             }
+            ContentBlock::ToolResult {
+                content, artifact, ..
+            } => {
+                for sub in content {
+                    match sub {
+                        ContentBlock::Text { text } => total += estimate_text_tokens(text),
+                        ContentBlock::Image { .. } => total += IMAGE_TOKENS,
+                        _ => {}
+                    }
+                }
+                if let Some(artifact) = artifact {
+                    total += estimate_text_tokens(&artifact.model_reference());
+                }
+            }
+            // 图片按张粗估：Anthropic (宽×高)/750、OpenAI 512px tile 制，
+            // 典型截图量级 1000+ token；此处只做预算预判，不做计费
+            ContentBlock::Image { .. } => total += IMAGE_TOKENS,
         }
     }
     total
+}
+
+pub(crate) fn estimate_tokens(messages: &[AgentMessage]) -> u32 {
+    messages.iter().map(estimate_message_tokens).sum()
 }
 
 #[cfg(test)]

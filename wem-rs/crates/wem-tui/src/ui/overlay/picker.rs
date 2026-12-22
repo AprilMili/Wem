@@ -14,7 +14,6 @@ use ratatui::{
 };
 
 use crate::app::{App, LandingScope, OverlayKind};
-use wem_protocol::wire::agent::model::model_part;
 
 /// 列表窗口起点：选中项居中并夹进 [0, total-rows]。
 /// 选中行会移出可视区，Enter/d 作用在看不见的行上
@@ -381,13 +380,12 @@ fn render_model(f: &mut Frame, app: &mut App) {
 
     let mut lines: Vec<Line> = Vec::new();
     // 「当前」标记跟着视角走：观察子 agent 时标的是它自己的模型（浮层里选
-    // 一项就是切它），主视图标会话模型
-    let current_model = app.viewpoint_model();
+    // 一项就是切它），主视图标会话模型。指到哪一条由清单全名定（同名模型声明
+    // 在多个端点上时只有一家是当前）
+    let current_index = app.current_model_index();
     for (i, entry) in app.agent.models.iter().enumerate() {
         let selected = i == app.picker.selected;
-        let current = current_model
-            .as_deref()
-            .is_some_and(|model| model_part(entry) == model);
+        let current = current_index == Some(i);
         let marker = if selected { "● " } else { "  " };
         let style = if selected {
             Style::default()
@@ -627,6 +625,40 @@ fn format_time(iso: &str) -> String {
 mod startup_tests {
     use crate::app::LandingScope;
     use crate::tests::test_app_with_session_picker;
+
+    /// 同名模型声明在两个端点上：模型浮层里只有当前那一家的条目带「● 当前」，
+    /// 两条都标就是分不清此刻用的是哪一家
+    #[tokio::test]
+    async fn the_current_marker_lands_on_one_entry_when_two_endpoints_share_a_model() {
+        let mut app = crate::tests::test_app().await;
+        app.agent.models = vec!["gateway/deepseek-v4".into(), "official/deepseek-v4".into()];
+        app.env.model = "official/deepseek-v4".into();
+        app.open_model_picker();
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| super::render(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol())
+            .filter(|c| !c.chars().all(char::is_whitespace))
+            .collect::<String>();
+
+        assert_eq!(
+            screen.matches("当前").count(),
+            1,
+            "两条同名条目只有一条是当前: {screen}"
+        );
+        let marker = screen.find("当前").expect("当前标记要画出来");
+        let official = screen
+            .find("official/deepseek-v4")
+            .expect("清单条目要画出来");
+        assert!(
+            marker > official,
+            "当前标记跟在 official 那一行后面: {screen}"
+        );
+    }
 
     #[tokio::test]
     async fn startup_opens_current_folder_session_picker() {

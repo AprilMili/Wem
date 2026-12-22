@@ -84,7 +84,7 @@ impl ShellBackend {
         }
     }
 
-    pub(crate) fn command_args(&self, command: &str) -> Vec<String> {
+    fn command_args(&self, command: &str) -> Vec<String> {
         self.command_args_with(command, false)
     }
 
