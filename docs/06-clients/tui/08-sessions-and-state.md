@@ -44,6 +44,8 @@ TUI 自己的偏好存在一个文件里（`~/.wem/tui-state.json`），一共�
 
 编辑态把真实的终端光标落在光标所在的那一格，输入法的候选窗口跟着它走。值比字段宽时，画面以光标为准左右开窗，正在编辑的位置始终在屏幕上。
 
+provider 编辑页里每个模型有一行「工具更新」，`←→` 在 `none` / `addition_only` 之间切换，行尾注明这两档。保存时显式写回 `capabilities.tool_updates`（没改过的也写 `none`）。协议不是 `responses` 却选了 `addition_only`，表单本地就拒并指到这一行。
+
 ### MCP server
 
 provider 之后是 MCP 一节。一行一个 server：名字、形态（`stdio` 还是 `http`）、连什么——`stdio` 显示命令加参数，`http` 显示地址。daemon 说它连不上的原因画在下一行，连上的不占位；这份原因来自只读 RPC `agent.mcp.status`，打开表单时和每次保存成功后各拉一次，所以它是 daemon 眼里此刻的状态，不是上次的残留。
@@ -103,9 +105,11 @@ provider 之后是 MCP 一节。一行一个 server：名字、形态（`stdio` 
 
 输入 `/context` 会打开下一次 Step 的上下文页面，而不是往对话流里打印一段报告。页面查询当前正在观察的 Agent：主视图显示主 Agent，子 Agent 视图显示对应子 Agent；停在后台任务视图时不会误查成主 Agent。
 
-页面只有两个顶层页签，默认停在 `Messages`：`Environment` 展示 System、ToolSet、Runtime 和 Hook；`Messages` 展示下一次 Step 实际发送的对话消息。工具集是该 Step 的临时快照，包含 generation、工具名、说明和 schema，下一次打开时按当前工具目录重新解析。Message 显示本地时间、发送者、类别和内容预览；工具调用显示工具名与参数，工具结果显示对应工具名与正文。
+页面只有两个顶层页签，默认停在 `Messages`：`Environment` 展示 System、ToolSet 和 Runtime；`Messages` 展示下一次 Step 实际发送的对话消息。工具集是该 Step 的临时快照，包含 generation、工具名、说明和 schema，下一次打开时按当前工具目录重新解析。Message 显示本地时间、角色、类别标签和内容预览；工具调用显示工具名与参数，工具结果显示对应工具名与正文。
 
-宽屏时右侧显示完整上下文用量条，以及 System、Tools、Runtime、Hooks、Messages 的分项估算；窄屏时上方保留三行概览，正文使用单一滚动区。`1` / `2` 分别打开 Environment 和 Messages，`Tab`（或 `←→`）在两页之间循环，`↑↓` / `j k` 滚动，`PgUp` / `PgDn` 翻页，`Home` / `End` 跳到首尾，`r` 刷新预览，`Esc` 或 `q` 返回对话。这一页还带三个管理动作：`c` 就地请求压缩（完成后按 `r` 刷新）、`b` 转去回退点列表、`x` 清空会话（要按两次确认）。鼠标滚轮同样只滚这一页；在正文里拖动选中一段，松手即复制。
+工具表变化的那条通知在这里只有文字：内核那块 `ToolChange` 不出线，预览里不会多出一段工具定义。
+
+宽屏时右侧显示完整上下文用量条，以及报告的五类分账（System、环境项、工具声明、摘要、消息）；窄屏时上方保留三行概览，正文使用单一滚动区。`1` / `2` 分别打开 Environment 和 Messages，`Tab`（或 `←→`）在两页之间循环，`↑↓` / `j k` 滚动，`PgUp` / `PgDn` 翻页，`Home` / `End` 跳到首尾，`r` 刷新预览，`Esc` 或 `q` 返回对话。这一页还带三个管理动作：`c` 就地请求压缩（完成后按 `r` 刷新）、`b` 转去回退点列表、`x` 清空会话（要按两次确认）。鼠标滚轮同样只滚这一页；在正文里拖动选中一段，松手即复制。
 
 ## 清空和压缩
 

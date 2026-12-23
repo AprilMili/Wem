@@ -14,7 +14,7 @@
 //! folder_from_config，孤儿恢复也用它），随消息一起交给 wem-db 的 append_message
 //! 一次写进去。
 
-use wem_agent_core::model::vocabulary::ContentBlock;
+use wem_agent_core::model::vocabulary::{ContentBlock, Role};
 use wem_db::{Db, NewMessage, RepoError, Store};
 
 use crate::agent::message::{AgentMessage, MessageKind};
@@ -50,7 +50,8 @@ pub(crate) fn append_in_transaction(
     let payload = serde_json::to_string(message)
         .map_err(|error| RepoError::Corrupt(format!("消息序列化失败: {error}")))?;
     let counted = kind.is_history_visible();
-    let opens_session = session_id.is_some() && kind == &MessageKind::User;
+    let opens_session =
+        session_id.is_some() && message.role() == Role::User && kind == &MessageKind::Conversation;
     let folder = if opens_session {
         folder_from_config(store, agent_id)?
     } else {

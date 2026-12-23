@@ -208,12 +208,12 @@ impl AgentMessageLog {
     }
 
     /// 批量查一次工具调用的两半。只读最近的一段：每个调用至多一行声明、一行结果，
-    /// 读「2 × 调用数」条带工具块的消息就够。更早的调用取不到，补发退回快照
+    /// 读「2 × 调用数」条消息就够。更早的调用取不到，补发退回快照
     fn tool_calls(&self, call_ids: &[String]) -> HashMap<String, ToolCallBodies> {
         let Some(db) = self.db.as_ref() else {
             return HashMap::new();
         };
-        let rows = match crate::repo::session_repo::load_recent_tool_calls(
+        let rows = match crate::repo::session_repo::load_recent_messages(
             db,
             &self.agent_id,
             call_ids.len().saturating_mul(2),
@@ -337,6 +337,14 @@ fn searchable_text(message: &AgentMessage) -> String {
                 out.push_str(path);
                 out.push('\n');
             }
+            ContentBlock::ToolChange { added, removed } => {
+                for def in added.iter().chain(removed) {
+                    out.push_str(&def.name);
+                    out.push('\n');
+                    out.push_str(&def.description);
+                    out.push('\n');
+                }
+            }
         }
     }
     out.to_lowercase()
@@ -346,7 +354,6 @@ fn searchable_text(message: &AgentMessage) -> String {
 mod tests {
     use super::*;
     use crate::agent::message::MessageKind;
-    use crate::agent::message::MessageSender;
     use wem_agent_core::model::vocabulary::ContentBlock;
 
     #[test]
@@ -356,10 +363,7 @@ mod tests {
         log.append(&AgentMessage::user("keep src/old_path.rs in mind"))
             .unwrap();
         log.write(&HistoryWrite::Compact {
-            summary: AgentMessage::compact(
-                MessageSender::new(MessageSender::SYSTEM),
-                "Earlier work was summarized.",
-            ),
+            summary: AgentMessage::compact("Earlier work was summarized."),
             replaced_messages: 1,
         })
         .unwrap();
@@ -408,20 +412,17 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let main = AgentMessageLog::new("agent-main".into(), Some(db.clone()));
         let sub = AgentMessageLog::new("agent-sub".into(), Some(db));
-        main.append(&AgentMessage::assistant_blocks(
-            MessageSender::ASSISTANT,
-            vec![
-                ContentBlock::Thinking {
-                    text: "trace-needle".into(),
-                    signature: None,
-                },
-                ContentBlock::ToolUse {
-                    id: "call-1".into(),
-                    name: "read_file".into(),
-                    input: serde_json::json!({"path": "args-needle.rs"}),
-                },
-            ],
-        ))
+        main.append(&AgentMessage::assistant_blocks(vec![
+            ContentBlock::Thinking {
+                text: "trace-needle".into(),
+                signature: None,
+            },
+            ContentBlock::ToolUse {
+                id: "call-1".into(),
+                name: "read_file".into(),
+                input: serde_json::json!({"path": "args-needle.rs"}),
+            },
+        ]))
         .unwrap();
         main.append(&AgentMessage::tool_result(
             "call-1",
@@ -429,11 +430,22 @@ mod tests {
             false,
         ))
         .unwrap();
+        main.append(&AgentMessage::tool_change(
+            vec![wem_agent_core::model::ToolDef {
+                name: "grep".into(),
+                description: "tool-description-needle".into(),
+                input_schema: serde_json::json!({ "type": "object" }),
+            }],
+            Vec::new(),
+            "工具变化",
+        ))
+        .unwrap();
         sub.append(&AgentMessage::user("sub-only-needle")).unwrap();
 
         assert_eq!(archive_hits(&main, "trace-needle").len(), 1);
         assert_eq!(archive_hits(&main, "args-needle").len(), 1);
         assert_eq!(archive_hits(&main, "result-needle").len(), 1);
+        assert_eq!(archive_hits(&main, "tool-description-needle").len(), 1);
         assert!(archive_hits(&main, "sub-only-needle").is_empty());
         assert_eq!(archive_hits(&sub, "sub-only-needle").len(), 1);
     }
@@ -450,14 +462,11 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
         let call = |id: &str| {
-            AgentMessage::assistant_blocks(
-                MessageSender::new(MessageSender::ASSISTANT),
-                vec![ContentBlock::ToolUse {
-                    id: id.into(),
-                    name: "read_file".into(),
-                    input: serde_json::json!({"path": format!("{id}.rs")}),
-                }],
-            )
+            AgentMessage::assistant_blocks(vec![ContentBlock::ToolUse {
+                id: id.into(),
+                name: "read_file".into(),
+                input: serde_json::json!({"path": format!("{id}.rs")}),
+            }])
         };
         let result = |id: &str| {
             let mut blocks = vec![ContentBlock::Text {
@@ -466,19 +475,17 @@ mod tests {
             blocks.push(ContentBlock::Image {
                 path: "shot.png".into(),
             });
-            AgentMessage::tool_results(
-                MessageSender::new(MessageSender::TOOL),
-                vec![ContentBlock::ToolResult {
-                    tool_use_id: id.into(),
-                    content: blocks,
-                    is_error: true,
-                    task_id: None,
-                    artifact: Some(wem_agent_core::model::vocabulary::ToolArtifactRef {
-                        path: "out.log".into(),
-                        original_bytes: 9,
-                    }),
-                }],
-            )
+            AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: blocks,
+                is_error: true,
+                task_id: None,
+                artifact: Some(wem_agent_core::model::vocabulary::ToolArtifactRef {
+                    path: "out.log".into(),
+                    original_bytes: 9,
+                }),
+                tags: Vec::new(),
+            }])
         };
         log.append(&call("old")).unwrap();
         log.append(&result("old")).unwrap();

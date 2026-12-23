@@ -1,8 +1,8 @@
 //! DefaultContextManager — 内核 ContextManager 的实现：每个 Agent 的上下文状态所有者。
 //!
 //! 它持有 MessageView、用量状态和压缩状态，并在每个 Step 前产出 ModelContext。
-//! 异步准备工作在 assembly::pipeline，纯组装在 assembly::composer，
-//! 摘要生成在 compaction::compact，估算和对账在 metering::usage。
+//! 异步准备工作在 assembly::pipeline，纯组装在内核的 agent::context::request_composer，
+//! 摘要生成在 compaction::compact，估算和对账在内核的 agent::context::usage_metering。
 //!
 //! 锁是自己的（原 AgentRuntime 外部那把挪进实现）：trait 方法都是 &self，
 //! 各自拿锁；后台摘要任务经出生时留下的自我弱引用写回。
@@ -14,12 +14,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::catalog::snapshot::{CatalogHandle, load as load_catalog};
 use crate::agent::message::AgentMessage;
-use crate::agent::prompt::EnvironmentSnapshot;
 use crate::agent::runtime::{
-    AssembleRequest, CompactStatus, ContextHandle, ContextManager, ContextManagerFactory,
-    ContextManagerInit, ContextPolicy, ContextPreview, ModelContext, PreviewRequest, UsageSamples,
+    AssembleRequest, Assembled, AssemblyMode, CompactMode, CompactStatus, CompactionHistory,
+    CompactionReason, ContextHandle, ContextManager, ContextManagerConfig, ContextManagerFactory,
+    ContextManagerInit, ContextReport, ContextShared, EnvironmentSnapshot, ModelContext, Prompt,
+    PromptText, ReportInput, SystemSource, UsageSamples,
 };
-use wem_agent_core::agent::runtime::{CompactMode, RecorderBoundary, RunRecorder};
+use wem_agent_core::agent::context::{ContextUsage, MessageFold, MessageView};
+use wem_agent_core::agent::runtime::{ContextEntry, RecorderBoundary, RunRecorder};
 use wem_agent_core::agent::tools::AgentToolSet;
 use wem_agent_core::model::ModelApi;
 use wem_agent_core::model::vocabulary::Usage;
@@ -27,35 +29,46 @@ use wem_agent_core::model::vocabulary::Usage;
 use super::assembly::{folder_doc, pipeline};
 use super::compaction::compact::{self, SummaryRequest};
 use super::compaction::decide;
-
-use super::fold::{MessageFold, MessageView};
-use super::metering::usage::ContextUsage;
 use super::probe::EnvironmentProbe;
 
-/// 上下文管理的长生命周期依赖（每个 agent 一份）：文案、探针、记录出口、
-/// 配置快照与压缩策略。它同时是出生入口——born 按内核的出生输入造一个
-/// 新的管理器（共享句柄）
+/// 上下文管理的长生命周期依赖（每个 agent 一份）：文案、探针、配置快照与
+/// 上下文管理器的配置。它同时是出生入口——born 按内核的出生输入与共享句柄
+/// 造一个新的管理器（共享句柄）
 #[derive(Clone)]
 pub(crate) struct ContextManagerDeps {
     /// 模型可见文案的出口（与组件集的 prompt 同一份 Arc 的克隆，不另找来源）
-    pub(crate) prompt: Arc<dyn crate::agent::prompt::AssemblyPrompt>,
+    pub(crate) prompt: Arc<dyn Prompt>,
     /// 环境探针：仓库根 / 文件夹名 / git 状态从哪来（业务对本机的约定）
     pub(crate) probe: Arc<dyn EnvironmentProbe>,
-    /// 记录出口：压缩 / 清空 / 回退的边界经它写消息记录。与组件集的 recorder
-    /// 是同一个实例——消息记录只有这一条写路径，管理器不另拿一个落盘闭包
-    pub(crate) recorder: Arc<dyn RunRecorder>,
     /// 全局配置快照：压缩用哪个模型接口用时读，热重载即生效
     pub(crate) catalog: CatalogHandle,
+    /// 上下文管理器的配置（[agent].context）：出生时给一份，热重载经 reconfigure 推
+    pub(crate) config: ContextManagerConfig,
 }
 
 impl ContextManagerDeps {
     /// 出生。Arc::new_cyclic 留下自我弱引用：后台摘要任务完成时要写回来，
     /// 而管理器在 Arc 里出生，拿不到自己的 Arc，只能在出生时留下
-    pub(crate) fn born(self, init: ContextManagerInit) -> Arc<DefaultContextManager> {
-        let catalog = self.catalog.clone();
+    pub(crate) fn born(
+        self,
+        init: ContextManagerInit,
+        shared: ContextShared,
+    ) -> Arc<DefaultContextManager> {
+        let ContextManagerDeps {
+            prompt,
+            probe,
+            catalog,
+            config,
+        } = self;
         Arc::new_cyclic(|me| DefaultContextManager {
             me: me.clone(),
-            state: Mutex::new(ContextState::new(init, self)),
+            state: Mutex::new(ContextState::new(
+                init,
+                prompt,
+                probe,
+                shared.recorder,
+                config,
+            )),
             catalog,
         })
     }
@@ -63,9 +76,9 @@ impl ContextManagerDeps {
 
 impl ContextManagerFactory for ContextManagerDeps {
     /// 内核要的出生工厂：这份依赖自己知道本产品怎么造管理器
-    ///（文案、探针、记录出口、压缩策略都是本产品的约定）
-    fn create(&self, init: ContextManagerInit) -> ContextHandle {
-        self.clone().born(init)
+    ///（文案、探针、配置快照、上下文管理器的配置都是本产品的约定）
+    fn create(&self, init: ContextManagerInit, shared: ContextShared) -> ContextHandle {
+        self.clone().born(init, shared)
     }
 }
 
@@ -84,12 +97,25 @@ pub(crate) struct DefaultContextManager {
 /// MessageView 是历史重放出的有效消息；环境更新、system 和工具声明在组装
 /// ModelContext 时现场合成
 pub(super) struct ContextState {
-    /// 最近一次组装请求带来的生效策略：压缩判据、环境层开关与工具声明预算读它
-    policy: ContextPolicy,
+    /// 上下文管理器的配置：压缩判据与环境层开关读它。出生时随工厂给，热重载换
+    config: ContextManagerConfig,
     /// 最近一次组装请求带来的额度：压缩线、热区、快照分母与填账上限都按它算
+    ///（换模型时经 set_budget 先推进来，不等下一次组装）
     context_budget_tokens: u32,
     usage: ContextUsage,
     compact_state: CompactState,
+    /// 这个进程内的压缩历史（报告的 history 从它读）
+    history: CompactionHistory,
+    /// 视图里那条摘要顶替的条数：视图里没有摘要、或重放带来的摘要不知道时为 None
+    summary_covered: Option<usize>,
+    /// 最近一次 Step 组装的报告：查询口（report）的快路径。组装之后账的结构变过
+    ///（整表替换、清空、压缩、换额度、换配置、后台压缩起跑或收尾）就作废，查询时
+    /// 现算；追加消息与计量校准不作废它——追加的内容下一步才发给模型，报告说的
+    /// 就是「上一步发出去的那份」
+    report: Option<ContextReport>,
+    /// 最近一次组装请求（Step 或预览）：现算时的输入。用户上下文、名册、工具面
+    /// 只在组装时进管理器，组装之间变了要等下一次组装才进报告（预览按当前输入算）
+    last_request: Option<AssembleRequest>,
     /// 内存工作视图：由事件流恢复，后续接收追加与压缩折叠。
     message_view: MessageView,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
@@ -112,10 +138,11 @@ pub(super) struct ContextState {
     /// 指南文字等压缩（本来就要重写上下文）或重启时再归拢
     guide_tools: Option<AgentToolSet>,
     /// 模型可见文案的出口（构造时从 deps 克隆；system 段、折叠摘要、摘要指令都从这里取）
-    prompt: Arc<dyn crate::agent::prompt::AssemblyPrompt>,
+    prompt: Arc<dyn Prompt>,
     /// 环境探针（构造时从 deps 克隆）
     probe: Arc<dyn EnvironmentProbe>,
-    /// 记录出口（构造时从 deps 克隆）：边界经它写消息记录，唯一写路径
+    /// 记录出口（出生时内核从组件集里交来，与循环写消息记录的是同一个实例）：
+    /// 边界经它写消息记录，唯一写路径
     recorder: Arc<dyn RunRecorder>,
     /// 作用域级取消令牌（构造时从 deps 克隆）：后台摘要任务挂它
     scope_cancel: CancellationToken,
@@ -170,14 +197,22 @@ const ENV_REBASELINE_AFTER: std::time::Duration = std::time::Duration::from_secs
 
 impl ContextState {
     /// 出生（生产路径走 ContextManagerDeps::born；直接构造用于测试）
-    pub(crate) fn new(init: ContextManagerInit, deps: ContextManagerDeps) -> Self {
+    pub(crate) fn new(
+        init: ContextManagerInit,
+        prompt: Arc<dyn Prompt>,
+        probe: Arc<dyn EnvironmentProbe>,
+        recorder: Arc<dyn RunRecorder>,
+        config: ContextManagerConfig,
+    ) -> Self {
         let mut state = Self {
-            // 第一次组装请求之前没有输入；读它们的只有组装链路与压缩判据，
-            // 都在请求之后
-            policy: ContextPolicy::default(),
+            config,
             context_budget_tokens: 0,
             usage: ContextUsage::default(),
             compact_state: CompactState::default(),
+            history: CompactionHistory::default(),
+            summary_covered: None,
+            report: None,
+            last_request: None,
             message_view: MessageView::new(),
             last_environment: None,
             env_baselined_at: None,
@@ -186,16 +221,16 @@ impl ContextState {
 
             turn_model: None,
             guide_tools: None,
-            prompt: deps.prompt,
-            probe: deps.probe,
-            recorder: deps.recorder,
+            prompt,
+            probe,
+            recorder,
             scope_cancel: init.scope_cancel,
         };
         state.set_messages(init.initial_context);
         state
     }
 
-    pub(super) fn prompt(&self) -> &Arc<dyn crate::agent::prompt::AssemblyPrompt> {
+    pub(super) fn prompt(&self) -> &Arc<dyn Prompt> {
         &self.prompt
     }
 
@@ -226,6 +261,8 @@ impl ContextState {
         self.message_view.set(messages);
         self.usage.reset_anchor();
         self.usage.reestimate_view(self.message_view.as_slice());
+        // 重放带来的摘要不知道顶替了几条：报告如实说不知道
+        self.summary_covered = None;
     }
 
     /// 有效消息列表（pipeline 组装读；消息全程带来源）
@@ -241,7 +278,11 @@ impl ContextState {
     /// 第 N 条」却折不动视图，两边从此不同源——恢复时以消息记录为准，会得到一份
     /// 和内存不一致的上下文，没有任何消费者修得回来。所以这里只允许「要么都
     /// 写、要么都不写」，判据只此一处
-    pub(super) async fn apply_compact(&mut self, fold: MessageFold) -> Result<bool, String> {
+    pub(super) async fn apply_compact(
+        &mut self,
+        fold: MessageFold,
+        reason: CompactionReason,
+    ) -> Result<bool, String> {
         if !self.message_view.accepts(fold.snapshot_len) {
             tracing::warn!(
                 snapshot_len = fold.snapshot_len,
@@ -250,6 +291,11 @@ impl ContextState {
             );
             return Ok(false);
         }
+        // 过期判过才记历史：丢了的结果不算压过
+        self.history.folded_messages += fold.replaced;
+        self.history.summaries += 1;
+        self.history.last = Some(reason);
+        self.summary_covered = Some(fold.replaced);
         self.recorder
             .boundary(RecorderBoundary::Compact {
                 summary: fold.summary.clone(),
@@ -282,13 +328,10 @@ impl ContextState {
         );
     }
 
-    /// 快照：TUI ctx% 与 AgentUpdate::Usage 的单一来源（含后台压缩状态）
+    /// 计量快照：报告的原料（占用、分账、后台压缩状态都从它取），不直接出线
     pub(super) fn snapshot(&self) -> UsageSamples {
-        self.usage.snapshot(
-            self.context_budget_tokens,
-            self.compact_status(),
-            self.usage_tools_over_budget(),
-        )
+        self.usage
+            .snapshot(self.context_budget_tokens, self.compact_status())
     }
 
     /// 记账填满（超窗兜底：provider 报告超长后由 loop 调用，见 usage.rs 的同名方法）
@@ -317,7 +360,7 @@ impl ContextState {
         if self.compact_state.in_flight.is_some() || self.compact_state.pending.is_some() {
             return decide::SummaryGate::Busy;
         }
-        if self.compact_state.no_progress >= self.policy.compact_max_retries {
+        if self.compact_state.no_progress >= self.config.compact_max_retries {
             return decide::SummaryGate::Exhausted;
         }
         decide::SummaryGate::Allowed
@@ -379,13 +422,13 @@ impl ContextState {
 
     /// 记录一次压缩应用后的效果（应用发生的那个 assemble 末尾、reestimate 之后调用）：
     /// 仍超压缩线 = 压不动（+1），低于则清零。达上限时置警告标记
-    /// （此后 summary_gate 给 Exhausted，标记由 loop 取走广播）
+    /// （此后 summary_gate 给 Exhausted，标记进报告的 warnings，循环只在变化时广播）
     pub(super) fn record_compact_effect(&mut self) {
         // 占用从唯一出口读：这里判的是「压完还超线吗」，与 decide 用同一个数
         let used = self.usage.used();
-        if decide::over_line(used, self.context_budget_tokens, &self.policy) {
+        if decide::over_line(used, self.context_budget_tokens, &self.config) {
             self.compact_state.no_progress += 1;
-            if self.compact_state.no_progress >= self.policy.compact_max_retries {
+            if self.compact_state.no_progress >= self.config.compact_max_retries {
                 self.compact_state.stalled = true;
             }
         } else {
@@ -393,13 +436,23 @@ impl ContextState {
         }
     }
 
-    /// 取走压不动警告标记（取出即清；loop 组装完这一 step 后取，广播一次）
-    pub(super) fn take_compact_stalled(&mut self) -> bool {
-        std::mem::take(&mut self.compact_state.stalled)
+    /// 压不动已达上限：每份报告都带着这条警告，循环只在它第一次出现时广播
+    pub(super) fn compact_stalled(&self) -> bool {
+        self.compact_state.stalled
     }
 
-    pub(super) fn policy(&self) -> &ContextPolicy {
-        &self.policy
+    pub(super) fn config(&self) -> &ContextManagerConfig {
+        &self.config
+    }
+
+    /// 这个进程内的压缩历史（报告的 history）
+    pub(super) fn history(&self) -> CompactionHistory {
+        self.history
+    }
+
+    /// 视图里那条摘要顶替了几条（不知道时为 None）
+    pub(super) fn summary_covered(&self) -> Option<usize> {
+        self.summary_covered
     }
 
     pub(super) fn context_budget_tokens(&self) -> u32 {
@@ -425,9 +478,9 @@ impl ContextState {
         self.guide_tools = Some(latest.clone());
     }
 
-    /// 记下本步的额度（生效策略由 observe_run_identity 记）。
-    /// 额度变了压缩线与热区也跟着变，旧代际的待应用压缩结果是按另一个额度压的，
-    /// 必须整组作废
+    /// 记下本步的额度（模型由 observe_model 记）。
+    /// 上下文额度变了压缩线与热区也跟着变，旧代际的待应用压缩结果是按另一个额度
+    /// 压的，必须整组作废
     pub(super) fn observe_budget(&mut self, context_budget_tokens: u32) {
         if context_budget_tokens != self.context_budget_tokens {
             self.context_budget_tokens = context_budget_tokens;
@@ -435,20 +488,33 @@ impl ContextState {
         }
     }
 
-    /// 每个 Step 组装前记录当前模型与生效策略。模型名或策略发生变化时，
-    /// 旧快照的压缩结果已经不再属于新运行配置，必须整组作废。
-    pub(super) fn observe_run_identity(&mut self, model: &str, policy: &ContextPolicy) {
+    /// 每个 Step 组装前记录当前模型。模型名变化时，旧快照的压缩结果已经不再属于
+    /// 新运行配置，必须整组作废（配置的变化走 reconfigure，那里作废）
+    pub(super) fn observe_model(&mut self, model: &str) {
         let model_changed = self
             .turn_model
             .as_deref()
             .is_some_and(|current| current != model);
-        let policy_changed = *policy != self.policy;
 
-        if model_changed || policy_changed {
+        if model_changed {
             self.invalidate_compact();
         }
-        self.policy = policy.clone();
         self.turn_model = Some(model.to_string());
+    }
+
+    /// 热重载推来的配置。线、尾部、上限换了就是另一套判据：在途与待应用的结果是
+    /// 按旧线压的，整组作废；环境开关变了，下次组装重建环境基线（基线描述的是
+    /// 开关另一侧的上下文）。同一份配置再推一次什么都不动
+    pub(super) fn reconfigure(&mut self, config: ContextManagerConfig) {
+        if config == self.config {
+            return;
+        }
+        let environment_switched = config.include_environment != self.config.include_environment;
+        self.config = config;
+        self.invalidate_compact();
+        if environment_switched {
+            self.env_rebaseline_pending = true;
+        }
     }
 
     /// 作废所有在途/待应用/挂起的压缩。代际单调推进，不能归零，
@@ -469,6 +535,7 @@ impl ContextState {
     /// 又把环境快照拼进 system 尾部
     pub(super) fn clear_conversation(&mut self) {
         self.message_view.clear();
+        self.summary_covered = None;
         self.usage = ContextUsage::default();
         let next_generation = self.compact_state.generation + 1;
         self.compact_state = CompactState {
@@ -503,9 +570,10 @@ impl ContextState {
     /// 一遍迟早分叉（预览那份的 None 分支就已经是另一个答案）
     fn environment_delta(&self, next: &EnvironmentSnapshot) -> EnvironmentDelta {
         match &self.last_environment {
-            Some(prev) if prev != next => {
-                EnvironmentDelta::Changed(self.prompt.environment_update(&next))
-            }
+            Some(prev) if prev != next => EnvironmentDelta::Changed(
+                self.prompt
+                    .text(PromptText::EnvironmentUpdate { snapshot: next }),
+            ),
             _ => EnvironmentDelta::Unchanged,
         }
     }
@@ -531,22 +599,73 @@ impl ContextState {
         &self,
         context: &ModelContext,
         context_budget_tokens: u32,
-        tool_schema_budget_tokens: u32,
     ) -> UsageSamples {
-        // 同一出口的克隆：预览问的是「下一步会占多少」，不能改真实状态
+        // 同一出口的克隆：预览问的是「下一步会占多少」，不能改真实状态。对账锚点
+        // 留着：预览与报告查询说的是同一个量，校准过的数不能在预览里退回纯估算
         let mut state = self.usage.clone();
-        state.reset_anchor();
         state.reestimate_entries(context);
-        state.snapshot(
-            context_budget_tokens,
-            self.compact_status(),
-            state.tools_over_budget(tool_schema_budget_tokens),
-        )
+        state.snapshot(context_budget_tokens, self.compact_status())
     }
 
-    fn usage_tools_over_budget(&self) -> bool {
-        self.usage
-            .tools_over_budget(self.policy.tool_schema_budget_tokens)
+    // ─── 查询口（报告）────────────────────────────────────────
+
+    /// 作废缓存的报告：账的结构变了，下一次查询现算
+    pub(super) fn invalidate_report(&mut self) {
+        self.report = None;
+    }
+
+    /// 换模型后的新额度（step 之外进来）：与组装请求带来的是同一个数，压缩判据与
+    /// 报告的分母立刻按它算。没变就什么都不动
+    pub(super) fn set_budget(&mut self, context_budget_tokens: u32) {
+        if context_budget_tokens == self.context_budget_tokens {
+            return;
+        }
+        self.observe_budget(context_budget_tokens);
+        self.invalidate_report();
+    }
+
+    /// 此刻的报告：缓存有效就克隆，否则按预览口径现算一份 step 为 None 的报告
+    ///（不改基线、不调模型）。现算的输入是最近一次组装请求，额度换成管理器此刻的
+    pub(super) async fn current_report(&mut self) -> ContextReport {
+        if let Some(report) = &self.report {
+            return report.clone();
+        }
+        let Some(mut request) = self.last_request.clone() else {
+            return self.bare_report();
+        };
+        request.context_budget_tokens = self.context_budget_tokens;
+        match pipeline::assemble(self, request, AssemblyMode::Preview).await {
+            Ok(assembled) => assembled.report,
+            // 预览不压缩、不调模型，实现里没有失败路径；真到了这里按空账报，不让查询口 panic
+            Err(error) => {
+                tracing::error!(%error, "预览口径现算报告失败，按空账报");
+                self.bare_report()
+            }
+        }
+    }
+
+    /// 从没组装过的账：只有消息（system、工具声明、环境项都还没组装），额度未知为 0
+    fn bare_report(&self) -> ContextReport {
+        let context = ModelContext {
+            system: String::new(),
+            tool_set: AgentToolSet::empty(),
+            entries: self
+                .messages()
+                .iter()
+                .cloned()
+                .map(ContextEntry::Message)
+                .collect(),
+        };
+        let usage = self.preview_usage(&context, self.context_budget_tokens);
+        ContextReport::describe(ReportInput {
+            step: None,
+            usage: &usage,
+            context: &context,
+            system_source: SystemSource::Default,
+            history: self.history,
+            summary_covered: self.summary_covered,
+            warnings: Vec::new(),
+        })
     }
 
     pub(super) fn environment_delta_for_preview(
@@ -563,12 +682,7 @@ impl ContextState {
 impl DefaultContextManager {
     /// 后台摘要任务的输入：当前有效消息与文案出口。快照后立即放锁，
     /// 摘要全程不持任何锁
-    pub(super) async fn summary_snapshot(
-        &self,
-    ) -> (
-        Vec<AgentMessage>,
-        Arc<dyn crate::agent::prompt::AssemblyPrompt>,
-    ) {
+    pub(super) async fn summary_snapshot(&self) -> (Vec<AgentMessage>, Arc<dyn Prompt>) {
         let state = self.state.lock().await;
         (state.messages().to_vec(), state.prompt().clone())
     }
@@ -581,10 +695,11 @@ impl DefaultContextManager {
     ) -> Option<(SummaryRequest, u64, CancellationToken)> {
         let mut state = self.state.lock().await;
         let request = state.take_summary_request()?;
-        // 压缩触发留痕（可观测 3.9）：前后用量事后从 Usage 事件可对
+        // 压缩触发留痕（可观测 3.9）：前后用量事后从报告（report）可对
         let snap = state.snapshot();
         tracing::info!(used = snap.used, max = snap.max, "compact scheduled");
         let job_id = state.mark_compact_started();
+        state.invalidate_report();
         let cancel = state.scope_cancel.clone();
         Some((request, job_id, cancel))
     }
@@ -593,6 +708,7 @@ impl DefaultContextManager {
     /// None = 失败或被取消，只复位同一任务
     pub(super) async fn settle_summary(&self, job_id: u64, fold: Option<MessageFold>) {
         let mut state = self.state.lock().await;
+        state.invalidate_report();
         match fold {
             Some(fold) => {
                 if !state.mark_compact_done(job_id, fold) {
@@ -614,7 +730,9 @@ impl ContextManager for DefaultContextManager {
     }
 
     async fn replace_all(&self, messages: Vec<AgentMessage>) {
-        self.state.lock().await.set_messages(messages);
+        let mut state = self.state.lock().await;
+        state.set_messages(messages);
+        state.invalidate_report();
     }
 
     async fn messages(&self) -> Vec<AgentMessage> {
@@ -622,28 +740,50 @@ impl ContextManager for DefaultContextManager {
     }
 
     async fn clear(&self) {
-        self.state.lock().await.clear_conversation();
+        let mut state = self.state.lock().await;
+        state.clear_conversation();
+        state.invalidate_report();
     }
 
-    async fn assemble(&self, req: AssembleRequest) -> Result<ModelContext, String> {
-        let mut state = self.state.lock().await;
-        pipeline::assemble(&mut state, req).await
+    async fn tagged(
+        &self,
+        kind: Option<&str>,
+        key: Option<&str>,
+    ) -> Vec<wem_agent_core::agent::runtime::TaggedMessage> {
+        let state = self.state.lock().await;
+        wem_agent_core::agent::runtime::collect_tagged(state.messages(), kind, key)
     }
 
-    async fn preview(&self, req: PreviewRequest) -> Result<ContextPreview, String> {
+    async fn assemble(
+        &self,
+        req: AssembleRequest,
+        mode: AssemblyMode,
+    ) -> Result<Assembled, String> {
         let mut state = self.state.lock().await;
-        pipeline::preview(&mut state, req).await
+        let is_step = matches!(mode, AssemblyMode::Step { .. });
+        let assembled = pipeline::assemble(&mut state, req.clone(), mode).await?;
+        // 两种模式都记下请求（现算的输入）；Step 的报告就是查询口的快路径
+        state.last_request = Some(req);
+        if is_step {
+            state.report = Some(assembled.report.clone());
+        }
+        Ok(assembled)
     }
 
     async fn record_usage(&self, usage: Usage) {
         self.state.lock().await.calibrate(usage);
     }
 
-    async fn usage(&self) -> UsageSamples {
-        self.state.lock().await.snapshot()
+    async fn set_budget(&self, context_budget_tokens: u32) {
+        self.state.lock().await.set_budget(context_budget_tokens);
+    }
+
+    async fn report(&self) -> ContextReport {
+        self.state.lock().await.current_report().await
     }
 
     async fn compact(&self, mode: CompactMode, run_api: Arc<dyn ModelApi>) -> Result<bool, String> {
+        self.state.lock().await.invalidate_report();
         // 压缩这一路用哪个接口只此一处定：[agent].compaction.model 配了就用快照里
         // 造好的那份（接口与模型成对），没配才沿用本轮。三档共用它——用时读快照，
         // 热重载即生效
@@ -656,18 +796,18 @@ impl ContextManager for DefaultContextManager {
                 self.trigger_background_compaction(api).await;
                 Ok(false)
             }
-            CompactMode::Immediate => self.compact_in_place(api.as_ref()).await.map(|()| true),
+            CompactMode::Immediate => self
+                .compact_in_place(api.as_ref(), CompactionReason::Manual)
+                .await
+                .map(|()| true),
             CompactMode::Recover => Ok(self.recover_overflow(api.as_ref()).await),
         }
     }
 
-    async fn take_stalled_notice(&self) -> Option<String> {
+    async fn reconfigure(&self, config: ContextManagerConfig) {
         let mut state = self.state.lock().await;
-        // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发。
-        // 标记住在状态里（组装末尾置位），这里取走交循环广播
-        state
-            .take_compact_stalled()
-            .then(|| state.prompt().compact_stalled())
+        state.reconfigure(config);
+        state.invalidate_report();
     }
 }
 
@@ -692,12 +832,16 @@ impl DefaultContextManager {
     /// 同步压缩（手动 /compact 与超窗恢复共用），与后台压缩同一条路：
     /// 锁内快照 → 锁外摘要（最长 120 秒的模型调用，期间 usage / messages 照常可读）→
     /// 锁内带过期检查的提交。快照后视图变长（新消息进来）就不应用，报错不动记录
-    async fn compact_in_place(&self, api: &dyn ModelApi) -> Result<(), String> {
+    async fn compact_in_place(
+        &self,
+        api: &dyn ModelApi,
+        reason: CompactionReason,
+    ) -> Result<(), String> {
         let (messages, keep_tail_messages, prompt) = {
             let mut state = self.state.lock().await;
             // 同步压缩也会改写视图：先推进代际，迟到的后台结果不得再落地
             state.invalidate_compact();
-            let keep_tail_messages = state.policy().compact_keep_tail;
+            let keep_tail_messages = state.config().compact_keep_tail;
             (
                 state.messages().to_vec(),
                 keep_tail_messages,
@@ -712,7 +856,7 @@ impl DefaultContextManager {
         )
         .await?;
         let mut state = self.state.lock().await;
-        if state.apply_compact(fold).await? {
+        if state.apply_compact(fold, reason).await? {
             Ok(())
         } else {
             Err("摘要期间上下文有新消息，这次的摘要未应用；可重试".to_string())
@@ -728,7 +872,7 @@ impl DefaultContextManager {
             // 压得不够的话，下一次组装会再触线，而不是盲目重发
             state.usage_fill_to_max();
         }
-        match self.compact_in_place(api).await {
+        match self.compact_in_place(api, CompactionReason::Overflow).await {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!(error = %e, "超窗恢复的压缩失败，放弃重发");
@@ -742,19 +886,24 @@ impl DefaultContextManager {
 mod tests {
     use super::*;
     use crate::agent::message::MessageKind;
-    use crate::agent::runtime::UserContext;
+    use crate::agent::runtime::{DEFAULT_TOOL_SCHEMA_BUDGET_TOKENS, UserContext};
     use wem_agent_core::agent::runtime::ContextProjector;
     use wem_agent_core::agent::runtime::recorder::InMemoryRecorder;
     use wem_agent_core::agent::tools::ToolRegistry;
 
-    /// 测试依赖：文案 / 探针替身 + 内存记录器 + 默认配置快照 + 阈值策略
+    /// 测试依赖：文案 / 探针替身 + 默认配置快照 + 默认的上下文管理器配置
     fn test_deps() -> ContextManagerDeps {
         ContextManagerDeps {
             prompt: Arc::new(crate::agent::prompt::DefaultPrompt),
             probe: Arc::new(crate::tests::TestProbe),
-            recorder: Arc::new(InMemoryRecorder::default()),
             catalog: crate::agent::catalog::snapshot::handle(Default::default()),
+            config: ContextManagerConfig::default(),
         }
+    }
+
+    /// 出生时内核交来的共享句柄：测试用内存记录器（要看边界时按用例给）
+    fn shared_with(recorder: Arc<InMemoryRecorder>) -> ContextShared {
+        ContextShared { recorder }
     }
 
     fn init_with() -> ContextManagerInit {
@@ -765,10 +914,23 @@ mod tests {
     }
 
     /// 测试不走组装请求：直接把本步的输入种进状态（额度固定 1000、模型名 model-a）
-    fn cm_with(policy: ContextPolicy) -> ContextState {
-        let mut cm = ContextState::new(init_with(), test_deps());
+    fn cm_with(config: ContextManagerConfig) -> ContextState {
+        let deps = test_deps();
+        let ContextManagerDeps {
+            prompt,
+            probe,
+            catalog: _,
+            config: _,
+        } = deps;
+        let mut cm = ContextState::new(
+            init_with(),
+            prompt,
+            probe,
+            Arc::new(InMemoryRecorder::default()),
+            config,
+        );
         cm.observe_budget(1000);
-        cm.observe_run_identity("model-a", &policy);
+        cm.observe_model("model-a");
         cm
     }
 
@@ -786,7 +948,7 @@ mod tests {
                 agents: String::new(),
             }
         }
-        let mut cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextManagerConfig::default());
         assert!(matches!(
             cm.observe_environment(&env(0)),
             EnvironmentDelta::First
@@ -814,7 +976,7 @@ mod tests {
     /// 结构化部分（Provider 的 tools 参数）另算——它随最新解析结果走
     #[test]
     fn tool_guide_is_frozen_until_refreshed() {
-        let mut cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextManagerConfig::default());
         let registry = ToolRegistry::new();
         crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
         // 名单即候选：base 是可选工具不在名单里的那份，with_optional 是名单全量
@@ -823,8 +985,9 @@ mod tests {
             .into_iter()
             .filter(|name| name != "mcp__demo__probe")
             .collect();
-        let base = AgentToolSet::resolve(&registry, &without_optional, "", 0);
-        let with_optional = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
+        let base = AgentToolSet::resolve(&registry, Some(&without_optional), &[], "test", "", 0);
+        let with_optional =
+            AgentToolSet::resolve(&registry, Some(&registry.all_names()), &[], "test", "", 0);
         assert!(with_optional.contains("mcp__demo__probe"));
         assert_eq!(cm.guide_tools(&base).defs().len(), base.defs().len());
         assert_eq!(
@@ -843,7 +1006,7 @@ mod tests {
     /// 判据是 summary_gate（决策读它），取走请求本身不再带闸门
     #[test]
     fn summary_gate_follows_in_flight_pending_and_stall() {
-        let mut cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextManagerConfig::default());
         assert_eq!(cm.summary_gate(), decide::SummaryGate::Allowed);
 
         let job_id = cm.mark_compact_started();
@@ -869,7 +1032,7 @@ mod tests {
 
     #[test]
     fn stale_background_result_is_rejected_after_clear() {
-        let mut cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextManagerConfig::default());
         cm.calibrate(Usage {
             input_tokens: 800,
             output_tokens: 10,
@@ -884,19 +1047,34 @@ mod tests {
     }
 
     #[test]
-    fn model_or_policy_switch_rejects_stale_background_result() {
-        let mut policy = ContextPolicy::default();
-        let mut cm = cm_with(policy.clone());
-        cm.observe_run_identity("model-a", &policy);
+    fn model_switch_rejects_stale_background_result() {
+        let mut cm = cm_with(ContextManagerConfig::default());
+        cm.observe_model("model-a");
         let old_job = cm.mark_compact_started();
 
-        cm.observe_run_identity("model-b", &policy);
+        cm.observe_model("model-b");
         assert!(!cm.mark_compact_done(old_job, MessageFold::new("old".into(), 0, 0)));
+    }
 
-        let switched_job = cm.mark_compact_started();
-        policy.compact_keep_tail += 1;
-        cm.observe_run_identity("model-b", &policy);
-        assert!(!cm.mark_compact_done(switched_job, MessageFold::new("old".into(), 0, 0)));
+    /// 热重载推同一份配置什么都不动，在途的结果照旧能落地；换了线，在途结果是按
+    /// 旧线压的，作废
+    #[test]
+    fn reconfigure_invalidates_in_flight_work_only_when_the_config_changes() {
+        let mut cm = cm_with(ContextManagerConfig::default());
+        let same_line_job = cm.mark_compact_started();
+        cm.reconfigure(ContextManagerConfig::default());
+        assert!(
+            cm.mark_compact_done(same_line_job, MessageFold::new("s".into(), 0, 0)),
+            "同一份配置：在途结果照旧能落地"
+        );
+
+        let other_line_job = cm.mark_compact_started();
+        cm.reconfigure(ContextManagerConfig {
+            compact_threshold: 0.7,
+            ..ContextManagerConfig::default()
+        });
+        assert!(!cm.mark_compact_done(other_line_job, MessageFold::new("old".into(), 0, 0)));
+        assert_eq!(cm.config().compact_threshold, 0.7);
     }
 
     /// 折叠换了视图，按折叠前那份快照做的摘要就不能再落地：视图折叠后又长回原
@@ -904,7 +1082,7 @@ mod tests {
     /// 且被丢弃的任务照样复位在途位——否则闸门永久停在 Busy
     #[tokio::test]
     async fn a_fold_invalidates_the_summary_computed_before_it() {
-        let mut cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextManagerConfig::default());
         for i in 0..6 {
             cm.append_message(AgentMessage::user(format!("m{i}")));
         }
@@ -912,9 +1090,12 @@ mod tests {
         // 摘要跑的过程中视图折叠过一次（取代前 4 条 → 只剩摘要 + 尾部），
         // 之后又追加到原来的 6 条
         assert!(
-            cm.apply_compact(MessageFold::new("summary".into(), 4, 6))
-                .await
-                .unwrap()
+            cm.apply_compact(
+                MessageFold::new("summary".into(), 4, 6),
+                CompactionReason::OverLine,
+            )
+            .await
+            .unwrap()
         );
         for i in 0..3 {
             cm.append_message(AgentMessage::user(format!("n{i}")));
@@ -940,7 +1121,7 @@ mod tests {
 
     #[test]
     fn no_progress_counter_and_stall() {
-        let mut cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextManagerConfig::default());
         cm.calibrate(Usage {
             input_tokens: 900,
             output_tokens: 10,
@@ -948,10 +1129,9 @@ mod tests {
         });
         // 应用后仍超压缩线：压不动计数累加，第 2 次（=max_retries）置警告标记
         cm.record_compact_effect();
-        assert!(!cm.take_compact_stalled(), "首次未达上限，无警告");
+        assert!(!cm.compact_stalled(), "首次未达上限，无警告");
         cm.record_compact_effect();
-        assert!(cm.take_compact_stalled(), "达上限置位，取走即清");
-        assert!(!cm.take_compact_stalled(), "已取走");
+        assert!(cm.compact_stalled(), "达上限置位：之后每份报告都带着它");
         // 达上限后不再起任务（决策读到 Exhausted 就停手，不再「请求了再丢掉」）
         assert_eq!(cm.summary_gate(), decide::SummaryGate::Exhausted);
         // 用量降回线下：清零；用量已低，也不该再调度
@@ -962,7 +1142,7 @@ mod tests {
         });
         cm.reestimate(&ModelContext {
             system: String::new(),
-            tool_set: AgentToolSet::resolve(&ToolRegistry::new(), &[], "", 0),
+            tool_set: AgentToolSet::empty(),
             entries: Vec::new(),
         });
         cm.record_compact_effect();
@@ -975,35 +1155,52 @@ mod tests {
 
     #[tokio::test]
     async fn context_preview_does_not_mutate_runtime_state() {
-        let handle = test_deps().born(init_with());
+        let handle = test_deps().born(
+            init_with(),
+            shared_with(Arc::new(InMemoryRecorder::default())),
+        );
         let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let used_before = handle.usage().await.used;
-        let tools = Arc::new(crate::tests::probe_registry());
-        let tool_names = tools.all_names();
+        let used_before = handle.state.lock().await.snapshot().used;
+        // 与循环同一条解析：全量名单、默认预算
+        let registry = crate::tests::probe_registry();
+        let tools = Arc::new(AgentToolSet::resolve(
+            &registry,
+            None,
+            &[],
+            "test",
+            "",
+            DEFAULT_TOOL_SCHEMA_BUDGET_TOKENS,
+        ));
 
-        let preview = handle
-            .preview(PreviewRequest {
-                working_dir: working_dir.path().to_path_buf(),
-                agent_id: String::new(),
-                system_prompt_override: None,
-                context_policy: ContextPolicy::default(),
-                tools,
-                tool_names,
-                context_budget_tokens: 1_000,
-                user_context: UserContext::default(),
-                roster_summary: String::new(),
-                permission_bypass: false,
-            })
+        let assembled = handle
+            .assemble(
+                AssembleRequest {
+                    working_dir: working_dir.path().to_path_buf(),
+                    step: 0,
+                    model: "model-a".to_string(),
+                    system_prompt_override: None,
+                    tools,
+                    context_budget_tokens: 1_000,
+                    user_context: UserContext::default(),
+                    roster_summary: String::new(),
+                    permission_bypass: false,
+                },
+                AssemblyMode::Preview,
+            )
             .await
             .unwrap();
+        let report = assembled.report;
+        let context = assembled
+            .context
+            .expect("产品的预览把组合产物一并交回：RPC 的条目正文从它来");
 
-        assert!(!ContextProjector.project(&preview.context).system.is_empty());
-        assert!(preview.usage.tools_tokens > 0);
-        assert_eq!(handle.usage().await.used, used_before);
-        assert!(
-            handle.usage().await.recent_usage.is_empty(),
-            "预览不能追加 usage 样本"
-        );
+        assert!(!ContextProjector.project(&context).system.is_empty());
+        assert_eq!(report.step, None, "预览不对应任何一步");
+        assert_eq!(report.budget_tokens, 1_000);
+        assert!(report.used.tools > 0);
+        let after = handle.state.lock().await.snapshot();
+        assert_eq!(after.used, used_before);
+        assert!(after.recent_usage.is_empty(), "预览不能追加 usage 样本");
         assert!(
             handle.state.lock().await.last_environment.is_none(),
             "预览不能提交环境基线"
@@ -1012,14 +1209,81 @@ mod tests {
         // 决策——首段与组装共用同一条路之后，预览不再自带只读的加载分支
     }
 
-    /// 记账：内存记录器记下管理器交来的边界（判「该不该写」）
-    fn compact_ledger() -> (ContextManagerDeps, Arc<InMemoryRecorder>) {
+    /// 查询口的快路径：Step 组装之后 report() 给的就是那一步的报告（整份相等）；
+    /// 整表替换之后缓存作废，再查是现算的一份（step 为 None、占用按新视图算）
+    #[tokio::test]
+    async fn report_gives_the_last_step_report_until_the_account_changes() {
+        let handle = test_deps().born(
+            init_with(),
+            shared_with(Arc::new(InMemoryRecorder::default())),
+        );
+        let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let assembled = handle
+            .assemble(
+                AssembleRequest {
+                    working_dir: working_dir.path().to_path_buf(),
+                    step: 3,
+                    model: "model-a".to_string(),
+                    system_prompt_override: None,
+                    tools: Arc::new(AgentToolSet::empty()),
+                    context_budget_tokens: 1_000,
+                    user_context: UserContext::default(),
+                    roster_summary: String::new(),
+                    permission_bypass: false,
+                },
+                AssemblyMode::Step {
+                    api: Arc::new(SummaryProvider { fail: false }),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.report().await,
+            assembled.report,
+            "组装之后状态没变：给的就是这一步的报告"
+        );
+
+        handle
+            .replace_all(vec![AgentMessage::user("字".repeat(300))])
+            .await;
+        let recomputed = handle.report().await;
+        assert_eq!(recomputed.step, None, "账变了：现算的一份不对应任何一步");
+        assert_eq!(recomputed.budget_tokens, 1_000, "额度按管理器此刻的");
+        assert!(recomputed.used.messages > 0, "占用按新视图算");
+    }
+
+    /// 换模型推进来的额度立刻进报告的分母，不等下一次组装；从没组装过的账按
+    /// 消息视图现算（没有分段之外的固定项）
+    #[tokio::test]
+    async fn set_budget_reaches_the_report_before_the_next_assembly() {
+        let handle = test_deps().born(
+            init_with(),
+            shared_with(Arc::new(InMemoryRecorder::default())),
+        );
+        assert_eq!(
+            handle.report().await.budget_tokens,
+            0,
+            "没人说过额度：不拿默认窗口冒充"
+        );
+
+        handle.set_budget(2_000).await;
+
+        let report = handle.report().await;
+        assert_eq!(report.budget_tokens, 2_000, "换模型的额度立刻是分母");
+        assert_eq!(report.step, None);
+    }
+
+    /// 带账本的上下文状态：边界经内存记录器写，测试从记录器读
+    fn state_with_ledger() -> (ContextState, Arc<InMemoryRecorder>) {
         let recorder = Arc::new(InMemoryRecorder::default());
-        let deps = ContextManagerDeps {
-            recorder: recorder.clone(),
-            ..test_deps()
-        };
-        (deps, recorder)
+        let cm = ContextState::new(
+            init_with(),
+            Arc::new(crate::agent::prompt::DefaultPrompt),
+            Arc::new(crate::tests::TestProbe),
+            recorder.clone(),
+            ContextManagerConfig::default(),
+        );
+        (cm, recorder)
     }
 
     /// 记过账的压缩边界各取代了几条
@@ -1039,8 +1303,7 @@ mod tests {
     #[tokio::test]
     async fn apply_compact_keeps_messages_added_after_snapshot() {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
-        let (deps, ledger) = compact_ledger();
-        let mut cm = ContextState::new(init_with(), deps);
+        let (mut cm, ledger) = state_with_ledger();
         cm.observe_budget(1000);
         for i in 0..6 {
             cm.append_message(AgentMessage::user(format!("m{i}")));
@@ -1049,16 +1312,15 @@ mod tests {
         // 压缩期间又落了 2 条
         cm.append_message(AgentMessage::user("after-1"));
         // 差量条目用另一种种类落进来（压缩期间的内容原样保留，种类也不动）
-        cm.append_message(AgentMessage::custom(
-            crate::agent::message::MessageSender::new("probe"),
-            "probe_kind",
-            "after-2",
-        ));
+        cm.append_message(AgentMessage::custom("probe_kind", "after-2"));
 
         assert!(
-            cm.apply_compact(MessageFold::new("summary".into(), 4, 6))
-                .await
-                .unwrap()
+            cm.apply_compact(
+                MessageFold::new("summary".into(), 4, 6),
+                CompactionReason::OverLine,
+            )
+            .await
+            .unwrap()
         );
         let texts: Vec<String> = cm
             .messages()
@@ -1068,7 +1330,7 @@ mod tests {
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
         // 摘要种类 Compact；尾条原样找回；差量条目保原种类
         assert_eq!(cm.messages()[0].kind(), &MessageKind::Compact);
-        assert_eq!(cm.messages()[2].kind(), &MessageKind::User);
+        assert_eq!(cm.messages()[2].kind(), &MessageKind::Conversation);
         assert_eq!(
             cm.messages()[4].kind(),
             &MessageKind::Custom("probe_kind".into())
@@ -1081,11 +1343,19 @@ mod tests {
 
         // 过期守卫：快照比当前视图长（期间发生过其他折叠）→ 消息记录与视图都不动
         assert!(
-            !cm.apply_compact(MessageFold::new("stale".into(), 0, 999))
-                .await
-                .unwrap()
+            !cm.apply_compact(
+                MessageFold::new("stale".into(), 0, 999),
+                CompactionReason::OverLine,
+            )
+            .await
+            .unwrap()
         );
         assert_eq!(cm.messages().len(), 5, "过期结果不得改动消息列表");
+        assert_eq!(
+            cm.history().summaries,
+            1,
+            "过期判过才记历史：丢了的结果不算压过"
+        );
         assert_eq!(
             replaced_counts(&ledger),
             vec![4],
@@ -1098,7 +1368,7 @@ mod tests {
     /// 手动 /compact 之后没人补这一步，界面上就永远不降
     #[tokio::test]
     async fn fold_resets_usage_to_the_new_view() {
-        let mut cm = cm_with(ContextPolicy::default());
+        let mut cm = cm_with(ContextManagerConfig::default());
         cm.set_messages(vec![
             AgentMessage::user("字".repeat(400)),
             AgentMessage::user("字".repeat(400)),
@@ -1115,9 +1385,12 @@ mod tests {
 
         // 前两条折成一条 10 token 的摘要，保留最后一条 200
         assert!(
-            cm.apply_compact(MessageFold::new("字".repeat(10), 2, 3))
-                .await
-                .unwrap()
+            cm.apply_compact(
+                MessageFold::new("字".repeat(10), 2, 3),
+                CompactionReason::OverLine,
+            )
+            .await
+            .unwrap()
         );
 
         assert_eq!(
@@ -1125,9 +1398,165 @@ mod tests {
             210,
             "折叠后立刻按新视图重估：摘要 10 + 尾部 200，锚点作废"
         );
+        assert_eq!(
+            cm.history(),
+            CompactionHistory {
+                folded_messages: 2,
+                summaries: 1,
+                last: Some(CompactionReason::OverLine),
+            }
+        );
+        assert_eq!(cm.summary_covered(), Some(2));
     }
 
     // ─── trait 面（后台压缩的两个循环入口）───────────────────────
+
+    // ─── 账上的标签：读前守卫的事实从哪来 ──────────────────────
+
+    /// 「模型看过什么」只来自有效上下文：read_file 把 file.seen 贴在结果消息上，
+    /// 消息经记录器落账、进账；下一步执行门的快照从账取，write_file 查它放行，
+    /// 写完贴的标签又是下一次 apply_patch 的依据。摘要顶替了那些消息，标签随之
+    /// 消失，守卫回到「没读过」；fork 转交（整表放回带着标签的消息）照旧放行
+    #[tokio::test]
+    async fn file_seen_follows_the_effective_context() {
+        use crate::agent::prompt::DefaultPrompt;
+        use crate::agent::storage::SharedSnapshots;
+        use crate::agent::tools::Tool;
+        use crate::agent::tools::builtin::apply_patch::ApplyPatch;
+        use crate::agent::tools::builtin::read_file::FileRead;
+        use crate::agent::tools::builtin::write_file::FileWrite;
+        use wem_agent_core::agent::runtime::ToolResultFact;
+
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        std::fs::write(dir.path().join("a.txt"), "l1\nl2\n").unwrap();
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let recorder = Arc::new(InMemoryRecorder::default());
+        let handle = test_deps().born(init_with(), shared_with(recorder.clone()));
+        let snapshots = || Arc::new(SharedSnapshots::in_memory());
+        let prompt = || Arc::new(DefaultPrompt) as Arc<dyn Prompt>;
+        let write = || FileWrite::for_test(snapshots(), prompt());
+        let patch = || ApplyPatch::for_test(snapshots(), prompt());
+        // 一步的工具结果：经记录器落成消息，再进账（与循环的 record_tool_results 同一条路）
+        let commit = |result: wem_agent_core::agent::tools::ToolResult, call_id: &'static str| {
+            let recorder = recorder.clone();
+            let handle = handle.clone();
+            async move {
+                let message = recorder
+                    .tool_results(&[ToolResultFact {
+                        call_id: call_id.into(),
+                        outcome: result,
+                    }])
+                    .await
+                    .expect("内存记录器不会失败");
+                handle.append(vec![message]).await;
+            }
+        };
+        // 下一步执行门交给工具的快照：从账取
+        let next_ctx = || async {
+            let facts = handle.tagged(None, None).await;
+            crate::tests::with_facts(
+                crate::tests::test_ctx(dir.path(), sessions_root.path()),
+                facts,
+            )
+        };
+
+        // 读：结果消息带着 file.seen 进账
+        let read = FileRead
+            .execute(
+                serde_json::json!({ "files": [{ "path": "a.txt" }] }),
+                &crate::tests::test_ctx(dir.path(), sessions_root.path()),
+            )
+            .await;
+        assert_eq!(read.tags.len(), 1, "读完成功贴一条事实");
+        commit(read, "call-1").await;
+        let facts = handle.tagged(Some("file.seen"), None).await;
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].seq, 0, "seq 是有效消息里的位置");
+
+        // 写：查账放行；写完贴的整文件事实进账
+        let r = write()
+            .execute(
+                serde_json::json!({"path": "a.txt", "content": "L1\nl2\n"}),
+                &next_ctx().await,
+            )
+            .await;
+        assert!(!r.is_error(), "读过的文件应能覆盖: {}", r.content);
+        commit(r, "call-2").await;
+
+        // 补丁：按写结果贴的 hunk 行区间放行
+        let r = patch()
+            .execute(
+                serde_json::json!({"patch": "*** Begin Patch\n*** Update File: a.txt\n-l2\n+L2\n*** End Patch"}),
+                &next_ctx().await,
+            )
+            .await;
+        assert!(
+            !r.is_error(),
+            "自己刚写过的文件应能接着打补丁: {}",
+            r.content
+        );
+        commit(r, "call-3").await;
+
+        // fork 转交：父的有效消息整表放给子，带着标签一起；父读过全文又打过补丁，
+        // 贴回的覆盖仍是整文件，子接着整文件覆盖也放行
+        let child = test_deps().born(
+            ContextManagerInit {
+                initial_context: handle.messages().await,
+                scope_cancel: CancellationToken::new(),
+            },
+            shared_with(Arc::new(InMemoryRecorder::default())),
+        );
+        let child_facts = child.tagged(None, None).await;
+        assert_eq!(child_facts.len(), handle.tagged(None, None).await.len());
+        let ctx = crate::tests::with_facts(
+            crate::tests::test_ctx(dir.path(), sessions_root.path()),
+            child_facts,
+        );
+        let r = write()
+            .execute(
+                serde_json::json!({"path": "a.txt", "content": "from child\nL2\n"}),
+                &ctx,
+            )
+            .await;
+        assert!(
+            !r.is_error(),
+            "fork 出的子 agent 带着父的读结果: {}",
+            r.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "from child\nL2\n"
+        );
+        std::fs::write(dir.path().join("a.txt"), "L1\nL2\n").unwrap();
+
+        // 压缩：摘要顶替全部结果消息，标签随之消失——守卫回到没读过（摘要不等于看过）
+        let len = handle.messages().await.len();
+        let mut state = handle.state.lock().await;
+        assert!(
+            state
+                .apply_compact(
+                    MessageFold::new("摘要".into(), len, len),
+                    CompactionReason::Manual,
+                )
+                .await
+                .unwrap()
+        );
+        drop(state);
+        assert!(handle.tagged(None, None).await.is_empty());
+        let r = write()
+            .execute(
+                serde_json::json!({"path": "a.txt", "content": "after compact\n"}),
+                &next_ctx().await,
+            )
+            .await;
+        assert!(r.is_error(), "压缩后要重读");
+        assert!(
+            r.content
+                .contains(&DefaultPrompt.text(PromptText::FileNotRead)),
+            "{}",
+            r.content
+        );
+    }
 
     /// 摘要替身：要么给一段短摘要，要么失败
     struct SummaryProvider {
@@ -1167,11 +1596,7 @@ mod tests {
         budget: u32,
     ) -> (Arc<DefaultContextManager>, Arc<InMemoryRecorder>) {
         let compacts = Arc::new(InMemoryRecorder::default());
-        let deps = ContextManagerDeps {
-            recorder: compacts.clone(),
-            ..test_deps()
-        };
-        let handle = deps.born(init_with());
+        let handle = test_deps().born(init_with(), shared_with(compacts.clone()));
         // 本步的额度由组装请求带来：测试不走请求，直接种进状态
         handle.state.lock().await.observe_budget(budget);
         (handle, compacts)
@@ -1222,7 +1647,10 @@ mod tests {
             catalog,
             ..test_deps()
         }
-        .born(init_with());
+        .born(
+            init_with(),
+            shared_with(Arc::new(InMemoryRecorder::default())),
+        );
         handle.state.lock().await.observe_budget(1_000);
 
         let run_calls = Arc::new(AtomicUsize::new(0));
@@ -1269,7 +1697,10 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // 快照里的 compaction_api 默认就是 None：没配压缩模型
-        let handle = test_deps().born(init_with());
+        let handle = test_deps().born(
+            init_with(),
+            shared_with(Arc::new(InMemoryRecorder::default())),
+        );
         handle.state.lock().await.observe_budget(1_000);
 
         let run_calls = Arc::new(AtomicUsize::new(0));
@@ -1329,7 +1760,7 @@ mod tests {
             "压缩失败就放弃重发"
         );
         assert_eq!(
-            cm.usage().await.used,
+            cm.report().await.used.total,
             100_000,
             "账已填到窗口上限，失败也不回滚"
         );
@@ -1403,35 +1834,11 @@ mod tests {
             .await
             .expect("摘要应进入模型调用");
         assert!(!compaction.is_finished(), "闸门没放行，压缩不会结束");
-        tokio::time::timeout(std::time::Duration::from_secs(2), cm.usage())
+        tokio::time::timeout(std::time::Duration::from_secs(2), cm.report())
             .await
-            .expect("摘要期间 usage 仍可读");
+            .expect("摘要期间报告仍可查");
         gate.notify_one();
         compaction.await.expect("任务不 panic");
         assert_eq!(cm.messages().await.len(), 5, "摘要 + 保留的尾部 4 条");
-    }
-
-    /// 压不动的警告只交接一次：循环取走即清，不重复广播
-    #[tokio::test]
-    async fn stalled_notice_is_handed_over_once() {
-        let (cm, _) = manager_with_ledger(1_000).await;
-        cm.record_usage(Usage {
-            input_tokens: 900,
-            output_tokens: 10,
-            ..Default::default()
-        })
-        .await;
-        // 警告标记由组装末尾置位：这里直接拨到「达上限」的状态
-        {
-            let mut state = cm.state.lock().await;
-            state.record_compact_effect();
-            state.record_compact_effect();
-        }
-
-        assert!(
-            cm.take_stalled_notice().await.is_some(),
-            "达上限：警告交给循环"
-        );
-        assert_eq!(cm.take_stalled_notice().await, None, "取走即清，不重复");
     }
 }

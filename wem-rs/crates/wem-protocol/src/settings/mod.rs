@@ -10,7 +10,7 @@
 
 mod audio_config;
 mod context_limits;
-mod context_policy;
+mod context_manager_config;
 mod hook;
 mod mcp_server;
 mod provider;
@@ -19,12 +19,12 @@ mod wem_config;
 
 pub use audio_config::{AudioBackend, AudioConfig, AudioProvider};
 pub use context_limits::ContextLimits;
-pub use context_policy::ContextPolicy;
+pub use context_manager_config::ContextManagerConfig;
 pub use hook::{HookConfig, HookEvent};
 pub use mcp_server::McpServerConfig;
 pub use provider::{
     EndpointInfo, ModelApiKind, ModelCapabilities, ModelCost, ModelInfo, ModelInput,
-    ThinkingLevelConfig, normalize_model,
+    ThinkingLevelConfig, ToolUpdateConfig, normalize_model,
 };
 pub use secrets::MASKED_KEY_PREFIX;
 pub use wem_config::{

@@ -92,7 +92,7 @@ pub(super) fn usage_hint_for(tool_set: &AgentToolSet, name: &str) -> Option<Stri
 }
 
 /// 被拒绝、工具不存在、参数无效的调用各回一条结果。名字写错时只说「不存在」——
-/// 纠正与建议是业务的事（wem-agent 的 tools::suggestion），内核不猜
+/// 纠正与建议是业务的事（wem-agent 的 tools::suggestion 经 PromptText::UnknownTool 出词），内核不猜
 pub(super) fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutcome> {
     scheduled
         .iter()
@@ -111,11 +111,8 @@ pub(super) fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutco
                     brief(message, 80),
                     Some(reason.clone()),
                 ),
-                Refusal::Unknown(hint) => {
-                    let reason = hint
-                        .clone()
-                        .unwrap_or_else(|| format!("没有名为 '{}' 的工具", call.name));
-                    (ToolResult::denied(reason.clone()), brief(&reason, 80), None)
+                Refusal::Unknown(reason) => {
+                    (ToolResult::denied(reason.clone()), brief(reason, 80), None)
                 }
                 Refusal::Invalid(reason) => {
                     (ToolResult::error(reason.clone()), brief(reason, 80), None)
@@ -136,7 +133,7 @@ pub(super) fn refusal_outcomes(scheduled: &[Scheduled<'_>]) -> Vec<ToolCallOutco
 
 /// 取消导致没执行的调用：一条「已取消」结果。每个调用必须有配对的结果，这是
 /// 协议的不变量，模型下一轮也据此知道哪些没跑。走拒绝这一档，不计入连续失败：
-/// 这不是工具出错。文案由业务给（LoopPrompt），与强制中止那条补配对的路径同一份
+/// 这不是工具出错。文案由业务给（PromptText::CancelledToolResult），与强制中止那条补配对的路径同一份
 pub(super) fn cancelled_outcome(
     id: String,
     name: &str,

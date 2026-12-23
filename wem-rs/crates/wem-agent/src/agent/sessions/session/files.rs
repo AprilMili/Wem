@@ -14,13 +14,11 @@ use tokio::io::AsyncReadExt as _;
 
 use wem_agent_core::agent::permission::{Decision, PermissionEngine, ToolFacts};
 
+use super::state::Session;
 use crate::agent::sessions::{
     DirectoryEntry, DirectoryListing, FileReadError, FileReadResult, FileWriteConflict,
     FileWriteOutcome,
 };
-use crate::repo::agent_repo::main_agent_key;
-
-use super::state::Session;
 
 /// fs.list 一页最多回这么多条
 const LIST_MAX_ENTRIES: usize = 500;
@@ -37,8 +35,8 @@ impl Session {
     /// 工作目录（canonicalize 过的绝对路径）：越界判定的基准
     async fn working_root(&self) -> Result<PathBuf, FileReadError> {
         let working_dir = self
-            .config_of(&main_agent_key(&self.id))
-            .map(|config| config.working_dir)
+            .working_dir_of(crate::agent::sessions::MAIN_AGENT_ID)
+            .await
             .unwrap_or_default();
         tokio::fs::canonicalize(&working_dir)
             .await
@@ -185,7 +183,7 @@ pub async fn fs_read_in(
 
     // 边读边算版本：预览只留开头这一段，但 version 必须是**完整字节**的哈希——
     // 否则被截断的大文件打开后一保存就撞冲突
-    let mut hasher = crate::agent::storage::file_tracker::VersionHasher::new();
+    let mut hasher = crate::agent::tools::file_facts::VersionHasher::new();
     let mut head = Vec::new();
     {
         let mut file = tokio::fs::File::open(&target)
@@ -371,7 +369,7 @@ pub async fn fs_write_in(
     let current = tokio::fs::read(&target).await.ok();
     let current_version = current
         .as_ref()
-        .map(|bytes| crate::agent::storage::file_tracker::content_version(bytes));
+        .map(|bytes| crate::agent::tools::file_facts::content_version(bytes));
     let allowed = match (expected_version, &current_version) {
         // 只许新建：文件不在才放行
         (None, None) => true,
@@ -395,7 +393,7 @@ pub async fn fs_write_in(
     crate::agent::storage::write_atomic(&target, content.as_bytes())
         .map_err(|e| FileReadError::BadRequest(format!("写入失败：{e}")))?;
     Ok(FileWriteOutcome {
-        version: Some(crate::agent::storage::file_tracker::content_version(
+        version: Some(crate::agent::tools::file_facts::content_version(
             content.as_bytes(),
         )),
         conflict: None,
@@ -619,7 +617,7 @@ mod tests {
         assert!(view.content.len() < full.len(), "正文只给前面一段");
         assert_eq!(
             view.version,
-            crate::agent::storage::file_tracker::content_version(full.as_bytes()),
+            crate::agent::tools::file_facts::content_version(full.as_bytes()),
             "version 必须是完整字节的哈希，不是截断后那段的"
         );
     }

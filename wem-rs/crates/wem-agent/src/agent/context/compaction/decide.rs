@@ -14,12 +14,12 @@
 //! 过程份额（工具结果正文、推理草稿）就先机械折，折不到窗口一半以下再交摘要。
 
 use crate::agent::message::AgentMessage;
-use crate::agent::prompt::OverflowCause;
-use crate::agent::runtime::ContextPolicy;
+use crate::agent::runtime::{ContextManagerConfig, OverflowCause, Prompt};
 
 use super::masking::{self, FoldPlan};
-use super::unit::{self, compact_line_tokens, hot_window_tokens, summary_target_tokens};
-use crate::agent::context::metering::usage::estimate_tokens;
+use wem_agent_core::agent::context::{
+    compact_line_tokens, estimate_tokens, hot_boundary, hot_window_tokens, summary_target_tokens,
+};
 
 /// 这一步已经用掉的压缩手段：同一手段再试一次没有收益，只多花一次模型调用
 #[derive(Debug, Default, Clone, Copy)]
@@ -43,12 +43,13 @@ pub(crate) struct View<'a> {
     /// 本步占用：唯一出口（调用方先从 ContextUsage 读回，再交进来）
     pub(crate) used: u32,
     pub(crate) budget: u32,
-    pub(crate) policy: &'a ContextPolicy,
+    /// 上下文管理器的配置：压缩线从它读
+    pub(crate) config: &'a ContextManagerConfig,
     /// 内存视图：压缩范围与机械折叠的成品都从这里算
     pub(crate) messages: &'a [AgentMessage],
     pub(crate) attempted: Attempted,
     pub(crate) summary_gate: SummaryGate,
-    pub(crate) prompt: &'a dyn crate::agent::prompt::AssemblyPrompt,
+    pub(crate) prompt: &'a dyn Prompt,
 }
 
 pub(crate) enum CompactStep {
@@ -102,14 +103,14 @@ impl StopReason {
 /// 「要不要压」的唯一判据
 pub(crate) fn decide(view: View<'_>) -> CompactStep {
     let over_cap = view.used > view.budget;
-    let hot = hot_window_tokens(view.budget, view.policy.compact_threshold);
+    let hot = hot_window_tokens(view.budget, view.config.compact_threshold);
     let target = summary_target_tokens(view.budget);
     // 占用 = 固定项（system + 工具声明 + 环境/runtime）+ 消息。固定项不在压缩范围
     // 里，是「压到窗口一半」的地板——先把三个分量记下来，别在没数据时加阈值
     let messages_tokens = estimate_tokens(view.messages);
     let fixed = view.used.saturating_sub(messages_tokens);
-    // 压缩范围只有一处定义（unit::hot_boundary）：机械折叠与摘要压的是同一段
-    let cutoff = unit::hot_boundary(view.messages, hot);
+    // 压缩范围只有一处定义（内核 agent::context 的 hot_boundary）：机械折叠与摘要压的是同一段
+    let cutoff = hot_boundary(view.messages, hot);
     let tail_tokens = cutoff.map_or(messages_tokens, |cutoff| {
         estimate_tokens(&view.messages[cutoff..])
     });
@@ -117,7 +118,7 @@ pub(crate) fn decide(view: View<'_>) -> CompactStep {
 
     // 收工：低于压缩线。刚折过一次还要看是否落到窗口一半以下——折完仍占
     // 大半个窗口就继续压（正文占大头，机械折叠帮不上）
-    if !over_line(view.used, view.budget, view.policy)
+    if !over_line(view.used, view.budget, view.config)
         && !(view.attempted.folded && view.used > target)
     {
         tracing::debug!(
@@ -221,8 +222,8 @@ fn maskable_tokens(message: &AgentMessage) -> u32 {
 /// 用量越过了压缩线吗。压缩的触发判据（decide 的收工判据）与压不动的记账判据
 /// 共用这一个式子：两处各写一遍，一格之差就会一边收工一边记「压完仍超线」，
 /// 压不动计数被推到上限，自动压缩从此停掉
-pub(crate) fn over_line(used: u32, budget: u32, policy: &ContextPolicy) -> bool {
-    used > compact_line_tokens(budget, policy.compact_threshold)
+pub(crate) fn over_line(used: u32, budget: u32, config: &ContextManagerConfig) -> bool {
+    used > compact_line_tokens(budget, config.compact_threshold)
 }
 
 #[cfg(test)]
@@ -233,13 +234,13 @@ mod tests {
     /// 「压完仍超线」——否则压不动计数会把自动压缩停在一个本来已经够小的历史上
     #[test]
     fn the_over_line_predicate_is_strictly_above_the_compact_line() {
-        let policy = ContextPolicy::default();
+        let config = ContextManagerConfig::default();
         let budget = 200_000;
-        let line = compact_line_tokens(budget, policy.compact_threshold);
+        let line = compact_line_tokens(budget, config.compact_threshold);
 
-        assert!(!over_line(line, budget, &policy), "刚好落在线上的不算越过");
+        assert!(!over_line(line, budget, &config), "刚好落在线上的不算越过");
         assert!(
-            over_line(line + 1, budget, &policy),
+            over_line(line + 1, budget, &config),
             "多一个 token 才算越过"
         );
     }
@@ -250,7 +251,7 @@ mod tests {
     #[test]
     fn over_the_budget_only_ever_compacts_blocking_or_refuses() {
         let prompt = crate::agent::prompt::DefaultPrompt;
-        let policy = ContextPolicy::default();
+        let config = ContextManagerConfig::default();
         // 全是正文：机械折叠无从下手，这一格只考摘要与两个出口
         let messages = vec![
             AgentMessage::user("字".repeat(60_000)),
@@ -278,7 +279,7 @@ mod tests {
                     let step = decide(View {
                         used,
                         budget: 100_000,
-                        policy: &policy,
+                        config: &config,
                         messages: &messages,
                         attempted,
                         summary_gate: gate,
@@ -307,7 +308,7 @@ mod tests {
     #[test]
     fn unfit_reports_the_cause_that_actually_stopped_it() {
         let prompt = crate::agent::prompt::DefaultPrompt;
-        let policy = ContextPolicy::default();
+        let config = ContextManagerConfig::default();
         let prose = vec![
             AgentMessage::user("字".repeat(60_000)),
             AgentMessage::user("字".repeat(30_000)),
@@ -318,7 +319,7 @@ mod tests {
             let step = decide(View {
                 used: 130_000,
                 budget: 100_000,
-                policy: &policy,
+                config: &config,
                 messages,
                 attempted,
                 summary_gate: gate,

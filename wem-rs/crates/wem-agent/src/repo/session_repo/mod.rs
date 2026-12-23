@@ -26,7 +26,7 @@ pub use projection::{
     HistoryEntry, HistoryPage, LoadedMessage, RewindCandidate, RewindPoint, RewindPointKind,
     SessionSummary, effective_messages, effective_messages_up_to, exists, has_messages,
     history_page, list_session_summaries, load_actions, load_messages, load_messages_after,
-    load_recent_tool_calls, max_seq, rewind_candidates, rewind_committed_after,
+    load_recent_messages, max_seq, rewind_candidates, rewind_committed_after,
     rewind_target_visible, session_folder, timeline_rows,
 };
 pub(crate) use recovery::folder_of;

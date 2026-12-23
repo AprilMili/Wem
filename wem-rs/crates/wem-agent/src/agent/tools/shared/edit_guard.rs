@@ -1,11 +1,14 @@
 //! 编辑类工具（apply_patch / write_file）共用的守卫与回显。
 //!
-//! 两件事只此一份，不留给第三份实现的机会：
-//! - 编辑前校验：文件已存在时须「本 agent 读过且内容指纹一致」，否则拒绝
-//!   （防覆盖用户手改；write_file 也没有绕过守卫的例外）
-//! - 落盘后回带行级 diff（模型与 UI 都能看到确切改了什么）
+//! 守卫只查账：模型看过什么，只来自有效上下文里带着 file.seen 标签的消息
+//!（约定在 file_facts）。工具不另记一张表——写完贴的标签就是下一次守卫的依据。
 //!
-//! 拒绝的措辞从文案组件取（prompt 参数）：工具不认识具体文案，注册时注入哪套就用哪套。
+//! 判据：取最新一条 file.seen 定版本；同一版本的所有条目合并出行区间覆盖；
+//! exists:false（删过）视作没看过。
+//! - write_file（与删文件）：版本一致，且覆盖含全文（ranges 为 null，或并集含全文的行）
+//! - apply_patch：版本一致，且每个 hunk 的行区间落在覆盖内
+//! 拒绝三种：NotRead / ModifiedSinceRead / RangeUnseen。措辞经 Prompt：
+//! 工具不认识具体文案，注册时注入哪套就用哪套。
 //!
 //! 路径边界不在这里：编辑不硬绑工作目录（全局助手要改任意文件夹文件），
 //! 越界的第一道在调用方入口（contained_path，词法判定）；
@@ -14,99 +17,141 @@
 
 use std::path::Path;
 
-use crate::agent::prompt::AssemblyPrompt;
-use crate::agent::storage::file_tracker::{FileReadTracker, VerifyError, content_hash};
-use wem_agent_core::agent::tools::ToolContext;
+use wem_agent_core::agent::runtime::{Prompt, PromptText};
 
-/// 编辑前校验：文件已存在时必须「本 agent 读过且内容指纹一致」——未读过或
-/// 被外部改过一律拒绝并要求先 read_file；文件不存在（新建）直接放行。
-pub(crate) async fn verify_before_edit(
-    tracker: &FileReadTracker,
+use crate::agent::tools::shared::file_facts::{Seen, content_version, path_key};
+use wem_agent_core::agent::tools::ToolContext;
+use wem_agent_core::model::vocabulary::FILE_SEEN;
+
+/// 有效上下文对某个文件的覆盖：整文件（None）或几段行区间（已合并）
+#[derive(Debug)]
+pub(crate) struct Coverage {
+    ranges: Option<Vec<[usize; 2]>>,
+}
+
+impl Coverage {
+    /// 看过的行区间（None = 整文件）。补丁写完后要把这份覆盖平移到新版本再贴回去
+    pub(crate) fn ranges(&self) -> Option<&[[usize; 2]]> {
+        self.ranges.as_deref()
+    }
+}
+
+/// 查账：这个文件在有效上下文里被看过没有、看的是不是磁盘上这一版。
+/// bytes 是文件当前的全部字节；文件不存在时调用方不必问（没有既有内容可覆盖）
+pub(crate) fn coverage(
     ctx: &ToolContext,
     path: &Path,
-    prompt: &dyn AssemblyPrompt,
-) -> Result<(), String> {
-    let Ok(meta) = tokio::fs::metadata(path).await else {
-        return Ok(()); // 新建：无既有内容可覆盖，无需先读
+    bytes: &[u8],
+    prompt: &dyn Prompt,
+) -> Result<Coverage, String> {
+    let hits: Vec<(u64, Seen)> = ctx
+        .context
+        .find(FILE_SEEN, Some(&path_key(path, &ctx.env.working_dir)))
+        .filter_map(
+            |(seq, tag)| match serde_json::from_value::<Seen>(tag.data.clone()) {
+                Ok(seen) => Some((seq, seen)),
+                Err(error) => {
+                    tracing::warn!(
+                        kind = %tag.kind,
+                        key = %tag.key,
+                        %error,
+                        "file.seen 标签的 data 读不出来，按没有这一条处理"
+                    );
+                    None
+                }
+            },
+        )
+        .collect();
+    // 最新一条定版本：更早的条目描述的是更早的文件状态
+    let Some((_, latest)) = hits.iter().max_by_key(|(seq, _)| *seq) else {
+        return Err(prompt.text(PromptText::FileNotRead));
     };
-    // 读一次内容算指纹：时间戳变了但内容没变时不该拦（编辑器重写、checkout、
-    // 格式化工具原样回写都会刷新 mtime）
-    let Ok(bytes) = tokio::fs::read(path).await else {
+    if !latest.exists {
+        // 删过：留下的版本描述的是已经不存在的文件，同路径重建后按没看过处理
+        return Err(prompt.text(PromptText::FileNotRead));
+    }
+    let version = content_version(bytes);
+    if latest.version != version {
+        return Err(prompt.text(PromptText::FileModifiedSinceRead));
+    }
+    // 同一版本的条目合并：分几次读完一个文件，每段各是一条
+    let mut merged: Vec<[usize; 2]> = Vec::new();
+    let mut whole = false;
+    for (_, seen) in &hits {
+        if seen.version != version || !seen.exists {
+            continue;
+        }
+        match &seen.ranges {
+            None => whole = true,
+            Some(ranges) => merged.extend(ranges.iter().copied()),
+        }
+    }
+    Ok(Coverage {
+        ranges: (!whole).then(|| merge(&mut merged)),
+    })
+}
+
+/// 覆盖够不够：required 的每一段都要落在覆盖里，差的那几段回报给模型补读。
+/// 整文件覆盖恒够
+pub(crate) fn require(
+    coverage: &Coverage,
+    required: &[[usize; 2]],
+    prompt: &dyn Prompt,
+) -> Result<(), String> {
+    let Some(covered) = &coverage.ranges else {
         return Ok(());
     };
-    tracker
-        .verify(
-            &ctx.ident.agent_id,
-            path,
-            &ctx.env.working_dir,
-            meta.len(),
-            content_hash(&bytes),
-        )
-        .map_err(|err| match err {
-            VerifyError::NotRead => prompt.file_not_read(),
-            VerifyError::Modified { recorded, current } => {
-                prompt.file_modified_since_read(recorded, current)
+    let missing = uncovered(required, covered);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(prompt.text(PromptText::FileRangeUnseen { ranges: &missing }))
+    }
+}
+
+/// required 里没被覆盖的那几段（covered 已排序合并）：读过 1-2、要改 1-3，差 3-3
+fn uncovered(required: &[[usize; 2]], covered: &[[usize; 2]]) -> Vec<(usize, usize)> {
+    let mut missing = Vec::new();
+    for &[start, end] in required {
+        let mut cursor = start;
+        for &[from, to] in covered {
+            if to < cursor {
+                continue;
             }
-        })
-}
-
-/// apply_patch 的守卫：只有「从未读过」才拒。内容变了（格式化工具重写、
-/// 别的 agent 动过）只刷新指纹后放行——补丁按上下文匹配，上下文对不上它
-/// 自己会失败；一律拒绝只是纯摩擦（实测这条占补丁失败的大头）。
-/// 返回 true = 刷新过指纹，调用方在结果里提一句，让模型知道文件被别人动过
-pub(crate) async fn refresh_for_patch(
-    tracker: &FileReadTracker,
-    ctx: &ToolContext,
-    path: &Path,
-    prompt: &dyn AssemblyPrompt,
-) -> Result<bool, String> {
-    let Ok(meta) = tokio::fs::metadata(path).await else {
-        return Ok(false); // 新建：无既有内容可覆盖
-    };
-    let Ok(bytes) = tokio::fs::read(path).await else {
-        return Ok(false);
-    };
-    let hash = content_hash(&bytes);
-    match tracker.verify(
-        &ctx.ident.agent_id,
-        path,
-        &ctx.env.working_dir,
-        meta.len(),
-        hash,
-    ) {
-        Ok(()) => Ok(false),
-        Err(VerifyError::Modified { .. }) => {
-            tracker.touch(
-                &ctx.ident.agent_id,
-                path,
-                &ctx.env.working_dir,
-                meta.len(),
-                hash,
-            );
-            Ok(true)
+            if from > end {
+                break;
+            }
+            if from > cursor {
+                missing.push((cursor, from - 1));
+            }
+            cursor = cursor.max(to.saturating_add(1));
+            if cursor > end {
+                break;
+            }
         }
-        Err(VerifyError::NotRead) => Err(prompt.file_not_read()),
+        if cursor <= end {
+            missing.push((cursor, end));
+        }
     }
+    missing
 }
 
-/// 落盘后记录内容指纹（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
-pub(crate) async fn touch_after_edit(tracker: &FileReadTracker, ctx: &ToolContext, path: &Path) {
-    if let Ok(meta) = tokio::fs::metadata(path).await
-        && let Ok(bytes) = tokio::fs::read(path).await
-    {
-        tracker.touch(
-            &ctx.ident.agent_id,
-            path,
-            &ctx.env.working_dir,
-            meta.len(),
-            content_hash(&bytes),
-        );
-    }
+/// 文件的行数（与 str::lines 同口径；不是 UTF-8 时没有行可言）
+pub(crate) fn line_count(bytes: &[u8]) -> usize {
+    std::str::from_utf8(bytes).map_or(0, |text| text.lines().count())
 }
 
-/// 与 touch_after_edit 成对：写完记状态、删完忘状态
-pub(crate) fn forget_after_delete(tracker: &FileReadTracker, ctx: &ToolContext, path: &Path) {
-    tracker.clear(&ctx.ident.agent_id, path, &ctx.env.working_dir);
+/// 区间排序并合并相交与相邻的段：读过 1-10 与 11-20 就是读过 1-20
+pub(crate) fn merge(ranges: &mut [[usize; 2]]) -> Vec<[usize; 2]> {
+    ranges.sort_unstable();
+    let mut merged: Vec<[usize; 2]> = Vec::with_capacity(ranges.len());
+    for &[start, end] in ranges.iter() {
+        match merged.last_mut() {
+            Some(last) if start <= last[1].saturating_add(1) => last[1] = last[1].max(end),
+            _ => merged.push([start, end]),
+        }
+    }
+    merged
 }
 
 /// 计算行级 unified diff（git 风格：@@ hunk 头 + 行号，含上下文与统计）。
@@ -170,6 +215,34 @@ pub(crate) fn compute_diff(old: &str, new: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::prompt::DefaultPrompt;
+    use crate::agent::tools::shared::file_facts::Seen;
+    use crate::tests;
+    use wem_agent_core::agent::runtime::TaggedMessage;
+    use wem_agent_core::model::vocabulary::Tag;
+
+    /// 工作目录里的 a.txt（三行）与一份账上只带着给定事实的上下文。
+    /// 标签的 key 按这个文件的真实路径归一（守卫查账时算的是同一个 key）。
+    /// 两个目录随返回值交给调用方，绑到变量上活到用例结尾
+    fn guarded(seens: Vec<Seen>) -> (tempfile::TempDir, tempfile::TempDir, ToolContext) {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        std::fs::write(dir.path().join("a.txt"), "l1\nl2\nl3\n").unwrap();
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = tests::test_ctx(dir.path(), sessions_root.path());
+        let path = dir.path().join("a.txt");
+        let tags: Vec<Tag> = seens
+            .into_iter()
+            .map(|seen| seen.tag(FILE_SEEN, &path, &ctx.env.working_dir))
+            .collect();
+        let ctx = tests::with_facts(ctx, vec![TaggedMessage { seq: 0, tags }]);
+        (dir, sessions_root, ctx)
+    }
+
+    fn coverage_of(ctx: &ToolContext, dir: &std::path::Path) -> Result<Coverage, String> {
+        let path = dir.join("a.txt");
+        let bytes = std::fs::read(&path).unwrap();
+        coverage(ctx, &path, &bytes, &DefaultPrompt)
+    }
 
     #[test]
     fn diff_reports_stats_and_lines() {
@@ -178,5 +251,71 @@ mod tests {
         assert!(d.contains("-   2 b"), "删除行带旧行号");
         assert!(d.contains("+   2 B"), "新增行带新行号");
         assert!(d.contains("@@"));
+    }
+
+    /// 三种拒绝各说各的：没读过（含删过）、读后被外部改过、要改的行没读过；
+    /// 同一版本的几段合并成覆盖，整文件标记恒够
+    #[tokio::test]
+    async fn the_guard_judges_version_first_then_ranges() {
+        let seen = |version: &str, ranges: Option<Vec<[usize; 2]>>| Seen {
+            version: version.into(),
+            ranges,
+            exists: true,
+        };
+
+        let (dir, _root, ctx) = guarded(vec![]);
+        let error = coverage_of(&ctx, dir.path()).unwrap_err();
+        assert!(error.contains("has not been read"), "{error}");
+
+        let (dir, _root, ctx) = guarded(vec![Seen::deleted()]);
+        let error = coverage_of(&ctx, dir.path()).unwrap_err();
+        assert!(
+            error.contains("has not been read"),
+            "删过等于没看过: {error}"
+        );
+
+        let (dir, _root, ctx) = guarded(vec![seen("stale", None)]);
+        let error = coverage_of(&ctx, dir.path()).unwrap_err();
+        assert!(error.contains("modified since"), "{error}");
+
+        // 同一版本、只读过 1-2：整文件覆盖不够，1-2 够，并上 3-3 就够
+        let version = content_version(b"l1\nl2\nl3\n");
+        let (dir, _root, ctx) = guarded(vec![seen(&version, Some(vec![[1, 2]]))]);
+        let cov = coverage_of(&ctx, dir.path()).unwrap();
+        let error = require(&cov, &[[1, 3]], &DefaultPrompt).unwrap_err();
+        assert!(error.contains("3-3"), "要点名没读过的行区间: {error}");
+        assert!(require(&cov, &[[1, 2]], &DefaultPrompt).is_ok());
+
+        // 夹在中间没读过的段与两头没读过的段都点名
+        assert_eq!(
+            uncovered(&[[1, 10]], &[[3, 4], [7, 8]]),
+            vec![(1, 2), (5, 6), (9, 10)]
+        );
+        assert_eq!(
+            uncovered(&[[1, 10]], &[[1, 10]]),
+            Vec::<(usize, usize)>::new()
+        );
+        assert_eq!(
+            uncovered(&[[1, 0]], &[]),
+            Vec::<(usize, usize)>::new(),
+            "空文件没有要覆盖的行"
+        );
+
+        let (dir, _root, ctx) = guarded(vec![
+            seen(&version, Some(vec![[1, 2]])),
+            seen(&version, Some(vec![[3, 3]])),
+        ]);
+        let cov = coverage_of(&ctx, dir.path()).unwrap();
+        assert!(
+            require(&cov, &[[1, 3]], &DefaultPrompt).is_ok(),
+            "同版本的几段合并成全文"
+        );
+
+        let (dir, _root, ctx) = guarded(vec![seen(&version, None)]);
+        let cov = coverage_of(&ctx, dir.path()).unwrap();
+        assert!(
+            require(&cov, &[[1, 3]], &DefaultPrompt).is_ok(),
+            "整文件标记恒够"
+        );
     }
 }

@@ -13,15 +13,18 @@ import { entriesOf } from './history.ts'
 import type { AgentEvent } from '../../api/generated/AgentEvent.ts'
 import type { AgentHistoryPageView } from '../../api/generated/AgentHistoryPageView.ts'
 import type { ContentBlockView } from '../../api/generated/ContentBlockView.ts'
+import type { MessageKind } from '../../api/generated/MessageKind.ts'
+import type { MessageRole } from '../../api/generated/MessageRole.ts'
 import type { MessageView } from '../../api/generated/MessageView.ts'
 
-/** 造一条协议消息：sender 决定归到谁，kind 决定语义类别 */
+/** 造一条协议消息：role 决定模型那一侧的说话人，kind 决定语义类别 */
 function message(
-  kind: 'user' | 'assistant',
+  role: MessageRole,
   content: ContentBlockView[],
+  kind: MessageKind = 'conversation',
 ): MessageView {
   return {
-    sender: kind === 'assistant' ? 'wem' : 'user',
+    role,
     kind,
     content,
     created_at_ms: 0,
@@ -250,6 +253,51 @@ test('key 取自协议身份：重建多少次，条目身份都一样', () => {
     first.map((entry) => entry.id),
     ['m1', 'm2', 'toolu_1'],
   )
+})
+
+test('摘要替身与机器心跳不进对话流：compact / task / task_progress / timer', () => {
+  const hidden: MessageKind[] = ['compact', 'task', 'task_progress', 'timer']
+  const page: AgentHistoryPageView = {
+    next_cursor: null,
+    entries: hidden.map((kind, index) => ({
+      type: 'message',
+      seq: index + 1,
+      message: message('user', [{ type: 'text', text: `hidden-${kind}` }], kind),
+    })),
+  }
+  assert.deepEqual(entriesOf(page), [])
+})
+
+test('notice / sub_agent 与业务标签落成系统提示行，正文取 Text 块', () => {
+  const page: AgentHistoryPageView = {
+    next_cursor: null,
+    entries: [
+      {
+        type: 'message',
+        seq: 1,
+        message: message('user', [{ type: 'text', text: '连接已恢复' }], 'notice'),
+      },
+      {
+        type: 'message',
+        seq: 2,
+        message: message(
+          'user',
+          [{ type: 'text', text: '[sub agent 检索员] 找到了三个候选' }],
+          'sub_agent',
+        ),
+      },
+      {
+        type: 'message',
+        seq: 3,
+        message: message('user', [{ type: 'text', text: '将来加的来源' }], 'future_label'),
+      },
+    ],
+  }
+  assert.deepEqual(entriesOf(page), [
+    { kind: 'notice', id: 'm1', text: '连接已恢复' },
+    { kind: 'notice', id: 'm2', text: '[sub agent 检索员] 找到了三个候选' },
+    { kind: 'notice', id: 'm3', text: '将来加的来源' },
+  ])
 })
 
 test('工具失败默认展开；历史回填带上 task_id（协议 ToolResult.task_id）；渲染端不记时长', () => {

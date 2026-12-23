@@ -115,7 +115,8 @@ impl Catalog {
             .config
             .clone()
             .for_turn(entry.model.clone(), temperature, thinking.level)
-            .with_prompt_cache_key(prompt_cache_key);
+            .with_prompt_cache_key(prompt_cache_key)
+            .with_tool_updates(entry.capabilities.tool_updates);
         let api: Arc<dyn ModelApi> = Arc::new(Endpoint {
             id: entry.info.id.clone(),
             base_url: entry.info.base_url.clone(),
@@ -137,9 +138,10 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::agent::catalog::declaration::ModelInfo;
-    use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
+    use crate::agent::config::{EffectiveThinking, SessionAgentSettings, ThinkingLayer};
     use wem_agent_core::model::ThinkingLevel::{self, High, Low, Medium, Off};
-    use wem_agent_core::model::{EndpointConfig, ModelApiFactory, ModelApiKind};
+    use wem_provider::ModelApiFactory;
+    use wem_provider::{EndpointConfig, ModelApiKind};
 
     /// 路由选择：候选 = 路由列出的端点里声明了这个模型的那几家（顺序不变），第一家
     /// 失败就换下一家，成功的那家报自己的名字
@@ -280,6 +282,7 @@ mod tests {
                 },
                 thinking_levels: vec![Medium, High],
                 cost: wem_agent_core::model::ModelCost::default(),
+                tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
             }),
         }];
 
@@ -307,9 +310,9 @@ mod tests {
             // 会话没设：跟随模型自己的默认
             (None, High, High, ThinkingLayer::Model),
         ] {
-            let config = AgentConfig {
+            let config = SessionAgentSettings {
                 thinking: session,
-                ..AgentConfig::default()
+                ..SessionAgentSettings::default()
             };
             let resolved = registry
                 .resolve_turn("", config.temperature, config.thinking, None)
@@ -336,9 +339,41 @@ mod tests {
         );
         assert_eq!(
             registry
-                .resolve_window(&AgentConfig::default())
+                .resolve_window(&SessionAgentSettings::default())
                 .thinking_levels,
             vec![Off, Medium, High]
+        );
+    }
+
+    /// 每轮造接口的 EndpointConfig 带上选中模型声明的 tool_updates，不是按协议猜
+    #[test]
+    fn a_turn_endpoint_config_carries_the_model_tool_update_capability() {
+        use wem_agent_core::model::ToolUpdateSupport;
+
+        #[derive(Default)]
+        struct Recording(std::sync::Mutex<Vec<ToolUpdateSupport>>);
+        impl ModelApiFactory for Recording {
+            fn build(&self, _: ModelApiKind, config: &EndpointConfig) -> Arc<dyn ModelApi> {
+                self.0
+                    .lock()
+                    .expect("测试替身的锁未被毒化")
+                    .push(config.tool_updates);
+                Arc::new(Stub(Ok("hello")))
+            }
+        }
+
+        let mut endpoint = routed_endpoint("resp", "https://resp.invalid", &[]);
+        endpoint.1.protocol = ModelApiKind::Responses;
+        let mut model = crate::agent::catalog::declaration::test_model("m", None);
+        model.capabilities.as_mut().expect("能力").tool_updates = ToolUpdateSupport::AdditionOnly;
+        endpoint.1.models = vec![model];
+        let recording = Arc::new(Recording::default());
+        let registry =
+            Catalog::from_endpoints_with(vec![endpoint], recording.clone()).expect("registry");
+        registry.resolve_turn("", None, None, None).expect("解析");
+        assert_eq!(
+            *recording.0.lock().expect("测试替身的锁未被毒化"),
+            vec![ToolUpdateSupport::AdditionOnly]
         );
     }
 }

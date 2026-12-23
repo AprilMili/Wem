@@ -2,6 +2,7 @@
 
 use crate::agent::events::AgentUpdate;
 use crate::agent::permission::{Decision, DecisionReason, ToolFacts};
+use crate::agent::runtime::prompt_text::PromptText;
 use crate::agent::runtime::tool_batch::PendingToolCall;
 use crate::agent::tools::{AgentToolSet, ToolEntry};
 
@@ -70,8 +71,8 @@ pub(super) enum Refusal {
         message: String,
         reason: DecisionReason,
     },
-    /// 本步工具集里没有这个工具（带的说明由业务出词，None = 内核只报不存在）
-    Unknown(Option<String>),
+    /// 本步工具集里没有这个工具（说明由业务的文案出口出词，内核不认识具体工具名）
+    Unknown(String),
     /// 参数解析或语义校验没过
     Invalid(String),
 }
@@ -177,13 +178,14 @@ impl ToolGate {
             let Some(entry) = known else {
                 let available: Vec<String> =
                     tool_set.defs().iter().map(|def| def.name.clone()).collect();
-                let hint = self
-                    .components
-                    .surface
-                    .explain_unknown(&call.name, &available);
                 scheduled.push(Scheduled::Refused {
                     call,
-                    refusal: Refusal::Unknown(hint),
+                    refusal: Refusal::Unknown(self.components.prompt.text(
+                        PromptText::UnknownTool {
+                            name: &call.name,
+                            available: &available,
+                        },
+                    )),
                     footprint: ToolFootprint::default(),
                 });
                 continue;

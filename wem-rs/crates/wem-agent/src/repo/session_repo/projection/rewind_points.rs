@@ -2,7 +2,7 @@
 
 use wem_db::{RepoError, SessionStore};
 
-use wem_agent_core::model::vocabulary::ContentBlock;
+use wem_agent_core::model::vocabulary::{ContentBlock, Role};
 
 use crate::agent::message::{AgentMessage, MessageKind};
 use crate::agent::storage::history::HistoryAction;
@@ -128,26 +128,24 @@ pub fn rewind_candidates(
     for row in display_rows(&rows, &actions) {
         pairs.observe(&row.message);
         let message = &row.message;
-        if !matches!(message.kind(), MessageKind::User | MessageKind::Assistant) {
+        // 回退点落在「谁说了句话」的地方：工具往返不是说话，压缩摘要与环境都不是
+        if message.kind() != &MessageKind::Conversation || message.has_tool_result() {
             continue;
         }
         if !pairs.complete() {
             continue;
         }
-        let prefix = if message.kind() == &MessageKind::User {
-            "用户"
-        } else {
-            "助手"
+        // 消息只有用户与助手两种角色；别的角色只会来自来历不明的行，不当回退点
+        let (prefix, point_kind) = match message.role() {
+            Role::User => ("用户", RewindPointKind::UserMessage),
+            Role::Assistant => ("助手", RewindPointKind::AssistantMessage),
+            Role::System => continue,
         };
         let preview = message.text_content().unwrap_or("（无文本预览）").trim();
         let target_seq = row.seq;
         let point = RewindPoint {
             id: format!("seq-{target_seq}"),
-            kind: if message.kind() == &MessageKind::User {
-                RewindPointKind::UserMessage
-            } else {
-                RewindPointKind::AssistantMessage
-            },
+            kind: point_kind,
             created_at: row.created_at.clone(),
             label: format!("{prefix}：{}", crate::text::truncate_chars(preview, 80)),
             snapshot_point: None,
@@ -193,14 +191,14 @@ mod tests {
     use super::{
         REWIND_POINT_LIMIT, rewind_candidates, rewind_target_visible, tool_pairs_complete,
     };
-    use crate::agent::message::{AgentMessage, MessageSender};
+    use crate::agent::message::AgentMessage;
     use crate::agent::storage::history::HistoryWrite;
     use wem_agent_core::model::vocabulary::ContentBlock;
     use wem_db::Db;
 
     /// 回退动作写下的装饰行：正文为空，不参与「视图里还剩哪些对话」的断言
     fn empty_notice() -> AgentMessage {
-        AgentMessage::notice(MessageSender::new(MessageSender::SYSTEM), "")
+        AgentMessage::notice("")
     }
 
     /// 视图里的对话正文：空正文（回退动作的装饰行）不算对话内容
@@ -306,24 +304,19 @@ mod tests {
         let db = crate::repo::init_memory_db();
 
         // 一轮完整工具交互：assistant tool_use + tool_result
-        let use_msg = AgentMessage::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            vec![ContentBlock::ToolUse {
-                id: "call_1".into(),
-                name: "read_file".into(),
-                input: serde_json::json!({}),
-            }],
-        );
-        let result_msg = AgentMessage::tool_results(
-            MessageSender::new(MessageSender::TOOL),
-            vec![ContentBlock::ToolResult {
-                tool_use_id: "call_1".into(),
-                content: vec![ContentBlock::Text { text: "ok".into() }],
-                is_error: false,
-                artifact: None,
-                task_id: None,
-            }],
-        );
+        let use_msg = AgentMessage::assistant_blocks(vec![ContentBlock::ToolUse {
+            id: "call_1".into(),
+            name: "read_file".into(),
+            input: serde_json::json!({}),
+        }]);
+        let result_msg = AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+            tool_use_id: "call_1".into(),
+            content: vec![ContentBlock::Text { text: "ok".into() }],
+            is_error: false,
+            artifact: None,
+            task_id: None,
+            tags: Vec::new(),
+        }]);
         let seq_user = append(&db, "s1", Some("s1"), &AgentMessage::user("hi"), "t").unwrap();
         let seq_use = append(&db, "s1", Some("s1"), &use_msg, "t").unwrap();
         let seq_result = append(&db, "s1", Some("s1"), &result_msg, "t").unwrap();

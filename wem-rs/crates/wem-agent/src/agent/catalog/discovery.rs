@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use wem_agent_core::model::ModelApiKind;
+use wem_provider::ModelApiKind;
 
 use super::declaration::EndpointInfo;
 
@@ -97,7 +97,7 @@ impl Probe<'_> {
     fn get(&self, url: &str) -> reqwest::RequestBuilder {
         let mut req = self.http.get(url).header("Accept", "application/json");
         for (k, v) in self.headers {
-            if let Some(value) = wem_agent_core::model::http::resolve_session_placeholder(v, None) {
+            if let Some(value) = wem_provider::http::resolve_session_placeholder(v, None) {
                 req = req.header(k, value);
             }
         }

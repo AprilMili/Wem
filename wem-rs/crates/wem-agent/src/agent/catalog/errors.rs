@@ -3,7 +3,8 @@
 //! 文案是产品的一部分：点名写的是什么、点名列可用的清单、点名缺的是哪一项，只在这里
 //! 写一次。判断「有没有」不在这里（在 catalog 的索引与 resolve 的规则里）。
 
-use wem_agent_core::model::{EndpointConfig, ModelCapabilities, ThinkingLevel};
+use wem_agent_core::model::{ModelCapabilities, ThinkingLevel};
+use wem_provider::EndpointConfig;
 
 use super::declaration::{EndpointInfo, ModelInfo};
 use super::model_catalog::Catalog;

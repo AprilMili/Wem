@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::sessions::MAIN_AGENT_ID;
 
-/// 元数据通道的容量：一次名册、队列或工具面变化发一条信号，转发任务收到就重推全量，
+/// 元数据通道的容量：一次名册、队列或工具集变化发一条信号，转发任务收到就重推全量，
 /// 慢的订阅者落后了也是直接补发当前投影——这里只需要容得下一轮对话里的变化次数
 const METADATA_CAPACITY: usize = 64;
 

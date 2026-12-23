@@ -37,15 +37,14 @@ pub fn load_messages_after(
     Ok(parse_messages(store.messages_after(agent_id, after_seq)?))
 }
 
-/// 最近 limit 条带工具块的消息（assistant 的 tool_use、tool_result 的结果），新的在前。
-/// 事件补发按调用 id 回消息记录取正文时用：能被补发的调用都在事件环里，只读环够得着
-/// 的这一段，更早的历史不必整份读进来
-pub fn load_recent_tool_calls(
+/// 最近 limit 条消息，新的在前。事件补发按调用 id 回消息记录取正文时用：能被补发
+/// 的调用都在事件环里，只读环够得着的一段，更早的历史不必整份读进来
+pub fn load_recent_messages(
     store: &dyn SessionStore,
     agent_id: &str,
     limit: usize,
 ) -> Result<Vec<LoadedMessage>, RepoError> {
-    Ok(parse_messages(store.recent_tool_calls(agent_id, limit)?))
+    Ok(parse_messages(store.recent_messages(agent_id, limit)?))
 }
 
 /// 一行 → 一条消息。损坏行要告警：静默跳过会留下孤儿 tool_use（协议 400）且无从排查

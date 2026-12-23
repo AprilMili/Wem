@@ -66,7 +66,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         name,
         summary,
         run_state,
-        config,
+        settings,
         thinking: _,
         thinking_levels: _,
         history,
@@ -74,7 +74,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         last_seq,
         pending_approval,
         pending_question,
-        usage,
+        context_report,
         last_run,
     } = view;
     AgentSnapshotView {
@@ -85,7 +85,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         name: name.clone(),
         summary: summary.clone(),
         run_state: run_state.map(run_state_view),
-        config: agent_config_view(config),
+        config: agent_config_view(settings),
         history: history_page_view(history),
         stream_epoch: stream_epoch.clone(),
         last_seq: *last_seq,
@@ -93,7 +93,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         resumed_from: None,
         pending_approval: pending_approval.as_ref().map(approval_view),
         pending_question: pending_question.as_ref().map(question_request_view),
-        usage: usage_view(usage),
+        usage: usage_view(context_report),
         last_run: last_run.as_ref().map(run_ended_view),
     }
 }
@@ -119,18 +119,22 @@ fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunSt
     }
 }
 
-/// 用量观测 → 线上快照：只出六个数。分账与采样历史在 ContextSnapshot 与
-/// Usage 事件里各有一份归属，快照不带它们
-fn usage_view(samples: &wem_agent_core::agent::runtime::UsageSamples) -> AgentUsageSnapshotView {
+/// 上下文报告 → 线上快照的用量：只出六个数（最近一次上报与占用、预算）。分段、
+/// 采样历史与压缩状态在 agent.context 的快照里，这里不带
+fn usage_view(report: &wem_agent_core::agent::runtime::ContextReport) -> AgentUsageSnapshotView {
     AgentUsageSnapshotView {
         // 没有样本就是 null：不拿 0 冒充一次测量（界面据此不显示数字）
-        input_tokens: samples.last_usage.map(|usage| usage.input_tokens),
-        output_tokens: samples.last_usage.map(|usage| usage.output_tokens),
-        cached_input_tokens: samples.last_usage.map(|usage| usage.cached_input_tokens),
-        cache_creation_input_tokens: samples
-            .last_usage
+        input_tokens: report.recent_usage.last().map(|usage| usage.input_tokens),
+        output_tokens: report.recent_usage.last().map(|usage| usage.output_tokens),
+        cached_input_tokens: report
+            .recent_usage
+            .last()
+            .map(|usage| usage.cached_input_tokens),
+        cache_creation_input_tokens: report
+            .recent_usage
+            .last()
             .map(|usage| usage.cache_creation_input_tokens),
-        context_used: samples.used,
-        context_max: samples.max,
+        context_used: report.used.total,
+        context_max: report.budget_tokens,
     }
 }

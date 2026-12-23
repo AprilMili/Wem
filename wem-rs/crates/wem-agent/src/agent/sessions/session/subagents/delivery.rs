@@ -128,7 +128,6 @@ impl Session {
             };
             AgentRuntime::deliver(
                 &runtime,
-                &self.id,
                 Delivery {
                     input: notice.source.clone().queued(msg, mode),
                     request_id: None,
@@ -138,28 +137,32 @@ impl Session {
             )
             .await?
         } else {
-            // 休眠：从 agents 恢复配置、重放消息历史恢复窗口，再走统一入口。
+            // 休眠：从登记行恢复设置与出生事实、重放消息历史恢复窗口，再走统一入口。
+            // 名单是出生时定稿的那一份；唤醒也是一次出生，出生检查有 Error（名单不在册、
+            // 角色拿不到、模型解不出）就不重建，错回到投递方
             let history = self.deps.agent_message_log(&agent_id);
-            let config = self
+            let record = self
                 .deps
                 .db
                 .as_ref()
-                .and_then(|db| crate::repo::agent_repo::get_config(db, &agent_id))
-                .ok_or_else(|| format!("子 Agent {agent_id} 缺少当前配置"))?;
+                .and_then(|db| crate::repo::agent_repo::get_record(db, &agent_id))
+                .ok_or_else(|| format!("子 Agent {agent_id} 缺少登记行"))?;
+            let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+            self.check_sub_agent_birth(&agent_id, &record.settings, &record.birth, None, &catalog)?;
             let viewed = history.effective_messages()?;
             let runtime = self
                 .build_sub_runtime(
                     agent_id.clone(),
-                    config,
+                    record.settings,
+                    record.birth,
                     viewed,
                     Arc::new(entry.event_tx.clone()),
                 )
-                .await
+                .await?
                 .runtime()
                 .clone();
             let outcome = AgentRuntime::deliver(
                 &runtime,
-                &self.id,
                 Delivery {
                     input: notice.source.clone().queued(msg, DeliveryTiming::NextTurn),
                     request_id: None,

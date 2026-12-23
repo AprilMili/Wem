@@ -1,9 +1,9 @@
-//! 会话的入线投影：创建会话的能力配置、思考档位、投递档位、审批与提问回执、
+//! 会话的入线投影：创建会话的登记行（会话级设置 + 出生事实）、思考档位、投递档位、审批与提问回执、
 //! 用户上下文。
 
 use wem_agent_core::model::ThinkingLevel;
 
-use wem_agent::agent::config::AgentConfig;
+use wem_agent::agent::config::AgentRecord;
 use wem_agent::agent::inbox::DeliveryTiming;
 use wem_agent::agent::permission::{ApprovalDecision, RuleValue};
 use wem_protocol::settings::ThinkingLevelConfig;
@@ -13,9 +13,11 @@ use wem_protocol::wire::agent::session::CreateSessionRequest;
 
 // ─── 会话创建 ──────────────────────────────────────────────────
 
-/// sessions.create 的请求 → 会话的能力配置。可选字段覆盖缺省，空串按「没设」
-/// 处理（system_prompt 空串等于恢复默认）
-pub(crate) fn agent_config(request: CreateSessionRequest) -> AgentConfig {
+/// sessions.create 的请求 → 主 agent 的登记行。会话级设置与出生事实各归各家：
+/// model / temperature / thinking / enabled_sources / global 进设置，system_prompt /
+/// folder / allowed_tools 进出生事实。可选字段覆盖缺省，空串按「没设」处理
+///（system_prompt 空串等于恢复默认）
+pub(crate) fn agent_record(request: CreateSessionRequest) -> AgentRecord {
     let CreateSessionRequest {
         model,
         temperature,
@@ -26,34 +28,35 @@ pub(crate) fn agent_config(request: CreateSessionRequest) -> AgentConfig {
         thinking,
         enabled_sources,
     } = request;
-    let mut config = AgentConfig::default();
+    let mut record = AgentRecord::default();
     if let Some(model) = model {
-        config.model = model;
+        record.settings.model = model;
     }
     if let Some(temperature) = temperature {
-        config.temperature = Some(temperature);
+        record.settings.temperature = Some(temperature);
     }
     if let Some(prompt) = system_prompt {
-        config.system_prompt_override = if prompt.is_empty() {
+        record.birth.system_prompt_override = if prompt.is_empty() {
             None
         } else {
             Some(prompt)
         };
     }
     if let Some(folder) = folder {
-        config.working_dir = std::path::PathBuf::from(folder);
+        record.birth.working_dir = std::path::PathBuf::from(folder);
     }
     if let Some(tools) = allowed_tools {
-        config.allowed_tools = tools;
+        // 空列表等于没点名（全部工具）：「没有」不写成空
+        record.birth.allowed_tools = (!tools.is_empty()).then_some(tools);
     }
     if global.unwrap_or(false) {
-        config.is_global = true;
+        record.settings.is_global = true;
     }
-    config.thinking = thinking.map(thinking_level);
+    record.settings.thinking = thinking.map(thinking_level);
     if let Some(sources) = enabled_sources {
-        config.enabled_sources = sources;
+        record.settings.enabled_sources = sources;
     }
-    config
+    record
 }
 
 /// 思考档位四档一一对应（线上 → 内核）。非法值到不了这里：serde 在解参数时就拒了

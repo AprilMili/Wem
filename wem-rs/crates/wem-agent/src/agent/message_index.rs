@@ -4,15 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::agent::message::MessageKind;
-
-use crate::agent::message::AgentMessage;
+use crate::agent::message::{AgentMessage, MessageKind};
 
 #[derive(Debug, Clone, Default)]
 pub struct MessageIndex {
     pub message_count: usize,
     pub by_kind: BTreeMap<MessageKind, usize>,
-    pub by_sender: BTreeMap<String, usize>,
 }
 
 impl MessageIndex {
@@ -21,10 +18,6 @@ impl MessageIndex {
         for message in messages {
             index.message_count += 1;
             *index.by_kind.entry(message.kind().clone()).or_default() += 1;
-            *index
-                .by_sender
-                .entry(message.sender().as_str().to_string())
-                .or_default() += 1;
         }
         index
     }
@@ -33,21 +26,14 @@ impl MessageIndex {
 #[cfg(test)]
 mod tests {
     use super::MessageIndex;
-    use crate::agent::message::MessageKind;
-    use crate::agent::message::MessageSender;
+    use crate::agent::message::{AgentMessage, MessageKind};
     use crate::agent::message_label;
 
-    use crate::agent::message::AgentMessage;
-
     #[test]
-    fn classifies_custom_senders_and_kinds() {
+    fn classifies_custom_and_builtin_kinds() {
         let messages = [
-            AgentMessage::notice(MessageSender::source("shell"), ""),
-            AgentMessage::custom(
-                MessageSender::source("shell"),
-                message_label::SUB_AGENT_REPORT,
-                "",
-            ),
+            AgentMessage::notice(""),
+            AgentMessage::custom(message_label::SUB_AGENT_REPORT, ""),
         ];
         let index = MessageIndex::from_messages(&messages);
 
@@ -57,6 +43,5 @@ mod tests {
             index.by_kind[&MessageKind::Custom(message_label::SUB_AGENT_REPORT.into())],
             1
         );
-        assert_eq!(index.by_sender["source:shell"], 2);
     }
 }

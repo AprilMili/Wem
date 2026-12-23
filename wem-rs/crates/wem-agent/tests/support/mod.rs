@@ -17,9 +17,9 @@ use futures::{StreamExt, stream};
 use wem_agent::agent::catalog::Catalog;
 use wem_agent_core::model::vocabulary::Usage;
 use wem_agent_core::model::{
-    EndpointConfig, GenerationEvent, GenerationEventStream, GenerationStream, ModelApi,
-    ModelApiError,
+    GenerationEvent, GenerationEventStream, GenerationStream, ModelApi, ModelApiError,
 };
+use wem_provider::EndpointConfig;
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
@@ -199,6 +199,7 @@ pub fn mock_catalog_with_windows(provider: Arc<MockProtocol>, models: &[(&str, u
                     },
                     thinking_levels: Vec::new(),
                     cost: wem_agent_core::model::ModelCost::default(),
+                    tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
                 }),
                 thinking: None,
             },

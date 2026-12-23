@@ -118,8 +118,12 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
       return { ...ctx, pendingQuestions: ev.questions }
     case 'system_notice':
       return { ...ctx, lastNotice: `ℹ ${ev.text}` }
-    case 'usage':
-      return { ...ctx, usage: { used: ev.context_used, max: ev.context_max } }
+    case 'usage_reported':
+      // 桌面端不记 token 账：回报只给统计页与终端
+      return ctx
+    case 'context_changed':
+      // 信号自带小数字：占用与预算直接写，不另查快照
+      return { ...ctx, usage: { used: ev.used.total, max: ev.budget_tokens } }
     case 'phase_changed': {
       switch (ev.phase) {
         case 'cancelling':
@@ -144,7 +148,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
     }
     case 'retry':
       // 模型调用失败正在退避：状态行说明第几次、等多久、为什么，别显得卡死。
-      // 结果由成功后的增量 / 下一个 retry / 最终 error 交代（usage 与队列记账不擦它）
+      // 结果由成功后的增量 / 下一个 retry / 最终 error 交代（usage_reported 与队列记账不擦它）
       return {
         ...ctx,
         activity: `模型调用失败，${Math.max(1, Math.round(ev.delay_ms / 1000))}s 后重试（${ev.attempt}/${ev.max_attempts}）：${ev.reason}`,

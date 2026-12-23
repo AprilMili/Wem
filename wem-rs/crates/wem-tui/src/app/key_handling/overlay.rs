@@ -261,6 +261,8 @@ mod tests {
             session_id: "session-1".into(),
             agent_id: "main".into(),
             model: "test".into(),
+            step: None,
+            generation: 0,
             entries: vec![
                 wem_protocol::wire::agent::context::ContextEntryView::System("system".into()),
                 wem_protocol::wire::agent::context::ContextEntryView::Message(
@@ -270,21 +272,25 @@ mod tests {
             stats: wem_protocol::wire::agent::context::ContextEntryStatsView {
                 environment_count: 1,
                 message_count: 1,
-                message_by_kind: vec![(wem_protocol::wire::agent::message::MessageKind::User, 1)],
-                message_by_sender: vec![("user".into(), 1)],
+                message_by_kind: vec![(
+                    wem_protocol::wire::agent::message::MessageKind::new(
+                        wem_protocol::wire::agent::message::MessageKind::CONVERSATION,
+                    ),
+                    1,
+                )],
             },
-            tokens: wem_protocol::wire::agent::context::ContextTokenUsageView {
+            used: wem_protocol::wire::agent::context::ContextUsedView {
                 system: 2,
-                tools: 0,
-                runtime: 0,
                 messages: 8,
                 total: 10,
-                budget: 100,
-                tools_over_budget: false,
+                ..Default::default()
             },
+            budget_tokens: 100,
             compact: wem_protocol::wire::agent::context::CompactStatus::Idle,
-            last_usage: Default::default(),
             recent_usage: Vec::new(),
+            segments: Vec::new(),
+            history: wem_protocol::wire::agent::context::CompactionHistoryView::default(),
+            warnings: Vec::new(),
         }
     }
 

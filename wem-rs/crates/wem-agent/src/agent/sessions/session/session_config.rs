@@ -1,15 +1,14 @@
-//! 配置落库：模型、思考档位、来源开关与持久化
+//! 会话级设置的落库：模型、思考档位、来源开关与持久化。出生事实不在这里改——
+//! 它出生时定下，运行中不动
 //!
 //! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
 //! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
 
-use std::sync::Arc;
-
+use wem_agent_core::agent::tools::AgentToolSet;
 use wem_agent_core::model::ThinkingLevel;
 
-use crate::agent::config::AgentConfig;
+use crate::agent::config::{AgentRecord, SessionAgentSettings};
 use crate::agent::sessions::MAIN_AGENT_ID;
-use crate::agent::tools::ToolSurface;
 use crate::repo::agent_repo::main_agent_key;
 
 use super::state::Session;
@@ -18,7 +17,7 @@ impl Session {
     /// 切换模型。agent_id 缺省（或 main）= 主 agent；其余按现有寻址规则
     ///（id 或派发时给的名字）解析成子 agent 成员。
     ///
-    /// 生效时机是下一轮：每轮开头的 resolve_turn_model 重新读 config，本轮
+    /// 生效时机是下一轮：每轮开头的 resolve_turn_model 重新读设置，本轮
     /// 已冻结的模型与窗口不变——所以这里既不打断运行中的一轮，也不为它失败
     /// 回滚。成功后推一次元数据，roster 里的 model 随之更新（界面芯片跟上）
     pub async fn set_agent_model(
@@ -48,8 +47,8 @@ impl Session {
     }
 
     /// 模型名的唯一入口校验：空串落全局默认，未注册、裸模型名多端点歧义当场拒绝
-    /// （配置里留一个解析不了的名字，之后每轮都只是「模型未注册」的失败轮）。
-    /// `<端点>/<模型>` 与唯一的裸模型名都认，落回配置的是能唯一指到那个模型的最短
+    /// （设置里留一个解析不了的名字，之后每轮都只是「模型未注册」的失败轮）。
+    /// `<端点>/<模型>` 与唯一的裸模型名都认，落回设置的是能唯一指到那个模型的最短
     /// 写法（全目录只一家声明时是裸模型名，多家声明同一模型时是 `<端点>/<模型>`）
     fn registered_model(&self, model: String) -> Result<String, String> {
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
@@ -60,22 +59,22 @@ impl Session {
 
     async fn set_main_model(&self, model: String) -> Result<(), String> {
         let key = main_agent_key(&self.id);
-        let old_config = self
-            .config_of(&key)
-            .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
-        let mut new_config = old_config.clone();
-        new_config.model = model;
-        if let Err(error) = self.persist_main_config(&new_config) {
-            self.remember_config(&key, &old_config);
+        let old_settings = self
+            .settings_of(&key)
+            .ok_or_else(|| "会话缺少主 agent 设置".to_string())?;
+        let mut new_settings = old_settings.clone();
+        new_settings.model = model;
+        if let Err(error) = self.persist_main_settings(&new_settings) {
+            self.remember_settings(&key, &old_settings);
             return Err(error);
         }
-        self.remember_config(&main_agent_key(&self.id), &new_config);
+        self.remember_settings(&main_agent_key(&self.id), &new_settings);
         self.runtime().lock().await.announce_context_budget().await;
         Ok(())
     }
 
-    /// 子 agent 的模型切换：有运行时改内存配置并落库（失败回滚）；休眠成员
-    ///（runtime 已销毁）直接写库，唤醒时按库里那份配置重建运行时
+    /// 子 agent 的模型切换：有运行时改内存设置并落库（失败回滚）；休眠成员
+    ///（runtime 已销毁）直接写库，唤醒时按库里那份设置重建运行时
     async fn set_sub_model(&self, agent_id: &str, model: String) -> Result<(), String> {
         let entry = self
             .sub_agents
@@ -87,31 +86,32 @@ impl Session {
             // 锁纪律（同 set_source_enabled）：rt 锁只包住「读旧值 + 写新值」，
             // 落库在锁外——持久层 IO 不占运行时锁，失败再取锁回滚
             Some(runtime) => {
-                let old_config = self
-                    .config_of(agent_id)
-                    .ok_or_else(|| format!("agent {agent_id} 缺少登记配置"))?;
-                let mut new_config = old_config.clone();
-                new_config.model = model;
-                if let Err(error) = self.persist_agent_config(agent_id, &new_config) {
-                    self.remember_config(agent_id, &old_config);
+                let old_settings = self
+                    .settings_of(agent_id)
+                    .ok_or_else(|| format!("agent {agent_id} 缺少登记设置"))?;
+                let mut new_settings = old_settings.clone();
+                new_settings.model = model;
+                if let Err(error) = self.persist_agent_settings(agent_id, &new_settings) {
+                    self.remember_settings(agent_id, &old_settings);
                     return Err(error);
                 }
-                self.remember_config(agent_id, &new_config);
+                self.remember_settings(agent_id, &new_settings);
                 runtime.lock().await.announce_context_budget().await;
                 Ok(())
             }
-            // 休眠：库里那份配置就是它的全部状态，写进去即等于换了模型。
+            // 休眠：库里那份设置就是它的全部状态，写进去即等于换了模型。
             // 没有运行时就没有事件流，新预算由唤醒那一轮的 Usage 广播
             None => {
                 let Some(db) = self.deps.db.as_ref() else {
                     return Err(format!("agent {agent_id} 已休眠，且无持久层可写入模型"));
                 };
-                let mut config = crate::repo::agent_repo::get_config(db, agent_id)
-                    .ok_or_else(|| format!("agent {agent_id} 缺少登记配置"))?;
-                config.model = model;
-                crate::repo::agent_repo::set_config(db, agent_id, &config)?;
+                let mut settings = crate::repo::agent_repo::get_record(db, agent_id)
+                    .map(|record| record.settings)
+                    .ok_or_else(|| format!("agent {agent_id} 缺少登记设置"))?;
+                settings.model = model;
+                crate::repo::agent_repo::set_settings(db, agent_id, &settings)?;
                 // 休眠成员也要进表：唤醒前路由与投影按 id 读它
-                self.remember_config(agent_id, &config);
+                self.remember_settings(agent_id, &settings);
                 Ok(())
             }
         }
@@ -127,24 +127,28 @@ impl Session {
             .await
             .ok_or_else(|| "会话正在关闭，不能切换思考档位".to_string())?;
         let key = main_agent_key(&self.id);
-        let old_config = self
-            .config_of(&key)
-            .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
-        let mut new_config = old_config.clone();
-        new_config.thinking = thinking;
-        if let Err(error) = self.persist_main_config(&new_config) {
-            self.remember_config(&key, &old_config);
+        let old_settings = self
+            .settings_of(&key)
+            .ok_or_else(|| "会话缺少主 agent 设置".to_string())?;
+        let mut new_settings = old_settings.clone();
+        new_settings.thinking = thinking;
+        if let Err(error) = self.persist_main_settings(&new_settings) {
+            self.remember_settings(&key, &old_settings);
             return Err(error);
         }
-        self.remember_config(&main_agent_key(&self.id), &new_config);
+        self.remember_settings(&main_agent_key(&self.id), &new_settings);
         self.signal_metadata();
         Ok(())
     }
 
     // ─── 可选来源开关 ──────────────────────────
 
-    /// 启用或禁用当前 Agent 的可选来源。配置立即写入 Runtime 与 agents 表，
-    /// 但本 Step 已冻结的 ToolSet 不变，下一个 Step 重新解析。
+    /// 启用或禁用一个可选来源。开关是注册表里按本会话作用域记的状态（会话里每个
+    /// agent 的下一步都按它解析，别的会话不受影响）：这里拨注册表，并记进这个 agent
+    /// 的设置（重启后出生时再把设置里的开关推进注册表）。本 Step 已冻结的工具集
+    /// 不变，下一个 Step 重新解析。
+    /// agent_id 只决定按谁的名单与预算校验：出生名单点了这个来源的 agent 不许关——
+    /// 关掉开关也不会把它从名单里拿掉，报错说清楚而不是假装关了
     pub async fn set_source_enabled(
         &self,
         agent_id: &str,
@@ -175,125 +179,123 @@ impl Session {
             return Err(format!("来源 {source_id} 是核心能力，不能禁用"));
         }
 
-        // 锁纪律（同 agent_snapshot / clear）：rt 锁内只取快照，
+        // 锁纪律（同 agent_snapshot / clear）：rt 锁内只取快照（设置与出生名单），
         // cm 锁单独拿——压缩在 cm 锁内跨网络 await（最长 120s），嵌套持 rt 锁
         // 等 cm 会把 deliver / abort / 通知注入一起拖住
-        let old_config = {
+        let (old_settings, allowed, denied, tool_schema_budget_tokens) = {
             let _rt = runtime.lock().await;
-            self.config_of(agent_id).unwrap_or_default()
+            (
+                self.settings_of(agent_id).unwrap_or_default(),
+                _rt.allowed_tools.clone(),
+                _rt.denied_tools.clone(),
+                _rt.tool_schema_budget_tokens,
+            )
         };
-        let mut new_config = old_config.clone();
-        new_config
-            .enabled_sources
-            .retain(|current| current != source_id);
-        if enabled {
-            new_config.enabled_sources.push(source_id.to_string());
-        }
-        // 两份 schema 预算先后取齐：生效策略 = 会话覆盖，没有就用全局默认。
-        // 这里不假设 enabled_sources 与预算无关，新旧各算一次
-        let global_policy = crate::agent::sessions::settings::load(&self.deps.settings)
-            .context_policy
-            .clone();
-        let budget_of = |policy: &Option<wem_agent_core::agent::runtime::ContextPolicy>| {
-            policy
-                .clone()
-                .unwrap_or_else(|| global_policy.clone())
-                .tool_schema_budget_tokens
-        };
-        let old_budget = budget_of(&old_config.context_policy);
-        let new_budget = budget_of(&new_config.context_policy);
+        // 预算是出生档案里的那一个数：开关本身不动它，解析前后同一份
+        let budget = tool_schema_budget_tokens;
 
-        // surface 解析与校验都在锁外
-        // 新旧各用一个临时工具面（来源开关就是它读的那份名单）
-        let kind = crate::agent::sessions::role_of(agent_id);
-        let surface_old = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-            Arc::new(std::sync::RwLock::new(old_config.enabled_sources.clone())),
-            kind,
-        );
-        let surface_new = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-            Arc::new(std::sync::RwLock::new(new_config.enabled_sources.clone())),
-            kind,
-        );
-        let old_names = surface_old.names(&old_config.allowed_tools, &self.deps.tools);
-        let new_names = surface_new.names(&new_config.allowed_tools, &self.deps.tools);
-        let current_surface = crate::agent::tools::AgentToolSet::resolve(
+        // 解析与校验都在锁外；主 agent 的关联键是空串
+        let agent_key = if agent_id == MAIN_AGENT_ID {
+            String::new()
+        } else {
+            agent_id.to_string()
+        };
+        let current = AgentToolSet::resolve(
             &self.deps.tools,
-            &old_names,
-            if agent_id == crate::agent::sessions::MAIN_AGENT_ID {
-                ""
-            } else {
-                agent_id
-            },
-            old_budget,
+            allowed.as_deref(),
+            &denied,
+            &self.id,
+            &agent_key,
+            budget,
         );
-        if !current_surface
-            .discoverable_source_ids()
-            .contains(source_id)
-        {
-            return Err(format!(
-                "来源 {source_id} 对当前 Agent 不可见，或已被工具白名单排除"
-            ));
+        if !current.discoverable_source_ids().contains(source_id) {
+            return Err(format!("来源 {source_id} 对当前 Agent 不可见"));
         }
-        if !enabled && !old_config.allowed_tools.is_empty() {
+        // 出生名单点名的来源关不掉：解析时候选资格来自名单，不来自开关
+        let named_by_list = allowed.as_deref().is_some_and(|names| {
+            names.iter().any(|name| {
+                self.deps.tools.get(name).is_some_and(|entry| {
+                    entry
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.as_str() == source_id)
+                })
+            })
+        });
+        if !enabled && named_by_list {
             return Err(format!(
-                "来源 {source_id} 由 allowed_tools 显式启用；调整工具白名单后才会移除"
+                "来源 {source_id} 由这个 agent 的出生名单点名；关掉开关也不会把它从名单里拿掉"
             ));
         }
 
-        let next_surface = crate::agent::tools::AgentToolSet::resolve(
+        // 先拨开关再按新状态解析：启用后装不下（整组推迟）就拨回去，报错
+        self.deps
+            .tools
+            .set_source_enabled(&self.id, source_id, enabled);
+        let next = AgentToolSet::resolve(
             &self.deps.tools,
-            &new_names,
-            if agent_id == crate::agent::sessions::MAIN_AGENT_ID {
-                ""
-            } else {
-                agent_id
-            },
-            new_budget,
+            allowed.as_deref(),
+            &denied,
+            &self.id,
+            &agent_key,
+            budget,
         );
-        if enabled
-            && next_surface
-                .deferred_source_ids()
-                .iter()
-                .any(|id| id == source_id)
-        {
+        if enabled && next.deferred_source_ids().iter().any(|id| id == source_id) {
+            self.deps
+                .tools
+                .set_source_enabled(&self.id, source_id, false);
             return Err(format!(
                 "启用来源 {source_id} 会超过工具 schema 预算；请先禁用其他可选来源"
             ));
         }
 
-        // 提交前复核：期间配置被并发改动（set_model / set_thinking 等）
-        // 就放弃本次而不是覆盖，调用方带新状态重算
-        if self.config_of(agent_id).unwrap_or_default() != old_config {
-            return Err("配置已并发变更，请重试".to_string());
-        }
-        self.persist_agent_config(agent_id, &new_config)?;
-        self.remember_config(agent_id, &new_config);
-        // 工具面读的是这张名单：来源开关在这里生效（下一个 Step 立即看到）
-        *self
+        let mut new_settings = old_settings.clone();
+        new_settings
             .enabled_sources
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = new_config.enabled_sources.clone();
+            .retain(|current| current != source_id);
+        if enabled {
+            new_settings.enabled_sources.push(source_id.to_string());
+        }
+        // 提交前复核：期间设置被并发改动（set_model / set_thinking 等）
+        // 就放弃本次而不是覆盖，调用方带新状态重算
+        if self.settings_of(agent_id).unwrap_or_default() != old_settings {
+            self.deps
+                .tools
+                .set_source_enabled(&self.id, source_id, !enabled);
+            return Err("设置已并发变更，请重试".to_string());
+        }
+        if let Err(error) = self.persist_agent_settings(agent_id, &new_settings) {
+            self.deps
+                .tools
+                .set_source_enabled(&self.id, source_id, !enabled);
+            return Err(error);
+        }
+        self.remember_settings(agent_id, &new_settings);
         Ok(())
     }
 
     // ─── 落库 ───────────────────────────────────
 
-    /// 把一份配置写进活的逐 agent 配置表（ConfigSelector 与会话共用这张表）
-    fn remember_config(&self, agent_id: &str, config: &AgentConfig) {
-        self.configs
+    /// 把一份设置写进活的逐 agent 设置表（ConfigSelector 与会话共用这张表）
+    fn remember_settings(&self, agent_id: &str, settings: &SessionAgentSettings) {
+        self.agent_settings
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(agent_id.to_string(), config.clone());
+            .insert(agent_id.to_string(), settings.clone());
     }
 
-    fn persist_main_config(&self, config: &AgentConfig) -> Result<(), String> {
+    fn persist_main_settings(&self, settings: &SessionAgentSettings) -> Result<(), String> {
         let Some(db) = self.deps.db.as_ref() else {
             return Ok(());
         };
-        crate::repo::agent_repo::set_config(db, &main_agent_key(&self.id), config)
+        crate::repo::agent_repo::set_settings(db, &main_agent_key(&self.id), settings)
     }
 
-    fn persist_agent_config(&self, agent_id: &str, config: &AgentConfig) -> Result<(), String> {
+    fn persist_agent_settings(
+        &self,
+        agent_id: &str,
+        settings: &SessionAgentSettings,
+    ) -> Result<(), String> {
         let Some(db) = self.deps.db.as_ref() else {
             return Ok(());
         };
@@ -302,38 +304,38 @@ impl Session {
         } else {
             agent_id.to_string()
         };
-        crate::repo::agent_repo::set_config(db, &key, config)
+        crate::repo::agent_repo::set_settings(db, &key, settings)
     }
 
     // ─── 配置派生 ───────────────────────────────
 
-    /// 从配置派生文件夹归属：全局助手不归文件夹（None），
+    /// 从登记行派生文件夹归属：全局助手不归文件夹（None），
     /// 其余取规范化后的 working_dir（空串视为无归属）。
     ///
     /// 这是本条规则唯一的推导处，且只在两个时刻用：建行时（repo/session_repo/recovery.rs
     /// 的 materialize）与装载时行缺失的兜底。写进 sessions.folder 之后那一行就是权威，
-    /// 内存里的 Session.folder 是它的副本；配置后来改了 working_dir 也不回填——
-    /// 改 working_dir 不算改会话归属。
-    pub(crate) fn derive_folder(config: &AgentConfig) -> Option<String> {
-        crate::repo::session_repo::folder_of(config)
+    /// 内存里的 Session.folder 是它的副本；出生事实里的 working_dir 不回填——
+    /// 它出生时定下，不存在「后来改了」
+    pub(crate) fn derive_folder(record: &AgentRecord) -> Option<String> {
+        crate::repo::session_repo::folder_of(record)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::{AgentRecord, SessionAgentSettings};
+    use crate::agent::sessions::registry::SessionRegistry;
+    use crate::agent::sessions::settings::SessionSettings;
     use crate::repo::agent_repo::main_agent_key;
     use wem_agent_core::model::ThinkingLevel::High;
 
     use crate::agent::catalog::snapshot::CatalogSnapshot;
-    use crate::agent::sessions::registry::SessionRegistry;
-    use crate::agent::sessions::settings::SessionSettings;
 
     #[tokio::test]
     async fn source_set_enabled_updates_the_next_tool_surface() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
-        let id = mgr.create_session(AgentConfig::default()).unwrap();
+        let id = mgr.create_session(AgentRecord::default()).unwrap();
         let session = mgr.get_session(&id).unwrap();
 
         session
@@ -357,8 +359,8 @@ mod tests {
         assert!(
             !mgr.get_session(&id)
                 .unwrap()
-                .config_of(&crate::repo::agent_repo::main_agent_key(&id))
-                .expect("主 agent 配置在表里")
+                .settings_of(&crate::repo::agent_repo::main_agent_key(&id))
+                .expect("主 agent 设置在表里")
                 .enabled_sources
                 .contains(&"mcp:demo".to_string())
         );
@@ -366,18 +368,12 @@ mod tests {
 
     #[tokio::test]
     async fn source_set_enabled_rejects_core_and_schema_overflow() {
-        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
-        crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
-        let policy = crate::agent::runtime::ContextPolicy {
+        let (mgr, _data_root) = crate::tests::registry_with_db(SessionSettings {
             tool_schema_budget_tokens: 1,
-            ..Default::default()
-        };
-        let id = mgr
-            .create_session(AgentConfig {
-                context_policy: Some(policy),
-                ..Default::default()
-            })
-            .unwrap();
+            ..SessionSettings::default()
+        });
+        crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
+        let id = mgr.create_session(AgentRecord::default()).unwrap();
         let session = mgr.get_session(&id).unwrap();
 
         let core = session
@@ -393,8 +389,58 @@ mod tests {
         assert!(overflow.contains("schema 预算"));
     }
 
+    /// 来源开关按作用域（会话）记：A 会话里开了 demo，B 会话的下一步照旧不进它；
+    /// 开关记在各自会话的设置里，互不串
     #[tokio::test]
-    async fn config_update_changes_agent_state_without_writing_dialogue_log() {
+    async fn a_source_enabled_in_one_session_does_not_leak_into_another() {
+        let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+        crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
+        let a = mgr.create_session(AgentRecord::default()).unwrap();
+        let b = mgr.create_session(AgentRecord::default()).unwrap();
+        let session_a = mgr.get_session(&a).unwrap();
+        let session_b = mgr.get_session(&b).unwrap();
+
+        session_a
+            .set_source_enabled("main", "mcp:demo", true)
+            .await
+            .unwrap();
+
+        async fn names_of(session: &super::Session) -> Vec<String> {
+            session
+                .context_view("main")
+                .await
+                .unwrap()
+                .context
+                .tool_set
+                .defs()
+                .iter()
+                .map(|def| def.name.clone())
+                .collect()
+        }
+        assert!(
+            names_of(&session_a)
+                .await
+                .contains(&"mcp__demo__probe".to_string())
+        );
+        assert!(
+            !names_of(&session_b)
+                .await
+                .contains(&"mcp__demo__probe".to_string()),
+            "A 会话开的开关不能替 B 会话打开"
+        );
+        assert!(
+            mgr.get_session(&b)
+                .unwrap()
+                .settings_of(&main_agent_key(&b))
+                .unwrap()
+                .enabled_sources
+                .is_empty(),
+            "B 会话的设置里也没记它"
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_update_changes_agent_state_without_writing_dialogue_log() {
         let db = crate::repo::init_memory_db();
         let data_root = tempfile::tempdir().unwrap();
         let mgr = SessionRegistry::with_db(
@@ -406,7 +452,7 @@ mod tests {
             &data_root.path().join("assistant"),
         );
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         mgr.set_session_thinking(&id, Some(High)).await.unwrap();
 
@@ -418,17 +464,19 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
-        // 配置经 JSON 落库再读回：档位是枚举，存的就是线上名
-        assert_eq!(config.thinking, Some(High));
+        let settings = crate::repo::agent_repo::get_record(&db, &main_agent_key(&id))
+            .unwrap()
+            .settings;
+        // 设置经 JSON 落库再读回：档位是枚举，存的就是线上名
+        assert_eq!(settings.thinking, Some(High));
     }
 
-    /// 切模型收带端点前缀的选择串（清单里的那一条），会话配置里落的仍是裸模型名
+    /// 切模型收带端点前缀的选择串（清单里的那一条），会话设置里落的仍是裸模型名
     #[tokio::test]
     async fn prefixed_model_selection_is_stored_as_the_bare_model_name() {
         use crate::agent::catalog::Catalog;
         use crate::agent::catalog::declaration::{EndpointInfo, test_model};
-        use wem_agent_core::model::EndpointConfig;
+        use wem_provider::EndpointConfig;
 
         let registry = Catalog::from_endpoints(vec![(
             EndpointConfig::default(),
@@ -452,8 +500,11 @@ mod tests {
             &data_root.path().join("assistant"),
         );
         let id = mgr
-            .create_session(AgentConfig {
-                model: "glm-5.3".into(),
+            .create_session(AgentRecord {
+                settings: SessionAgentSettings {
+                    model: "glm-5.3".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .unwrap();
@@ -464,8 +515,10 @@ mod tests {
             .await
             .expect("带端点前缀的选择串应被接受");
 
-        let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
-        assert_eq!(config.model, "glm-5.3", "会话配置里存裸模型名");
+        let settings = crate::repo::agent_repo::get_record(&db, &main_agent_key(&id))
+            .unwrap()
+            .settings;
+        assert_eq!(settings.model, "glm-5.3", "会话设置里存裸模型名");
     }
 
     /// 未注册的模型当场拒绝，报错就是目录那一句：点名请求的模型，并列出可用的
@@ -474,7 +527,7 @@ mod tests {
     async fn an_unregistered_model_is_refused_with_the_catalog_hint() {
         use crate::agent::catalog::Catalog;
         use crate::agent::catalog::declaration::{EndpointInfo, test_model};
-        use wem_agent_core::model::EndpointConfig;
+        use wem_provider::EndpointConfig;
 
         let registry = Catalog::from_endpoints(vec![(
             EndpointConfig::default(),
@@ -498,7 +551,7 @@ mod tests {
             &data_root.path().join("assistant"),
         );
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
 

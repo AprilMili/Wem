@@ -24,7 +24,7 @@ pub use effective_view::{effective_messages, effective_messages_up_to};
 pub use history_page::{HistoryEntry, HistoryPage, history_page};
 pub use log::{
     LoadedMessage, has_messages, load_actions, load_messages, load_messages_after,
-    load_recent_tool_calls, max_seq,
+    load_recent_messages, max_seq,
 };
 pub(crate) use rewind_points::tool_pairs_complete;
 pub use rewind_points::{

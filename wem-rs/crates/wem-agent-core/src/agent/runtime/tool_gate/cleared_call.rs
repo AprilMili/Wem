@@ -3,7 +3,7 @@
 use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::permission::Clearance;
 use crate::agent::tools::{
-    AgentToolSet, ToolContext, ToolEntry, ToolEnv, ToolIdent, ToolResources,
+    AgentToolSet, ContextFacts, ToolContext, ToolEntry, ToolEnv, ToolIdent, ToolResources,
 };
 
 use super::ask::LoopAskSink;
@@ -34,13 +34,14 @@ impl ToolGate {
     /// 构造工具执行上下文。凭据是构造前提——拿不到权限门的放行，就造不出上下文
     pub(super) async fn build_tool_context(
         &self,
+        context: &ContextFacts,
         working_dir: &std::path::Path,
         scope_id: &str,
         call_id: String,
         clearance: Clearance,
         tool_set: &AgentToolSet,
     ) -> ToolContext {
-        let snap = self.context_manager.usage().await;
+        let report = self.context_manager.report().await;
         let (scope_cancel, agent_id) = {
             let rt = self.runtime.lock().await;
             (rt.scope_cancel.clone(), rt.agent_name())
@@ -56,8 +57,8 @@ impl ToolGate {
                 working_dir: working_dir.to_path_buf(),
                 cancel: self.cancel.clone(),
                 scope_cancel,
-                context_used: snap.used,
-                context_max: snap.max,
+                context_used: report.used.total,
+                context_max: report.budget_tokens,
             },
             resources: ToolResources {
                 sources: self.components.tools.clone(),
@@ -76,6 +77,7 @@ impl ToolGate {
             artifacts: self.components.artifacts.clone(),
             progress: sink,
             clearance,
+            context: context.clone(),
         }
     }
 }

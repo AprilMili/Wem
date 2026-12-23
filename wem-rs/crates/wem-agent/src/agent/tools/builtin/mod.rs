@@ -23,32 +23,21 @@ use crate::agent::tools::ToolRegistry;
 use std::sync::Arc;
 
 use super::builtin::history_query_source::HistoryQuerySource;
-use crate::agent::prompt::AssemblyPrompt;
-use crate::agent::storage::{FileReadTracker, SharedSnapshots};
+use crate::agent::storage::SharedSnapshots;
+use wem_agent_core::agent::runtime::Prompt;
 
 /// 装配期调一次
 pub(crate) fn register(
     registry: &ToolRegistry,
     history: Arc<dyn HistoryQuerySource>,
-    file_tracker: Arc<FileReadTracker>,
     edit_snapshots: Arc<SharedSnapshots>,
-    prompt: Arc<dyn AssemblyPrompt>,
+    prompt: Arc<dyn Prompt>,
     // shell：shell_exec 起命令用的解释器（[agent].shell 原值）；None = 平台默认
     shell: Option<&str>,
 ) {
-    read_file::register(registry, file_tracker.clone());
-    write_file::register(
-        registry,
-        file_tracker.clone(),
-        edit_snapshots.clone(),
-        prompt.clone(),
-    );
-    apply_patch::register(
-        registry,
-        file_tracker.clone(),
-        edit_snapshots.clone(),
-        prompt,
-    );
+    read_file::register(registry);
+    write_file::register(registry, edit_snapshots.clone(), prompt.clone());
+    apply_patch::register(registry, edit_snapshots, prompt);
     // glob/grep 不走 register_fs：搜索根目录不是「要碰的目标文件」，
     // 路径规则管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
     glob::register(registry);

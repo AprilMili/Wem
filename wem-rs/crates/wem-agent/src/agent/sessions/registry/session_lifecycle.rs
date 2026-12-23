@@ -115,21 +115,21 @@ impl SessionRegistry {
                 return false;
             }
         }
-        // 配置读不出来就不装载：拿 default 顶上会让工作目录变空、模型回默认，
+        // 登记行读不出来就不装载：拿 default 顶上会让工作目录变空、模型回默认，
         // 后续逻辑全当真。与同段其它 repo 失败一样——留痕后放弃这次装载
-        let config = match self.deps.db.as_ref() {
-            Some(db) => match crate::repo::agent_repo::read_config(db, &main_agent_id) {
-                Ok(Some(config)) => config,
+        let record = match self.deps.db.as_ref() {
+            Some(db) => match crate::repo::agent_repo::read_record(db, &main_agent_id) {
+                Ok(Some(record)) => record,
                 Ok(None) => {
-                    tracing::error!(session = %id, "装载会话：主 agent 配置缺失");
+                    tracing::error!(session = %id, "装载会话：主 agent 登记行缺失");
                     return false;
                 }
                 Err(error) => {
-                    tracing::error!(session = %id, %error, "装载会话：读取主 agent 配置失败");
+                    tracing::error!(session = %id, %error, "装载会话：读取主 agent 登记行失败");
                     return false;
                 }
             },
-            None => crate::agent::config::AgentConfig::default(),
+            None => crate::agent::config::AgentRecord::default(),
         };
         let (background_rows, agent_rows) = if let Some(db) = self.deps.db.as_ref() {
             let background_rows = match crate::repo::background_repo::list_by_session(db, id) {
@@ -150,10 +150,17 @@ impl SessionRegistry {
         } else {
             (Vec::new(), Vec::new())
         };
-        let folder = stored_folder.unwrap_or_else(|| Session::derive_folder(&config));
+        let folder = stored_folder.unwrap_or_else(|| Session::derive_folder(&record));
         // 认领放在最后一步：前面任何一步失败时停泊的通道原地没动，订阅者不受影响
         let channels = self.unpark_channels(id);
-        let channels = self.assemble_session(id.to_string(), config, folder, viewed, channels);
+        let channels = match self.assemble_session(id.to_string(), record, folder, viewed, channels)
+        {
+            Ok(channels) => channels,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "装载会话：主 agent 出生检查不过");
+                return false;
+            }
+        };
         let Some(session) = self.get_session(id) else {
             return false;
         };

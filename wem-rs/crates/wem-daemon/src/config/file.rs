@@ -118,6 +118,41 @@ fn reject_old_keys(value: &serde_json::Value) -> Result<(), String> {
                 .to_string(),
         );
     }
+    if agent.get("context_policy").is_some() {
+        return Err(
+            "wem.json 的 [agent].context_policy 已改名为 [agent].context（压缩线、保留尾部、\
+             压不动上限与环境层开关）；tool_schema_budget 搬到 [agent] 原位（例：\"context\": \
+             { \"compact_threshold\": 0.85, \"include_environment\": true }, \
+             \"tool_schema_budget\": 16384）"
+                .to_string(),
+        );
+    }
+    if agent
+        .get("context")
+        .and_then(|context| context.get("tool_schema_budget"))
+        .is_some()
+    {
+        return Err(
+            "wem.json 的 tool_schema_budget 住在 [agent]，不在 [agent].context 里（例：\
+             \"tool_schema_budget\": 16384）"
+                .to_string(),
+        );
+    }
+    if agent
+        .get("harness")
+        .and_then(|harness| harness.as_object())
+        .is_some_and(|harness| {
+            harness
+                .values()
+                .any(|config| config.get("compact_threshold").is_some())
+        })
+    {
+        return Err(
+            "wem.json 的 harness 配置里的 compact_threshold 已删除：预设不写压缩数字，压缩线配在 \
+             [agent].context.compact_threshold（例：\"context\": { \"compact_threshold\": 0.85 }）"
+                .to_string(),
+        );
+    }
     if agent.get("default_model").is_some() {
         return Err(
             "wem.json 的 [agent].default_model 已删除：改用 [agent].model，值写 \
@@ -409,6 +444,20 @@ mod tests {
                 "[agent].compaction.model",
             ),
             (
+                serde_json::json!({ "agent": { "context_policy": { "compact_threshold": 0.9 } } }),
+                "[agent].context",
+            ),
+            (
+                serde_json::json!({ "agent": { "context": { "tool_schema_budget": 1 } } }),
+                "\"tool_schema_budget\"",
+            ),
+            (
+                serde_json::json!({
+                    "agent": { "harness": { "reviewer": { "compact_threshold": 0.6 } } }
+                }),
+                "[agent].context.compact_threshold",
+            ),
+            (
                 serde_json::json!({ "agent": { "default_model": "x" } }),
                 "[agent].model",
             ),
@@ -445,6 +494,15 @@ mod tests {
         assert!(
             compact.contains("\"deepseek/cheap-1\""),
             "压缩模型的例子要与 [agent].model 同形（带端点前缀）: {compact}"
+        );
+
+        let policy = super::reject_old_keys(&serde_json::json!({
+            "agent": { "context_policy": { "compact_threshold": 0.9 } }
+        }))
+        .expect_err("context_policy 必须被拒");
+        assert!(
+            policy.contains("tool_schema_budget"),
+            "搬家文案要带上一起搬走的那个键: {policy}"
         );
     }
 

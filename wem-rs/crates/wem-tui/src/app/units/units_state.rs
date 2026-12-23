@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
+use wem_protocol::wire::agent::context::ContextUsedView;
 use wem_protocol::wire::agent::session::{RosterStatus, SessionRosterView};
 use wem_protocol::wire::agent::snapshot::TaskOutputResultView;
 
@@ -43,12 +44,15 @@ pub(crate) fn is_running(status: RosterStatus) -> bool {
 }
 
 /// 单个子 agent 的用量（header 芯片数据源）：上下文占用 + 累计 token 与
-/// 缓存命中。都来自这个 agent 自己的 Usage 事件——不拿主 agent 的数冒充
+/// 缓存命中。都来自这个 agent 自己的 ContextChanged / UsageReported 事件——
+/// 不拿主 agent 的数冒充
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SubUsage {
-    pub context_used: u32,
-    pub context_max: u32,
-    /// 累计输入 token（Usage 事件可累加，与主视图 env 同口径）
+    /// 占用的分类（ContextChanged 事件携带）
+    pub used: ContextUsedView,
+    /// 这一步的硬上限（ctx% 的分母）
+    pub budget_tokens: u32,
+    /// 累计输入 token（UsageReported 事件可累加，与主视图 env 同口径）
     pub total_input_tokens: u64,
     /// 累计命中缓存的输入 token
     pub total_cached_input_tokens: u64,
@@ -61,7 +65,7 @@ pub struct SubUsage {
 impl SubUsage {
     /// 占用百分比（算式与主视图同一个，缺窗口时回 None）
     pub fn context_percent(&self) -> Option<u32> {
-        crate::app::root::env::context_percent(self.context_used, self.context_max)
+        crate::app::root::env::context_percent(self.used.total, self.budget_tokens)
     }
 
     /// 缓存命中率：取最近一次请求（与主视图同一个口径；无观测回 None 不显示）
@@ -714,8 +718,11 @@ mod tests {
         u.usage.insert(
             "s1".into(),
             SubUsage {
-                context_used: 1,
-                context_max: 2,
+                used: ContextUsedView {
+                    total: 1,
+                    ..Default::default()
+                },
+                budget_tokens: 2,
                 ..Default::default()
             },
         );

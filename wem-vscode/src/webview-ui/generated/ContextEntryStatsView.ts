@@ -4,4 +4,4 @@ import type { MessageKind } from "./MessageKind";
 /**
  * ContextEntryView 列表汇总。
  */
-export type ContextEntryStatsView = { environment_count: number, message_count: number, message_by_kind: Array<[MessageKind, number]>, message_by_sender: Array<[string, number]>, };
+export type ContextEntryStatsView = { environment_count: number, message_count: number, message_by_kind: Array<[MessageKind, number]>, };

@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, broadcast};
 
 use crate::agent::AgentKind;
 use crate::agent::assembly::Finding;
-use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
+use crate::agent::config::{EffectiveThinking, SessionAgentSettings, ThinkingLayer};
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::RunEnded;
 use crate::agent::sessions::MAIN_AGENT_ID;
@@ -20,13 +20,13 @@ use wem_agent_core::model::ThinkingLevel;
 
 use crate::agent::context::{ContextStats, ContextView};
 use crate::agent::runtime::{
-    AgentRuntime, ApprovalRequest, PendingInteraction, QuestionRequest, UsageSamples,
-    effective_context_budget_tokens,
+    AgentRuntime, ApprovalRequest, AssembleRequest, AssemblyMode, CompactStatus, CompactionHistory,
+    ContextReport, PendingInteraction, QuestionRequest, effective_context_budget_tokens,
 };
 use crate::agent::sessions::types::SnapshotError;
 use crate::repo::session_repo::{HistoryEntry, HistoryPage};
 
-use crate::agent::tools::ToolSurface;
+use crate::agent::tools::AgentToolSet;
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
@@ -47,7 +47,8 @@ pub struct AgentView {
     pub summary: String,
     /// 运行状态；None = 休眠（运行时已释放，无状态可读）
     pub run_state: Option<AgentRunState>,
-    pub config: AgentConfig,
+    /// 会话级设置（模型、思考档、来源开关）；出生事实不在这里，在运行时与登记行
+    pub settings: SessionAgentSettings,
     /// 生效的思考档（与取接口那一轮同一个合流）与当前模型能选的档
     pub thinking: EffectiveThinking,
     pub thinking_levels: Vec<ThinkingLevel>,
@@ -57,9 +58,24 @@ pub struct AgentView {
     /// 挂起审批的事实（回执通道不在快照里）
     pub pending_approval: Option<ApprovalRequest>,
     pub pending_question: Option<QuestionRequest>,
-    /// 用量观测（占用、分账、最近几次采样）。出线那份只取其中六个数
-    pub usage: UsageSamples,
+    /// 此刻的上下文报告（账对外的唯一出口）。出线那份只取最近一次上报与占用、预算
+    pub context_report: ContextReport,
     pub last_run: Option<RunEnded>,
+}
+
+/// 休眠成员没有运行时，也就没有账：一份空报告（额度未知为 0、没有采样）
+fn dormant_report() -> ContextReport {
+    ContextReport {
+        step: None,
+        budget_tokens: 0,
+        used: Default::default(),
+        compact: CompactStatus::Idle,
+        recent_usage: Vec::new(),
+        segments: Vec::new(),
+        history: CompactionHistory::default(),
+        warnings: Vec::new(),
+        facts: Vec::new(),
+    }
 }
 
 /// 会话的完整读模型（内核形状）：主 agent 的快照里历史带着消息记录。
@@ -305,7 +321,7 @@ impl Session {
         runtimes
     }
 
-    // ─── 元数据信号与工具面变化 ───────────────────
+    // ─── 元数据信号与工具集变化 ───────────────────
 
     pub fn subscribe_metadata(&self) -> broadcast::Receiver<String> {
         self.metadata_tx.subscribe()
@@ -352,70 +368,111 @@ impl Session {
             .map_err(SnapshotError::Storage)
     }
 
-    /// 组装下一次 Step 的只读上下文预览。
+    /// 某个成员的运行时与角色：主 agent 直接取，子 agent 查登记表（休眠的没有运行时）
+    async fn member_runtime(
+        &self,
+        agent_id: &str,
+    ) -> Result<(Arc<tokio::sync::Mutex<AgentRuntime>>, AgentKind), String> {
+        if agent_id == MAIN_AGENT_ID {
+            return Ok((self.runtime(), AgentKind::Main));
+        }
+        let entry = self
+            .sub_agents
+            .get(agent_id)
+            .map(|entry| entry.value().clone())
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))?;
+        let runtime = entry
+            .lock()
+            .await
+            .runtime
+            .clone()
+            .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?;
+        Ok((runtime, AgentKind::Sub))
+    }
+
+    /// 某个成员此刻的上下文报告：daemon 收到 ContextChanged 信号后查小数字走这里，
+    /// 不经预览——组装之后状态没变就是那一步的报告，变了自己现算
+    pub async fn context_report(&self, agent_id: &str) -> Result<ContextReport, String> {
+        let (runtime, _) = self.member_runtime(agent_id).await?;
+        // 先取管理器的句柄、放下运行时锁再问：管理器的锁可能被组装长时间持有
+        let context = runtime.lock().await.context_handle();
+        Ok(context.report().await)
+    }
+
+    /// 组装下一次 Step 的只读上下文预览：报告（账对外的唯一读模型）加组合产物
+    /// （线上条目正文的来源）。预览不压缩、不动环境基线、不调模型
     pub async fn context_view(&self, agent_id: &str) -> Result<ContextView, String> {
-        let (runtime, kind) = if agent_id == MAIN_AGENT_ID {
-            (self.runtime(), crate::agent::AgentKind::Main)
-        } else {
-            let entry = self
-                .sub_agents
-                .get(agent_id)
-                .map(|entry| entry.value().clone())
-                .ok_or_else(|| format!("agent {agent_id} 不存在"))?;
-            let runtime = entry
-                .lock()
-                .await
-                .runtime
-                .clone()
-                .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?;
-            (runtime, crate::agent::AgentKind::Sub)
-        };
+        let (runtime, kind) = self.member_runtime(agent_id).await?;
         let (
-            agent_config,
+            settings,
             context_manager,
-            context_policy,
+            context_generation,
+            working_dir,
+            system_prompt_override,
+            tool_schema_budget_tokens,
             user_context,
             roster_summary,
             permission,
+            allowed_tools,
+            denied_tools,
+            agent_key,
         ) = {
             let runtime = runtime.lock().await;
             (
-                self.config_of(agent_id).unwrap_or_default(),
+                self.settings_of(agent_id).unwrap_or_default(),
                 runtime.context_manager.clone(),
-                runtime.context_policy.clone(),
+                runtime.context_generation,
+                runtime.working_dir.clone(),
+                runtime.system_prompt_override.clone(),
+                runtime.tool_schema_budget_tokens,
                 runtime.user_context.clone(),
                 runtime.roster_summary.clone(),
                 runtime.permission(),
+                runtime.allowed_tools.clone(),
+                runtime.denied_tools.clone(),
+                // 主 agent 的关联键是空串：组装请求按它认主
+                runtime.agent_id.clone().unwrap_or_default(),
             )
         };
         // 免打扰开关的事实取权限引擎的快照；引擎锁在运行时锁之外再拿——
         // 引擎改规则时会与审批写同一条账，嵌着锁等它会让运行时上的投递一起卡住
         let permission_bypass = permission.lock().await.snapshot().bypass;
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-        let shown = current.catalog.resolve_window(&agent_config);
+        let shown = current.catalog.resolve_window(&settings);
         let limits = crate::agent::sessions::settings::load(&self.deps.settings).context_limits;
         let context_budget_tokens =
             effective_context_budget_tokens(shown.context_window, limits.max_tokens_for(kind));
-        let tool_names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-            self.enabled_sources.clone(),
-            kind,
-        )
-        .names(&agent_config.allowed_tools, &self.deps.tools);
-        let wem_agent_core::agent::runtime::ContextPreview { context, usage } = context_manager
-            .preview(wem_agent_core::agent::runtime::PreviewRequest {
-                working_dir: agent_config.working_dir.clone(),
-                agent_id: agent_id.to_string(),
-                system_prompt_override: agent_config.system_prompt_override.clone(),
-                context_policy,
-                tools: self.deps.tools.clone(),
-                tool_names,
-                context_budget_tokens,
-                user_context,
-                roster_summary,
-                permission_bypass,
-            })
+        // 与循环同一条解析：出生名单 × 注册表此刻的状态，预算取出生档案里的那一个数。
+        // 预览在循环外造请求，这一次解析是必要的；算好的表整个交给管理器
+        let tool_set = Arc::new(AgentToolSet::resolve(
+            &self.deps.tools,
+            allowed_tools.as_deref(),
+            &denied_tools,
+            &self.id,
+            &agent_key,
+            tool_schema_budget_tokens,
+        ));
+        let assembled = context_manager
+            .assemble(
+                AssembleRequest {
+                    working_dir,
+                    step: 0,
+                    model: shown.model.to_string(),
+                    system_prompt_override,
+                    tools: tool_set,
+                    context_budget_tokens,
+                    user_context,
+                    roster_summary,
+                    permission_bypass,
+                },
+                AssemblyMode::Preview,
+            )
             .await?;
-        // 统计口径与条目同源：环境项按条目分类数，消息按索引数（kind / sender 两轴）
+        let report = assembled.report;
+        let context = assembled.context.ok_or_else(|| {
+            "上下文管理器在预览模式下没有交回组合产物：线上的条目正文从它来".to_string()
+        })?;
+        // 统计口径与条目同源：环境项按条目分类数，消息按索引数（按类别一轴）
         let mut messages = Vec::new();
         for entry in &context.entries {
             if let wem_agent_core::agent::runtime::ContextEntry::Message(message) = entry {
@@ -434,14 +491,14 @@ impl Session {
         let index = crate::agent::message_index::MessageIndex::from_messages(&messages);
         Ok(ContextView {
             model: shown.model.to_string(),
+            generation: context_generation,
             context,
             stats: ContextStats {
                 environment_count,
                 message_count: index.message_count,
                 by_kind: index.by_kind.into_iter().collect(),
-                by_sender: index.by_sender.into_iter().collect(),
             },
-            usage,
+            report,
         })
     }
 
@@ -481,12 +538,12 @@ impl Session {
             .agent_stream(agent_id)
             .await
             .ok_or_else(|| SnapshotError::NotFound(format!("agent {agent_id} 的事件流")))?;
-        let (config, run_state, context_usage, pending_approval, pending_question) =
+        let (settings, run_state, context_report, pending_approval, pending_question) =
             if let Some(runtime) = runtime.as_ref() {
                 // 先读运行时、放锁，再单独锁上下文管理器：压缩会在 cm 锁内跨网络
                 // await（最长 120s），若这里持着 runtime 锁等 cm，start_chat /
                 // abort / 通知注入会一起卡住
-                let (config, run_state, cm, pending_approval, pending_question) = {
+                let (settings, run_state, cm, pending_approval, pending_question) = {
                     let rt = runtime.lock().await;
                     let (pending_approval, pending_question) = match rt.pending_interaction.view() {
                         Some(PendingInteraction::Approval { request, .. }) => {
@@ -498,36 +555,38 @@ impl Session {
                         None => (None, None),
                     };
                     (
-                        self.config_of(agent_id).unwrap_or_default(),
+                        self.settings_of(agent_id).unwrap_or_default(),
                         rt.state(),
                         rt.context_manager.clone(),
                         pending_approval,
                         pending_question,
                     )
                 };
-                let snap = cm.usage().await;
-                (config, run_state, snap, pending_approval, pending_question)
+                let report = cm.report().await;
+                (
+                    settings,
+                    run_state,
+                    report,
+                    pending_approval,
+                    pending_question,
+                )
             } else {
-                let config = self
+                // 休眠成员：登记行里的设置就是它的全部（唤醒时读的也是这一份）
+                let settings = self
                     .deps
                     .db
                     .as_ref()
-                    .and_then(|db| crate::repo::agent_repo::get_config(db, agent_id))
+                    .and_then(|db| crate::repo::agent_repo::get_record(db, agent_id))
+                    .map(|record| record.settings)
                     .unwrap_or_default();
-                (
-                    config,
-                    AgentRunState::Idle,
-                    UsageSamples::default(),
-                    None,
-                    None,
-                )
+                (settings, AgentRunState::Idle, dormant_report(), None, None)
             };
         let last_run = history.entries.iter().rev().find_map(|entry| match entry {
             HistoryEntry::RunEnded { run, .. } => Some(run.clone()),
             _ => None,
         });
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-        let shown = current.catalog.resolve_window(&config);
+        let shown = current.catalog.resolve_window(&settings);
         let (thinking, thinking_levels) = (shown.thinking, shown.thinking_levels);
         Ok(AgentView {
             session_id: self.id.clone(),
@@ -538,7 +597,7 @@ impl Session {
             summary,
             // 休眠就是这个字段为 None：运行时一释放，就没有状态可读
             run_state: runtime.is_some().then_some(run_state),
-            config,
+            settings,
             thinking,
             thinking_levels,
             history,
@@ -546,7 +605,7 @@ impl Session {
             last_seq: stream.last_seq(),
             pending_approval,
             pending_question,
-            usage: context_usage,
+            context_report,
             last_run,
         })
     }
@@ -567,11 +626,11 @@ impl Session {
             }
         }
         // 模型、窗口与思考档按同一个合流算（空串落默认的判据只在 catalog 的
-        // resolve_window 一处）：名册显示的就是本轮真正用的，不是可能为空的原始配置值
+        // resolve_window 一处）：名册显示的就是本轮真正用的，不是可能为空的原始设置值
         let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         let shown_of = |agent_id: &str| {
-            let config = self.member_config(agent_id).unwrap_or_default();
-            let shown = catalog.catalog.resolve_window(&config);
+            let settings = self.member_settings(agent_id).unwrap_or_default();
+            let shown = catalog.catalog.resolve_window(&settings);
             (
                 shown.model.to_string(),
                 shown.thinking,
@@ -580,11 +639,11 @@ impl Session {
         };
         let main_status = roster_status_of(main_runtime.lock().await.state());
         let (main_model, main_thinking, main_thinking_levels) = shown_of(MAIN_AGENT_ID);
-        let main_readiness = self.readiness_of(MAIN_AGENT_ID);
+        let main_readiness = self.readiness_of(MAIN_AGENT_ID).await;
         let mut sub_agents = Vec::new();
         for m in snapshot {
             // 有运行时的在 rt 锁内读状态；休眠成员（runtime 已销毁）状态由 None
-            // 直接表达，配置从持久层读——唤醒路径读的也是这份配置
+            // 直接表达，设置从登记行读——唤醒路径读的也是这份设置
             let runtime_status = match &m.runtime {
                 Some(rt) => roster_status_of(rt.lock().await.state()),
                 None => RosterStatus::Hibernated,
@@ -599,7 +658,7 @@ impl Session {
                 None => runtime_status,
             };
             let owned = running_tasks.get(&m.id).copied().unwrap_or(0);
-            let readiness = self.readiness_of(&m.id);
+            let readiness = self.readiness_of(&m.id).await;
             sub_agents.push(RosterEntry {
                 id: m.id.clone(),
                 agent_id: Some(m.id),
@@ -672,19 +731,22 @@ impl Session {
     }
 
     /// 某个成员的装配自检（roster 行与装配点共用同一份判据）。休眠成员也照算：
-    /// 五项检查只读配置、目录快照与会话级工具箱，没有运行时也算得出来
-    pub fn readiness_of(&self, agent_id: &str) -> Vec<Finding> {
-        let Some(config) = self.member_config(agent_id) else {
+    /// 五项检查只读设置、工作目录、目录快照与会话级工具箱，没有运行时也算得出来
+    pub async fn readiness_of(&self, agent_id: &str) -> Vec<Finding> {
+        let Some(settings) = self.member_settings(agent_id) else {
+            return Vec::new();
+        };
+        let Some(working_dir) = self.working_dir_of(agent_id).await else {
             return Vec::new();
         };
         let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-        crate::agent::assembly::readiness(&config, &self.deps.tools, &catalog)
+        crate::agent::assembly::readiness(&settings, &working_dir, &self.deps.tools, &catalog)
     }
 
-    /// 成员此刻的配置：活的配置表优先，休眠成员从库里读（唤醒时读的也是这一份）
-    fn member_config(&self, agent_id: &str) -> Option<AgentConfig> {
-        if let Some(config) = self.config_of(agent_id) {
-            return Some(config);
+    /// 成员此刻的会话级设置：活设置表优先，休眠成员从登记行读（唤醒时读的也是这一份）
+    fn member_settings(&self, agent_id: &str) -> Option<SessionAgentSettings> {
+        if let Some(settings) = self.settings_of(agent_id) {
+            return Some(settings);
         }
         let key = if agent_id == MAIN_AGENT_ID {
             crate::repo::agent_repo::main_agent_key(&self.id)
@@ -694,7 +756,8 @@ impl Session {
         self.deps
             .db
             .as_ref()
-            .and_then(|db| crate::repo::agent_repo::get_config(db, &key))
+            .and_then(|db| crate::repo::agent_repo::get_record(db, &key))
+            .map(|record| record.settings)
     }
 
     /// 完整会话快照：Session 元数据 + 主 Agent 的原子快照。
@@ -721,45 +784,52 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
+    use std::sync::Arc;
+
+    use crate::agent::config::{
+        AgentRecord, BirthRecord, EffectiveThinking, SessionAgentSettings, ThinkingLayer,
+    };
 
     use crate::agent::sessions::settings::SessionSettings;
     use wem_agent_core::model::ThinkingLevel::{High, Low, Medium, Off};
 
-    /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
+    /// 会话快照带运行时设置：快照读的是「会话当前在用的模型」（set_model 改的
     /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
     #[tokio::test]
     async fn session_snapshot_carries_current_model() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig {
-                model: "m-a".into(),
+            .create_session(AgentRecord {
+                settings: SessionAgentSettings {
+                    model: "m-a".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .expect("create session");
         let snap = mgr.session_snapshot(&id).await.expect("会话应可快照");
-        assert_eq!(snap.main_agent.config.model, "m-a");
-        // 运行期改配置（等价 set_model 的效果）→ 快照跟着变
+        assert_eq!(snap.main_agent.settings.model, "m-a");
+        // 运行期改设置（等价 set_model 的效果）→ 快照跟着变
         {
             let session = mgr.get_session(&id).unwrap();
             let key = crate::repo::agent_repo::main_agent_key(&id);
-            let mut config = session.config_of(&key).expect("主 agent 配置在表里");
-            config.model = "m-b".into();
+            let mut settings = session.settings_of(&key).expect("主 agent 设置在表里");
+            settings.model = "m-b".into();
             session
-                .configs
+                .agent_settings
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(key, config);
+                .insert(key, settings);
         }
         let snap = mgr.session_snapshot(&id).await.unwrap();
-        assert_eq!(snap.main_agent.config.model, "m-b");
+        assert_eq!(snap.main_agent.settings.model, "m-b");
     }
 
     #[tokio::test]
     async fn agent_snapshot_lifecycle_is_derived_from_runtime() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         mgr.get_session(&id)
             .unwrap()
@@ -782,7 +852,7 @@ mod tests {
     async fn session_snapshot_carries_roster_and_queue() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let runtime = mgr.get_session(&id).unwrap().runtime();
         runtime
@@ -822,7 +892,7 @@ mod tests {
     async fn agent_snapshot_recovers_history_and_terminal_fact() {
         let (mgr, _data_root) = crate::tests::registry_with_db(SessionSettings::default());
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let log = session.agent_message_log();
@@ -851,7 +921,6 @@ mod tests {
     // ─── 任务行的顺序与字段 ────────────────────────────────────
 
     use super::{order_task_rows, task_row};
-    use std::sync::Arc;
 
     fn task(
         id: &str,
@@ -949,7 +1018,8 @@ mod tests {
     }
 
     /// 名册行带上生效的思考档与装配自检的发现：目录解得出模型、只有工作目录不存在 →
-    /// 主 agent 那一行一条工作目录的 Error；任务行与还没派子 agent 的子表不带自检
+    /// 主 agent 那一行一条工作目录的 Warning（对话照常，工具第一次调用才碰壁）；
+    /// 任务行与还没派子 agent 的子表不带自检
     #[tokio::test]
     async fn a_roster_row_carries_the_assembly_findings() {
         use crate::agent::catalog::declaration::EndpointInfo;
@@ -957,7 +1027,7 @@ mod tests {
         use crate::agent::catalog::snapshot::CatalogSnapshot;
         use crate::agent::sessions::registry::SessionRegistry;
         use crate::agent::sessions::settings::SessionSettings;
-        use wem_agent_core::model::ModelApiKind;
+        use wem_provider::ModelApiKind;
 
         let data_root = tempfile::tempdir().expect("系统临时目录不可用");
         // 模型声明支持 medium / high（不含 low）：全局默认 medium 落在支持集里，
@@ -987,10 +1057,15 @@ mod tests {
         );
         let missing = data_root.path().join("not-there");
         let id = mgr
-            .create_session(AgentConfig {
-                model: "glm-5.3".to_string(),
-                working_dir: missing.clone(),
-                ..AgentConfig::default()
+            .create_session(AgentRecord {
+                settings: SessionAgentSettings {
+                    model: "glm-5.3".to_string(),
+                    ..Default::default()
+                },
+                birth: BirthRecord {
+                    working_dir: missing.clone(),
+                    ..Default::default()
+                },
             })
             .expect("create session");
 
@@ -998,7 +1073,7 @@ mod tests {
         let roster = session.roster().await;
         let readiness = &roster.main_agent.readiness;
         assert_eq!(readiness.len(), 1, "{readiness:?}");
-        assert_eq!(readiness[0].level, crate::agent::assembly::Level::Error);
+        assert_eq!(readiness[0].level, crate::agent::assembly::Level::Warning);
         assert!(
             readiness[0]
                 .message

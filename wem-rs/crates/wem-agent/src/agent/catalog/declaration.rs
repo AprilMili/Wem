@@ -8,10 +8,10 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-// 协议种类（ModelApiKind）与模型名规范化属于端点自己的词汇，住内核：
-// 端点声明只引用它们，不改写它们的定义，也不再转出一份别名
-use wem_agent_core::model::ModelCapabilities;
-use wem_agent_core::model::{ModelApiKind, ModelCost, ModelInput, ThinkingLevel, normalize_model};
+// 协议种类（ModelApiKind）与模型名规范化属于 provider 的词汇：端点声明只引用
+// 它们，不改写它们的定义，也不再转出一份别名
+use wem_agent_core::model::{ModelCapabilities, ModelCost, ModelInput, ThinkingLevel};
+use wem_provider::{ModelApiKind, normalize_model};
 
 use super::route::Credential;
 
@@ -135,6 +135,7 @@ impl EndpointInfo {
                 },
                 thinking_levels: Vec::new(),
                 cost: ModelCost::default(),
+                tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
             }),
             thinking: None,
         });
@@ -207,6 +208,7 @@ pub(crate) fn test_model(id: &str, context_window: Option<u32>) -> ModelInfo {
             },
             thinking_levels: Vec::new(),
             cost: wem_agent_core::model::ModelCost::default(),
+            tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
         }),
         thinking: None,
     }
@@ -267,6 +269,7 @@ mod tests {
                     },
                     thinking_levels: Vec::new(),
                     cost: wem_agent_core::model::ModelCost::default(),
+                    tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
                 }),
                 thinking: None,
             },

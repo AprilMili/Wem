@@ -953,10 +953,12 @@ button:disabled { opacity: 0.42; cursor: default; }
 
 .ctx-bar-seg.system,
 .ctx-dot.system { background: var(--vscode-charts-purple, #b180d7); }
+.ctx-bar-seg.environment,
+.ctx-dot.environment { background: var(--vscode-charts-green, #89d185); }
 .ctx-bar-seg.tools,
 .ctx-dot.tools { background: var(--vscode-charts-blue, #3794ff); }
-.ctx-bar-seg.runtime,
-.ctx-dot.runtime { background: var(--vscode-charts-green, #89d185); }
+.ctx-bar-seg.summary,
+.ctx-dot.summary { background: var(--vscode-charts-orange, #d18616); }
 .ctx-bar-seg.messages,
 .ctx-dot.messages { background: var(--vscode-charts-yellow, #cca700); }
 

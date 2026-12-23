@@ -2,7 +2,8 @@
 import type { ThinkingLevelConfig } from "./ThinkingLevelConfig";
 
 /**
- * Agent 配置的线上形状：AgentSnapshot.config。字段都是客户端显示用的
+ * Agent 会话级设置的线上形状：AgentSnapshot.config。字段都是客户端显示用的；
+ * 每个字段归会话级设置（运行中可经 sessions.set_model 改），出生事实不在这里
  */
 export type AgentConfigView = { model: string,
 /**

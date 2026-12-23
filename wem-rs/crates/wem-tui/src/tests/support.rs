@@ -14,7 +14,6 @@ use wem_agent::agent::sessions::SessionRegistry;
 use wem_agent::agent::sessions::settings::SessionSettings;
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
-use wem_agent_core::model::ModelApiKind;
 use wem_protocol::settings::ThinkingLevelConfig;
 use wem_protocol::wire::agent::config::ThinkingSourceView;
 use wem_protocol::wire::agent::event::{QuestionOptionView, UserQuestionView};
@@ -23,6 +22,7 @@ use wem_protocol::wire::agent::run::{DeliveryMode, InboundSourceView};
 use wem_protocol::wire::agent::session::{
     ReadinessFindingView, ReadinessLevelView, RosterEntryView, RosterStatus, SessionRosterView,
 };
+use wem_provider::ModelApiKind;
 
 use crate::app::App;
 use crate::app::root::agent_comm::{PendingQuestion, QueuedInput};
@@ -150,7 +150,7 @@ pub(crate) async fn test_app_with_session_picker() -> App {
 async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>) {
     init_test_data_root();
     let db = init_memory_db();
-    let provider = wem_agent_core::model::EndpointConfig {
+    let provider = wem_provider::EndpointConfig {
         api_key: "k".into(),
         base_url: "http://localhost".into(),
         model: "test".into(),
@@ -164,6 +164,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>
         allow_empty_signature: false,
         no_vision_text: Some("<no-vision>".into()),
         prompt_cache_key: None,
+        tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
     };
     let info = EndpointInfo {
         id: "test".into(),
@@ -189,6 +190,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>
                 },
                 thinking_levels: Vec::new(),
                 cost: wem_agent_core::model::ModelCost::default(),
+                tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
             }),
             thinking: None,
         }],

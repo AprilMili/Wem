@@ -1,19 +1,20 @@
-//! 配置的投影：一个 agent 的模型选择、会话级思考档位与档位来源。
+//! 会话级设置的投影：一个 agent 的模型选择、会话级思考档位与档位来源。
 //!
-//! 会话级档位与生效档位/来源是两件事：前者是配置（这里），后者在名册行（session.rs）。
+//! 会话级档位与生效档位/来源是两件事：前者是设置（这里），后者在名册行（session.rs）。
 
+use wem_agent::agent::config::SessionAgentSettings;
 use wem_protocol::settings::ThinkingLevelConfig;
 use wem_protocol::wire::agent::config::{AgentConfigView, ThinkingSourceView};
 
-/// 一个 agent 的配置 → 线上配置：模型与会话级思考档位都是配置里的写法（None = 跟随
+/// 一个 agent 的会话级设置 → 线上配置：模型与会话级思考档位都是设置里的写法（None = 跟随
 /// 下层）。生效的那一档、来源与能选的档在名册行（session.rs 的 roster_entry_view）
-pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfigView {
-    let wem_agent::agent::config::AgentConfig {
+pub(crate) fn agent_config_view(settings: &SessionAgentSettings) -> AgentConfigView {
+    let SessionAgentSettings {
         model,
         thinking,
         enabled_sources,
         ..
-    } = config;
+    } = settings;
     AgentConfigView {
         model: model.clone(),
         thinking: thinking.map(thinking_level_config),

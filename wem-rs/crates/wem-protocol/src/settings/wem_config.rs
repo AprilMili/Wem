@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::audio_config::AudioConfig;
 use super::context_limits::ContextLimits;
-use super::context_policy::ContextPolicy;
+use super::context_manager_config::ContextManagerConfig;
 use super::hook::HookConfig;
 use super::mcp_server::McpServerConfig;
 use super::provider::{EndpointInfo, ThinkingLevelConfig};
@@ -35,6 +35,10 @@ fn default_idle_timeout_secs() -> u64 {
     300
 }
 
+fn default_tool_schema_budget_tokens() -> u32 {
+    16_384
+}
+
 /// 思考档位的全局缺省：不思考之外总得有一档，取中间那档
 fn default_thinking() -> ThinkingLevelConfig {
     ThinkingLevelConfig::Medium
@@ -48,6 +52,10 @@ pub struct HarnessConfig {
     /// 模型名（缺省 = 跟主 agent 用同一个）。必须是已注册的模型
     #[serde(default)]
     pub model: Option<String>,
+    /// 思考档位（缺省 = 跟主 agent 一样）。不参与「只能更紧」：要的档模型不支持时
+    /// 照常夹到最近的可用档，夹过的事实进名册与自检
+    #[serde(default)]
+    pub thinking: Option<ThinkingLevelConfig>,
     /// 工具名单（缺省 = 继承主 agent 的可用范围）。名字必须是注册表里的规范名或别名，
     /// 且落在主 agent 的可用范围之内——子 agent 只能是主 agent 的子集
     #[serde(default)]
@@ -58,9 +66,6 @@ pub struct HarnessConfig {
     /// 单次 Run 的 token 预算（缺省 = 跟主 agent 一样）。不能超过主 agent 的
     #[serde(default)]
     pub budget_tokens: Option<u64>,
-    /// 压缩线：占上下文窗口的比例，越线起后台摘要
-    #[serde(default)]
-    pub compact_threshold: Option<f32>,
 }
 
 /// harness 配置表：配置名 → 一套配置。重名在反序列化时就报错——serde 的 map
@@ -177,9 +182,23 @@ pub struct AgentSettings {
     /// 主/子 Agent 的上下文额度；未设置时跟随模型窗口。
     #[serde(default)]
     pub context_limits: ContextLimits,
-    /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
+    /// 上下文管理器的配置：压缩线、保留尾部、压不动上限与环境层开关。每个 agent 的
+    /// 上下文管理器出生时拿一份；热重载经内核的 reconfigure 推给已在内存里的
     #[serde(default)]
-    pub context_policy: ContextPolicy,
+    pub context: ContextManagerConfig,
+    /// Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露。
+    ///
+    /// 防的是可选来源（MCP）的工具声明无上界地进每一步请求：声明按
+    /// estimate_tools 估 token，与上下文占用同一把尺子，多占的就从对话窗口里扣。
+    /// 数字依据：内置 15 个工具整套声明实测估 2_741 token，16_384 是给它之外
+    /// 留出约五倍于内置量的可选来源空间；没有这个界，挂几十个工具的 server
+    /// 每步都要付它的声明。超出的来源整组推迟（仍能在来源清单里看到，腾出
+    /// 预算后下一步进声明面）；0 = 不限
+    #[serde(
+        default = "default_tool_schema_budget_tokens",
+        rename = "tool_schema_budget"
+    )]
+    pub tool_schema_budget_tokens: u32,
     /// harness 配置表（缺省 = 空表 = 全部走代码里的常量）
     #[serde(default)]
     pub harness: HarnessConfigTable,
@@ -206,7 +225,8 @@ impl Default for AgentSettings {
             hooks: Vec::new(),
             endpoints: Vec::new(),
             context_limits: ContextLimits::default(),
-            context_policy: ContextPolicy::default(),
+            context: ContextManagerConfig::default(),
+            tool_schema_budget_tokens: default_tool_schema_budget_tokens(),
             harness: HarnessConfigTable::default(),
         }
     }
@@ -214,7 +234,7 @@ impl Default for AgentSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, McpServerConfig};
+    use super::{Config, ContextManagerConfig, McpServerConfig};
 
     #[test]
     fn context_limits_are_optional_and_role_specific() {
@@ -243,6 +263,35 @@ mod tests {
 
         assert_eq!(config.agent.context_limits.main_max_tokens, None);
         assert_eq!(config.agent.context_limits.sub_agent_max_tokens, None);
+    }
+
+    /// 配置文件的键就是 `context` 与 `tool_schema_budget`：前者是上下文管理器
+    /// 那一段，后者留在 [agent] 原位——改名要在这里变红
+    #[test]
+    fn context_section_and_tool_schema_budget_keep_their_keys() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "agent": {
+                    "context": { "compact_threshold": 0.7, "include_environment": false },
+                    "tool_schema_budget": 4096
+                }
+            }"#,
+        )
+        .expect("parse context config");
+
+        assert_eq!(
+            config.agent.context,
+            ContextManagerConfig {
+                compact_threshold: 0.7,
+                include_environment: false,
+                ..ContextManagerConfig::default()
+            }
+        );
+        assert_eq!(config.agent.tool_schema_budget_tokens, 4096);
+
+        let defaults = Config::default();
+        assert_eq!(defaults.agent.context, ContextManagerConfig::default());
+        assert_eq!(defaults.agent.tool_schema_budget_tokens, 16_384);
     }
 
     /// 配置文件里的键就是 `harness`：它是形状的一部分，改名要在这里变红

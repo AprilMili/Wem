@@ -5,10 +5,9 @@
 //! 形状、来源定下什么消息身份——都在业务这一侧。
 
 use wem_agent_core::agent::inbox::{DeliveryTiming, InputOrigin, QueuedInput};
-use wem_agent_core::agent::message::{AgentMessage, MessageSender};
+use wem_agent_core::agent::message::AgentMessage;
 use wem_agent_core::model::vocabulary::ContentBlock;
 
-use super::MAIN_AGENT_ID;
 use crate::agent::message_label;
 
 /// 入站消息的来源
@@ -41,27 +40,16 @@ impl InboundSource {
         }
     }
 
-    /// 来源 → 消息记录里的一条消息：种类与发送者由来源定，正文由调用方给（已带来源前缀）。
-    /// 客户端那份同名映射在 wem-protocol 的 InboundSource::message（实时投影用）
+    /// 来源 → 消息记录里的一条消息：角色与种类由来源定，正文由调用方给（已带来源前缀）。
+    /// 客户端那份同名映射在 wem-protocol 的 InboundSourceView::message（实时投影用）
     pub fn message(&self, text: String) -> AgentMessage {
         match self {
-            Self::User => AgentMessage::user_blocks(
-                MessageSender::agent(MAIN_AGENT_ID),
-                vec![ContentBlock::Text { text }],
-            ),
-            Self::Task { id } => {
-                AgentMessage::notice(MessageSender::new(format!("task:{id}")), text)
-            }
-            Self::TaskProgress { id } => {
-                AgentMessage::notice(MessageSender::new(format!("task-progress:{id}")), text)
-            }
-            Self::SubAgent { id, .. } => AgentMessage::custom(
-                MessageSender::agent(id),
-                message_label::SUB_AGENT_REPORT,
-                text,
-            ),
-            Self::Timer => AgentMessage::notice(MessageSender::new("timer"), text),
-            Self::System => AgentMessage::notice(MessageSender::new("system"), text),
+            Self::User => AgentMessage::user_blocks(vec![ContentBlock::Text { text }]),
+            Self::Task { .. } => AgentMessage::custom(message_label::TASK, text),
+            Self::TaskProgress { .. } => AgentMessage::custom(message_label::TASK_PROGRESS, text),
+            Self::SubAgent { .. } => AgentMessage::custom(message_label::SUB_AGENT_REPORT, text),
+            Self::Timer => AgentMessage::custom(message_label::TIMER, text),
+            Self::System => AgentMessage::notice(text),
         }
     }
 }
@@ -96,7 +84,6 @@ impl InboundSource {
     }
 
     /// 有身份的那几档：任务 / 进度带任务 id，另一个 agent 的汇报带它的 id
-    /// 有身份的那几档：任务 / 进度带任务 id，另一个 agent 的汇报带它的 id
     pub fn id(&self) -> Option<&str> {
         match self {
             Self::Task { id } | Self::TaskProgress { id } | Self::SubAgent { id, .. } => Some(id),
@@ -104,7 +91,6 @@ impl InboundSource {
         }
     }
 
-    /// 只有另一个 agent 的汇报带显示名；无名 agent 就是没有，不写成空串
     /// 只有另一个 agent 的汇报带显示名；无名 agent 就是没有，不写成空串
     pub fn display_name(&self) -> Option<&str> {
         match self {
@@ -133,6 +119,7 @@ impl InboundSource {
 mod tests {
     use super::InboundSource;
     use wem_agent_core::agent::message::MessageKind;
+    use wem_agent_core::model::vocabulary::Role;
 
     use crate::agent::message_label;
 
@@ -175,6 +162,30 @@ mod tests {
             message.kind(),
             &MessageKind::Custom(message_label::SUB_AGENT_REPORT.into())
         );
-        assert_eq!(message.sender().as_str(), "agent:sub-1");
+        assert_eq!(message.role(), Role::User);
+    }
+
+    /// 任务与定时器的消息各带各的标签（与协议侧那套词同一个词根），系统提示是
+    /// 内核的 Notice 档
+    #[test]
+    fn machine_sources_carry_their_own_kind_labels() {
+        let task = InboundSource::Task { id: "bg-1".into() };
+        assert_eq!(
+            task.message("完成".into()).kind(),
+            &MessageKind::Custom(message_label::TASK.into())
+        );
+        let progress = InboundSource::TaskProgress { id: "bg-1".into() };
+        assert_eq!(
+            progress.message("60%".into()).kind(),
+            &MessageKind::Custom(message_label::TASK_PROGRESS.into())
+        );
+        assert_eq!(
+            InboundSource::Timer.message("回来看看".into()).kind(),
+            &MessageKind::Custom(message_label::TIMER.into())
+        );
+        assert_eq!(
+            InboundSource::System.message("连接已恢复".into()).kind(),
+            &MessageKind::Notice
+        );
     }
 }

@@ -100,7 +100,7 @@ AgentRuntime 是一个Agent成员活跃（在内存）里的执行体。它持�
 
 ### 1.6 共享服务（SessionDeps）
 
-共享服务是进程级、跨会话复用的句柄：数据库、模型注册表、工具注册表、Hooks、统计、全局上下文策略与额度。
+共享服务是进程级、跨会话复用的句柄：数据库、模型注册表、工具注册表、Hooks、统计、上下文管理器的配置与额度。
 
 装载一个新会话只需取同一份句柄，不必重建。若按会话各建一份，同一进程里就会有多条数据库连接和好几套模型清单。
 
@@ -324,7 +324,7 @@ Session 的持久状态分布在 SQLite 表、会话数据目录和工作区文�
 | 数据             | 保存位置                   | 用途                                             |
 | ---------------- | -------------------------- | ------------------------------------------------ |
 | 会话索引         | `sessions`               | 会话列表、标题、workspace、更新时间              |
-| Agent 身份与配置 | `agents`                 | 主/子 Agent 的名字、摘要、状态和 `AgentConfig` |
+| Agent 身份与配置 | `agents`                 | 主/子 Agent 的名字、摘要、状态和 `AgentRecord`（config 列的一段 JSON：会话级设置 + 出生事实） |
 | 消息历史         | `agent_messages`         | 用户、助手、思考、工具调用和工具结果             |
 | 历史操作         | `agent_history_ops`      | 清空、压缩、回退和 Run 收尾等边界                |
 | 待处理输入       | `agent_inputs`           | 忙时和崩溃恢复期间尚未进入对话的消息             |
@@ -386,9 +386,11 @@ flowchart LR
 | 内容                                                             | 作用域               | 保存与生效方式                                                         |
 | ---------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------- |
 | `workspace`                                                    | Session              | 随 `sessions` 索引保存，决定会话归属哪个文件夹                         |
-| `working_dir`                                                  | AgentConfig          | 随 Agent 配置保存，决定实际执行目录                                    |
-| 模型、温度、思考档位、工具范围、上下文策略、token 预算 | 单个 Agent           | 写入 `agents`；下一 Turn 读取当前配置                                |
-| 权限规则                                                         | AgentRuntime         | 全局与文件夹规则在 Runtime 建立时加载，会话级规则随 Runtime 生命周期生效 |
+| `working_dir`                                                  | 出生事实（`BirthRecord`）| 随 `agents.config` 的出生段保存，决定实际执行目录；出生时定下，之后不改 |
+| 模型、温度、思考档位、可选来源开关、是否全局助手 | 单个 Agent 的会话级设置（`SessionAgentSettings`）| 写入 `agents.config` 的设置段；下一 Turn 读取当前设置；`set_model` / `set_thinking` 只改这一段 |
+| Run 预算（`budget_tokens`）、身份段覆盖                         | 出生事实             | 随出生段保存，出生时定下 |
+| 工具范围（允许 / 拒绝两份名单）                                   | 出生事实（运行时上是出生档案）| 出生时按派发参数算定并随出生段落库（主 Agent 全量减回传通道，`create_session` 补上），运行中不改；每个 Step 与当时的注册表（含本会话按作用域记的来源开关）解析成工具集；休眠唤醒与重开都照登记行重建，只校验在册 |
+| 权限规则                                                         | AgentRuntime         | 全局与文件夹规则在 Runtime 建立时加载、配置热重载时重读推进同一个引擎，会话级规则随 Runtime 生命周期生效 |
 | 当前文件、光标、选区等 IDE 信息                                  | 当前 Step            | 从 `UserContext` 采集，进入环境上下文                                |
 | git 状态和系统环境                                               | 当前 Step            | 每步重新采集，变化作为运行时消息注入                                   |
 | 文件夹说明书                                                       | 工作区               | 从用户级、仓库根和子目录的 `AGENTS.md` 等文件加载                    |
@@ -397,7 +399,7 @@ flowchart LR
 | 后台任务输出                                                     | Session 与发起 Agent | 登记中包含 `origin_agent`，输出按任务 id 读取                        |
 | 知识库                                                           | 全局共享             | 通过知识库查询，不随 Session 销毁                                 |
 
-环境信息只影响当前 Step 的模型输入。AgentConfig 决定后续 Turn 如何调用模型。消息、排队输入和任务登记是需要跨进程恢复的事实。
+环境信息只影响当前 Step 的模型输入。会话级设置决定后续 Turn 如何调用模型；出生事实决定它在哪、带什么名单干活。两份都在 `agents.config` 那段 JSON 里（`AgentRecord { settings, birth }`，`wem-rs/crates/wem-agent/src/agent/config.rs`），运行时才知道的（id、作用域、初始消息、取消令牌）与每次出生从产品设置现取的数（上下文额度、工具声明预算）不落库，由出生点填进内核的 `AgentProfile`。消息、排队输入和任务登记是需要跨进程恢复的事实。
 
 这张作用域表的方向是：越接近某一次执行的内容，生命周期越短；越接近对话身份的内容，生命周期越长。IDE 光标和 git 状态只对当前 Step 有意义，模型和工具范围属于某个 Agent 的长期能力，workspace 和会话索引属于整段对话。权限规则放在 Runtime，是因为审批沉淀出来的规则需要在本会话的后续调用中立即生效；知识库放在全局，是因为它本来就可以被多个 Session 查询。
 
@@ -413,7 +415,7 @@ flowchart LR
 | 执行现场   | `AgentRuntime`、`AgentRunState`      | 保存上下文、输入队列、取消令牌和当前 Run 状态（内核类型，不认识「主/子」）          | `wem-rs/crates/wem-agent-core/src/agent/runtime/agent.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/event.rs`       |
 | 消息历史   | `AgentMessageLog`、`AgentMessage`         | 追加消息并按压缩、清空、回退边界派生有效历史                                        | `wem-rs/crates/wem-agent/src/agent/storage/message_log.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/message.rs` |
 | 历史分页   | `AgentHistoryPage`                     | 按 opaque cursor 提供消息和压缩、清空、回退、Run 收尾边界                           | `wem-rs/crates/wem-protocol/src/wire/agent/snapshot.rs`                                                              |
-| 会话依赖   | `SessionDeps`                          | 注入数据库、模型、工具池、Hooks、统计、上下文策略与 harness 配置表                       | `wem-rs/crates/wem-agent/src/agent/sessions/session_deps.rs`                                                     |
+| 会话依赖   | `SessionDeps`                          | 注入数据库、模型、工具池、Hooks、统计、上下文管理器的配置与 harness 配置表                       | `wem-rs/crates/wem-agent/src/agent/sessions/session_deps.rs`                                                     |
 | 执行资源   | `ExecutionResources`                   | 产品能力包（后台执行器、任务登记、会话收件箱）                                       | `wem-rs/crates/wem-agent-core/src/agent/runtime/resources.rs`                                                     |
 | 后台作业   | `BackgroundRegistry`                   | 作业的登记、终态与通知；查询与停止由工具经能力包读同一张表                            | `wem-rs/crates/wem-agent-core/src/agent/background/`                                                              |
 | 取消与关闭 | `RunHandle`、`WorkLease`             | 等待 Run 退出，协调工作与卸载、销毁                                                 | `wem-rs/crates/wem-agent-core/src/agent/runtime/agent.rs`                                                         |

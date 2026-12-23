@@ -49,9 +49,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::tool_def::ToolDef;
+use crate::model::vocabulary::Role;
+use crate::model::vocabulary::tag::Tag;
+
 /// Thinking 只出现在 Assistant 消息里，回传规矩见文件头「思考链回传规矩」；
 /// Image 的投影见「多模态规矩」。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text {
@@ -82,10 +86,21 @@ pub enum ContentBlock {
         /// 发起它的那条消息后面，不再去正文里搜 id
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task_id: Option<String>,
+        /// 这次结果交回的机器可读事实（见 tag）。事实挂在结果块上：摘要顶替了
+        /// 那条消息，事实就跟着消失，不另成一份真相
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<Tag>,
     },
     /// 图片输入（只存路径；投影时读文件转 base64，媒体类型按扩展名推断）
     Image {
         path: String,
+    },
+    /// 工具表变化。两侧都是完整定义：同名改定义记为 removed 旧 + added 新
+    ToolChange {
+        #[serde(default)]
+        added: Vec<ToolDef>,
+        #[serde(default)]
+        removed: Vec<ToolDef>,
     },
 }
 
@@ -105,6 +120,17 @@ impl ToolArtifactRef {
 }
 
 impl ContentBlock {
+    /// 内容块与角色的搭配规律，只此一条（来自模型协议）：思考与工具调用只能在
+    /// 助手侧，工具结果只能在用户侧，正文与图片两侧都行。AgentMessage::build
+    /// 与 wem-protocol 的 MessageView::build 各自照同一份语义核
+    pub fn fits_role(&self, role: Role) -> bool {
+        match self {
+            ContentBlock::Thinking { .. } | ContentBlock::ToolUse { .. } => role == Role::Assistant,
+            ContentBlock::ToolResult { .. } | ContentBlock::ToolChange { .. } => role == Role::User,
+            ContentBlock::Text { .. } | ContentBlock::Image { .. } => true,
+        }
+    }
+
     /// 图片扩展名 → MIME 类型；非图片扩展名返回 None。
     /// 判断「文件是不是图片」（read_file 等）与投影时取 MIME 共用这一处。
     /// 只列三家协议通吃的格式（Anthropic 仅 png/jpeg/gif/webp，bmp 会被 400）。
@@ -123,6 +149,7 @@ impl ContentBlock {
 #[cfg(test)]
 mod tests {
     use super::ContentBlock;
+    use crate::model::vocabulary::Role;
 
     #[test]
     fn image_media_type_cases() {
@@ -142,5 +169,25 @@ mod tests {
         assert_eq!(ContentBlock::image_media_type("noext"), None);
         // bmp 不在协议通吃清单（Anthropic 400），明确不识别
         assert_eq!(ContentBlock::image_media_type("old.bmp"), None);
+    }
+
+    #[test]
+    fn tool_change_is_user_side_only_and_roundtrips() {
+        let block = ContentBlock::ToolChange {
+            added: vec![crate::model::ToolDef {
+                name: "grep".into(),
+                description: "搜".into(),
+                input_schema: serde_json::json!({ "type": "object" }),
+            }],
+            removed: Vec::new(),
+        };
+        assert!(block.fits_role(Role::User));
+        assert!(!block.fits_role(Role::Assistant));
+        let encoded = serde_json::to_value(&block).unwrap();
+        assert_eq!(encoded["type"], "tool_change");
+        assert_eq!(
+            serde_json::from_value::<ContentBlock>(encoded).unwrap(),
+            block
+        );
     }
 }

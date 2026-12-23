@@ -37,7 +37,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### 消息体里的 `Message` 长什么样
 
-会话里存的一条消息（`Message`）由四样组成：`sender`（谁发的，开放字符串，来源、工具、子 agent 各用带命名空间的名字）、`kind`（语义类别，封闭枚举：user / assistant / tool_result / environment / compact / sub_agent / notice）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ProtocolMessage`，角色只有 `system`、`user`、`assistant` 三种。
+会话里存的一条消息（`MessageView`）由四样组成：`role`（给模型时站哪边，`user` 或 `assistant`）、`kind`（类别，字符串标签：机制上要辨的三档是 `conversation`、`compact`、`notice`，其余是业务自己的标签原文，如 `sub_agent`、`task`、`task_progress`、`timer`）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ModelMessage`，角色只有 `system`、`user`、`assistant` 三种。
 
 内容块有五种：
 
@@ -46,10 +46,10 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 | `text`        | text                           | 正文文字                                                                                                                      |
 | `thinking`    | text                           | 思考过程，只出现在 assistant 消息里                                                                                           |
 | `tool_use`    | id、name、input                | 模型想调的一个工具；`id` 是这次调用的编号                                                                                   |
-| `tool_result` | tool_use_id、content、is_error | 一次调用的结果，挂在 user 消息里；`tool_use_id` 指回发起它的那次 `tool_use`，`content` 是块数组（只能装 text 和 image） |
+| `tool_result` | tool_use_id、content、is_error | 一次调用的结果，挂在 `role: user` 的消息里；`tool_use_id` 指回发起它的那次 `tool_use`，`content` 是块数组（只能装 text 和 image） |
 | `image`       | path                           | 一张图，只存文件路径                                                                                                          |
 
-工具调用的结果在本机的消息模型里 `kind` 是 `tool_result`，发给模型时并入**一条 user 消息**（Anthropic Messages 接口的规矩：工具结果以「用户」身份喂回模型）。序列化用标签式（`{"type": "text", "text": "…"}`），与原接口的内容块格式一致。
+工具调用的结果在本机的消息模型里是 `role: user`、`kind: conversation` 的一条消息，发给模型时并入**一条 user 消息**（Anthropic Messages 接口的规矩：工具结果以「用户」身份喂回模型）。序列化用标签式（`{"type": "text", "text": "…"}`），与原接口的内容块格式一致。
 
 ### 出错时返回的错误码
 
@@ -82,7 +82,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### `sessions.create` — 新建一个会话
 
-建一个新会话并返回它的 id。客户端首次进入、或用户点了「新建」的时候调它。请求里的可选字段覆盖服务端默认配置，比如这次会话用哪个模型。
+建一个新会话并返回它的 id。客户端首次进入、或用户点了「新建」的时候调它。请求里的可选字段覆盖服务端的缺省，分两家：`model` / `temperature` / `thinking` / `enabled_sources` / `global` 是主 agent 的会话级设置（运行中可改）；`system_prompt` / `folder` / `allowed_tools` 是出生事实（出生时定下、之后不改；不给 = 默认身份段、daemon 的工作目录、全部工具）。
 
 **请求参数**
 
@@ -92,7 +92,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "temperature": 0.7,               // number，可选：采样温度
   "system_prompt": "你是…",          // string，可选：自定义系统提示
   "folder": "L:/proj",              // string，可选：会话归属的文件夹（绝对路径；不给 = 全局助手）
-  "allowed_tools": ["read_file"],   // string[]，可选：限定可用工具
+  "allowed_tools": ["read_file"],   // string[]，可选：主 agent 的允许名单（出生事实）；空数组等于没点名
   "enabled_sources": ["mcp:github"], // string[]，可选：创建时启用的可选来源
   "global": false,                  // bool，可选：true = 全局助手会话（folder 归 null）
   "thinking": "high"                // "off" | "low" | "medium" | "high"，可选：会话级思考档位
@@ -167,7 +167,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 | `thinking_source` | `"session"` / `"model"` / `"endpoint"` / `"global"` / `"clamped"` | 这一档从哪来：四层里第一个指定了的；`clamped` = 要的档模型不支持，被夹到了最近的可用档 |
 | `thinking_levels` | 上面的档位数组 | 当前模型能选的档，`off` 恒在排头；客户端选档只在里面循环。不思考的模型只有 `off` |
 
-任务行不跑模型，记 `off`、`global`、`["off"]`。`clamped` 不分层：全局默认被模型适配成能用的档也照实标。`main_agent.config`（`AgentConfigView`）只放配置那一层的事实：`model` 与会话级思考档位 `thinking`（`"off"` / `"low"` / `"medium"` / `"high"` 或 `null`；`null` = 跟随下层，与 `sessions.set_model` 的显式 null 同义）。生效档位、来源、可选档只在名册行上，不在配置里重复一份。
+任务行不跑模型，记 `off`、`global`、`["off"]`。`clamped` 不分层：全局默认被模型适配成能用的档也照实标。`main_agent.config`（`AgentConfigView`）只放会话级设置那一层的事实，三个字段：`model`（设置里写的名字，空串 = 跟随全局默认）、会话级思考档位 `thinking`（`"off"` / `"low"` / `"medium"` / `"high"` 或 `null`；`null` = 跟随下层，与 `sessions.set_model` 的显式 null 同义）、`enabled_sources`（已启用的可选来源 id）。出生事实（工作目录、预算、工具名单、身份段）不在这里，也不经任何方法回显。生效档位、来源、可选档只在名册行上，不在设置里重复一份。
 
 ### `sessions.destroy` — 销毁会话
 
@@ -216,7 +216,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ## 实时订阅 — `session.subscribe` / `agent.subscribe`
 
-每条 WebSocket 连接可以同时持有多个订阅。Session 订阅推送 roster、队列和 工具面代际；Agent 订阅推送单个 Agent 的有序事件流。两者都不持久化，断线重连后由客户端重新建立。
+每条 WebSocket 连接可以同时持有多个订阅。Session 订阅推送 roster 与队列；Agent 订阅推送单个 Agent 的有序事件流。两者都不持久化，断线重连后由客户端重新建立。
 
 ### `session.unsubscribe`
 
@@ -263,13 +263,15 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### `agent.context`
 
-请求带 `session_id` 和 `agent_id`，返回该 Agent 下一次 Step 的 `ContextSnapshot`。这个预览使用当前 MessageView、最新 System、当前工具声明和环境状态完成只读组装；不执行压缩，不提交环境基线、文件夹说明缓存、用量或压缩状态，也不调用模型。
+请求带 `session_id` 和 `agent_id`，返回该 Agent 下一次 Step 的 `ContextSnapshot`。这个预览使用当前 MessageView、最新 System、当前工具声明和环境状态完成只读组装；不执行压缩，不提交环境基线、文件夹说明缓存、用量或压缩状态，也不调用模型。返回的形状与内核的 `ContextReport` 一一对应：`used` 是占用的分类（`total` 是校准后的数，五个分类是本地估算的分账），`budget_tokens` 是这一步的硬上限，`segments` 按请求顺序分段，`history` 是压缩历史，`warnings` 是压不动、被推迟这一类事实的字句，`recent_usage` 是最近几次服务商上报的采样；`step` 为 null（预览不对应任何一步），`generation` 是取这份快照时的上下文代数（比客户端最近收到的 `context_changed` 旧就是一份迟到的报告）。条目正文取自预览的组合产物。
 
 ```json
 {
   "session_id": "s1",
   "agent_id": "main",
   "model": "deepseek-chat",
+  "step": null,
+  "generation": 7,
   "entries": [
     { "type": "system", "payload": "You are Wem..." },
     {
@@ -286,27 +288,36 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
         "content": "workspace: L:\\project"
       }
     },
-    { "type": "message", "payload": { "sender": "user", "kind": "user", "content": [], "created_at_ms": 0 } }
+    { "type": "message", "payload": { "role": "user", "kind": "conversation", "content": [], "created_at_ms": 0 } }
   ],
   "stats": {
     "environment_count": 3,
     "message_count": 1,
-    "message_by_kind": [["user", 1]],
-    "message_by_sender": [["user", 1]]
+    "message_by_kind": [["conversation", 1]]
   },
-  "tokens": {
+  "used": {
     "system": 1200,
-    "tools": 8400,
-    "runtime": 300,
-    "messages": 32000,
     "total": 41900,
-    "budget": 200000
+    "environment": 300,
+    "tools": 8400,
+    "summary": 0,
+    "messages": 32000
   },
-  "compact": "idle"
+  "budget_tokens": 200000,
+  "compact": "idle",
+  "recent_usage": [],
+  "segments": [
+    { "type": "system", "payload": { "source": "default", "tokens": 1200 } },
+    { "type": "tools", "payload": { "sources": ["core"], "count": 12, "tokens": 8400, "deferred_sources": [], "over_budget": false } },
+    { "type": "environment", "payload": { "initial": true, "tokens": 300 } },
+    { "type": "messages", "payload": { "start": 0, "count": 1, "tokens": 32000, "artifacts": [] } }
+  ],
+  "history": { "folded_messages": 0, "summaries": 0, "last": null },
+  "warnings": []
 }
 ```
 
-`entries` 是按实际装配顺序排列的完整输入。顶层只有 `environment` 和 `message` 两类：System、ToolSet、Runtime 属于环境；用户、助手和工具结果属于消息。System 和 ToolSet 是固定前缀，运行期变化只能追加为 Runtime。`stats` 只统计环境项和消息，`tokens` 按全部输入分项计量。休眠中的子 Agent 没有运行时，因此无法生成下一次 Step 的上下文预览。
+`entries` 是按实际装配顺序排列的完整输入。顶层只有 `environment` 和 `message` 两类：System、ToolSet、Runtime 属于环境；用户、助手和工具结果属于消息。System 和 ToolSet 是固定前缀，运行期变化只能追加为 Runtime。`stats` 只统计环境项和消息，`used` 按全部输入分项计量。休眠中的子 Agent 没有运行时，因此无法生成下一次 Step 的上下文预览。
 
 ---
 
@@ -569,6 +580,8 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`model`、`endpoints`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
 
 `[agent].model`（以及 `compaction.model`）的写法、解析与报错见 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)；写错在写盘时就被拒，不等到第一轮。它改的是下一轮交出去的那个模型接口对象，不改变线形状。
+
+模型能力里的 `tool_updates`（`none` / `addition_only`，不写 = `none`）只有 `responses` 协议的端点能写 `addition_only`；别的协议这么写，整份拒绝，错误里点名模型、端点与协议。
 
 `mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 
@@ -842,12 +855,13 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 { "type": "tool_call_end",   "id": "…", … }    // 工具调完了
 { "type": "phase_changed", "phase": "preparing_step" }   // 阶段变化（准备中 / 执行工具 / 取消中 / …）；取消请求到达时 daemon 会补报一条 cancelling（循环正在收尾），结局由随后的 run_settled 交代
 { "type": "retry", "attempt": 2, "max_attempts": 5, "delay_ms": 4000, "reason": "API error (status 503): …" }    // 模型调用失败，循环在退避重试：第 2 次重试（上限 5），等 4000 毫秒后再发
-{ "type": "usage", "model": "deepseek-chat", "endpoint": "auto", "context_used": 9000, "context_max": 200000 }    // 上下文占用：请求发出前先来一条估算
-{ "type": "usage", "model": "deepseek-chat", "endpoint": "deepseek", "context_used": 9300, "context_max": 200000, "report": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
+{ "type": "context_changed", "generation": 7, "used": { "total": 9300, "system": 2100, "environment": 400, "tools": 2700, "summary": 0, "messages": 4100 }, "budget_tokens": 200000, "compact": "idle" }    // 每步组装后：上下文变了，带占用的分类、预算与压缩状态，状态栏的 ctx% 直接用它
 { "type": "run_settled", "outcome": "completed" } // 这一轮彻底结束，界面这时恢复可输入
 ```
 
-`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `report`；本步完成后那条才带 `report`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `report`：「没有」不写成 0。`model` 与 `endpoint` 是这一轮**实际**用的模型与端点（走路由换了一家之后 `endpoint` 报的是真正服务的那一家），界面按它们显示，不按配置猜。
+`usage_reported` 是服务商对刚完成那次模型调用上报的用量，每步至多一条，在 `context_changed` 之后、`run_settled` 之前到：`report` 是这次请求的输入、输出与缓存命中、新建，统计、校准、tok/s 与成本都从它取，上下文占用不在里面。服务商没给用量时这条事件不发：「没有」不写成 0。`model` 与 `endpoint` 是这一轮**实际**用的模型与端点（走路由换了一家之后 `endpoint` 报的是真正服务的那一家），界面按它们显示，不按配置猜。
+
+`context_changed` 每步组装后发一条（换模型、手动压缩、清空、回退之后也发），带报告的代数、占用的分类（`total` 是校准后的数，五个分类是本地估算的分账）、这一步的硬上限与后台压缩状态。内核只发代数，这些小数字由 daemon 收到信号后查一次报告补上；状态栏的 ctx% 与压缩标记直接用它，不必再查。面板想画分段与警告时经 `agent.context` 取完整报告；分段不随事件推，每步几百段太重。
 
 `retry` 只在模型调用失败、循环决定重试时出现（重试几次、怎么退避由模型层的 `RetryPolicy` 定）。`attempt` 从 1 数起，`max_attempts` 是重试上限，`delay_ms` 是这次实际要等的时长（已含 `Retry-After` 与抖动），`reason` 是错误的一句话摘要（原文的首个非空行，超过一百字符截断）。客户端要把它当成「在重试」显示出来，而不是显得卡死。等待期间同一条事件流上还可能夹着 `input_queued` / `input_claimed` 这类队列记账事件——它们不是重试的结果，不结束这条提示；说明结果的是成功后的增量、下一个 `retry`、或最终的 `error`。
 

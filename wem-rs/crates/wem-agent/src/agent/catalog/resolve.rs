@@ -4,7 +4,7 @@
 //! 点名各家；`[agent].model` 与压缩模型多认一条 `<路由名>/<模型>`，解析出来一定指到
 //! 确定的端点或路由。候选（路由 / 选择）也在这里算：路由只取声明了这个模型的那几家。
 
-use wem_agent_core::model::normalize_model;
+use wem_provider::normalize_model;
 
 use super::declaration::EndpointInfo;
 use super::errors::route_without_endpoints;
@@ -471,7 +471,7 @@ mod tests {
         }
         assert_eq!(
             registry
-                .resolve_window(&crate::agent::config::AgentConfig {
+                .resolve_window(&crate::agent::config::SessionAgentSettings {
                     model: "  glm-5.3  ".into(),
                     ..Default::default()
                 })

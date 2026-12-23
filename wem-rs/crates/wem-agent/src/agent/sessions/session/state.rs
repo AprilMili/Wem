@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
+use crate::agent::config::SessionAgentSettings;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
@@ -87,22 +88,20 @@ pub struct Session {
     pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
     /// 池级命名与容量约束必须在一个临界区里检查和提交。
     pub(super) sub_pool_lock: Arc<Mutex<()>>,
-    /// Session 元数据变化信号（roster / 队列 / 工具面代际）。
+    /// Session 元数据变化信号（roster / 队列 / 工具集代际）。
     /// 每个 Session 自己拥有，不经过 daemon 全局广播。
     pub(super) metadata_tx: broadcast::Sender<String>,
     /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionRegistry
     pub(crate) deps: SessionDeps,
-    /// 逐 agent 的活配置表（与 ConfigSelector 同一份 Arc）：创建/派发写入，
-    /// `/model`（含思考档）与配置更新改写，roster 投影从这里读
-    pub(crate) configs: crate::agent::sessions::model_selector::AgentConfigTable,
-    /// 已启用的可选来源 id：与 SessionToolSurface 共享同一份（来源开关写它）
-    pub(crate) enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
+    /// 逐 agent 的活设置表（与 ConfigSelector 同一份 Arc）：创建/派发写入，
+    /// `/model`（含思考档）与设置更新改写，roster 投影从这里读。出生事实不在这里：
+    /// 活着的成员在运行时上，休眠的在登记行里
+    pub(crate) agent_settings: crate::agent::sessions::model_selector::AgentSettingsTable,
 }
 
 pub(crate) struct SessionInit {
     pub id: String,
-    pub configs: crate::agent::sessions::model_selector::AgentConfigTable,
-    pub enabled_sources: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
+    pub agent_settings: crate::agent::sessions::model_selector::AgentSettingsTable,
     pub folder: Option<String>,
     pub session_cancel: tokio_util::sync::CancellationToken,
     pub main_runtime: Arc<Mutex<AgentRuntime>>,
@@ -123,8 +122,7 @@ impl Session {
     pub(crate) fn new(init: SessionInit) -> Self {
         let SessionInit {
             id,
-            configs,
-            enabled_sources,
+            agent_settings,
             folder,
             session_cancel,
             main_runtime,
@@ -149,8 +147,7 @@ impl Session {
         };
         Self {
             id,
-            configs,
-            enabled_sources,
+            agent_settings,
             folder,
             session_cancel,
             last_active: std::sync::Mutex::new(Instant::now()),
@@ -183,19 +180,44 @@ impl Session {
             .expect("主 agent 恒有运行时")
     }
 
-    /// 某个 agent 的活配置（表里没有 = None；调用方回落到运行时那份）
-    pub(crate) fn config_of(&self, agent_id: &str) -> Option<crate::agent::config::AgentConfig> {
+    /// 某个 agent 的会话级设置（表里没有 = None；休眠成员的调用方回落到登记行）
+    pub(crate) fn settings_of(&self, agent_id: &str) -> Option<SessionAgentSettings> {
         // 「main」是会话层对主 agent 的叫法；表里的键是 main_agent_key(会话 id)
         let key = if agent_id == crate::agent::sessions::MAIN_AGENT_ID {
             crate::repo::agent_repo::main_agent_key(&self.id)
         } else {
             agent_id.to_string()
         };
-        self.configs
+        self.agent_settings
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
             .cloned()
+    }
+
+    /// 某个成员此刻的工作目录：活着的从运行时读，休眠的从登记行读（都是同一份出生
+    /// 事实的两个住处）
+    pub(crate) async fn working_dir_of(&self, agent_id: &str) -> Option<std::path::PathBuf> {
+        let runtime = if agent_id == MAIN_AGENT_ID {
+            Some(self.runtime())
+        } else {
+            self.sub_agents
+                .get(agent_id)?
+                .value()
+                .lock()
+                .await
+                .runtime
+                .clone()
+        };
+        match runtime {
+            Some(runtime) => Some(runtime.lock().await.working_dir.clone()),
+            None => self
+                .deps
+                .db
+                .as_ref()
+                .and_then(|db| crate::repo::agent_repo::get_record(db, agent_id))
+                .map(|record| record.birth.working_dir),
+        }
     }
 
     pub(crate) fn agent_message_log(&self) -> AgentMessageLog {
@@ -419,14 +441,14 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::AgentRecord;
 
     /// 房间模型不变量：会话建好即含主 agent；销毁后表移除
     #[tokio::test]
     async fn room_always_contains_main() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         assert_eq!(session.sub_count(), 0);

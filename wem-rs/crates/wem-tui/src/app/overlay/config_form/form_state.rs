@@ -233,6 +233,26 @@ impl ConfigFormState {
                         field: FieldRow::ModelLevels(j),
                     });
                 }
+                if let Err(e) = m.tool_update() {
+                    return Err(ValidationError {
+                        message: e,
+                        list_row: ListRow::Provider(i),
+                        field: FieldRow::ModelToolUpdates(j),
+                    });
+                }
+                if m.tool_update().expect("上面已校验")
+                    == wem_protocol::settings::ToolUpdateConfig::AdditionOnly
+                    && p.protocol != "responses"
+                {
+                    return Err(ValidationError {
+                        message: format!(
+                            "模型 '{}'（端点 '{which}'）声明了 tool_updates = addition_only，但协议 '{}' 不支持：只支持 responses",
+                            m.id, p.protocol
+                        ),
+                        list_row: ListRow::Provider(i),
+                        field: FieldRow::ModelToolUpdates(j),
+                    });
+                }
             }
         }
         // 默认模型是选择串 <端点>/<模型>：写了就必须指向一个存在的模型
@@ -301,6 +321,11 @@ impl ConfigFormState {
                 .models
                 .get(i)
                 .map(|m| format!("{},{}", m.cost_in, m.cost_out))
+                .unwrap_or_default(),
+            FieldRow::ModelToolUpdates(i) => p
+                .models
+                .get(i)
+                .map(|m| m.tool_updates.clone())
                 .unwrap_or_default(),
             _ => String::new(),
         }
@@ -617,6 +642,22 @@ mod tests {
         let err = form.validate().expect_err("裸模型名不是选择串");
         assert_eq!(err.list_row, ListRow::DefaultModel);
         assert!(err.message.contains("deepseek/mv"), "{err:?}");
+    }
+
+    /// addition_only 只由 responses 支持：表单本地就拦下并指到工具更新行
+    #[test]
+    fn validate_rejects_addition_only_on_non_responses_protocol() {
+        let mut agent = agent_config_json();
+        agent["endpoints"][0]["protocol"] = serde_json::json!("chat");
+        agent["endpoints"][0]["models"][0]["capabilities"]["tool_updates"] =
+            serde_json::json!("addition_only");
+        let form = from_json(&agent);
+        let err = form
+            .validate()
+            .expect_err("chat 协议声明 addition_only 必须拒");
+        assert!(err.message.contains("addition_only"), "{err:?}");
+        assert!(err.message.contains("responses"), "{err:?}");
+        assert_eq!(err.field, FieldRow::ModelToolUpdates(0));
     }
 
     #[test]

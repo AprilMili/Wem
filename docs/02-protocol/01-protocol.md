@@ -40,8 +40,7 @@
 | agent/session | 会话：摘要、完整快照、会话元数据通知、创建请求、会话清单、会话级错误通知、执行单元名册与装配自检 |
 | agent/event | 事件目录（AgentEvent）、通知包装（AgentStreamEvent）、会话状态、阶段、用量、提问 |
 | agent/content | 内容块（ContentBlockView）与工具结果引用（ToolArtifactRefView） |
-| agent/message | 消息、消息类别 |
-| agent/sender | 消息发送者（MessageSenderView：标准短名与带命名空间的来源 id） |
+| agent/message | 消息（MessageView）、角色（MessageRole）、类别标签（MessageKind） |
 | agent/context | 上下文快照（下一次 Step 的观测结果）、压缩状态、用户上下文 |
 | agent/permission | 权限规则、以及「要不要先问用户」的那几种决定 |
 | agent/run | 排队输入、一轮的收尾信号与结局 |
@@ -69,17 +68,19 @@
 | 文件 | 放什么 |
 | --- | --- |
 | wem_config | 整份 wem.json 的根（Config）、agent 段、database 段 |
-| provider | 端点条目（EndpointInfo）、模型条目（ModelInfo）、模型接口方言的种类（ModelApiKind）、思考档位（ThinkingLevelConfig） |
+| provider | 端点条目（EndpointInfo）、模型条目（ModelInfo）、模型能力（ModelCapabilities）、模型接口方言的种类（ModelApiKind）、思考档位（ThinkingLevelConfig）、动态工具更新档（ToolUpdateConfig）、归一模型名（normalize_model） |
 | mcp_server | MCP server 条目 |
 | hook | 生命周期钩子的配置 |
 | context_limits | 上下文额度 |
-| context_policy | 上下文策略 |
+| context_manager_config | 上下文管理器的配置（压缩线、保留尾部、压不动上限、环境层开关） |
 | audio_config | 语音配置 |
 | secrets | 打码值的前缀（`MASKED_KEY_PREFIX`） |
 
 两面对共用的枚举只留一份：配置文件里写的与报文里传的值相同的那些（语音后端 AudioBackend、思考档位 ThinkingLevelConfig）定义在 settings，wire 里的字段直接引用它。加一档只改一处枚举，生成的 TS 也只有一份。
 
-两份都不出的东西：发给模型的消息投影在 `wem-agent-core` 的 `model` 层，注入片段的渲染在 `wem-tui`。
+settings 里的 `ModelApiKind` 与 `normalize_model` 是配置文件那一份。模型层自己那份在 `wem-provider`（`wem_provider::{ModelApiKind, normalize_model}`），业务从 `wem-provider` 取，不依赖这一层；daemon 的 `config/translate.rs` 在两份之间翻。
+
+两份都不出的东西：发给模型的消息投影在 `wem-agent-core` 的 `model` 层，注入片段的渲染在 `wem-tui`。内核的 `ContentBlock::ToolChange` 也不出线：线上的内容块（`ContentBlockView`）没有这一种，出线投影把它丢掉，那条机器提示只剩文字。
 
 ### 返回体也在这里
 

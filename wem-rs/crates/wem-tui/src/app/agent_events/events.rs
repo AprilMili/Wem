@@ -232,27 +232,28 @@ impl App {
             }
             let view = self.units.views.entry(agent_id.clone()).or_default();
             view.chat.apply_event(&event);
-            // 观察子 agent 时 header 的 ctx% 读这张表：用量是「这个 agent
-            // 自己」的事实，主对话的 env 用量不能顶替（否则看到的永远是主
+            // 观察子 agent 时 header 的 ctx% 读这张表：占用是「这个 agent
+            // 自己」的事实，主对话的 env 不能顶替（否则看到的永远是主
             // agent 的数字）
-            if let AgentEvent::Usage {
-                report,
-                context_used,
-                context_max,
-                ..
-            } = &event
-            {
-                // 与主视图 env 同口径：窗口占用每条都更新，token 只在服务商
-                // 回报了才记
-                let usage = self.units.usage.entry(agent_id.clone()).or_default();
-                usage.context_used = *context_used;
-                usage.context_max = *context_max;
-                if let Some(report) = report {
+            match &event {
+                AgentEvent::ContextChanged {
+                    used,
+                    budget_tokens,
+                    ..
+                } => {
+                    let usage = self.units.usage.entry(agent_id.clone()).or_default();
+                    usage.used = *used;
+                    usage.budget_tokens = *budget_tokens;
+                }
+                // token 只在服务商回报了才记
+                AgentEvent::UsageReported { report, .. } => {
+                    let usage = self.units.usage.entry(agent_id.clone()).or_default();
                     usage.total_input_tokens += report.input_tokens as u64;
                     usage.total_cached_input_tokens += report.cached_input_tokens as u64;
                     usage.last_input_tokens = report.input_tokens;
                     usage.last_cached_input_tokens = report.cached_input_tokens;
                 }
+                _ => {}
             }
             if settled {
                 view.chat.finalize_streaming();
@@ -391,7 +392,7 @@ impl App {
                     self.agent.queued_inputs.remove(pos);
                 }
                 // 与历史重建同一份投影：按服务端落库的同一形态（来源定下的
-                // kind + sender，标签已在落库文本里）构造消息，显示决策只在
+                // 角色 + 类别标签，标签已在落库文本里）构造消息，显示决策只在
                 // project_message 里。机器事件（任务完成 / 定时唤醒 / 进度
                 // 报告）在那里投影为 None——进上下文不进对话流
                 let message = source.message(text);
@@ -462,31 +463,29 @@ impl App {
                     suggestions,
                 );
             }
-            AgentEvent::Usage {
-                context_used,
-                context_max,
+            // 上下文变了：小数字（占用的分类、预算、压缩状态）随信号到，直接写 env，
+            // 不另查 agent.context——整份报告（分段、历史、警告）才按需查
+            AgentEvent::ContextChanged {
+                used,
+                budget_tokens,
                 compact,
-                by_kind,
-                report,
                 ..
             } => {
-                self.env.context_used = context_used;
-                self.env.context_max = context_max;
+                self.env.used = used;
+                self.env.budget_tokens = budget_tokens;
                 self.env.compact = compact;
-                self.env.by_kind = by_kind;
-                // 服务商回报了才记 token：调用发出前的那条只带占用，没有回报。
-                // 记了就把上一次的真实数字冲成零，cache 芯片在整个生成期间消失
-                if let Some(report) = report {
-                    self.env.total_input_tokens += report.input_tokens as u64;
-                    self.env.total_output_tokens += report.output_tokens as u64;
-                    self.env.total_cached_input_tokens += report.cached_input_tokens as u64;
-                    // 单次上报的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
-                    self.env.record_usage_report(
-                        report.input_tokens,
-                        report.cached_input_tokens,
-                        report.output_tokens,
-                    );
-                }
+            }
+            // 服务商回报了才记 token：每步至多一条的事实，统计与 cache 芯片从它取
+            AgentEvent::UsageReported { report, .. } => {
+                self.env.total_input_tokens += report.input_tokens as u64;
+                self.env.total_output_tokens += report.output_tokens as u64;
+                self.env.total_cached_input_tokens += report.cached_input_tokens as u64;
+                // 单次上报的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
+                self.env.record_usage_report(
+                    report.input_tokens,
+                    report.cached_input_tokens,
+                    report.output_tokens,
+                );
             }
             AgentEvent::SystemNotice { text } => {
                 // 系统提示即时显示。流式缓冲非空时不 finalize——通知插在消息流
@@ -540,6 +539,7 @@ fn roster_title(entry: &wem_protocol::wire::agent::session::RosterEntryView) -> 
 mod tests {
     use super::*;
     use crate::tests::{queued, test_app};
+    use wem_protocol::wire::agent::context::{CompactStatus, ContextUsedView};
 
     /// 排队条目被服务端消费（InputClaimed）时，才把它转成正式用户消息进对话流
     #[tokio::test]
@@ -907,42 +907,65 @@ mod tests {
         assert!(app.needs_redraw, "阶段变了要重绘");
     }
 
-    /// 调用发出前的那条用量只带占用估算，没有服务商的回报。它不能把上一次
-    /// 真实的上报冲掉：否则 cache 芯片在整个生成期间是空的
+    /// 上下文信号自带小数字：占用的分类、预算与压缩状态直接写 env，不另发
+    /// agent.context 请求——整份报告才按需查
     #[tokio::test]
-    async fn usage_without_a_report_keeps_the_last_report() {
+    async fn context_changed_updates_the_env_without_a_request() {
         let mut app = test_app().await;
-        app.handle_agent_event(AgentEvent::Usage {
+        let used = ContextUsedView {
+            total: 9_000,
+            system: 1_000,
+            messages: 8_000,
+            ..Default::default()
+        };
+        app.handle_agent_event(AgentEvent::ContextChanged {
+            generation: 1,
+            used,
+            budget_tokens: 10_000,
+            compact: Default::default(),
+        });
+        assert_eq!(app.env.used, used);
+        assert_eq!(app.env.budget_tokens, 10_000);
+        assert_eq!(app.env.context_percent(), Some(90));
+        assert!(
+            app.drain_backend_commands().is_empty(),
+            "小数字随信号到，不发请求"
+        );
+    }
+
+    /// 上下文信号不带 token 账：累计值与最近一次上报原样不动；服务商回报
+    ///（UsageReported）才记账
+    #[tokio::test]
+    async fn a_context_signal_leaves_the_token_accounting_alone() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::UsageReported {
             model: "deepseek-chat".into(),
             endpoint: Some("deepseek".into()),
-            context_used: 9_000,
-            context_max: 10_000,
-            compact: Default::default(),
-            by_kind: Vec::new(),
-            report: Some(wem_protocol::UsageReport {
+            report: wem_protocol::UsageReport {
                 input_tokens: 8_000,
                 output_tokens: 100,
                 cached_input_tokens: 7_000,
                 cache_creation_input_tokens: 0,
-            }),
+            },
         });
         assert_eq!(app.env.last_cache_hit_percent(), Some(87));
+        assert_eq!(app.env.total_input_tokens, 8_000);
 
-        app.handle_agent_event(AgentEvent::Usage {
-            model: "deepseek-chat".into(),
-            endpoint: Some("deepseek".into()),
-            context_used: 9_500,
-            context_max: 10_000,
-            compact: Default::default(),
-            by_kind: Vec::new(),
-            report: None,
+        app.handle_agent_event(AgentEvent::ContextChanged {
+            generation: 1,
+            used: ContextUsedView {
+                total: 9_500,
+                ..Default::default()
+            },
+            budget_tokens: 10_000,
+            compact: CompactStatus::Idle,
         });
         assert_eq!(
             app.env.last_cache_hit_percent(),
             Some(87),
-            "估算那一条不该冲掉上一次上报"
+            "上下文信号不动上一次上报"
         );
+        assert_eq!(app.env.total_input_tokens, 8_000, "上下文信号不记 token");
         assert_eq!(app.env.context_percent(), Some(95), "占用照常更新");
-        assert_eq!(app.env.total_input_tokens, 8_000, "没有回报就不记 token");
     }
 }

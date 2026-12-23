@@ -145,8 +145,8 @@ pub struct HistoryActionEntry {
 ///
 /// 消息按 seq 升序，操作在自己的 at_seq 处生效。压缩让旧摘要消隐、清空清掉全部、
 /// 回退把视图截到目标处（目标处当时的视图整个回来，再接上回退点之后的消息）；
-/// 行一条都不删——回退之后还要能往回看。环境注入不作为普通行进视图（它只进
-/// 当次请求），压缩消息只经压缩操作进视图头。
+/// 行一条都不删——回退之后还要能往回看。压缩消息只经压缩操作进视图头，不作为
+/// 普通行进视图。
 ///
 /// 按 seq 判边界、不按条数数：回退过的会话里，行还在消息记录上但已经不在视图里。
 /// 数据库与 JSONL 两条重放路、写入侧的压缩边界换算（replaced_through_seq）
@@ -168,7 +168,7 @@ pub(crate) fn fold_entries(
         action_idx += 1;
     }
     for (seq, message) in rows {
-        if message.kind() != &MessageKind::Environment && message.kind() != &MessageKind::Compact {
+        if message.kind() != &MessageKind::Compact {
             out.push((*seq, (**message).clone()));
         }
         while action_idx < actions.len() && actions[action_idx].at_seq == *seq {
@@ -241,7 +241,6 @@ pub(crate) fn replaced_through_seq(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::message::MessageSender;
 
     /// 三条消息压缩取代两条：视图 = 摘要 + 边界之后；摘要本身是行，但不作为普通行进视图
     #[test]
@@ -250,10 +249,7 @@ mod tests {
             (0, AgentMessage::user("m0")),
             (1, AgentMessage::user("m1")),
             (2, AgentMessage::user("m2")),
-            (
-                3,
-                AgentMessage::compact(MessageSender::new(MessageSender::USER), "S"),
-            ),
+            (3, AgentMessage::compact("S")),
         ];
         let borrowed: Vec<(i64, &AgentMessage)> = rows.iter().map(|(seq, m)| (*seq, m)).collect();
         let view = fold_entries(
@@ -289,12 +285,12 @@ mod tests {
         );
     }
 
-    /// 环境注入不进视图，但它的 seq 可以是操作的落点；清空之后只剩清空点之后的消息
+    /// 摘要行不作为普通行进视图，但它的 seq 可以是操作的落点；清空之后视图为空
     #[test]
-    fn environment_rows_are_skipped_but_still_anchor_actions() {
+    fn summary_rows_are_skipped_but_still_anchor_actions() {
         let rows = vec![
             (0, AgentMessage::user("m0")),
-            (1, AgentMessage::environment("env")),
+            (1, AgentMessage::compact("S")),
         ];
         let borrowed: Vec<(i64, &AgentMessage)> = rows.iter().map(|(seq, m)| (*seq, m)).collect();
         let actions = vec![HistoryActionEntry {

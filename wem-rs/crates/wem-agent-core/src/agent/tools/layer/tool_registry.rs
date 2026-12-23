@@ -8,7 +8,7 @@
 //! 持有进程当前安装的全部工具，并提供按名称读取。
 //! 执行资源由 runtime 装配并注入，工具目录不负责创建它们。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -383,7 +383,7 @@ mod tests {
     }
 }
 
-/// 工具来源。来源是工具面的生命周期单位：重建、卸载和权限展示都按它操作。
+/// 工具来源。来源是工具集的生命周期单位：重建、卸载和权限展示都按它操作。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ToolOrigin {
     BuiltIn,
@@ -437,6 +437,12 @@ fn collect_aliases(tools: &HashMap<String, ToolEntry>) -> Result<BTreeMap<String
 
 pub struct ToolRegistry {
     state: RwLock<RegistryState>,
+    /// 各作用域已启用的可选来源 id（作用域键 → 如 mcp:github 的集合）。开关是
+    /// 作用域的事：A 会话拨了不该替 B 会话打开，所以按内核给的不透明作用域键
+    ///（AgentRuntime.scope_id）分桶，没记过的作用域就是空。核心来源不需要开关；
+    /// 没启用的可选来源只可发现、不进声明面，除非出生名单点了它的某个操作。
+    /// 与 state 分开管：工具条目的增减走 state，开关只改这一张表
+    enabled_sources: RwLock<BTreeMap<String, BTreeSet<String>>>,
     /// 每个来源最近一次没装成的原因。与 state 分开管：它不参与工具面计算
     /// （声明面、来源归组和 generation 都不受影响），只在目录投影里露面
     failures: RwLock<BTreeMap<ToolSource, String>>,
@@ -460,6 +466,7 @@ impl ToolRegistry {
                 origins: BTreeMap::from([("builtin".to_string(), ToolOrigin::BuiltIn)]),
                 aliases: BTreeMap::new(),
             }),
+            enabled_sources: RwLock::new(BTreeMap::new()),
             failures: RwLock::new(BTreeMap::new()),
             generation: AtomicU64::new(0),
             changes,
@@ -468,6 +475,50 @@ impl ToolRegistry {
 
     pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    // ─── 来源开关 ─────────────────────────────────────────────────
+
+    /// 开或关一个作用域里的可选来源（scope = 内核给的作用域键，产品给会话 id）。
+    /// 声明面随之变化（下一次 AgentToolSet::resolve 生效），所以算一次工具集合变化：
+    /// 代际递增、订阅者收到通知。已是目标状态就不动；关到最后一个来源时这一桶一并
+    /// 撤掉，不留空桶
+    pub fn set_source_enabled(&self, scope: &str, id: &str, enabled: bool) {
+        let changed = {
+            let mut scopes = self
+                .enabled_sources
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if enabled {
+                scopes
+                    .entry(scope.to_string())
+                    .or_default()
+                    .insert(id.to_string())
+            } else {
+                match scopes.get_mut(scope) {
+                    Some(sources) => {
+                        let removed = sources.remove(id);
+                        if sources.is_empty() {
+                            scopes.remove(scope);
+                        }
+                        removed
+                    }
+                    None => false,
+                }
+            }
+        };
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// 这个作用域有没有开过这个来源；没记过的作用域 = 空
+    pub fn is_source_enabled(&self, scope: &str, id: &str) -> bool {
+        self.enabled_sources
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(scope)
+            .is_some_and(|sources| sources.contains(id))
     }
 
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────
@@ -666,11 +717,8 @@ impl ToolRegistry {
     ///
     /// 注册表里确实没有的名字（拼写错误 / 已下架）不进结果，交给 unknown：
     /// 静默剔掉会被读成「这个 agent 本来就没有这项能力」，要留痕的调用方接这个口
-    pub(crate) fn resolve_names(
-        &self,
-        names: &[String],
-        mut unknown: impl FnMut(&str),
-    ) -> Vec<String> {
+    ///（工具集解析、产品的出生校验）
+    pub fn resolve_names(&self, names: &[String], mut unknown: impl FnMut(&str)) -> Vec<String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         let all: Vec<String> = state.tools.keys().cloned().collect();
         let mut resolved = Vec::with_capacity(names.len());

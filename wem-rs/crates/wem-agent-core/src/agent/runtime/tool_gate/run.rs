@@ -2,9 +2,10 @@
 
 use futures::{FutureExt, StreamExt};
 
+use crate::agent::runtime::prompt_text::PromptText;
 use crate::agent::runtime::tool_batch::MAX_TOOL_CONCURRENCY;
 use crate::agent::tools::result::spill_limit_chars;
-use crate::agent::tools::{AgentToolSet, ToolContext, ToolResult};
+use crate::agent::tools::{AgentToolSet, ContextFacts, ToolContext, ToolResult};
 
 use super::cleared_call::ClearedCall;
 use super::gate::ToolGate;
@@ -29,6 +30,9 @@ impl ToolGate {
         working_dir: &std::path::Path,
         scope_id: &str,
     ) -> Vec<ToolCallOutcome> {
+        // 账上标签的快照整批取一次（见 ContextFacts）：同批并行与排队等审批的
+        // 调用看到同一份事实
+        let context = ContextFacts::new(self.context_manager.tagged(None, None).await);
         // 要执行的调用按声明顺序排：被拒绝的不占链上的位置
         let runnable: Vec<(usize, &ToolFootprint)> = scheduled
             .iter()
@@ -72,6 +76,8 @@ impl ToolGate {
         }
         let mut cleared_futs = Vec::new();
         for (call, gates, holds) in cleared {
+            // 快照是 Arc：每条调用各拿一份克隆，闭包move 走的是句柄不是整份数据
+            let context = context.clone();
             cleared_futs.push(async move {
                 // 凭据活到本次调用结束：链上的后来者据此才开始
                 let _holds = holds;
@@ -80,19 +86,20 @@ impl ToolGate {
                     let _ = gate.await;
                 }
                 Some(
-                    self.run_cleared(call, tool_set, working_dir, scope_id)
+                    self.run_cleared(call, &context, tool_set, working_dir, scope_id)
                         .await,
                 )
             });
         }
         let mut ask_futs = Vec::new();
         for (call, ask, gates, holds) in asks {
+            let context = context.clone();
             ask_futs.push(async move {
                 let _holds = holds;
                 for gate in gates {
                     let _ = gate.await;
                 }
-                self.ask_then_run(call, ask, tool_set, working_dir, scope_id)
+                self.ask_then_run(call, ask, &context, tool_set, working_dir, scope_id)
                     .await
             });
         }
@@ -136,6 +143,7 @@ impl ToolGate {
     pub(super) async fn run_cleared(
         &self,
         cleared: &ClearedCall<'_>,
+        context: &ContextFacts,
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
@@ -145,13 +153,14 @@ impl ToolGate {
                 cleared.id.clone(),
                 cleared.name(),
                 cleared.footprint.clone(),
-                &self.components.prompt.cancelled_tool_result(),
+                &self.components.prompt.text(PromptText::CancelledToolResult),
             );
         }
         let started = std::time::Instant::now();
         let hooks = self.hooks_snapshot();
         let ctx = self
             .build_tool_context(
+                context,
                 working_dir,
                 scope_id,
                 cleared.id.clone(),

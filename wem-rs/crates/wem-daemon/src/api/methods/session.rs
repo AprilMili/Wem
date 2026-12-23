@@ -381,7 +381,7 @@ mod tests {
         let session_id = state
             .daemon
             .session_manager
-            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentRecord::default())
             .expect("建会话");
         let stale_approval = resolve_permission(
             &json!({

@@ -1,7 +1,7 @@
 //! System 组装 — system prompt 的编排归上下文管理域
 //!
 //! 「静态基底 + 工具指南 + override」的拼装规则只写在这里。运行时环境
-//! 作为独立 ContextEntry 保存。文案来自 AssemblyPrompt（模板与编排分离：措辞
+//! 作为独立 ContextEntry 保存。文案来自 Prompt（模板与编排分离：措辞
 //! 归业务侧，组合归上下文）。
 
 /// - override 非空：override 顶掉身份段与规则段（用户接管角色定义），
@@ -9,6 +9,7 @@
 /// - 默认结构：identity → tools → rules → safety → folder_doc
 ///
 /// folder_doc 是文件夹事实、会话期稳定，放静态区尾部不破坏前缀缓存。
+use wem_agent_core::agent::runtime::{Prompt, PromptText};
 use wem_agent_core::agent::tools::AgentToolSet;
 
 pub(crate) fn assemble(
@@ -16,7 +17,7 @@ pub(crate) fn assemble(
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
     folder_doc: &str,
-    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
+    prompt: &dyn Prompt,
 ) -> String {
     let tool_guides = tools.prompts();
 
@@ -24,17 +25,25 @@ pub(crate) fn assemble(
     // 纪律随角色走：override 换的是角色，行为底线（先读后写/最小改动/验证）
     // 仍由系统追加精简版——子 agent 与自定义身份都适用
     let (identity, rules) = match system_prompt_override.filter(|s| !s.trim().is_empty()) {
-        Some(ov) => (ov.trim().to_string(), prompt.override_rules()),
-        None => (prompt.main_identity(working_dir), prompt.rules()),
+        Some(ov) => (
+            ov.trim().to_string(),
+            prompt.text(PromptText::OverrideRules),
+        ),
+        None => (
+            prompt.text(PromptText::MainIdentity { working_dir }),
+            prompt.text(PromptText::Rules),
+        ),
     };
     let mut parts = vec![identity];
     if !tool_guides.is_empty() {
-        parts.push(prompt.tools_section(&tool_guides));
+        parts.push(prompt.text(PromptText::ToolsSection {
+            guides: &tool_guides,
+        }));
     }
     parts.push(rules);
     // 安全段与角色定义分离：system_prompt_override 是协议级字段，
     // 主 agent 被客户端覆写时也不该静默失去安全底线
-    parts.push(prompt.safety());
+    parts.push(prompt.text(PromptText::Safety));
     if !folder_doc.is_empty() {
         parts.push(folder_doc.to_string());
     }
@@ -44,23 +53,12 @@ pub(crate) fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_agent_core::agent::tools::ToolRegistry;
-
-    fn empty_tool_set() -> AgentToolSet {
-        let tools = ToolRegistry::new();
-        AgentToolSet::resolve(
-            &tools,
-            &tools.all_names(),
-            "",
-            crate::agent::runtime::ContextPolicy::default().tool_schema_budget_tokens,
-        )
-    }
 
     /// override 换的是角色定义，不是行为底线：客户端覆写 system prompt（协议级
     /// 字段，子 agent 用的也是它）时安全段仍要追加
     #[test]
     fn override_keeps_the_safety_section() {
-        let tool_set = empty_tool_set();
+        let tool_set = AgentToolSet::empty();
         let wd = std::path::Path::new("/tmp/wem-test");
         let prompt = crate::agent::prompt::DefaultPrompt;
         let out = assemble(&tool_set, wd, Some("  自定义角色定义  "), "", &prompt);

@@ -1,8 +1,9 @@
-//! 一个 agent 的配置出线的那一份。
+//! 一个 agent 的会话级设置出线的那一份。
 //!
-//! 会话行里存的是内核那份 AgentConfig；这里只放客户端真读的几个字段，其余（温度、预算、
-//! 工具名单、工作目录、上下文策略、身份段）不出线——要改它们走 agent.config.write，不靠
-//! 快照回显。角色（AgentKind）在 wire/agent/agent_kind。
+//! 会话行里存的是两段：会话级设置（wem-agent 的 SessionAgentSettings：模型、温度、思考档、
+//! 来源开关）与出生事实（BirthRecord：工作目录、预算、工具名单、身份段——出生时定下、
+//! 运行中不改）。这里只放客户端真读的会话级设置；出生事实不出线，也不靠快照回显。
+//! 角色与生效档位在名册行（RosterEntryView），AgentKind 在 wire/agent/agent_kind。
 //!
 //! 思考档位的词表（ThinkingLevelConfig）住 settings，配置文件与报文共用那一份；这里只放
 //! 会话级的设定（None = 跟随下层）。生效的是哪一档、它从哪来、当前模型能选哪些档是名册行
@@ -46,7 +47,8 @@ pub enum ThinkingSourceView {
     Clamped,
 }
 
-/// Agent 配置的线上形状：AgentSnapshot.config。字段都是客户端显示用的
+/// Agent 会话级设置的线上形状：AgentSnapshot.config。字段都是客户端显示用的；
+/// 每个字段归会话级设置（运行中可经 sessions.set_model 改），出生事实不在这里
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct AgentConfigView {
     pub model: String,

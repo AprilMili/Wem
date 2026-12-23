@@ -1,26 +1,43 @@
-//! Context — 下一次 Step 的观测快照
+//! Context — 上下文的查询形状：agent.context 返回的报告快照与报告里的几种视图
 //!
-//! 上下文的两项配置（额度 ContextLimits、策略 ContextPolicy）是配置形状，
-//! 在 crate::settings；这里只有出线的观测结果。
+//! 上下文的配置（额度 ContextLimits、上下文管理器 ContextManagerConfig）是配置形状，
+//! 在 crate::settings；这里只有出线的观测结果。占用不随事件广播：内核只发
+//! ContextChanged 信号，daemon 查一次报告把小数字（占用的分类、预算、压缩状态）随
+//! 信号推给客户端；整份报告（分段、历史、警告）由客户端按需查 agent.context
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::wire::agent::content::ToolArtifactRefView;
 use crate::wire::agent::message::{MessageKind, MessageView};
 
-/// 当前 Agent 下一次 Step 将使用的完整上下文只读快照。
+/// agent.context 的返回：某个成员此刻的上下文报告（与内核 ContextReport 一一对应），
+/// 加上按条目渲染要用的组合产物。facts（有效消息上的标签）随后加
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ContextSnapshot {
     pub session_id: String,
     pub agent_id: String,
     pub model: String,
+    /// 报告对应哪一步（与 StepProgress 同一个数）；null = 预览，不对应任何一步
+    #[ts(type = "number | null")]
+    pub step: Option<u64>,
+    /// 查这份快照时的上下文代数（与 context_changed 信号同一个计数）：比客户端
+    /// 最近收到的信号旧，就是一份迟到的报告
+    #[ts(type = "number")]
+    pub generation: u64,
     pub entries: Vec<ContextEntryView>,
     pub stats: ContextEntryStatsView,
-    pub tokens: ContextTokenUsageView,
+    pub used: ContextUsedView,
+    /// 这一步的硬上限（模型窗口与角色额度取小）
+    pub budget_tokens: u32,
     pub compact: CompactStatus,
-    /// 最近一次真实上报的用量（null = 还没收到样本）
-    pub last_usage: Option<ContextUsageSampleView>,
+    /// 最近几次 provider 上报的采样（新的在后）
     pub recent_usage: Vec<ContextUsageSampleView>,
+    /// 按请求顺序的分段：system、工具声明，然后是环境项、摘要与消息
+    pub segments: Vec<ContextSegmentView>,
+    pub history: CompactionHistoryView,
+    /// 压不动、推迟的可选来源、环境块截断这一类事实的字句
+    pub warnings: Vec<String>,
 }
 
 /// 下一次模型输入中的一项，顺序与实际组装顺序一致。
@@ -58,16 +75,85 @@ pub struct ContextToolDefinitionView {
     pub input_schema: serde_json::Value,
 }
 
-/// 完整上下文的 token 组成。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
-pub struct ContextTokenUsageView {
-    pub system: u32,
-    pub tools: u32,
-    pub runtime: u32,
-    pub messages: u32,
+/// 报告里的一段（按请求顺序）
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+pub enum ContextSegmentView {
+    /// system 字段：来源是默认模板还是客户端覆盖
+    System {
+        source: SystemSourceView,
+        tokens: u32,
+    },
+    /// 工具声明：进了声明面的来源、条数，超过 schema 预算被推迟的可选来源，
+    /// 与声明总量是否越过预算（越过时可选来源一律推迟）
+    Tools {
+        sources: Vec<String>,
+        count: usize,
+        tokens: u32,
+        deferred_sources: Vec<String>,
+        over_budget: bool,
+    },
+    /// 环境项：首次基线或尾部更新
+    Environment { initial: bool, tokens: u32 },
+    /// 压缩摘要那条消息。覆盖的条数不知道时（重放带来的摘要）是 null
+    Summary {
+        tokens: u32,
+        covered_messages: Option<usize>,
+    },
+    /// 连续的一段对话消息：start 是本请求消息序列里的起点。
+    /// artifacts 是其中落盘产物的引用与引用本身的 token（已计入 tokens）
+    Messages {
+        start: usize,
+        count: usize,
+        tokens: u32,
+        artifacts: Vec<(ToolArtifactRefView, u32)>,
+    },
+}
+
+/// system 的来源
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemSourceView {
+    Default,
+    Override,
+}
+
+/// 这个进程内记下的压缩历史。重启不回填：日志重放只恢复视图，计数从出生重新记
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CompactionHistoryView {
+    /// 被摘要顶替的消息条数
+    pub folded_messages: usize,
+    /// 摘要次数（机械折叠与调模型都算）
+    pub summaries: usize,
+    pub last: Option<CompactionReasonView>,
+}
+
+/// 上一次压缩为什么发生
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionReasonView {
+    /// 越过压缩线（后台或同步）
+    OverLine,
+    /// 超窗恢复：模型接口报告超长后就地压缩
+    Overflow,
+    /// 手动 /compact
+    Manual,
+}
+
+/// 上下文占用的分类（ContextChanged 事件与 agent.context 快照携带）。total 是唯一的
+/// 那个数（校准后的值）；五个分类是本地估算的分账，没校准时加起来就是 total
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ContextUsedView {
     pub total: u32,
-    pub budget: u32,
-    pub tools_over_budget: bool,
+    pub system: u32,
+    /// 环境项（基线与尾部更新）
+    pub environment: u32,
+    /// 工具声明
+    pub tools: u32,
+    /// 压缩摘要那条消息
+    pub summary: u32,
+    /// 摘要之外的对话消息
+    pub messages: u32,
 }
 
 /// 最近一次 Provider usage 与当时上下文组成的观测样本。
@@ -102,14 +188,13 @@ pub struct ContextEntryStatsView {
     pub environment_count: usize,
     pub message_count: usize,
     pub message_by_kind: Vec<(MessageKind, usize)>,
-    pub message_by_sender: Vec<(String, usize)>,
 }
 
 /// 默认上下文预算（模型条目未声明 ctx 时的兜底）。预算属于本次模型路由：
 /// 每轮组装前按「模型声明 > 此默认」解析，会话不保存固定预算。
 pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
-/// 后台压缩的状态（UsageSamples 携带 → Usage 事件 → 状态栏轻量标记）
+/// 后台压缩的状态（报告携带 → ContextChanged 事件 → 状态栏轻量标记）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactStatus {

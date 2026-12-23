@@ -4,5 +4,6 @@
 //! 留在那个工具的文件里；通用的基础设施在 layer。
 
 pub(crate) mod edit_guard;
+pub(crate) mod file_facts;
 pub(crate) mod paths;
 pub(crate) mod source_disclosure;

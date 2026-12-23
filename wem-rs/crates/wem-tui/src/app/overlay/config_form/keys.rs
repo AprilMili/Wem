@@ -285,6 +285,32 @@ impl App {
                     self.config_form.message = Some(format!("协议 → {}", p.protocol));
                 }
             }
+            KeyCode::Left | KeyCode::Right
+                if matches!(self.config_form.field, FieldRow::ModelToolUpdates(_)) =>
+            {
+                if let FieldRow::ModelToolUpdates(i) = self.config_form.field
+                    && let Some(p) = self.config_form.endpoints.get_mut(pi)
+                    && let Some(m) = p.models.get_mut(i)
+                {
+                    use wem_protocol::settings::ToolUpdateConfig;
+                    let current =
+                        ToolUpdateConfig::from_str_name(&m.tool_updates).unwrap_or_default();
+                    let step = if key.code == KeyCode::Left {
+                        ToolUpdateConfig::ALL.len() - 1
+                    } else {
+                        1
+                    };
+                    let idx = ToolUpdateConfig::ALL
+                        .iter()
+                        .position(|value| *value == current)
+                        .map(|idx| (idx + step) % ToolUpdateConfig::ALL.len())
+                        .unwrap_or(0);
+                    m.tool_updates = ToolUpdateConfig::ALL[idx].as_str().to_string();
+                    self.config_form.dirty = true;
+                    self.config_form.message =
+                        Some(format!("工具更新 → {}", m.tool_updates));
+                }
+            }
             KeyCode::Enter => match self.config_form.field {
                 // id 锁定的字段不给编辑（旧 key 还原按 id 匹配）
                 FieldRow::Id if self
@@ -292,7 +318,7 @@ impl App {
                     .endpoints
                     .get(pi)
                     .is_some_and(|p| p.id_locked) => {}
-                FieldRow::Protocol | FieldRow::AddModel => {
+                FieldRow::Protocol | FieldRow::ModelToolUpdates(_) | FieldRow::AddModel => {
                     // 协议不用文本编辑（←→ 切）；添加模型：新增空行并直接进编辑
                     if self.config_form.field == FieldRow::AddModel
                         && let Some(p) = self.config_form.endpoints.get_mut(pi)
@@ -956,6 +982,27 @@ mod tests {
         assert_eq!(app.config_form.endpoints[0].name, "eepSXee");
         assert!(app.config_form.dirty);
         assert!(app.config_form.editing.is_none(), "确认后退出编辑态");
+    }
+
+    /// 工具更新行走 ←→ 在两档间切换，保存时写回档位名
+    #[tokio::test]
+    async fn tool_updates_row_cycles_with_arrows() {
+        let mut app = mcp_app().await;
+        app.config_form.list_row = ListRow::Provider(0);
+        app.config_form.stage = ConfigStage::Edit;
+        app.config_form.field = FieldRow::ModelToolUpdates(0);
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(
+            app.config_form.endpoints[0].models[0].tool_updates,
+            "addition_only"
+        );
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.config_form.endpoints[0].models[0].tool_updates, "none");
+        let payload = to_json(&app.config_form).expect("默认档位能保存");
+        assert_eq!(
+            payload["endpoints"][0]["models"][0]["capabilities"]["tool_updates"],
+            serde_json::json!("none")
+        );
     }
 
     /// 中文按字移动：← 退一个汉字（不是半个字节），退格删整个字，光标始终落在

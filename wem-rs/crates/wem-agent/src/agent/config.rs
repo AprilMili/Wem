@@ -1,8 +1,11 @@
-//! AgentConfig — 一个 agent 的能力面：模型、采样、思考档位、工具白名单、工作目录、上下文策略。
+//! agent 的两份配置：会话级设置（SessionAgentSettings）与出生事实（BirthRecord），
+//! 合起来是 agents 行 config 列的那一段 JSON（AgentRecord）。
 //!
-//! 会话行里存的就是它（agents 表的 config 列），也是 AgentView.config 的内核那一份。
-//! 出线的那一份在 wem-protocol 的 wire/agent/config，由 daemon 投影；两条形状各自
-//! 独立，一边改字段另一边编译不过。
+//! 会话级设置运行中可调：模型、采样、思考档位、可选来源开关，主 agent 与每个子 agent
+//! 各一份，随登记行持久化。出生事实出生时定下、运行中不改：能存的那部分随同一行
+//! 落库（工作目录、预算、身份段、两份工具名单）；运行时才知道的（id、作用域、
+//! 初始消息、取消令牌、用户上下文）与每次出生从产品设置现取的数（上下文额度、
+//! 工具声明预算）由出生点直接填进内核的 AgentProfile。
 //!
 //! 思考档位的四层合流（会话 > 模型 > 端点 > 全局，再按模型声明的支持集夹取）也在这里：
 //! 它围着会话级的那一个字段转，取接口那一轮与名册、自检都调这一个函数。
@@ -10,66 +13,89 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-
-use wem_agent_core::agent::runtime::ContextPolicy;
+use wem_agent_core::agent::runtime::AgentRuntime;
 use wem_agent_core::model::ThinkingLevel;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentConfig {
+/// 一个 agent（主或子）的会话级设置：运行中可调的那几样
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionAgentSettings {
+    /// 模型名；空串 = 跟随全局默认（`[agent].model`）
+    #[serde(default)]
     pub model: String,
     /// 会话创建时显式给的采样温度；None = 没给（端点写死的、全局默认的按序生效）
     #[serde(default)]
     pub temperature: Option<f32>,
-    /// 工具白名单：运行时配置，不落盘。
-    ///
-    /// 一旦持久化，会话就会携带创建当时的工具集快照，工具改名后旧名在集合
-    /// 求交时被静默剔除，子 agent 继承到残缺名单（实测：八个子 agent 里五个
-    /// 拿不到 read_file，被迫绕过读前守卫）。子 agent 的收窄改由 spawn 参数
-    /// 在运行时给出；会话行里的旧值反序列化时直接忽略，工具面永远按当前
-    /// 注册表算
-    #[serde(skip)]
-    pub allowed_tools: Vec<String>,
-    #[serde(default)]
-    pub system_prompt_override: Option<String>,
-    pub working_dir: PathBuf,
-    /// 上下文策略（None = 用全局默认）
-    #[serde(default)]
-    pub context_policy: Option<ContextPolicy>,
-    /// 全局助手会话（桌面端 ✦ 入口）：folder 归 NULL、working_dir 落
-    /// ~/.wem/workspace。随 agent_joined 事件持久化，resume 自动恢复。
-    #[serde(default)]
-    pub is_global: bool,
     /// 会话级思考档位，四层里最细的一层（会话 > 模型 > 端点 > 全局）。
     /// None = 跟随下层；写了模型不支持的档会在生效时夹取，夹过的事实进名册与自检
     #[serde(default)]
     pub thinking: Option<ThinkingLevel>,
+    /// 可选来源的开关记录（id 如 mcp:github）。活的状态在注册表里（全进程一份，每个
+    /// agent 的下一步都按它解析）：出生时把这里记的推进注册表，source_set_enabled 拨
+    /// 开关时同步记在这里——重启后靠它把开关恢复。核心来源不需要列出
+    #[serde(default)]
+    pub enabled_sources: Vec<String>,
+    /// 全局助手会话（桌面端 ✦ 入口）：folder 归 NULL、working_dir 落
+    /// ~/.wem/workspace。随登记行持久化，resume 自动恢复。
+    #[serde(default)]
+    pub is_global: bool,
+}
 
+/// 出生事实里能存下来的那部分：这个 agent 在哪干活、预算多少、身份段怎么覆盖、
+/// 能用哪些工具（允许与拒绝两份名单）。
+///
+/// 不存的是运行时才知道的（id、作用域、初始消息、取消令牌、用户上下文）与每次出生
+/// 从产品设置现取的数（上下文额度、工具声明预算）——它们由出生点填进 AgentProfile
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BirthRecord {
+    pub working_dir: PathBuf,
     /// 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制
     #[serde(default)]
     pub budget_tokens: Option<u64>,
-
-    /// 已启用的可选来源 id。核心来源不需要列出；空列表表示仅使用核心能力
+    /// 角色定义的覆盖（None = 默认身份段）；子 agent 的身份段也落在这里
     #[serde(default)]
-    pub enabled_sources: Vec<String>,
+    pub system_prompt_override: Option<String>,
+    /// 允许名单：None = 全部（主 agent），Some = 只给这些（子 agent 由派发路径算好，
+    /// 落库的是定稿的那一份）。名字按注册表的规范名写，别名也认
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+    /// 拒绝名单：允许名单之内的也拿不到。主 agent 用它排除回传通道，子 agent 给空
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
 }
 
-impl Default for AgentConfig {
+impl Default for BirthRecord {
     fn default() -> Self {
         Self {
-            model: String::new(),
-            temperature: None,
-            allowed_tools: vec![],
-            system_prompt_override: None,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            context_policy: None,
-            is_global: false,
-            thinking: None,
-
             budget_tokens: None,
-
-            enabled_sources: Vec::new(),
+            system_prompt_override: None,
+            allowed_tools: None,
+            denied_tools: Vec::new(),
         }
     }
+}
+
+impl BirthRecord {
+    /// 从运行时投影：运行时上的字段就是出生档案在内存里的那一份，这里取其中能存的
+    /// 几个——派生子 agent（继承主 agent 的事实）与名册自检都从这里取
+    pub(crate) fn from_runtime(runtime: &AgentRuntime) -> Self {
+        Self {
+            working_dir: runtime.working_dir.clone(),
+            budget_tokens: runtime.budget_tokens,
+            system_prompt_override: runtime.system_prompt_override.clone(),
+            allowed_tools: runtime.allowed_tools.clone(),
+            denied_tools: runtime.denied_tools.clone(),
+        }
+    }
+}
+
+/// agents 行 config 列的形状：会话级设置一段、出生事实一段
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentRecord {
+    #[serde(default)]
+    pub settings: SessionAgentSettings,
+    #[serde(default)]
+    pub birth: BirthRecord,
 }
 
 // ─── 思考档位的合流 ─────────────────────────────────────────
@@ -245,5 +271,24 @@ mod tests {
         let off_by_choice = resolve_thinking(Some(Off), None, None, Medium, &[]);
         assert_eq!(off_by_choice, resolved(Off, Off, ThinkingLayer::Session));
         assert!(!off_by_choice.is_clamped(), "主动关掉不是夹取");
+    }
+
+    /// 登记行的那段 JSON 两段各有名字；缺段的旧行与只有一段的行都读得出来（缺的那段
+    /// 走缺省），坏在别处才报错
+    #[test]
+    fn an_agent_record_round_trips_as_two_named_sections() {
+        let record = super::AgentRecord::default();
+        let json = serde_json::to_string(&record).expect("序列化");
+        assert_eq!(
+            serde_json::from_str::<super::AgentRecord>(&json).expect("反序列化"),
+            record
+        );
+        assert!(
+            json.contains(r#""settings""#) && json.contains(r#""birth""#),
+            "{json}"
+        );
+        let only_settings: super::AgentRecord =
+            serde_json::from_str(r#"{"settings":{}}"#).expect("缺出生段走缺省");
+        assert_eq!(only_settings.birth, super::BirthRecord::default());
     }
 }

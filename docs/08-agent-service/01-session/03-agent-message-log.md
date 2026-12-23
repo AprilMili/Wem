@@ -6,31 +6,28 @@
 
 ```rust
 pub struct AgentMessage {
-    pub sender: MessageSender,
-    pub kind: MessageKind,
-    pub content: Vec<ContentBlock>,
-    pub created_at_ms: i64,
+    role: Role,
+    kind: MessageKind,
+    content: Vec<ContentBlock>,
 }
 ```
 
-`sender` 表示谁发出了这条消息。标准发送者是 `user`、`assistant`、`system`、`tool`、`environment` 和 `hook`；来源、工具、子 Agent 和插件可以传自定义 id，例如 `source:shell`、`tool:mcp/github`、`agent:sub-123`。
+`role` 是给模型时站哪边：`User` 或 `Assistant`。它就是发给模型时的角色。
 
-`kind` 表示消息在上下文里的语义。它必须是有限集合，因为 Provider 角色、压缩、清空和回退都依赖它：
+`kind` 是这一条在上下文里的类别，只有四档：
 
 | `kind`        | 作用                                       |
 | --------------- | ------------------------------------------ |
-| `user`        | 用户输入                                   |
-| `assistant`   | 模型正文、思考和工具调用                   |
-| `tool_result` | 工具执行结果                               |
-| `environment` | 本次组装使用的环境变化，只在装配过程中存在 |
-| `hook`        | Hook 注入                                  |
-| `sub_agent`   | 子 Agent 发给主 Agent 的消息（主动消息或状态通知） |
-| `notice`      | 系统、任务或来源的通知                    |
-| `compact`     | 压缩后生成的摘要消息                       |
+| `Conversation` | 对话：用户输入、模型回复、工具结果，由 `role` 与内容块区分 |
+| `Compact` | 压缩后顶替旧消息的摘要 |
+| `Notice` | 内核塞给模型的机器提示 |
+| `Custom(label)` | 业务自己的类别：子 Agent 的汇报是 `sub_agent`，任务完成或失败是 `task`，任务的周期进度是 `task_progress`，定时唤醒是 `timer` |
+
+落库与出线写的是这个串：已知三档是 `conversation`、`compact`、`notice`，业务档就是标签原文；读回时不认识的串整串落 `Custom`。
 
 系统提示和工具声明不算对话消息。由这份日志算出的「当前有效消息」（`MessageView`）只包含对话消息；真正发给模型的那份输入（`ModelContext`）再把它和环境项按顺序组合起来。环境项是每轮组装时注入的运行时信息，以 `ContextEntry::Runtime` 的形式存在，不写进本日志。
 
-`created_at_ms` 是 UTC Unix 毫秒。消息离开数据库后仍然保留时间，因此内存视图、输入队列、来源通道和未来检索都可以按同一时间轴处理。数据库同步保存该字段并建立时间索引。
+时间不在消息身上，记在 `agent_messages` 的 `created_at_ms` 列上（UTC Unix 毫秒），出线的 `MessageView` 才带上它。内存视图、输入队列、来源通道和未来检索都按同一条时间轴处理；数据库为它建了时间索引。
 
 ## 历史操作
 
@@ -64,11 +61,10 @@ pub enum HistoryAction {
 pub struct MessageIndex {
     pub message_count: usize,
     pub by_kind: BTreeMap<MessageKind, usize>,
-    pub by_sender: BTreeMap<String, usize>,
 }
 ```
 
-索引可以随时从消息列表重建，不能保存独立的消息正文。它负责快速分类和统计；筛选正文仍以消息列表为准。
+索引可以随时从消息列表重建，不能保存独立的消息正文。它负责快速分类和统计；筛选正文仍以消息列表为准。统计只有类别一根轴，业务自己的类别靠 `Custom` 的标签原文分开。
 
 历史操作不进索引，它和消息列表并列读取，按 `at_seq` 和操作顺序参与投影。
 
@@ -116,7 +112,7 @@ CREATE TABLE agent_history_ops (
 
 `at_seq` 表示操作发生在哪条消息之后，`seq` 只用于同一位置的多个操作排序。消息与操作在同一事务中提交。
 
-运行时只接受当前的 `AgentMessage` 和 `HistoryAction`。旧库由一次性数据迁移转换成当前结构，daemon 启动时不解析、不转换旧格式。
+运行时只接受当前的 `AgentMessage` 和 `HistoryAction`。旧的落盘记录（旧 kind 词、`sender`、消息级的 `tags`）不兼容，也不做兼容层：daemon 启动时不解析、不转换旧格式。
 
 ## 读写边界
 
@@ -137,6 +133,8 @@ impl AgentMessageLog {
 - `search_archive(query, limit, context)`：AI 历史检索对物理记录的检索，返回物理 `seq` 和命中的前后消息。
 
 `history_search` 不直接持有 Session 或数据库。它把模型参数和 `ToolContext` 里的 `session_id`、`agent_id` 组成 `HistoryQuery`，交给自己在注册时持有的 `HistoryQuerySource`（会话装配层交进来的，不经 ToolContext 转手）。装配层负责把查询落到具体的日志：主 Agent 的 `main` 映射为 `main-{session_id}`，子 Agent 直接用自己的 `agent_id`。然后调用对应 `AgentMessageLog` 的 `search_archive()`。主 Agent 和子 Agent 共用同一查询入口，读到的是各自的日志。
+
+工具表变化的通知（`Notice`，内容是文字加一块 `ToolChange`）就是一条普通消息：随消息 payload 落盘与重放，不用新的记录类型，也没有新的历史操作。两个检索入口共用的判据（`message_log` 的 `searchable_text`）把 `ToolChange` 里的工具名与描述也算进去；`history_search` 的输出把它写成 `[tool_change +名 -名]`。
 
 待处理输入不属于历史。入队和销账通过 `InputCommand` 写入 `agent_inputs`；输入真正被消费时，才把对应 `AgentMessage` 追加到 `agent_messages`。
 

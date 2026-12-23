@@ -37,9 +37,7 @@ pub(super) fn display_rows<'a>(
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind() != &MessageKind::Environment
-            && row.message.kind() != &MessageKind::Compact
-        {
+        if row.message.kind() != &MessageKind::Compact {
             out.push(row);
         }
         while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {

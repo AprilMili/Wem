@@ -11,26 +11,26 @@
 
 use wem_db::{Db, InputWrite, RepoError, SessionStore, Store};
 
-use crate::agent::config::AgentConfig;
+use crate::agent::config::AgentRecord;
 use crate::agent::message::AgentMessage;
 use crate::agent::storage::history::InputCommand;
 
 use super::append::append_in_transaction;
-use crate::repo::agent_repo::parse_config;
+use crate::repo::agent_repo::parse_record;
 
 // ─── 登记行（列表索引）──────────────────────────────────────────
 
 /// 会话归属：全局会话没有归属，否则就是配置里的工作目录。sessions.folder 唯一的
 /// 推导处——建行时推一次，之后那一行就是权威，配置改了也不回填。
-pub(crate) fn folder_of(config: &AgentConfig) -> Option<String> {
-    if config.is_global {
+pub(crate) fn folder_of(record: &AgentRecord) -> Option<String> {
+    if record.settings.is_global {
         return None;
     }
-    let ws = config.working_dir.to_string_lossy().into_owned();
+    let ws = record.birth.working_dir.to_string_lossy().into_owned();
     (!ws.is_empty()).then_some(ws)
 }
 
-/// 会话归属：从 agent 登记配置推 folder（全局会话没有归属，否则就是配置里的
+/// 会话归属：从 agent 登记行推 folder（全局会话没有归属，否则就是出生事实里的
 /// 工作目录）。sessions.folder 唯一的推导处——建行时推一次，之后那一行就是
 /// 权威，配置改了也不回填。
 ///
@@ -41,8 +41,8 @@ pub(crate) fn folder_from_config(
     agent_id: &str,
 ) -> Result<Option<String>, RepoError> {
     // 读坏就上抛（?）；缺行才是「没有配置可推」，按默认配置建行（归属为空即全局会话）
-    let config = parse_config(store.agent_config(agent_id)?, agent_id)?.unwrap_or_default();
-    Ok(folder_of(&config))
+    let record = parse_record(store.agent_config(agent_id)?, agent_id)?.unwrap_or_default();
+    Ok(folder_of(&record))
 }
 
 /// 建会话索引行（孤儿会话恢复用）：缺行才建，已有行一个字节都不动。
@@ -130,9 +130,22 @@ pub fn claim_pending_queued_inputs(
 mod tests {
     use super::super::{effective_messages, load_messages};
     use super::*;
-    use crate::agent::config::AgentConfig;
-    use crate::agent::message::MessageSender;
+    use crate::agent::config::{AgentRecord, BirthRecord, SessionAgentSettings};
     use crate::agent::storage::history::HistoryWrite;
+
+    /// 一个登记行：模型 m1、工作目录 L:\proj
+    fn record_in(working_dir: &str) -> AgentRecord {
+        AgentRecord {
+            settings: SessionAgentSettings {
+                model: "m1".into(),
+                ..Default::default()
+            },
+            birth: BirthRecord {
+                working_dir: working_dir.into(),
+                ..Default::default()
+            },
+        }
+    }
 
     /// 未消费的排队输入（按入队序）——测试对账用；生产读取走
     /// claim_pending_queued_inputs 的事务内查询。
@@ -215,11 +228,7 @@ mod tests {
     #[test]
     fn materialize_reads_folder_and_config_from_agent_state() {
         let db = crate::repo::init_memory_db();
-        let cfg = AgentConfig {
-            model: "m1".into(),
-            working_dir: "L:\\proj".into(),
-            ..Default::default()
-        };
+        let cfg = record_in("L:\\proj");
         crate::repo::agent_repo::insert_main(&db, "room-1", "room-1", &cfg).unwrap();
         materialize(&db, "room-1", "room-1", "t1").unwrap();
         assert_eq!(
@@ -228,8 +237,8 @@ mod tests {
             "物化的 folder 来自 agent 当前配置"
         );
 
-        let cfg2 = crate::repo::agent_repo::get_config(&db, "room-1").unwrap();
-        assert_eq!(cfg2.model, "m1");
+        let cfg2 = crate::repo::agent_repo::get_record(&db, "room-1").unwrap();
+        assert_eq!(cfg2.settings.model, "m1");
     }
 
     /// 物化自身幂等：重复调用不撞 sessions 的 UNIQUE(id)，也不改写已有的行。
@@ -237,11 +246,7 @@ mod tests {
     #[test]
     fn materialize_is_idempotent_and_the_row_stays_authoritative() {
         let db = crate::repo::init_memory_db();
-        let cfg = AgentConfig {
-            model: "m1".into(),
-            working_dir: "L:\\proj".into(),
-            ..Default::default()
-        };
+        let cfg = record_in("L:\\proj");
         crate::repo::agent_repo::insert_main(&db, "room-1", "room-1", &cfg).unwrap();
         materialize(&db, "room-1", "room-1", "t1").unwrap();
         materialize(&db, "room-1", "room-1", "t2").unwrap();
@@ -252,11 +257,9 @@ mod tests {
         );
 
         // 配置换了工作目录之后再物化：sessions.folder 是权威，不回填
-        let moved = AgentConfig {
-            working_dir: "L:\\other".into(),
-            ..cfg
-        };
-        crate::repo::agent_repo::set_config(&db, "room-1", &moved).unwrap();
+        let mut moved = cfg;
+        moved.birth.working_dir = "L:\\other".into();
+        crate::repo::agent_repo::write_record(&db, "room-1", &moved).unwrap();
         materialize(&db, "room-1", "room-1", "t3").unwrap();
         assert_eq!(
             session_row(&db, "room-1"),
@@ -286,6 +289,5 @@ mod tests {
         super::super::append::write_history(&db, "s1", Some("s1"), &HistoryWrite::Clear, "t")
             .unwrap();
         assert!(effective_messages(&db, "s1").unwrap().is_empty());
-        let _ = MessageSender::SYSTEM;
     }
 }

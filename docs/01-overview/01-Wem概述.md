@@ -86,9 +86,9 @@ Wem 里和「路径」有关的概念只有两个，它们互不相干。
 
 一个文件夹可以只是文件夹，也可以同时是工作空间。打开一个文件夹，不要求它初始化过；在一个文件夹里初始化工作空间，也不要求界面正开着它。
 
-### 五、代码分成十块，依赖只朝一个方向
+### 五、代码分成十一块，依赖只朝一个方向
 
-内核、协议和终端界面的代码分成十个 crate。依赖只有一个方向：下层不知道上层。
+内核、协议和终端界面的代码分成十一个 crate。依赖只有一个方向：下层不知道上层。
 
 ```mermaid
 flowchart TB
@@ -97,7 +97,8 @@ flowchart TB
     daemon --> agent["wem-agent<br/>会话、装配、工具实现"]
     daemon --> knowledge["wem-knowledge<br/>文档领域语义、索引、工作空间"]
     agent --> core["wem-agent-core<br/>引擎：循环、上下文、事件、权限门、工具平台"]
-    core --> protocol
+    agent --> provider["wem-provider<br/>模型服务商的实现：三家报文、HTTP 客户端、SSE 拆帧"]
+    provider --> core
     agent --> db["wem-db<br/>SQLite 连接"]
     knowledge --> db
     knowledge --> doc["wem-doc<br/>文档内核"]
@@ -118,8 +119,9 @@ flowchart TB
 | `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态              | 这台机器上的约定，agent、daemon、tui 三家同一份 | 任何依赖              |
 | `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）      | 它是两边的接口，在最底下                    | 任何一端的实现与规则        |
 | `wem-db`        | SQLite 的连接、建表与存储契约（会话库与知识库的索引库共用）                            | 会话库和知识库的索引库都要它，不在两边各写一份         | 领域对象与业务规则           |
-| `wem-agent-core` | 引擎：循环骨架、上下文管理与计量的接口、事件序号、权限门、工具平台、框架钩子，以及模型接口（三家协议适配）与词汇。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-agent-core与可装配harness` 一篇 | 任何具体工具、文案、会话、存储布局 |
-| `wem-agent`     | 会话与应用层：上下文的装配/压缩/计量、hook 配置、装配、文案、工具实现、后台执行、存储实现、环境探针 | 它认识业务，也认识 core；core 不认识它 | 知识库、daemon、界面 |
+| `wem-agent-core` | 引擎：循环骨架、上下文的规则（有效消息视图、折叠、压缩边界、重复结果折叠、组装、计量）与管理接口、事件序号、权限门、工具平台、框架钩子，以及模型要会什么的约定（`ModelApi` 契约、生成事件、三家共用的词汇、模型能力）。不认识业务，不认识 agent 怎么配置 | 与业务无关、与配置无关的那一层；判断标准见 `03-agent-core/01-agent-core与可装配harness` 一篇 | 任何具体工具、文案、会话、存储布局、跟外面说话的实现 |
+| `wem-provider` | 模型服务商的实现：三家报文的转换与事件解析、进程级共享的 HTTP 客户端、SSE 拆帧、超时与状态码映射、端点的构造输入 `EndpointConfig`、模型层的 `ModelApiKind` 与 `normalize_model`、造实例的工厂 | 跟外面说话的那一层。读 core 的契约与词汇；方向只有 provider → core | 业务、会话、读配置文件 |
+| `wem-agent`     | 会话与应用层：上下文的编排（装配管线、调模型的摘要、管理器）、hook 配置、装配、文案、工具实现、后台执行、存储实现、环境探针 | 它认识业务，也认识 core；core 不认识它 | 知识库、daemon、界面 |
 | `wem-doc`       | 文档内核：wemd 的解析、写回与查询（只读；改树在 wem-knowledge 的 editing）   | 一篇文档的格式只有一份实现；原样存取，不带编辑语义 | 知识库、agent、界面      |
 | `wem-knowledge` | 知识库的领域语义与索引：块树、编辑规则、从包算出的索引行、工作空间          | 知识库是另一条能力，不依赖 agent             | agent、daemon、界面   |
 | `wem-daemon`    | 把上面各部分装配起来，对外开 WebSocket 和 HTTP。配置和热重载也在这里 | 它认识所有人，别人不认识它                   | 对话怎么跑、文档怎么存的细节    |
@@ -144,8 +146,8 @@ flowchart TB
 | 接入   | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                            | 收请求、解参数、翻译结果和错误                                                                     |
 | 应用   | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、user_settings、hot_reload）                | 一个用例一个入口。会话、子 agent、装配都在这层                                                      |
 | 执行   | `wem-agent-core/src/agent/runtime/`                                                                                | 一轮怎么跑。循环只认接口，不认识工具本体、不认识会话                                                |
-| 领域   | core：`permission`、runtime 的上下文接口、`tools/layer`、`hook`（机制）、`message`、`events`；业务：`context`、`hook`（配置）、`tools/builtin`、`tasks`、`process`；`wem-knowledge/src/editing/` | 规则和状态，一个能力一个目录。core 里只放机制，具体能力（哪些工具、怎么起进程、用不用 git）在业务侧 |
-| 基础设施 | `wem-doc`；`wem-agent/src/agent/` 下 `process`、`storage`；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/` | 存、取、发请求、起进程。core 不碰盘、不起进程，全走注入的接口                                       |
+| 领域   | core：`permission`、`context`（规则）与 runtime 的上下文接口、`tools/layer`、`hook`（机制）、`message`、`events`；业务：`context`（编排、探针、调模型）、`hook`（配置）、`tools/builtin`、`tasks`、`process`；`wem-knowledge/src/editing/` | 规则和状态，一个能力一个目录。core 里只放机制，具体能力（哪些工具、怎么起进程、用不用 git）在业务侧 |
+| 基础设施 | `wem-doc`；`wem-provider`；`wem-agent/src/agent/` 下 `process`、`storage`；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/` | 存、取、发请求、起进程。core 不碰盘、不起进程、不跟外面说话，全走注入的接口                                       |
 | 共用   | `wem-agent-core/src/agent/` 顶层的几个文件                                                                                   | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                        |
 | 接口   | `wem-protocol`、`wem-db`                                                                                            | 协议两面：`wire/` 是报文形状（域里按概念分文件，不属于任何一域的放顶层），`settings/` 是整份 wem.json 的形状               |
 
@@ -160,7 +162,7 @@ flowchart TB
 ```
 Wem/
 ├── wem-rs/          内核、接口、终端界面：一个 Rust 工作区
-│   ├── crates/       十个 crate
+│   ├── crates/       十一个 crate
 │   └── scripts/      从接口生成两个前端的类型，并检查有没有落后
 ├── wem-desktop/     桌面端
 ├── wem-vscode/      VSCode 插件
@@ -185,7 +187,7 @@ wem-rs/crates/wem-protocol/src/
 │   └── folder_info.rs 工作区的形状（folder.info 的返回）
 ├── settings/        配置文件形状。判据：前端表单在 agent.config.read / write
 │                    交回和收下的那份 wem.json 原文里有它（wem_config、provider、
-│                    mcp_server、hook、context_limits、context_policy、audio_config、secrets）
+│                    mcp_server、hook、context_limits、context_manager_config、audio_config、secrets）
 └── bin/gen-ts.rs    生成前端类型的程序
 ```
 
@@ -207,36 +209,39 @@ wem-rs/crates/wem-layout/src/
 
 跑 git、向上找仓库根这类采集动作不在这里，在业务侧的环境探针（`wem-agent` 的 `agent/context/probe/`：`GitProbe` 实现 `EnvironmentProbe` 端口）；core 只拿探针采回来的事实，自己不跑 git。两端传的形状（`FolderInfo`、`FolderSummary`）在接口层里。
 
-#### 模型接入：core 的 `model/`，端点与选择在业务
+#### 模型接入：契约与词汇在 core，实现、端点输入与方言枚举在 wem-provider，端点声明与选择在业务
 
-core 只留协议适配这一层：把三家的报文收成同一套内部形状。谁来决定用哪家、用哪个模型，那是业务的事，住在 `wem-agent/src/agent/catalog/`。
+内核只留「模型要会什么」的约定与模型事实；跟外面说话的实现整块在 `wem-provider`；谁来决定用哪家、用哪个模型，那是业务的事，住在 `wem-agent/src/agent/catalog/`。
 
-模型接入整块在 `wem-agent-core/src/model/`，它不依赖 `agent/` 下的任何东西，别的地方也能直接拿它用。
+`wem-agent-core/src/model/` 不认识网络，也不依赖 `agent/` 下的任何东西，别的地方也能直接拿它用：
 
 - `model.rs`：`Model`——这一轮用的模型对象（名字、能力、`api`）
-- `model_api.rs`：契约 `ModelApi`（`stream_generation` / `complete_generation`），`model_api/` 下三家报文各一个实现文件
-- `model_api_kind.rs`：`ModelApiKind`——一家服务商用哪种报文，由调用方传给 `build_model_api`，不在 `EndpointConfig` 里
-- `model_capabilities.rs`：能力声明 `ModelCapabilities`、`ModelInput`、`ModelCost`
-- `endpoint_config.rs`：`EndpointConfig`（地址、凭据、模型、生成参数）、`normalize_model`
+- `model_api.rs`：契约 `ModelApi`（`stream_generation` / `complete_generation`）
+- `model_capabilities.rs`：能力声明 `ModelCapabilities`、`ModelInput`、`ModelCost`，思考档位 `ThinkingLevel`，动态工具更新档 `ToolUpdateSupport`
 - `vocabulary/`：内容块、角色、发给模型的消息（`ModelMessage`）、用量。引擎与三家报文共用
+- `EndpointConfig`（地址、凭据、模型、生成参数、`no_vision_text`、`allow_empty_signature`、`tool_updates`）住 `wem-provider/src/endpoint_config.rs`：业务造，provider 读
+- `ModelApiKind` 与 `normalize_model` 从内核搬到 `wem-provider`（`wem_provider::{ModelApiKind, normalize_model}`）：业务造模型接口时从它取，provider 发请求时按它分流。接口层 settings 里还有配置文件形状的那一份，daemon 的 `config/translate.rs` 在两份之间翻
 - 端点、模型表与选择串在业务：`EndpointInfo` 是端点声明，`Endpoint` 把端点 id 挂在模型接口外面，`Catalog` 是「(端点, 模型)」的表、模型名的解析全在 `Catalog::resolve` 与 `Catalog::parse_selection`，`ConfigSelector` 实现 core 的 `ModelSelector`
 
 ```
 wem-rs/crates/wem-agent-core/src/model/
 ├── model.rs          Model：名字 / api / 能力
 ├── model_api.rs      ModelApi 契约（stream_generation / complete_generation）
-├── model_api/        chat.rs / responses.rs / anthropic.rs / image.rs
-├── model_api_kind.rs ModelApiKind：一家服务商用哪种报文
-├── model_capabilities.rs ModelCapabilities、ModelInput、ModelCost
-├── endpoint_config.rs EndpointConfig、normalize_model
+├── model_capabilities.rs ModelCapabilities、ModelInput、ModelCost、ThinkingLevel、ToolUpdateSupport
 ├── vocabulary/       content.rs / role.rs / model_message.rs / usage.rs
-├── factory.rs        ModelApiFactory 与 build_model_api：按报文种类造实例
 ├── event.rs          GenerationEvent 与 GenerationEventStream
 ├── stream.rs         聚合句柄：事件流 + finish，聚合只有一份
 ├── model_error.rs    ModelApiError（超窗与断流的归类在这里）
-├── tool_def.rs       工具声明与 Chat / Responses 两种 schema
-├── http.rs           共享 HTTP 客户端、header、状态码映射、SSE 拆帧
+├── tool_def.rs       工具声明 ToolDef
 └── retry.rs          指数退避（建立阶段与流内共用同一口径）
+
+wem-rs/crates/wem-provider/src/
+├── endpoint_config.rs EndpointConfig：端点的构造输入（地址、凭据、生成参数、兼容开关、工具更新档）；
+│                     ModelApiKind 与 normalize_model 也在这层
+├── model_api.rs      三家报文各一个文件（chat、responses、anthropic），
+│                     共用图片物化 image.rs 与工具声明线格式 tool_schema.rs
+├── http.rs           共享 HTTP 客户端、header、状态码映射、SSE 拆帧与静默超时
+└── factory.rs        ModelApiFactory 与 build_model_api：按报文种类造实例
 ```
 
 `Usage` 是这一层内部的单次上报，只有它认得三家协议的原始字段。要出线时由 daemon 的投影翻成接口对象的 `UsageReport`，两边不互相依赖。
@@ -251,15 +256,18 @@ wem-rs/crates/wem-agent-core/src/
 ├── agent/
 │   ├── runtime/      执行。agent 是执行体，loop_runner 是循环，tool_gate 是执行门
 │   │                 （权限、并发、审批、审计都在门里），tool_batch 是一批调用的形状，
-│   │                 checkpoint 是分身用的快照，resources 是执行资源
+│   │                 checkpoint 是分身用的快照，resources 是执行资源，prompt_text 是
+│   │                 文案出口（一句一个变体，实现在业务侧 prompt/）
 │   ├── events/       内核事件：AgentUpdate 与 LoopPhase
-│   ├── message/      一条消息的词汇：AgentMessage、种类、发送者
+│   ├── message/      一条消息的词汇：AgentMessage 与 MessageKind
 │   ├── permission/   权限引擎：规则、引擎、决策链
 │   ├── tools/        工具平台：Tool trait、参数、调用环境、结果、登记表、规格、
 │   │                 可见性、编辑守卫、编辑快照、产物存储、结果配对
 │   ├── hook/         框架钩子：hook_event、hook（机制形状）、hook_decision、runner（配置形状在业务）
-│   ├── loop_prompt.rs  循环那几句的文案接口（实现在业务侧 prompt/）
 │   ├── background/   后台作业：登记、落定、输出、通知、交接（执行器在业务侧）
+│   ├── context/      上下文的规则：message_view（有效消息与折叠）、repeat_results（重复结果
+│   │                 折叠）、request_composer（纯组装）、compaction_unit（压缩边界与阈值）、
+│   │                 usage_metering（计量）
 │   └── …             事件流、来源标识、问询、收件箱、工具统计各一个文件
 └── …                 文件夹采集走注入的探针，不在这里
 ```
@@ -271,22 +279,23 @@ wem-rs/crates/wem-agent-core/src/
 ```
 wem-rs/crates/wem-agent/src/
 ├── agent/
-│   ├── context/      每一步发给模型什么。assembly 是组装（pipeline、composer、environment、
-│   │                 folder_doc、repeat_results、system），manager 管状态，compaction 是压缩
-│   │                 （decide 判据、masking 折叠、compact 摘要、unit 单元、background 后台摘要），
-│   │                 metering 是计量，fold 是消息折叠，view 是预览读模型，probe 是环境探针
-│   │                 （仓库根、目录名、git 状态）
+│   ├── context/      每一步发给模型什么的有状态那半。assembly 是编排（pipeline、environment、
+│   │                 folder_doc、system 文案编排），manager 管状态，compaction 是压缩
+│   │                 （decide 判据、masking 机械折叠、compact 摘要、background 后台摘要），
+│   │                 view 是预览读模型，probe 是环境探针（仓库根、目录名、git 状态）；
+│   │                 规则本体在 core 的 agent/context
 │   ├── sessions/     应用层。session/ 是一个会话自己的事；registry 管会话集合与生命周期；
 │   │                 session_commands 是会话级命令的落点；session_catalog 是活跃会话的内存目录；
-│   │                 harness 是具名的装配预设；tool_surface 是主/子 agent 的工具面规则
+│   │                 harness 是具名的装配预设；tool_allowlist 算子 agent 的出生工具名单；
+│   │                 birth_check 是出生检查（名单、预设、运行环境一次查完，Error 拒、Warning 留痕）
 │   ├── tools/        具体工具：builtin 一个工具一个文件，shared 是共用的概念，
 │   │                 mcp 是外部来源的客户端
 │   ├── process/      起进程的手艺：选解释器、处理 && 语法、伪终端、洗输出
 │   ├── hook/         钩子配置：HookConfig 形状与 matcher 的 glob 语义，翻译成内核的机制形状
-│   ├── prompt/       文案：AssemblyPrompt 端口（装配上下文用的 22 句）与 DefaultPrompt
+│   ├── prompt/       文案：DefaultPrompt（内核 PromptText 的每一个变体各一句）
 │   ├── catalog/      模型目录：声明、模型表、选择串、自动路由、装配、拉模型列表
-│   ├── storage/      记录与文件状态：消息日志、记录器、编辑快照、读追踪、产物与指纹存储
-│   ├── assembly/     装配：create_agent、独立使用的默认组件集 standalone 与 AgentBuilder
+│   ├── storage/      记录与文件状态：消息日志、记录器、编辑快照、工具产物存储
+│   ├── assembly/     装配：出生名单在册校验 birth_lists、装配自检 readiness、独立使用的 standalone 与 AgentBuilder
 │   └── …             消息索引、后台执行器各一个文件
 ├── repo/             会话库的表和读写
 ├── audio/            语音输入
@@ -430,7 +439,7 @@ wem-vscode/src/
 | 应用     | 接下来发生什么：装载、投递、起一轮、派子 agent、回退、收口   | sessions                                              |
 | 执行     | 一轮怎么跑：一步 = 要输入、调模型、跑工具、记事件            | runtime                                               |
 | 领域     | 规则和状态：权限、钩子、上下文、工具的规则、任务登记         | permission、hooks、context、tools、tasks              |
-| 基础设施 | 和外面打交道：模型服务商、进程、会话库                       | 模型接口、shell、repo                                 |
+| 基础设施 | 和外面打交道：模型服务商、进程、会话库                       | `wem-provider`、shell、repo                                 |
 | 共用     | 几层都要用、但谁也不属于的东西：消息记录的写入形状、排队输入的记录、事件流、来源标识 | agent 顶层几个谁也不认识的文件，现在还散在各处 |
 
 ```mermaid

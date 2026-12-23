@@ -11,7 +11,6 @@
 //! - mcp — MCP 来源连不上的原因
 //! - event — 事件
 //! - content — 内容块与工具结果引用
-//! - sender — 消息发送者
 //! - message — 消息
 //! - context — 上下文的策略、运行时信息和用量
 //! - permission — 权限规则与判定
@@ -37,7 +36,6 @@ pub mod pending;
 pub mod permission;
 pub mod rewind;
 pub mod run;
-pub mod sender;
 pub mod session;
 pub mod snapshot;
 pub mod stats;

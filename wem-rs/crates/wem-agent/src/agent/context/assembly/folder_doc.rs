@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use wem_agent_core::agent::runtime::{Prompt, PromptText};
+
 use crate::agent::context::probe::EnvironmentProbe;
 
 /// 说明书总量上限（字节；超出截断）
@@ -15,11 +17,11 @@ const MAX_TOTAL_BYTES: usize = 32 * 1024;
 
 /// 加载并合并文件夹说明书。无任何文件时返回空串
 /// （调用方通常在会话首个 step 加载一次并缓存——说明书在会话期视作稳定）
-/// 收集与总量上限在这里，措辞经 AssemblyPrompt
+/// 收集与总量上限在这里，措辞经 Prompt
 pub(crate) async fn load(
     working_dir: &Path,
     probe: &std::sync::Arc<dyn EnvironmentProbe>,
-    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
+    prompt: &dyn Prompt,
 ) -> String {
     let parts = collect(working_dir, probe.as_ref()).await;
     if parts.is_empty() {
@@ -49,7 +51,10 @@ pub(crate) async fn load(
         .iter()
         .map(|(path, body)| (path.as_path(), *body))
         .collect();
-    prompt.folder_doc(&borrowed, truncated)
+    prompt.text(PromptText::FolderDoc {
+        entries: &borrowed,
+        truncated,
+    })
 }
 
 /// 逐级收集：用户级（数据根）→ 仓库根 → … → 工作目录

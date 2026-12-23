@@ -1,11 +1,18 @@
 //! 派发：spawn_agent / spawn_copy_agent / fork 共用的造人路径，子 agent 的组件集与运行时。
 
 use super::*;
+use wem_agent_core::agent::runtime::{AgentProfile, PromptText};
+
+use crate::agent::assembly::{birth_refusal, warn_findings};
+use crate::agent::catalog::snapshot::CatalogSnapshot;
+use crate::agent::config::{AgentRecord, BirthRecord, SessionAgentSettings};
+use crate::agent::sessions::birth_check::{BirthCheckInput, BirthKind, HarnessPreset, birth_check};
+use crate::agent::sessions::harness::{self, MainScope};
 
 impl Session {
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
-    /// 任务指令作为初始上下文注入（kind=User，sender=agent:main）。
+    /// 任务指令作为初始上下文注入（一条用户消息）。
     /// name：主 agent 给的可读标签（展示 + 寻址）；空 = 无名。本会话内唯一
     /// harness：按名读一份 harness 配置来装这个子 agent；None = 从主 agent 的配置派生
     pub async fn spawn_sub_agent(
@@ -77,107 +84,104 @@ impl Session {
         // 到顶需先释放一个（鼓励主动释放）；报错时直接列出候选，模型不必
         // 再查一次 agent_list 才知道能释放谁
         self.ensure_sub_pool_slot("新建", true).await?;
-        // 配置一律从主 agent 那份派生：给了 harness 就按那份装（模型、工具、提示词、
-        // 预算、压缩都从它来），没给就照旧。越出主 agent 范围的在那里当场拒
-        let main_config = self
-            .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
-            .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
-        let mut config = main_config.clone();
-        let harness = self.harness_config_of(harness)?;
-        if let Some((harness_name, shape)) = &harness {
-            use crate::agent::tools::ToolSurface;
-            let surface_main = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-                self.enabled_sources.clone(),
-                crate::agent::AgentKind::Main,
-            );
-            let surface_sub = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-                self.enabled_sources.clone(),
-                crate::agent::AgentKind::Sub,
-            );
-            // 工具名先过注册表别名表归一，收窄检查与落下的名单都按规范名
-            let tools = shape
-                .tools
-                .as_ref()
-                .map(|tools| self.deps.tools.canonicalize_names(tools));
-            let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-            let policy = crate::agent::sessions::settings::load(&self.deps.settings)
-                .context_policy
-                .clone();
-            crate::agent::sessions::harness::apply_to(
-                &mut config,
-                harness_name,
-                shape,
-                tools.as_deref(),
-                &surface_main.names(&main_config.allowed_tools, &self.deps.tools),
-                &surface_sub.names(&[], &self.deps.tools),
-                &catalog.catalog,
-                &policy,
-            )?;
-        }
-        // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
-        // 缺省直接继承策略。子角色特有的排除项在每次 Step 组装时统一应用。
-        let narrow = |inherited: Vec<String>| -> Result<Vec<String>, String> {
-            match tools_override.clone().filter(|tools| !tools.is_empty()) {
-                None => Ok(inherited),
-                Some(requested) if inherited.is_empty() => Ok(requested),
-                Some(requested) => {
-                    let narrowed: Vec<String> = inherited
-                        .iter()
-                        .filter(|name| requested.iter().any(|item| item == *name))
-                        .cloned()
-                        .collect();
-                    if narrowed.is_empty() {
-                        return Err("子 agent 的工具列表与主 agent 的可用范围没有交集".to_string());
-                    }
-                    Ok(narrowed)
-                }
-            }
+        // 设置与出生事实一律从主 agent 那份派生：设置在活设置表里，出生事实在它的
+        // 运行时上（出生档案只有内核那一份）。给了 harness 就按那份装（模型、思考档、
+        // 工具、提示词、预算都从它来），没给就照旧
+        let main_key = crate::repo::agent_repo::main_agent_key(&self.id);
+        let mut settings = self
+            .settings_of(&main_key)
+            .ok_or_else(|| "会话缺少主 agent 设置".to_string())?;
+        let main_birth = {
+            let rt = main_runtime.lock().await;
+            BirthRecord::from_runtime(&rt)
         };
-        config.allowed_tools = narrow(config.allowed_tools)?;
-        let harness_prompt = harness
-            .as_ref()
-            .and_then(|(_, shape)| shape.prompt.as_deref());
+        // 子 agent 不继承身份段：自己的身份段下面按起点给
+        let mut birth = BirthRecord {
+            working_dir: main_birth.working_dir.clone(),
+            budget_tokens: main_birth.budget_tokens,
+            system_prompt_override: None,
+            allowed_tools: None,
+            denied_tools: Vec::new(),
+        };
+        let harness = self.harness_config_of(harness)?;
+        // 身份段先落（措辞归文案组件），harness 的角色说明接在它后面
+        birth.system_prompt_override = Some(match origin {
+            SpawnOrigin::Fresh => self.deps.prompt.text(PromptText::SubAgentIdentity {
+                parent: MAIN_AGENT_ID,
+                task_summary: task,
+            }),
+            SpawnOrigin::Copy => self.deps.prompt.text(PromptText::CopyIdentity {
+                origin: MAIN_AGENT_ID,
+                task_summary: task,
+            }),
+        });
+        // 出生检查在落预设之前一次查完：名单（此刻还没有允许名单，点名的那份在下面算）、
+        // 预设（越出主 agent 范围的在这里拒，一条都不落）、运行环境。模型按 harness 之前
+        // 的那份查——预设的模型由预设那一层查解不解得出，凭据与档位以名册为准
+        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
+        self.check_sub_agent_birth(
+            &agent_id,
+            &settings,
+            &birth,
+            harness.as_ref().map(|(name, config)| HarnessPreset {
+                name,
+                config,
+                main: MainScope {
+                    allowed_tools: main_birth.allowed_tools.as_deref(),
+                    denied_tools: &main_birth.denied_tools,
+                    budget_tokens: main_birth.budget_tokens,
+                },
+            }),
+            &catalog,
+        )?;
+        if let Some((_, shape)) = &harness {
+            harness::apply(
+                &mut settings,
+                &mut birth,
+                shape,
+                &self.deps.tools,
+                &catalog.catalog,
+            );
+        }
+        // 派发方点名的工具（harness 的 tools 与 spawn 的 tools 参数合流）：显式列表只能
+        // 缩窄继承来的范围；缺省直接继承。合流后的请求名单在这里经 tool_allowlist 算成
+        // 子 agent 的定稿允许名单（子 agent 拿不到的不在里面，写错名字出生报错）
+        let requested = narrow(birth.allowed_tools.take(), tools_override)?;
+        birth.allowed_tools = Some(self.sub_agent_allowed_tools(requested.as_deref())?);
         let initial_message = AgentMessage::user(task.to_string());
-        let (config, trailing, is_copy) = match origin {
+        let (trailing, is_copy) = match origin {
             // 白纸：只给任务书
-            SpawnOrigin::Fresh => {
-                config.system_prompt_override = Some(with_harness_prompt(
-                    crate::agent::prompt::DefaultPrompt.sub_agent_identity(MAIN_AGENT_ID, task),
-                    harness_prompt,
-                ));
-                (config, vec![initial_message.clone()], false)
-            }
+            SpawnOrigin::Fresh => (vec![initial_message], false),
             // 复制：全量继承调用方此刻的上下文，任务书接在末尾
-            SpawnOrigin::Copy => {
-                config.system_prompt_override = Some(with_harness_prompt(
-                    self.deps.prompt.copy_identity(MAIN_AGENT_ID, task),
-                    harness_prompt,
-                ));
-                (config, vec![initial_message.clone()], true)
-            }
+            SpawnOrigin::Copy => (vec![initial_message], true),
+        };
+        let record = AgentRecord {
+            settings: settings.clone(),
+            birth: birth.clone(),
         };
         let event_tx = self.new_member_stream(&agent_id);
         let agent = if is_copy {
             self.build_fork_runtime(
                 &main_runtime,
                 agent_id.clone(),
-                config.clone(),
+                settings,
+                birth,
                 trailing.clone(),
                 Arc::new(event_tx.clone()),
             )
-            .await
+            .await?
         } else {
             self.build_sub_runtime(
                 agent_id.clone(),
-                config.clone(),
+                settings,
+                birth,
                 trailing.clone(),
                 Arc::new(event_tx.clone()),
             )
-            .await
+            .await?
         };
         let runtime = agent.runtime().clone();
-        let prepared_run =
-            AgentRuntime::prepare_run(runtime.clone(), self.id.clone(), Some(work_lease)).await;
+        let prepared_run = AgentRuntime::prepare_run(runtime.clone(), Some(work_lease)).await;
 
         // 登记：成员表 + agents 表
         let summary = crate::text::truncate_chars(task.trim(), 80);
@@ -190,7 +194,7 @@ impl Session {
                     origin_session: &self.id,
                     name: &name,
                     summary: &summary,
-                    config: &config,
+                    record: &record,
                     initial_messages: &trailing,
                     started_at: &started_at,
                 },
@@ -249,46 +253,66 @@ impl Session {
         }
     }
 
+    /// 子 agent 的定稿允许名单：派发时点名的那份（harness 的 tools 与 spawn 的 tools
+    /// 参数合流后），经 tool_allowlist 收进子 agent 的清单。None = 没点名，拿整份清单
+    pub(super) fn sub_agent_allowed_tools(
+        &self,
+        requested: Option<&[String]>,
+    ) -> Result<Vec<String>, String> {
+        crate::agent::sessions::tool_allowlist::sub_agent_tools(&self.deps.tools, requested)
+    }
+
+    /// 子 agent 的出生检查（派发、fork、休眠唤醒三条路共用）：有 Error 就是那条报错
+    ///（全部一次报出），没有就 warn 一条留痕。给了预设就一起查——派发在落预设之前调
+    pub(super) fn check_sub_agent_birth(
+        &self,
+        agent_id: &str,
+        settings: &SessionAgentSettings,
+        birth: &BirthRecord,
+        harness: Option<HarnessPreset<'_>>,
+        catalog: &CatalogSnapshot,
+    ) -> Result<(), String> {
+        let findings = birth_check(&BirthCheckInput {
+            kind: BirthKind::SubAgent,
+            registry: &self.deps.tools,
+            catalog,
+            allowed_tools: birth.allowed_tools.as_deref(),
+            denied_tools: &birth.denied_tools,
+            harness,
+            settings,
+            working_dir: &birth.working_dir,
+        });
+        if let Some(error) = birth_refusal(&findings) {
+            return Err(error);
+        }
+        warn_findings(agent_id, &findings);
+        Ok(())
+    }
+
     /// 构造子 agent（spawn 出生 / 唤醒重建共用）。
-    /// 事件流由成员身份持有，休眠唤醒时沿用同一个 epoch
+    /// 事件流由成员身份持有，休眠唤醒时沿用同一个 epoch。
+    /// 出生名单已在出生事实里定稿（见 spawn_sub_agent_with 与登记行）；出生检查由
+    /// 调用方在调这里之前做
     pub(super) async fn build_sub_runtime(
         &self,
         agent_id: String,
-        config: AgentConfig,
+        settings: SessionAgentSettings,
+        birth: BirthRecord,
         initial_context: Vec<AgentMessage>,
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
-    ) -> wem_agent_core::agent::runtime::Agent {
-        let components = self.sub_components(&agent_id, sink).await;
-        // 活的逐 agent 配置表：唤醒重建同样登记，路由与投影按 id 读得到
-        self.configs
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(agent_id.clone(), config.clone());
-        let settings = crate::agent::sessions::settings::load(&self.deps.settings);
-        let agent = crate::agent::assembly::create_agent(
-            &config,
-            crate::agent::assembly::AgentIdentity {
-                agent_key: Some(agent_id.clone()),
-                id: agent_id.clone(),
-                initial_context,
-                user_context: crate::agent::runtime::UserContext::default(),
-                scope_cancel: self.session_cancel.clone(),
-                context_max_tokens: settings
-                    .context_limits
-                    .max_tokens_for(crate::agent::AgentKind::Sub),
-                global_policy: settings.context_policy.clone(),
-            },
-            components,
-        );
-        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-        crate::agent::assembly::warn_findings(
-            &agent_id,
-            &crate::agent::assembly::readiness(&config, &self.deps.tools, &catalog),
-        );
-        agent
+    ) -> Result<wem_agent_core::agent::runtime::Agent, String> {
+        self.birth_sub_agent(
+            agent_id,
+            settings,
+            birth,
+            initial_context,
+            crate::agent::runtime::UserContext::default(),
+            sink,
+        )
+        .await
     }
 
-    /// 子 agent 的组件集：与主 agent 共享工具箱、执行资源、统计、文案、探针、配置、钩子、
+    /// 子 agent 的组件集：与主 agent 共享工具箱、执行资源、统计、文案、探针、设置、钩子、
     /// 产物存储；记录与事件流按 agent_id 各一份。权限引擎与主 agent 共用同一份
     ///（审批沉淀留在会话那份上），不是构造后覆盖
     async fn sub_components(
@@ -307,10 +331,10 @@ impl Session {
         let mut components = wem_agent_core::agent::runtime::ComponentSet::new(
             Arc::new(crate::agent::sessions::model_selector::ConfigSelector::new(
                 self.deps.catalog.clone(),
-                self.configs.clone(),
+                self.agent_settings.clone(),
                 crate::repo::agent_repo::main_agent_key(&self.id),
             )),
-            self.deps.context_factory(recorder.clone()),
+            self.deps.context_factory(),
             self.deps.prompt.clone(),
         );
         components.permission = permission;
@@ -321,84 +345,119 @@ impl Session {
         components.execution = self.execution.clone();
         components.hooks = self.deps.hooks.clone();
         components.artifacts = self.artifacts.clone();
-        components.surface = Arc::new(
-            crate::agent::sessions::tool_surface::SessionToolSurface::new(
-                self.enabled_sources.clone(),
-                crate::agent::AgentKind::Sub,
-            ),
-        );
         components
     }
 
+    /// 子 agent 的出生：出生档案在这里构造——设置表登记、组件集交给内核。出生检查由
+    /// 各出生点在调这里之前做（check_sub_agent_birth），这里不再查。运行时才知道的
+    /// 那几样（id、作用域、初始消息、用户上下文、取消令牌）与每次出生从产品设置现取的数
+    ///（上下文额度、工具声明预算）由这里填
+    async fn birth_sub_agent(
+        &self,
+        agent_id: String,
+        settings: SessionAgentSettings,
+        birth: BirthRecord,
+        initial_context: Vec<AgentMessage>,
+        user_context: crate::agent::runtime::UserContext,
+        sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
+    ) -> Result<wem_agent_core::agent::runtime::Agent, String> {
+        let components = self.sub_components(&agent_id, sink).await;
+        // 活的逐 agent 设置表：唤醒重建同样登记，路由与投影按 id 读得到
+        self.agent_settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(agent_id.clone(), settings.clone());
+        let product = crate::agent::sessions::settings::load(&self.deps.settings);
+        let profile = AgentProfile {
+            id: agent_id.clone(),
+            agent_id: Some(agent_id.clone()),
+            scope_id: self.id.clone(),
+            working_dir: birth.working_dir,
+            budget_tokens: birth.budget_tokens,
+            context_max_tokens: product
+                .context_limits
+                .max_tokens_for(crate::agent::AgentKind::Sub),
+            allowed_tools: birth.allowed_tools,
+            denied_tools: birth.denied_tools,
+            system_prompt_override: birth.system_prompt_override,
+            tool_schema_budget_tokens: product.tool_schema_budget_tokens,
+            user_context,
+            initial_context,
+            scope_cancel: self.session_cancel.clone(),
+        };
+        Ok(wem_agent_core::agent::runtime::Agent::assemble(
+            components, profile,
+        ))
+    }
+
     /// fork 出的子 agent（spawn 的复制 / fork_current）走和 spawn 一样的出生路径，
-    /// 只是三样从主 agent 此刻的样子带过来：上下文、生效策略、用户上下文。
+    /// 只是两样从主 agent 此刻的样子带过来：上下文、用户上下文。
     /// 上下文用转交视图全量带进出生档案的初始消息，出生时交给新的上下文管理器——
     /// 不裁历史、不重排、不换前缀（与主 agent 逐字节相同才吃得到前缀缓存），
     /// trailing 接在它后面（spawn 的任务书；fork 没有）。
     /// 权限引擎与 spawn 一样显式传入：克隆的是上下文，引擎共享（构造时交出，
-    /// 不是构造后覆盖）
+    /// 不是构造后覆盖）。名单由调用方按子 agent 的清单算好放进出生事实：派发、管理
+    /// 与用户通道不跟着上下文过来
     pub(super) async fn build_fork_runtime(
         &self,
         main_runtime: &Arc<Mutex<AgentRuntime>>,
         agent_id: String,
-        config: AgentConfig,
+        settings: SessionAgentSettings,
+        birth: BirthRecord,
         trailing: Vec<AgentMessage>,
         sink: Arc<wem_agent_core::agent::events::event_stream::AgentEventStream>,
-    ) -> wem_agent_core::agent::runtime::Agent {
-        let (context, policy, user_context) = {
+    ) -> Result<wem_agent_core::agent::runtime::Agent, String> {
+        let (context, user_context) = {
             let rt = main_runtime.lock().await;
             // fork 发生在工具执行中时，父的账里可能有没拿到结果的 tool_use：
             // 转交前修复配对
             let mut messages = rt.context_handle().messages().await;
-            wem_agent_core::agent::tools::sanitize_transferred_messages(&mut messages, &|id| {
-                self.deps.prompt.lost_result_placeholder(id)
-            });
-            (messages, rt.context_policy.clone(), rt.user_context.clone())
+            wem_agent_core::agent::tools::sanitize_transferred_messages(
+                &mut messages,
+                self.deps.prompt.as_ref(),
+            );
+            (messages, rt.user_context.clone())
         };
         let mut initial_context = context;
         initial_context.extend(trailing);
-        let components = self.sub_components(&agent_id, sink).await;
-        // 活的逐 agent 配置表：fork 出生同样登记（路由与投影按 id 读得到）
-        self.configs
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(agent_id.clone(), config.clone());
-        let settings = crate::agent::sessions::settings::load(&self.deps.settings);
-        let agent = crate::agent::assembly::create_agent(
-            &config,
-            crate::agent::assembly::AgentIdentity {
-                agent_key: Some(agent_id.clone()),
-                id: agent_id.clone(),
-                initial_context,
-                user_context,
-                scope_cancel: self.session_cancel.clone(),
-                context_max_tokens: settings
-                    .context_limits
-                    .max_tokens_for(crate::agent::AgentKind::Sub),
-                // 生效策略从主 agent 带来，盖过快照里的全局默认
-                global_policy: policy,
-            },
-            components,
-        );
-        let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-        crate::agent::assembly::warn_findings(
-            &agent_id,
-            &crate::agent::assembly::readiness(&config, &self.deps.tools, &catalog),
-        );
-        agent
+        self.birth_sub_agent(
+            agent_id,
+            settings,
+            birth,
+            initial_context,
+            user_context,
+            sink,
+        )
+        .await
+    }
+}
+
+/// 派发方点名的工具只能缩窄 harness 落下的名单；两边都没点名就不点名（拿整份清单）。
+/// 缩到空集是错的：等于让它没有任何工具
+fn narrow(
+    inherited: Option<Vec<String>>,
+    requested: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, String> {
+    match requested.filter(|tools| !tools.is_empty()) {
+        None => Ok(inherited),
+        Some(requested) => match inherited {
+            None => Ok(Some(requested)),
+            Some(inherited) => {
+                let narrowed: Vec<String> = inherited
+                    .iter()
+                    .filter(|name| requested.iter().any(|item| item == *name))
+                    .cloned()
+                    .collect();
+                if narrowed.is_empty() {
+                    return Err("子 agent 的工具列表与主 agent 的可用范围没有交集".to_string());
+                }
+                Ok(Some(narrowed))
+            }
+        },
     }
 }
 
 /// 名字是单行条上的短标签，不是句子（越界的截断，不报错）
 fn normalize_agent_name(raw: Option<&str>) -> String {
     crate::text::truncate_chars(raw.unwrap_or("").trim(), 32)
-}
-
-/// 身份段后面接上 harness 配置给的角色说明。身份段不能丢——子 agent 得知道
-/// 上级是谁；这一句只是加在它后面
-fn with_harness_prompt(identity: String, prompt: Option<&str>) -> String {
-    match prompt.map(str::trim).filter(|prompt| !prompt.is_empty()) {
-        Some(prompt) => format!("{identity}\n\n{prompt}"),
-        None => identity,
-    }
 }

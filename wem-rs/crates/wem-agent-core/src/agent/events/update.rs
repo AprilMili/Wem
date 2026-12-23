@@ -7,18 +7,19 @@
 //! 一次对话的更新流（按发生顺序）：
 //! PhaseChanged(准备) → ThinkingDelta* → TextDelta*
 //!   → ToolCallBegin → [PermissionRequired]? → ToolCallEnd → PhaseChanged(准备) …
-//!   → Usage → RunSettled
+//!   → UsageReported → RunSettled；每步组装后先有一条 ContextChanged（上下文变了）
 //!
 //! 问模型失败要重试时，退避等待之前先来一条 Retry，随后才是新一次尝试的增量。
 //! 取消请求一到先来 PhaseChanged(Cancelling)，再到这一轮的结局。
+//!
+//! 占用数字不随事件推：循环只发「上下文变了」的信号（ContextChanged），报告经
+//! ContextManager::report 查询；服务商回报的真实用量是另一件事，每步一条事实
+//!（UsageReported）
 
 use crate::agent::inbox::{DeliveryTiming, InputOrigin};
 use crate::agent::permission::{DecisionReason, RuleUpdate};
-
 use crate::model::vocabulary::Usage;
 
-use crate::agent::message::MessageKind;
-use crate::agent::runtime::CompactStatus;
 use crate::agent::runtime::RunOutcome;
 use crate::agent::tools::question::Question;
 use crate::model::vocabulary::ToolArtifactRef;
@@ -95,21 +96,19 @@ pub enum AgentUpdate {
         delay_ms: u64,
         reason: String,
     },
-    /// 上下文占用与本次模型调用的用量回报。请求发出前发一次（估算，让占用
-    /// 立刻跟上），本步完成后再发一次（带服务商回报）
-    Usage {
+    /// 服务商对刚完成那次模型调用上报的用量：每步至多一条事实，统计、校准、
+    /// tok/s 与成本都从它取。上下文占用不在里面——那是报告的事（见 ContextChanged）
+    UsageReported {
         /// 这一轮实际用的模型名
         model: String,
-        /// 这一路端点的名号（None = 它不报名号或请求还没发出）
+        /// 这一路端点的名号（None = 它不报名号）
         endpoint: Option<String>,
-        context_used: u32,
-        context_max: u32,
-        compact: CompactStatus,
-        /// 按来源的分账（降序：「上下文被什么吃掉了」）
-        by_kind: Vec<(MessageKind, u32)>,
-        /// 服务商对刚完成那次调用的上报。没给就是 None：「没有」不写成全 0，
-        /// 否则分不清「这次命中为零」和「还没有回报」
-        report: Option<Usage>,
+        report: Usage,
+    },
+    /// 上下文变了（每步组装后；换模型、手动压缩、清空、回退之后也发）。只带代数，
+    /// 不带数字：占用经 ContextManager::report 查询，订阅方按代数丢弃迟到的旧报告
+    ContextChanged {
+        generation: u64,
     },
     /// 系统提示：不进任何队列的纯广播（容灾切换、压缩停滞、回退回执）
     SystemNotice {

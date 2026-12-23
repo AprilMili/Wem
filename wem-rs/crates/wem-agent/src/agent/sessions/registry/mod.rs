@@ -16,7 +16,7 @@
 //! - 崩溃中断：一轮收尾会写 RunEnded，重启后没有收尾记录的 run 按中断处理
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -26,10 +26,10 @@ use crate::agent::catalog::ModelSettings;
 use crate::agent::catalog::snapshot::{
     CatalogSnapshot, load as load_catalog, replace as replace_catalog,
 };
-use crate::agent::config::AgentConfig;
+use crate::agent::config::AgentRecord;
 use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::prompt::DefaultPrompt;
-use crate::agent::sessions::model_selector::AgentConfigTable;
+use crate::agent::sessions::model_selector::AgentSettingsTable;
 use crate::agent::sessions::settings::{
     SessionSettings, load as load_settings, replace as replace_settings,
 };
@@ -90,13 +90,29 @@ impl SessionRegistry {
         super::session_commands::SessionCommandService::new(self)
     }
 
-    /// 无 DB 构造（测试/内存）：默认目录与设置。data_root 是指纹文件与会话数据的
-    /// 落点，assistant_working_dir 是全局助手的工作区——两处都由调用方给，
+    /// 无 DB 构造（测试/内存）：默认目录与设置。data_root 是会话数据的落点，
+    /// assistant_working_dir 是全局助手的工作区——两处都由调用方给，
     /// 这里不认识机器布局
     pub fn new(data_root: &Path, assistant_working_dir: &Path) -> Self {
         Self::assemble(
             None,
             CatalogSnapshot::default(),
+            SessionSettings::default(),
+            crate::agent::tools::ToolRegistry::new(),
+            data_root,
+            assistant_working_dir,
+        )
+    }
+
+    /// 无 DB 构造（测试/内存）：目录由调用方给，设置取默认。约定同 new
+    pub fn with_catalog(
+        catalog: CatalogSnapshot,
+        data_root: &Path,
+        assistant_working_dir: &Path,
+    ) -> Self {
+        Self::assemble(
+            None,
+            catalog,
             SessionSettings::default(),
             crate::agent::tools::ToolRegistry::new(),
             data_root,
@@ -141,11 +157,6 @@ impl SessionRegistry {
         // 不经 ToolContext——工具系统对子 agent 的知识为零。
         // 注册必须发生在 registry 被 Arc 共享之前
         let control: Arc<SessionControl> = Arc::new(SessionControl(session_catalog.shared_map()));
-        // 指纹追踪的持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对
-        // 「读过/写过哪些文件」的记忆不清零——接着打补丁不需要从头重读每个文件
-        let file_tracker = Arc::new(crate::agent::storage::FileReadTracker::persistent(
-            Arc::new(crate::agent::storage::FileFingerprintStore::at(data_root)),
-        ));
         let snapshots = Arc::new(crate::agent::storage::SharedSnapshots::new(&sessions_root));
         let hooks = wem_agent_core::agent::hook::SharedHooks::new(Arc::new(
             wem_agent_core::agent::hook::HookEngine::new(
@@ -167,12 +178,11 @@ impl SessionRegistry {
             sessions_root,
         };
         // 具体工具由业务装配：平台不注册任何工具，这里把内置工具一次补齐。
-        // 注册必须发生在 registry 被 Arc 共享之前；编辑工具持有的追踪器与
+        // 注册必须发生在 registry 被 Arc 共享之前；编辑工具持有的快照与
         // history_search 持有的查询源在这里交进去
         super::super::tools::builtin::register(
             &deps.tools,
             deps.history_query_source(),
-            file_tracker,
             deps.snapshots.clone(),
             deps.prompt.clone(),
             shell.as_deref(),
@@ -207,43 +217,49 @@ impl SessionRegistry {
 
     // ─── 会话表与生命周期 ────────────────────────────────────
 
-    /// 新建会话：分配 id，并在 agents 表写 main 当前状态与配置；
-    /// 列表索引行等首条用户消息才物化。
-    /// 默认成员：user + 一个主 agent（带能力配置，随消息历史持久化）
-    pub fn create_session(&self, config: AgentConfig) -> Result<String, String> {
+    /// 新建会话：分配 id，并在 agents 表写 main 当前状态与登记行（会话级设置 +
+    /// 出生事实）；列表索引行等首条用户消息才物化。
+    /// 默认成员：user + 一个主 agent（按那份登记行出生）
+    pub fn create_session(&self, record: AgentRecord) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
         // 全局助手：归属 NULL（不进文件夹列表），锚点强制 ~/.wem/workspace
         //（首次创建即落盘；请求方传的 working_dir 对助手无意义，忽略）
-        let mut config = config;
+        let mut record = record;
         // 客户端可能把清单里的选择串（<端点>/<模型>）原样传来：落配置的是能唯一指到
         // 那个模型的最短写法（全目录只有一家声明这个模型时是裸模型名，多家声明同一
         // 模型时是 <端点>/<模型>）。空串不动——「跟随全局默认」是合法配置；解析不了
-        // 的名字原样留着，下一轮由 resolve_turn 报出来（建会话不校验模型）
-        if !config.model.trim().is_empty() {
+        // 的名字原样留着：会话出生不因模型拒（出生检查只留痕，名册显示、/model 改得了），
+        // 下一轮由 resolve_turn 报出来
+        if !record.settings.model.trim().is_empty() {
             let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
-            if let Ok(entry) = current.catalog.resolve(&config.model) {
-                config.model = current.catalog.model_reference(entry);
+            if let Ok(entry) = current.catalog.resolve(&record.settings.model) {
+                record.settings.model = current.catalog.model_reference(entry);
             }
         }
-        // allowed_tools 保留为筛选策略；每个 Step 再与工具箱解析成 AgentToolSet。
-        if config.is_global {
+        if record.settings.is_global {
             let ws = self.assistant_working_dir.clone();
             std::fs::create_dir_all(&ws).map_err(|e| format!("创建全局助手工作目录失败：{e}"))?;
-            config.working_dir = ws;
+            record.birth.working_dir = ws;
+        }
+        // 主 agent 的名单是出生事实：允许名单跟着请求（None = 全部工具，新工具自动出现），
+        // 拒绝名单恒有回传通道——它没有上级。产品规矩在出生点落定，随登记行持久化
+        let return_channel = crate::agent::sessions::tool_allowlist::RETURN_CHANNEL.to_string();
+        if !record.birth.denied_tools.contains(&return_channel) {
+            record.birth.denied_tools.push(return_channel);
         }
         let main_agent_id = main_agent_key(&id);
         if let Some(db) = self.deps.db.as_ref() {
-            crate::repo::agent_repo::insert_main(db, &main_agent_id, &id, &config)
-                .map_err(|e| format!("保存主 Agent 配置失败：{e}"))?;
+            crate::repo::agent_repo::insert_main(db, &main_agent_id, &id, &record)
+                .map_err(|e| format!("保存主 Agent 登记行失败：{e}"))?;
         }
-        let folder = Session::derive_folder(&config);
+        let folder = Session::derive_folder(&record);
         self.assemble_session(
             id.clone(),
-            config,
+            record,
             folder,
             Vec::new(),
             SessionChannels::fresh(self.new_main_stream(&id)),
-        );
+        )?;
         Ok(id)
     }
 

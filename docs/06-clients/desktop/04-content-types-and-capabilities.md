@@ -60,14 +60,14 @@ ContentRef {
 CapabilityBundle =
     HarnessConfig      // harness 配置（预设）：这个 agent 能用哪些工具、什么权限、哪个模型
   + FocusContext       // 当下：正在看什么，据此补工具、注入环境事实
-  → ToolSurface + 环境注入
+  → 出生工具名单（允许 / 拒绝）+ 环境注入
 ```
 
 ```mermaid
 flowchart LR
     focus["焦点上下文<br/>（客户端每轮送来）"] --> assemble["装配"]
     harness["harness 配置<br/>（用户配置的预设）"] --> assemble
-    assemble --> surface["工具面<br/>模型这一步看得到什么"]
+    assemble --> surface["工具名单<br/>模型这一步看得到什么"]
     assemble --> env["环境事实<br/>注入进 system"]
     assemble --> perm["权限门<br/>规则不变，边界可能收窄"]
 ```

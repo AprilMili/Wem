@@ -10,6 +10,7 @@ use tokio::sync::broadcast;
 use wem_agent::agent::SessionRegistry;
 use wem_agent::agent::events::event_stream::SequencedUpdate;
 use wem_agent::agent::events::{AgentUpdate, LoopPhase};
+use wem_agent_core::agent::runtime::ContextReport;
 use wem_agent_core::model::vocabulary::Usage;
 use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent, PhaseView, UsageReport};
 use wem_protocol::wire::agent::session::AgentErrorNotification;
@@ -17,8 +18,8 @@ use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
 
 use super::outbound::{
-    compact_view, decision_reason_view, delivery_mode_view, inbound_source_view, kind_view,
-    rule_update_view, run_outcome_view, session_metadata_view, user_question_view,
+    compact_view, decision_reason_view, delivery_mode_view, inbound_source_view, rule_update_view,
+    run_outcome_view, session_metadata_view, used_view, user_question_view,
 };
 use crate::api::wire::stream::sink::{SendOutcome, WsSink, notify};
 use crate::knowledge::{Knowledge, KnowledgeEvent};
@@ -42,7 +43,7 @@ pub(crate) async fn notify_agent_error(
     .await
 }
 
-/// 推一条当前会话元数据（全量投影：名册 + 队列 + 工具面代际）。
+/// 推一条当前会话元数据（全量投影：名册 + 队列）。
 /// 返回 false = 连接已断，转发任务该退出
 pub(crate) async fn push_metadata(
     sessions: &SessionRegistry,
@@ -62,22 +63,56 @@ pub(crate) async fn push_metadata(
 
 // ─── 内核事件 ───────────────────────────────────────────────────
 
-/// 流上的一条内核更新 → 线上的一帧：身份与序号原样带走，事件本体走 agent_event
-pub(crate) fn agent_stream_event(event: &SequencedUpdate) -> AgentStreamEvent {
-    AgentStreamEvent {
+/// 流上的一条内核更新 → 线上的一帧：身份与序号原样带走，事件本体走 agent_event。
+/// 内核的 ContextChanged 只说「变了」：占用的分类、预算与压缩状态由这里查一次报告
+/// 补上（查不到就没有可报的数，这一帧不发）
+pub(crate) async fn agent_stream_event(
+    sessions: &SessionRegistry,
+    event: &SequencedUpdate,
+) -> Option<AgentStreamEvent> {
+    let report = match &event.update {
+        AgentUpdate::ContextChanged { .. } => {
+            match sessions
+                .agent_context_report(&event.scope_id, &event.agent_id)
+                .await
+            {
+                Some(Ok(report)) => Some(report),
+                Some(Err(error)) => {
+                    tracing::warn!(
+                        session = %event.scope_id,
+                        agent = %event.agent_id,
+                        %error,
+                        "上下文信号查不到报告，这一帧不发"
+                    );
+                    return None;
+                }
+                None => {
+                    tracing::warn!(
+                        session = %event.scope_id,
+                        agent = %event.agent_id,
+                        "上下文信号的会话已不在，这一帧不发"
+                    );
+                    return None;
+                }
+            }
+        }
+        _ => None,
+    };
+    Some(AgentStreamEvent {
         // 线上字段名照旧是 session_id；内核那头叫 scope_id（业务给的关联键）
         session_id: event.scope_id.clone(),
         agent_id: event.agent_id.clone(),
         epoch: event.epoch.clone(),
         seq: event.seq,
-        event: agent_event(&event.update),
-    }
+        event: agent_event(&event.update, report.as_ref())?,
+    })
 }
 
 /// 内核事件 → 接口事件：十七档一一对应，逐字段构造（不写 ..）。内核加一种更新、
-/// 或给某个变体加字段，这里先编译不过，逼着一起决定线上要不要跟着变
-fn agent_event(update: &AgentUpdate) -> AgentEvent {
-    match update {
+/// 或给某个变体加字段，这里先编译不过，逼着一起决定线上要不要跟着变。
+/// ContextChanged 要带报告（小数字的来源），没有报告就没有这一帧
+fn agent_event(update: &AgentUpdate, report: Option<&ContextReport>) -> Option<AgentEvent> {
+    Some(match update {
         AgentUpdate::TextDelta { text } => AgentEvent::TextDelta { text: text.clone() },
         AgentUpdate::ThinkingDelta { text } => AgentEvent::ThinkingDelta { text: text.clone() },
         AgentUpdate::InputQueued {
@@ -150,26 +185,25 @@ fn agent_event(update: &AgentUpdate) -> AgentEvent {
             delay_ms: *delay_ms,
             reason: reason.clone(),
         },
-        AgentUpdate::Usage {
+        AgentUpdate::UsageReported {
             model,
             endpoint,
-            context_used,
-            context_max,
-            compact,
-            by_kind,
             report,
-        } => AgentEvent::Usage {
+        } => AgentEvent::UsageReported {
             model: model.clone(),
             endpoint: endpoint.clone(),
-            context_used: *context_used,
-            context_max: *context_max,
-            compact: compact_view(*compact),
-            by_kind: by_kind
-                .iter()
-                .map(|(kind, tokens)| (kind_view(kind), *tokens))
-                .collect(),
-            report: report.as_ref().map(usage_report),
+            report: usage_report(report),
         },
+        // 小数字从报告取：状态栏的 ctx% 与压缩标记直接用它，不必再查 agent.context
+        AgentUpdate::ContextChanged { generation } => {
+            let report = report?;
+            AgentEvent::ContextChanged {
+                generation: *generation,
+                used: used_view(&report.used),
+                budget_tokens: report.budget_tokens,
+                compact: compact_view(report.compact),
+            }
+        }
         AgentUpdate::SystemNotice { text } => AgentEvent::SystemNotice { text: text.clone() },
         AgentUpdate::UserQuestionRequired {
             questions,
@@ -185,7 +219,7 @@ fn agent_event(update: &AgentUpdate) -> AgentEvent {
         AgentUpdate::Error { message } => AgentEvent::Error {
             message: message.clone(),
         },
-    }
+    })
 }
 
 /// 循环阶段 → 线上阶段：八档一一对应
@@ -281,10 +315,12 @@ async fn broadcast<T: serde::Serialize>(
 mod tests {
     use tokio::sync::mpsc;
     use wem_agent::agent::SessionRegistry;
+    use wem_agent_core::agent::runtime::{
+        CompactStatus, CompactionHistory, ContextReport, UsedTokens,
+    };
 
     use super::{agent_event, usage_report};
     use wem_agent::agent::events::{AgentUpdate, LoopPhase};
-    use wem_agent::agent::message::MessageKind;
     use wem_agent::agent::tools::question::{Question, QuestionOption};
     use wem_agent_core::model::vocabulary::Usage;
     use wem_protocol::wire::agent::event::AgentEvent;
@@ -310,29 +346,85 @@ mod tests {
         );
     }
 
-    /// 用量事件整帧的形状：分账的种类翻成线上那一档，回报缺省时键不出现
+    /// 用量回报整帧的形状：模型、端点与四个分量；没有占用的字段（那是报告的事）
     #[test]
-    fn usage_event_projects_kinds_and_omits_a_missing_report() {
-        let event = agent_event(&AgentUpdate::Usage {
-            model: "deepseek-v4".into(),
-            endpoint: Some("auto".into()),
-            context_used: 1_000,
-            context_max: 2_000,
-            compact: Default::default(),
-            by_kind: vec![(MessageKind::Notice, 40), (MessageKind::User, 10)],
-            report: None,
-        });
+    fn usage_reported_projects_the_provider_report() {
+        let event = agent_event(
+            &AgentUpdate::UsageReported {
+                model: "deepseek-v4".into(),
+                endpoint: Some("auto".into()),
+                report: Usage {
+                    input_tokens: 1_200,
+                    output_tokens: 300,
+                    cached_input_tokens: 1_000,
+                    cache_creation_input_tokens: 40,
+                },
+            },
+            None,
+        )
+        .unwrap();
 
         let json = serde_json::to_value(&event).unwrap();
-        assert_eq!(json["type"], "usage");
+        assert_eq!(json["type"], "usage_reported");
         assert_eq!(json["model"], "deepseek-v4");
         assert_eq!(json["endpoint"], "auto");
-        assert_eq!(json["context_used"], 1_000);
         assert_eq!(
-            json["by_kind"],
-            serde_json::json!([["notice", 40], ["user", 10]])
+            json,
+            serde_json::json!({
+                "type": "usage_reported",
+                "model": "deepseek-v4",
+                "endpoint": "auto",
+                "report": {
+                    "input_tokens": 1_200,
+                    "output_tokens": 300,
+                    "cached_input_tokens": 1_000,
+                    "cache_creation_input_tokens": 40,
+                },
+            })
         );
-        assert!(json.get("report").is_none(), "{json}");
+    }
+
+    /// 上下文信号的小数字从报告取：占用的分类、预算、压缩状态；没有报告就没有这一帧
+    #[test]
+    fn context_changed_takes_its_numbers_from_the_report() {
+        assert!(
+            agent_event(&AgentUpdate::ContextChanged { generation: 3 }, None).is_none(),
+            "查不到报告就没有可报的数"
+        );
+
+        let report = ContextReport {
+            step: Some(3),
+            budget_tokens: 2_000,
+            used: UsedTokens {
+                total: 1_000,
+                messages: 1_000,
+                ..Default::default()
+            },
+            compact: CompactStatus::Pending,
+            recent_usage: Vec::new(),
+            segments: Vec::new(),
+            history: CompactionHistory::default(),
+            warnings: Vec::new(),
+            facts: Vec::new(),
+        };
+        let json = serde_json::to_value(
+            agent_event(
+                &AgentUpdate::ContextChanged { generation: 3 },
+                Some(&report),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "context_changed",
+                "generation": 3,
+                "used": { "total": 1_000, "system": 0, "environment": 0, "tools": 0, "summary": 0, "messages": 1_000 },
+                "budget_tokens": 2_000,
+                "compact": "pending",
+            })
+        );
     }
 
     /// 提问、阶段、进度三档的线上形状：字段名与取值都照旧
@@ -350,47 +442,59 @@ mod tests {
             multi_select: false,
         };
 
-        let asked = serde_json::to_value(agent_event(&AgentUpdate::UserQuestionRequired {
-            questions: vec![question],
-            auto_resolution_ms: Some(60_000),
-        }))
+        let asked = serde_json::to_value(agent_event(
+            &AgentUpdate::UserQuestionRequired {
+                questions: vec![question],
+                auto_resolution_ms: Some(60_000),
+            },
+            None,
+        ))
         .unwrap();
         assert_eq!(asked["type"], "user_question_required");
         assert_eq!(asked["questions"][0]["id"], "scope");
         assert_eq!(asked["questions"][0]["options"][0]["label"], "内核");
         assert_eq!(asked["auto_resolution_ms"], 60_000);
 
-        let phase = serde_json::to_value(agent_event(&AgentUpdate::PhaseChanged {
-            phase: LoopPhase::GeneratingModel,
-        }))
+        let phase = serde_json::to_value(agent_event(
+            &AgentUpdate::PhaseChanged {
+                phase: LoopPhase::GeneratingModel,
+            },
+            None,
+        ))
         .unwrap();
         assert_eq!(phase["phase"], "streaming_model", "线上叫法照旧");
 
-        let cancelling = serde_json::to_value(agent_event(&AgentUpdate::PhaseChanged {
-            phase: LoopPhase::Cancelling,
-        }))
+        let cancelling = serde_json::to_value(agent_event(
+            &AgentUpdate::PhaseChanged {
+                phase: LoopPhase::Cancelling,
+            },
+            None,
+        ))
         .unwrap();
         assert_eq!(cancelling["phase"], "cancelling", "取消中与枚举同名");
 
-        let step =
-            serde_json::to_value(agent_event(&AgentUpdate::StepProgress { step: 3 })).unwrap();
+        let step = serde_json::to_value(agent_event(&AgentUpdate::StepProgress { step: 3 }, None))
+            .unwrap();
         assert_eq!(step["max_steps"], 0, "0 = 不限圈数");
 
         assert!(matches!(
-            agent_event(&AgentUpdate::LoopEnd),
-            AgentEvent::LoopEnd
+            agent_event(&AgentUpdate::LoopEnd, None),
+            Some(AgentEvent::LoopEnd)
         ));
     }
 
     /// 重试事件的线上形状：第几次、上限、要等多久、为什么——header 的阶段行逐项显示
     #[test]
     fn retry_event_keeps_attempt_limit_delay_and_reason() {
-        let json = serde_json::to_value(agent_event(&AgentUpdate::Retry {
-            attempt: 2,
-            max_attempts: 5,
-            delay_ms: 4_000,
-            reason: "API error (status 503): overloaded".into(),
-        }))
+        let json = serde_json::to_value(agent_event(
+            &AgentUpdate::Retry {
+                attempt: 2,
+                max_attempts: 5,
+                delay_ms: 4_000,
+                reason: "API error (status 503): overloaded".into(),
+            },
+            None,
+        ))
         .unwrap();
         assert_eq!(
             json,
@@ -410,7 +514,7 @@ mod tests {
         let data_root = tempfile::tempdir().expect("系统临时目录不可用");
         let sessions = SessionRegistry::new(data_root.path(), data_root.path());
         let session_id = sessions
-            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentRecord::default())
             .expect("建会话");
         let (sink, mut outbox) = mpsc::channel(4);
         assert!(

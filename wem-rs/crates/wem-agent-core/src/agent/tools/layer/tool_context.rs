@@ -13,7 +13,9 @@ use crate::agent::tools::question::{Question, QuestionReply};
 
 use tokio_util::sync::CancellationToken;
 
-use super::{artifact_store::ArtifactStore, tool_registry::ToolRegistry};
+use super::{
+    artifact_store::ArtifactStore, context_facts::ContextFacts, tool_registry::ToolRegistry,
+};
 
 pub struct ToolIdent {
     /// 本次工具调用的 id（emit 挂工具卡片用）
@@ -75,4 +77,7 @@ pub struct ToolContext {
     /// 权限门签发的放行凭据。工具本体不读它——它在类型上让「执行」依赖
     /// 「放行」：构造上下文就要交凭据，而凭据只能由权限引擎签发
     pub clearance: Clearance,
+    /// 账上标签的快照（这一批调用开始前取的那一份）：工具靠查它决定做不做，
+    /// 如编辑守卫查 file.seen 判「模型读过没有」。不另开通道让工具现查账
+    pub context: ContextFacts,
 }

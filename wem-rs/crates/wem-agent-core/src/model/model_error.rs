@@ -27,7 +27,7 @@ pub enum ModelApiError {
     StreamIdle { waited_secs: u64 },
 }
 
-/// 保留网络错误的完整 source chain。reqwest 顶层错误经常只有
+/// 保留网络错误的完整 source chain。HTTP 客户端的顶层错误经常只有
 /// "error sending request"，连接失败、TLS、代理和超时原因藏在 source 里。
 pub fn network_error<E: std::error::Error>(error: E) -> ModelApiError {
     let mut message = error.to_string();
@@ -97,15 +97,6 @@ pub fn rate_limit_error(retry_after: Option<&str>) -> ModelApiError {
     ModelApiError::RateLimited {
         retry_after_ms: retry_after.and_then(parse_retry_after_ms),
     }
-}
-
-/// 从响应头读取 Retry-After，读取本身不消费响应体。
-pub fn response_retry_after(response: &reqwest::Response) -> Option<String> {
-    response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
 }
 
 fn parse_retry_after_ms(value: &str) -> Option<u64> {

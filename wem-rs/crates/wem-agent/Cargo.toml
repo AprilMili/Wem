@@ -8,6 +8,10 @@ wem-agent-core = { path = "../wem-agent-core" }
 # 内核不认识接口层（wem-protocol）：两端共用的形状各留一份，由 daemon 投影。
 # 依赖清单里出现 wem-protocol，说明接口对象住进了内核（tests/dependencies.rs 钉着）
 
+# 模型服务商的实现（三家报文、HTTP 客户端、SSE 拆帧、造实例的工厂）。
+# 实现依赖 core 的契约，方向是 wem-provider → wem-agent-core
+wem-provider = { path = "../wem-provider" }
+
 # 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层。
 # 这里只用它的纯函数 contained_path（词法越界判定）；路径一律由调用方传进来，不自己找
 wem-layout = { path = "../wem-layout" }
@@ -72,7 +76,7 @@ base64 = "0.22"
 # 超限图片缩放重编码（多模态投影统一防线；只带编解码器，不带 GUI 等默认特性）
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 regex = "1.12.3"
-# 内容指纹（file_tracker 的编辑前「先读后写」校验，ripgrep 同源）
+# 内容版本（file.seen 事实的版本号、fs.read 的 baseVersion，blake3 全摘要）
 blake3 = "1"
 # 编辑守卫的行级 diff（apply_patch/write_file 回显）
 similar = "2"

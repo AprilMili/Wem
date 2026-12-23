@@ -8,7 +8,7 @@
 import type { AgentHistoryPageView } from '@/api/generated/AgentHistoryPageView'
 import type { ContentBlockView } from '@/api/generated/ContentBlockView'
 import type { MessageView as ProtocolMessage } from '@/api/generated/MessageView'
-import { type Block, type Entry, type ToolEntry, blocksText, formatArgs } from './entry.ts'
+import { type Block, type Entry, type ToolEntry, formatArgs } from './entry.ts'
 
 function asBlock(block: ContentBlockView): Block {
   switch (block.type) {
@@ -45,13 +45,48 @@ function pushMessage(
   seq: number,
   message: ProtocolMessage,
 ): void {
-  // 角色由消息语义类别决定：助手回复归 Wem，system 发送者不进时间线，其余归用户
-  if (message.kind === 'assistant') {
-    pushAssistantMessage(entries, tools, seq, message)
-    return
+  // 一条消息落成时间线：conversation 按角色分派（用户侧带工具结果块的只回填工具卡）；
+  // compact 是摘要替身、task / task_progress / timer 是机器心跳，都不进对话流；
+  // 其余标签（notice、sub_agent 与业务标签）是一行系统提示
+  switch (message.kind) {
+    case 'conversation':
+      if (message.role === 'assistant') {
+        pushAssistantMessage(entries, tools, seq, message)
+        return
+      }
+      if (message.content.some((block) => block.type === 'tool_result')) {
+        fillToolResults(tools, message)
+        return
+      }
+      pushUserMessage(entries, seq, message)
+      return
+    case 'compact':
+    case 'task':
+    case 'task_progress':
+    case 'timer':
+      return
+    default: {
+      const text = visibleText(message)
+      if (text) entries.push({ kind: 'notice', id: `m${seq}`, text })
+    }
   }
-  if (message.sender === 'system') return
-  pushUserMessage(entries, tools, seq, message)
+}
+
+/** 系统提示行的正文：Text 块逐行拼接，图片以占位行并入（与 TUI 的可见文本一致） */
+function visibleText(message: ProtocolMessage): string {
+  const lines: string[] = []
+  for (const block of message.content) {
+    if (block.type === 'text') lines.push(block.text)
+    else if (block.type === 'image') lines.push(`[image] ${block.path}`)
+  }
+  return lines.join('\n')
+}
+
+/** 工具结果消息不占对话行：结果块按 tool_use id 回填到对应的工具行 */
+function fillToolResults(tools: Map<string, ToolEntry>, message: ProtocolMessage): void {
+  for (const block of message.content) {
+    if (block.type === 'tool_result') fillResult(tools.get(block.tool_use_id), block)
+  }
 }
 
 function pushAssistantMessage(
@@ -98,16 +133,11 @@ function pushAssistantMessage(
 
 function pushUserMessage(
   entries: Entry[],
-  tools: Map<string, ToolEntry>,
   seq: number,
   message: ProtocolMessage,
 ): void {
   const blocks: Block[] = []
   for (const block of message.content) {
-    if (block.type === 'tool_result') {
-      fillResult(tools.get(block.tool_use_id), block)
-      continue
-    }
     if (block.type === 'tool_use') {
       // 用户消息里不该有调用；保留成 raw 而不是丢掉（有东西发生过，只是不认识）
       blocks.push({ kind: 'raw', blockType: block.type, json: JSON.stringify(block) })
@@ -117,13 +147,8 @@ function pushUserMessage(
     if (block0.kind === 'text' && !block0.text) continue
     blocks.push(block0)
   }
-  // 只带工具结果的消息不是用户说的话，不占一行
+  // 没剩下可显示的块就不占一行
   if (blocks.length === 0) return
-  const text = blocksText(blocks)
-  if (blocks.every((block) => block.kind === 'text') && text.startsWith('[Summary of earlier conversation')) {
-    entries.push({ kind: 'notice', id: `m${seq}`, text: '␡ ' + text })
-    return
-  }
   entries.push({ kind: 'user', id: `m${seq}`, blocks })
 }
 

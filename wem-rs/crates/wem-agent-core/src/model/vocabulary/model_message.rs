@@ -57,6 +57,7 @@ impl ModelMessage {
                 is_error,
                 artifact: None,
                 task_id: None,
+                tags: Vec::new(),
             }],
         }
     }

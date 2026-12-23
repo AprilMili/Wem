@@ -10,7 +10,7 @@
 
 use wem_agent::agent::assembly::AgentBuilder;
 use wem_agent::agent::catalog::EndpointInfo;
-use wem_agent_core::model::ModelApiKind;
+use wem_provider::ModelApiKind;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

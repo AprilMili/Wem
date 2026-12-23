@@ -15,8 +15,8 @@
 //! 塞错面的类型当场红。
 //!
 //! 不在本 crate 的：机器环境的约定（数据根、默认端口）在 wem-layout，内核自己的
-//! 东西在 wem-agent。同一个概念两侧各有一份定义，中间只有投影：内容块与发送者
-//! 这里一份、内核一份，由 daemon 出线处翻过去。用量是本层自己的 wire 形状
+//! 东西在 wem-agent。同一个概念两侧各有一份定义，中间只有投影：内容块这里一份、
+//! 内核一份，由 daemon 出线处翻过去。用量是本层自己的 wire 形状
 //! （UsageReport），provider 那份（wem_agent_core::model::vocabulary::Usage）同样由接入方投影过来。
 //! 依赖为零：本 crate 不依赖任何别的 wem crate，反过来谁都可以依赖它。
 
@@ -33,20 +33,19 @@ pub use wire::agent::config::AgentConfigView;
 pub use wire::agent::content::{ContentBlockView, ToolArtifactRefView};
 pub use wire::agent::context::{
     ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
-    ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
+    ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView, ContextUsedView,
     UserContextView,
 };
 pub use wire::agent::event::{
     AgentEvent, AgentRunStateView, AgentStreamEvent, PhaseView, UsageReport,
 };
-pub use wire::agent::message::{MessageKind, MessageView};
+pub use wire::agent::message::{MessageKind, MessageRole, MessageView};
 pub use wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 pub use wire::agent::permission::{
     ApprovalDecisionView, BehaviorView, DecisionReasonView, PermissionRuleView, RuleSourceView,
     RuleUpdateView, RuleValueView,
 };
 pub use wire::agent::run::{QueuedInputView, RunEnded, RunOutcome};
-pub use wire::agent::sender::MessageSenderView;
 pub use wire::agent::session::{
     CreateSessionRequest, RosterEntryView, SessionMetadataNotification, SessionRosterView,
     SessionSnapshot, SessionSummary,

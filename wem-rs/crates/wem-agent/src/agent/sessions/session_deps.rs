@@ -16,11 +16,10 @@ use crate::agent::catalog::snapshot::CatalogHandle;
 
 use crate::agent::context::ContextManagerDeps;
 use crate::agent::process::ShellBackend;
-use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::runtime::Prompt;
 use crate::agent::sessions::settings::{SessionSettingsHandle, load as load_settings};
 use crate::agent::storage::{AgentMessageLog, InputPersistFn, MessageSearchHit, PersistFn};
 
-use crate::agent::runtime::RunRecorder;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::{HistoryQuery, HistoryQuerySource, ToolRegistry};
@@ -54,7 +53,7 @@ pub struct SessionDeps {
     /// 模型目录的快照句柄：路由、压缩模型接口。热重载整份换，读的一方看到的
     /// 要么全旧、要么全新
     pub catalog: CatalogHandle,
-    /// 产品设置的快照句柄：池上限、空闲超时、额度、全局策略、harness 表。
+    /// 产品设置的快照句柄：池上限、空闲超时、额度、上下文管理器的配置、harness 表。
     /// 热重载整份换
     pub settings: SessionSettingsHandle,
     /// 钩子的共享句柄：与设置同一来源出生，热重载时换内容；
@@ -67,7 +66,7 @@ pub struct SessionDeps {
     pub snapshots: Arc<crate::agent::storage::SharedSnapshots>,
     /// 模型可见文案的出口：会话装配时确定一次，组件集与 ExecutionResources
     /// 都拿这一份的克隆（内核里组件集的 prompt 是唯一的家；换文案只换这一处）
-    pub prompt: Arc<dyn AssemblyPrompt>,
+    pub prompt: Arc<dyn Prompt>,
     /// 环境探针：环境块与文件夹说明书的事实从哪来（本机找 .git、跑 git、带缓存）
     pub probe: Arc<dyn crate::agent::context::EnvironmentProbe>,
     /// 全部会话的数据目录（数据根下的 sessions/）：产物、快照、上传、后台输出都
@@ -86,22 +85,21 @@ pub(crate) struct SessionServices {
 }
 
 impl SessionDeps {
-    /// 产品的上下文管理器工厂：文案、探针、目录快照是会话级共享的，记录器按本 agent 给。
-    /// 记录器必须与组件集里的那一个相同——消息记录只有这一条写路径
-    pub(crate) fn context_factory(
-        &self,
-        recorder: Arc<dyn RunRecorder>,
-    ) -> Arc<ContextManagerDeps> {
+    /// 产品的上下文管理器工厂：文案、探针、目录快照是会话级共享的，配置取当前
+    /// 设置快照里的那一份（出生时定下，之后的热重载经 reconfigure 推）。
+    /// prompt 与组件集的 prompt 是同一个 Prompt 的两份 Arc 克隆（装配方一处造）
+    pub(crate) fn context_factory(&self) -> Arc<ContextManagerDeps> {
         Arc::new(ContextManagerDeps {
             prompt: self.prompt.clone(),
             probe: self.probe.clone(),
-            recorder,
             catalog: self.catalog.clone(),
+            config: load_settings(&self.settings).context,
         })
     }
 
-    /// 会话级执行资源：任务登记、后台执行与文件追踪一次建齐，返回登记表与
-    /// 执行器供 Session 自己用（内核的 ExecutionResources 只拿钩子与能力包）
+    /// 会话级执行资源：任务登记、后台执行与通知收件箱一次建齐，打成产品能力包
+    /// 交给内核的 ExecutionResources（会话内主 agent 与子 agent 共用这一份），
+    /// 登记表与执行器另交给 Session 自己用
     pub(crate) fn session_execution(
         &self,
         session_id: String,

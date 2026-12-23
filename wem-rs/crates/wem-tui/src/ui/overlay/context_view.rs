@@ -17,9 +17,9 @@ use unicode_width::UnicodeWidthStr;
 
 use wem_protocol::ContentBlockView;
 use wem_protocol::wire::agent::context::{
-    CompactStatus, ContextEntryView, ContextSnapshot, ContextTokenUsageView,
+    CompactStatus, ContextEntryView, ContextSegmentView, ContextSnapshot,
 };
-use wem_protocol::wire::agent::message::{MessageKind, MessageView};
+use wem_protocol::wire::agent::message::{MessageKind, MessageRole, MessageView};
 
 use crate::app::root::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
 use crate::app::{ContextSection, ContextViewState};
@@ -277,7 +277,7 @@ fn message_lines(
     tool_names: &HashMap<String, String>,
 ) -> [Line<'static>; 2] {
     let time = format_timestamp(message.created_at_ms());
-    let sender_width = width.saturating_sub(25).clamp(10, 22);
+    let identity_width = width.saturating_sub(25).clamp(10, 22);
     let (identity, detail) = message_identity(message);
     let mut header = vec![
         Span::styled(
@@ -286,7 +286,7 @@ fn message_lines(
         ),
         Span::styled(format!("{time}  "), Style::default().fg(theme::inactive())),
         Span::styled(
-            text::truncate_width(&identity, sender_width),
+            text::truncate_width(&identity, identity_width),
             Style::default().fg(theme::accent()),
         ),
     ];
@@ -307,36 +307,38 @@ fn message_lines(
     [Line::from(header), preview]
 }
 
-fn message_identity(message: &MessageView) -> (String, Option<&'static str>) {
-    match (message.sender().as_str(), message.kind()) {
-        ("user", MessageKind::User) => ("user".into(), None),
-        ("assistant", MessageKind::Assistant)
-            if message
-                .content()
-                .iter()
-                .any(|block| matches!(block, ContentBlockView::ToolUse { .. })) =>
-        {
-            ("assistant".into(), Some("tool call"))
+/// 一条消息的身份标签与明细：身份是它在模型那一侧的角色（对话里谁在说），
+/// 明细补上「带工具调用」「工具结果」「业务标签」这类区别
+fn message_identity(message: &MessageView) -> (String, Option<String>) {
+    let role = match message.role() {
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+    };
+    if message.kind().is(MessageKind::CONVERSATION) {
+        let has_tool_use = message
+            .content()
+            .iter()
+            .any(|block| matches!(block, ContentBlockView::ToolUse { .. }));
+        if message.role() == MessageRole::Assistant && has_tool_use {
+            return ("assistant".into(), Some("tool call".into()));
         }
-        ("assistant", MessageKind::Assistant) => ("assistant".into(), None),
-        ("tool", MessageKind::ToolResult) => ("tool result".into(), None),
-        ("environment", MessageKind::Environment) => ("environment".into(), None),
-        ("system", MessageKind::Notice) => ("system".into(), None),
-        ("system", MessageKind::Compact) => ("compact summary".into(), None),
-        (sender, kind) => (sender.to_string(), Some(kind_label(kind))),
+        let has_tool_result = message
+            .content()
+            .iter()
+            .any(|block| matches!(block, ContentBlockView::ToolResult { .. }));
+        if has_tool_result {
+            return ("tool result".into(), None);
+        }
+        return (role.into(), None);
     }
-}
-
-fn kind_label(kind: MessageKind) -> &'static str {
-    match kind {
-        MessageKind::User => "user",
-        MessageKind::Assistant => "assistant",
-        MessageKind::ToolResult => "tool result",
-        MessageKind::Environment => "environment",
-        MessageKind::Compact => "compact",
-        MessageKind::SubAgent => "sub-agent",
-        MessageKind::Notice => "notice",
+    if message.kind().is(MessageKind::COMPACT) {
+        return ("compact summary".into(), None);
     }
+    if message.kind().is(MessageKind::NOTICE) {
+        return ("system".into(), None);
+    }
+    // 业务标签（子 agent 汇报、任务心跳）：身份仍是模型那一侧的角色，标签当明细
+    (role.into(), Some(message.kind().label().to_string()))
 }
 
 fn content_summary(
@@ -484,39 +486,35 @@ fn render_narrow_summary(f: &mut Frame, area: Rect, snapshot: &ContextSnapshot) 
     }
     let width = area.width.saturating_sub(2) as usize;
     let kinds = distribution(&snapshot.stats.message_by_kind, width);
-    let custom_senders = custom_sender_distribution(snapshot, width);
     let compact = if snapshot.compact == CompactStatus::Idle {
         String::new()
     } else {
         format!(" · {}", compact_label(snapshot.compact))
     };
-    let mut first = compact_line(&snapshot.tokens, 28);
+    let mut first = compact_line(snapshot, 28);
     first.spans.push(Span::styled(
         format!(
             "  {} / {} · env {} · msg {}{}",
-            format_tokens(snapshot.tokens.total),
-            format_tokens(snapshot.tokens.budget),
+            format_tokens(snapshot.used.total),
+            format_tokens(snapshot.budget_tokens),
             snapshot.stats.environment_count,
             snapshot.stats.message_count,
             compact
         ),
         Style::default().fg(theme::subtle()),
     ));
-    let third = if custom_senders.is_empty() {
-        format!(" 类别   {kinds}")
-    } else {
-        format!(" 类别   {kinds} · 来源 {custom_senders}")
-    };
+    let third = format!(" 类别   {kinds}");
     let lines = vec![
         first,
         Line::from(Span::styled(
             text::truncate_width(
                 &format!(
-                    " env sys {} · tools {} · runtime {} · msg {}",
-                    format_tokens(snapshot.tokens.system),
-                    format_tokens(snapshot.tokens.tools),
-                    format_tokens(snapshot.tokens.runtime),
-                    format_tokens(snapshot.tokens.messages)
+                    " sys {} · env {} · tools {} · summary {} · msg {}",
+                    format_tokens(snapshot.used.system),
+                    format_tokens(snapshot.used.environment),
+                    format_tokens(snapshot.used.tools),
+                    format_tokens(snapshot.used.summary),
+                    format_tokens(snapshot.used.messages)
                 ),
                 width,
             ),
@@ -535,10 +533,10 @@ fn summary_lines(width: u16, snapshot: &ContextSnapshot) -> Vec<Line<'static>> {
     let text_style = Style::default().fg(theme::text());
     let mut lines = vec![
         summary_heading("TOKEN 用量"),
-        compact_line(&snapshot.tokens, width),
-        token_usage_line(&snapshot.tokens),
+        compact_line(snapshot, width),
+        token_usage_line(snapshot),
     ];
-    lines.extend(token_component_lines(&snapshot.tokens));
+    lines.extend(token_component_lines(snapshot));
     if !snapshot.recent_usage.is_empty() {
         lines.push(Line::raw(""));
         lines.push(summary_heading("最近调用"));
@@ -596,39 +594,18 @@ fn summary_lines(width: u16, snapshot: &ContextSnapshot) -> Vec<Line<'static>> {
                 format!(
                     "  {}",
                     text::pad_to_width(
-                        &text::truncate_width(kind_label(*kind), label_width),
+                        &text::truncate_width(kind.label(), label_width),
                         label_width
                     )
                 ),
-                kind_style(*kind),
+                kind_style(kind),
             ),
             Span::styled(format!(" {count:>4}"), text_style),
             Span::styled(
                 format!("  {}", mini_bar(*count, max_count, bar_width)),
-                kind_style(*kind),
+                kind_style(kind),
             ),
         ]));
-    }
-    lines.push(Line::raw(""));
-    let custom: Vec<String> = snapshot
-        .stats
-        .message_by_sender
-        .iter()
-        .filter(|(sender, _)| !is_default_sender(sender))
-        .take(6)
-        .map(|(sender, count)| format!("{sender} {count}"))
-        .collect();
-    if !custom.is_empty() {
-        lines.push(summary_heading("其他来源"));
-        for sender in custom {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "  {}",
-                    text::truncate_width(&sender, width.saturating_sub(2))
-                ),
-                Style::default().fg(theme::inactive()),
-            )));
-        }
     }
     lines
 }
@@ -642,13 +619,14 @@ fn summary_heading(label: &str) -> Line<'static> {
     ))
 }
 
-fn compact_line(tokens: &ContextTokenUsageView, width: usize) -> Line<'static> {
-    // 占用率取自本快照的 token 数（不是 EnvInfo 的实时窗口），但阈值与状态栏
-    // 芯片同一组——同一会话在两处不会一个黄一个红
-    let percent = tokens
+fn compact_line(snapshot: &ContextSnapshot, width: usize) -> Line<'static> {
+    // 占用率取自本快照的报告（不是 EnvInfo 的实时数字），但阈值与状态栏芯片
+    // 同一组——同一会话在两处不会一个黄一个红
+    let percent = snapshot
+        .used
         .total
         .saturating_mul(100)
-        .checked_div(tokens.budget)
+        .checked_div(snapshot.budget_tokens)
         .unwrap_or(0);
     let bar_width = width.saturating_sub(7).clamp(8, 22);
     let filled = (percent as usize * bar_width / 100).min(bar_width);
@@ -670,46 +648,65 @@ fn compact_line(tokens: &ContextTokenUsageView, width: usize) -> Line<'static> {
     ])
 }
 
-fn token_usage_line(tokens: &ContextTokenUsageView) -> Line<'static> {
+fn token_usage_line(snapshot: &ContextSnapshot) -> Line<'static> {
     Line::from(vec![Span::styled(
         format!(
             "  {} / {}",
-            format_tokens(tokens.total),
-            format_tokens(tokens.budget)
+            format_tokens(snapshot.used.total),
+            format_tokens(snapshot.budget_tokens)
         ),
         Style::default().fg(theme::text()),
     )])
 }
 
-fn token_component_lines(tokens: &ContextTokenUsageView) -> [Line<'static>; 3] {
+/// 占用的五个分类（报告的口径）：system、环境项、工具声明、摘要、消息
+fn token_component_lines(snapshot: &ContextSnapshot) -> [Line<'static>; 3] {
     let style = Style::default().fg(theme::subtle());
+    let tools_over_budget = tools_over_budget(snapshot);
     [
         Line::from(Span::styled(
             format!(
-                "  env  system {} · tools {}{}",
-                format_tokens(tokens.system),
-                format_tokens(tokens.tools),
-                if tokens.tools_over_budget {
+                "  system {} · tools {}{}",
+                format_tokens(snapshot.used.system),
+                format_tokens(snapshot.used.tools),
+                if tools_over_budget {
                     " · 超预算"
                 } else {
                     ""
                 }
             ),
-            if tokens.tools_over_budget {
+            if tools_over_budget {
                 Style::default().fg(theme::warning())
             } else {
                 style
             },
         )),
         Line::from(Span::styled(
-            format!("       runtime {}", format_tokens(tokens.runtime)),
+            format!(
+                "  environment {} · summary {}",
+                format_tokens(snapshot.used.environment),
+                format_tokens(snapshot.used.summary)
+            ),
             style,
         )),
         Line::from(Span::styled(
-            format!("  messages {}", format_tokens(tokens.messages)),
+            format!("  messages {}", format_tokens(snapshot.used.messages)),
             style,
         )),
     ]
+}
+
+/// 工具声明总量越过了 schema 预算（越过时可选来源一律推迟）
+fn tools_over_budget(snapshot: &ContextSnapshot) -> bool {
+    snapshot.segments.iter().any(|segment| {
+        matches!(
+            segment,
+            ContextSegmentView::Tools {
+                over_budget: true,
+                ..
+            }
+        )
+    })
 }
 
 fn render_footer(f: &mut Frame, rule: Rect, hints_area: Rect, state: &ContextViewState) {
@@ -751,14 +748,12 @@ fn render_footer(f: &mut Frame, rule: Rect, hints_area: Rect, state: &ContextVie
     }
 }
 
-fn kind_style(kind: MessageKind) -> Style {
-    Style::default().fg(match kind {
-        MessageKind::User => theme::success(),
-        MessageKind::Assistant => theme::accent(),
-        MessageKind::ToolResult => theme::warning(),
-        MessageKind::SubAgent => theme::accent(),
-        MessageKind::Environment | MessageKind::Notice => theme::inactive(),
-        MessageKind::Compact => theme::warning(),
+fn kind_style(kind: &MessageKind) -> Style {
+    Style::default().fg(match kind.label() {
+        MessageKind::CONVERSATION => theme::accent(),
+        MessageKind::SUB_AGENT => theme::accent(),
+        MessageKind::COMPACT => theme::warning(),
+        _ => theme::inactive(),
     })
 }
 
@@ -785,25 +780,6 @@ fn distribution(values: &[(MessageKind, usize)], width: usize) -> String {
         .collect::<Vec<_>>()
         .join(" · ");
     text::truncate_width(&joined, width)
-}
-
-fn custom_sender_distribution(snapshot: &ContextSnapshot, width: usize) -> String {
-    let joined = snapshot
-        .stats
-        .message_by_sender
-        .iter()
-        .filter(|(sender, _)| !is_default_sender(sender))
-        .map(|(sender, count)| format!("{sender} {count}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    text::truncate_width(&joined, width)
-}
-
-fn is_default_sender(sender: &str) -> bool {
-    matches!(
-        sender,
-        "user" | "assistant" | "tool" | "environment" | "hook" | "system"
-    )
 }
 
 fn mini_bar(count: usize, max: usize, width: usize) -> String {
@@ -839,28 +815,26 @@ mod tests {
     use super::{content_summary, format_tokens};
     use crate::app::App;
     use crate::tests::{find_text_cell, screen_row, test_app};
+    use wem_protocol::ContentBlockView;
     use wem_protocol::wire::agent::context::{
-        CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView,
-        ContextSnapshot, ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView,
+        CompactStatus, CompactionHistoryView, ContextEntryStatsView, ContextEntryView,
+        ContextRuntimeView, ContextSnapshot, ContextToolDefinitionView, ContextToolSetView,
+        ContextUsedView,
     };
     use wem_protocol::wire::agent::message::{MessageKind, MessageView};
-    use wem_protocol::{ContentBlockView, MessageSenderView};
 
     #[test]
     fn combines_content_blocks_for_the_list_preview() {
-        let message = MessageView::assistant_blocks(
-            MessageSenderView::agent("sub-1"),
-            vec![
-                ContentBlockView::Text {
-                    text: "  先读取\n配置文件 ".into(),
-                },
-                ContentBlockView::ToolUse {
-                    id: "call-1".into(),
-                    name: "read_file".into(),
-                    input: serde_json::json!({"path": "wem.json"}),
-                },
-            ],
-        );
+        let message = MessageView::assistant_blocks(vec![
+            ContentBlockView::Text {
+                text: "  先读取\n配置文件 ".into(),
+            },
+            ContentBlockView::ToolUse {
+                id: "call-1".into(),
+                name: "read_file".into(),
+                input: serde_json::json!({"path": "wem.json"}),
+            },
+        ]);
         assert_eq!(
             content_summary(&message, 200, &HashMap::new()),
             "read_file  {\"path\":\"wem.json\"}  │  先读取 配置文件"
@@ -869,14 +843,11 @@ mod tests {
 
     #[test]
     fn tool_previews_include_arguments_and_result_body() {
-        let call = MessageView::assistant_blocks(
-            MessageSenderView::new(MessageSenderView::ASSISTANT),
-            vec![ContentBlockView::ToolUse {
-                id: "call-1".into(),
-                name: "read_file".into(),
-                input: serde_json::json!({"path": "main.ts"}),
-            }],
-        );
+        let call = MessageView::assistant_blocks(vec![ContentBlockView::ToolUse {
+            id: "call-1".into(),
+            name: "read_file".into(),
+            input: serde_json::json!({"path": "main.ts"}),
+        }]);
         let result = MessageView::tool_result("call-1", "文件第一行\n文件第二行", false);
         let names = HashMap::from([("call-1".to_string(), "read_file".to_string())]);
 
@@ -920,19 +891,18 @@ mod tests {
     async fn page_renders_messages_and_summary() {
         let mut app = test_app().await;
         let user = MessageView::user("检查上下文").with_created_at_ms(1_700_000_000_000);
-        let call = MessageView::assistant_blocks(
-            MessageSenderView::new(MessageSenderView::ASSISTANT),
-            vec![ContentBlockView::ToolUse {
-                id: "call-1".into(),
-                name: "read_file".into(),
-                input: serde_json::json!({"path": "main.ts"}),
-            }],
-        );
+        let call = MessageView::assistant_blocks(vec![ContentBlockView::ToolUse {
+            id: "call-1".into(),
+            name: "read_file".into(),
+            input: serde_json::json!({"path": "main.ts"}),
+        }]);
         let result = MessageView::tool_result("call-1", "工具返回的正文", false);
         app.context_view.open(ContextSnapshot {
             session_id: "session-1".into(),
             agent_id: "main".into(),
             model: "test".into(),
+            step: Some(3),
+            generation: 4,
             entries: vec![
                 ContextEntryView::System("system prompt".into()),
                 ContextEntryView::ToolSet(ContextToolSetView {
@@ -960,28 +930,24 @@ mod tests {
                 environment_count: 4,
                 message_count: 3,
                 message_by_kind: vec![
-                    (MessageKind::User, 1),
-                    (MessageKind::Assistant, 1),
-                    (MessageKind::ToolResult, 1),
-                ],
-                message_by_sender: vec![
-                    ("user".into(), 1),
-                    ("assistant".into(), 1),
-                    ("tool".into(), 1),
+                    (MessageKind::new(MessageKind::CONVERSATION), 2),
+                    (MessageKind::new(MessageKind::NOTICE), 1),
                 ],
             },
-            tokens: ContextTokenUsageView {
+            used: ContextUsedView {
                 system: 1_000,
+                environment: 400,
                 tools: 500,
-                runtime: 400,
+                summary: 0,
                 messages: 10_300,
                 total: 12_200,
-                budget: 200_000,
-                tools_over_budget: false,
             },
+            budget_tokens: 200_000,
             compact: CompactStatus::Idle,
-            last_usage: Default::default(),
             recent_usage: Vec::new(),
+            segments: Vec::new(),
+            history: CompactionHistoryView::default(),
+            warnings: Vec::new(),
         });
 
         let screen = draw_screen(&mut app);
@@ -1052,25 +1018,25 @@ mod tests {
             session_id: "session-1".into(),
             agent_id: "main".into(),
             model: "test".into(),
+            step: None,
+            generation: 0,
             entries: vec![ContextEntryView::Message(MessageView::user(text))],
             stats: ContextEntryStatsView {
                 environment_count: 0,
                 message_count: 1,
-                message_by_kind: vec![(MessageKind::User, 1)],
-                message_by_sender: vec![("user".into(), 1)],
+                message_by_kind: vec![(MessageKind::new(MessageKind::CONVERSATION), 1)],
             },
-            tokens: ContextTokenUsageView {
-                system: 0,
-                tools: 0,
-                runtime: 0,
+            used: ContextUsedView {
                 messages: 10,
                 total: 10,
-                budget: 100,
-                tools_over_budget: false,
+                ..Default::default()
             },
+            budget_tokens: 100,
             compact: CompactStatus::Idle,
-            last_usage: Default::default(),
             recent_usage: Vec::new(),
+            segments: Vec::new(),
+            history: CompactionHistoryView::default(),
+            warnings: Vec::new(),
         }
     }
 

@@ -168,16 +168,16 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::AgentRecord;
 
     #[tokio::test]
     async fn task_notice_is_consumed_only_by_owning_session() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let first = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create first session");
         let second = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create second session");
         let mut first_events = mgr
             .get_event_sender(&first)
@@ -227,7 +227,7 @@ mod tests {
     async fn machine_notices_stay_out_of_chat_events() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let mut events = mgr
             .get_event_sender(&id)

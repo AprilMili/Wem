@@ -25,11 +25,11 @@ flowchart TB
 | AgentEntry          | 身份、父级、名字、生命周期         | Session 成员表 + `agents` 表    |
 | AgentRuntime        | 当前活体和运行状态                 | 内存；休眠时为空                  |
 | AgentMessageLog       | 它的对话记录                       | `agent_messages`，键为 agent id |
-| AgentConfig         | 当前模型、工具策略和提示词配置     | `agents.config`                  |
+| AgentRecord         | 会话级设置（`SessionAgentSettings`）与出生事实（`BirthRecord`） | `agents.config`（一段 JSON，两段各有名字） |
 
 这样拆分的直接原因是：身份和事实要长期存在，运行现场只需要活着时存在。休眠销毁 `AgentRuntime`，不丢历史；再次派发时从事件流重建运行时。
 
-「主还是子」是会话域自己的事实，代码里就是 `agent/agent_kind.rs` 的 `AgentKind` 与 `role_of(agent_id)`（主 agent 恒为 `main`）。内核不认识它：装配时业务按角色算出该给的东西——上下文额度取 `context_limits` 里该用的那一项（`max_tokens_for`），工具面拿哪一份（`SessionToolSurface` 构造时就定下角色）——再把结果交进去，内核只看到 `agent_id` 与 `context_max_tokens` 两个值。
+「主还是子」是会话域自己的事实，代码里就是 `agent/agent_kind.rs` 的 `AgentKind` 与 `role_of(agent_id)`（主 agent 恒为 `main`）。内核不认识它：装配时业务按角色算出该给的东西——上下文额度取 `context_limits` 里该用的那一项（`max_tokens_for`），工具名单是哪一份（主 agent 全量减回传通道，子 agent 由 `tool_allowlist` 按派发参数算）——再把结果交进去，内核只看到两份名单、`agent_id` 与 `context_max_tokens`。
 
 ## 二、生命周期
 
@@ -74,8 +74,12 @@ idle_timeout_secs = 300
 ```text
 spawn_agent(task, tools?, name?, harness?)
   → 分配 agent id
-  → 从主 agent 的配置派生；给了 harness 就按那份 harness 配置装
-    （模型 / 工具名单 / 角色说明 / 压缩线 / 预算；越出主 agent 范围的当场拒）
+  → 从主 agent 派生：设置取活设置表那份，出生事实从它的运行时投影
+  → 出生检查（birth_check，落预设之前一次查完）：名单在册、harness 预设不越主 agent
+    的范围、模型解得出；有 Error 当场拒（全部一次报出），Warning 留痕
+  → 给了 harness 就经 harness::apply 一处落（模型与思考档进设置，
+    工具名单 / 预算 / 角色说明进出生事实）
+  → 派发方点名的工具收窄名单，经 tool_allowlist 算成定稿的允许名单，登记行落库
   → 创建 Sub AgentRuntime
   → 初始上下文 = 任务指令
   → 写成员表
@@ -83,7 +87,7 @@ spawn_agent(task, tools?, name?, harness?)
   → 返回 agent_id
 ```
 
-`harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。能换哪几样、收窄怎么判，见 [可装配 harness](../../03-agent-core/01-agent-core与可装配harness/01-agent%20core%20与可装配%20harness.md)。装出来的结果落在 `agents.config`（`AgentConfig`），休眠唤醒照它重建。
+`harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。字段有五个，全可缺省：`model`（必须是已注册的模型）、`thinking`（思考档，不参与「只能更紧」，模型不支持照常夹取并进自检）、`tools`（规范名或别名，`harness::check` 归一后判，`apply` 落规范名）、`prompt`（接在子 agent 的身份段之后）、`budget_tokens`。收窄不许破：工具得是主 agent 此刻可用范围的子集、预算不能比主 agent 宽，越出去当场拒，不静默夹。设计与为什么这么切见 [可装配 harness](../../03-agent-core/01-agent-core与可装配harness/01-agent%20core%20与可装配%20harness.md)。装出来的结果落在 `agents.config`（`AgentRecord`），休眠唤醒照它重建（名单是出生时定稿的那一份，重建只校验在册）。
 
 任务描述是子 Agent 的唯一初始输入。它必须写清目标、边界和期望产出，否则子 Agent 只能猜。
 
@@ -122,17 +126,17 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 
 这些动作必须以 tool call 形式发给模型，因为模型接口只有这个调用面；实现上它们是 `Runtime` 协议操作，不随 BuiltIn / MCP / Plugin 安装或卸载。
 
-工具面规则：
+工具名单是出生事实（`agent/sessions/tool_allowlist.rs`），规则是两份名单的集合运算：
 
 ```text
-主 Agent 看不到 send_to_main
-子 Agent 看不到 spawn_agent / fork_current / release_agent / agent_list
-子 Agent 看不到 send_to_sub_agent
-子 Agent 看不到 stop_sub_agent
-子 Agent 看不到 ask_user
+主 Agent：允许名单 None（全量，跟着注册表走），拒绝名单只有 send_to_main
+子 Agent：允许名单 = 清单 ∩ 注册表，按派发方点名的收窄，并上 send_to_main；拒绝名单为空
+  清单 = 读 / 写 / 改 / 搜 / 跑命令 / 时间与定时 / 任务出口 / 来源自省 / 历史检索 / send_to_main
+  不在清单里：spawn_agent / fork_current / release_agent / agent_list / send_to_sub_agent /
+              stop_sub_agent（派发与管理）/ ask_user（用户通道）
 ```
 
-这几条是会话域的工具面规则，住在业务侧（`agent/sessions/agent_tools.rs` 的 `SessionToolSurface`：主 agent 的排除项 `MAIN_AGENT_EXCLUDED_TOOLS`，子 agent 的正向清单 `SUB_AGENT_TOOLS`），不是内核的：内核只按业务交上来的名单吸附，不认识任何工具名，也不知道角色。白名单能裁掉能力工具，但裁不掉 `send_to_main`，否则子 Agent 被收窄工具面后就没法主动给主 Agent 发消息。
+这几条是会话域的规矩，住在业务侧，不是内核的：内核只按出生名单做集合运算，不认识任何工具名，也不知道角色。派发方（harness 的 tools、spawn 的 tools 参数）点名能收窄子 Agent 的能力工具，但裁不掉 `send_to_main`，否则子 Agent 被收窄后就没法主动给主 Agent 发消息。出生检查（`sessions/birth_check.rs`）查名单两层：在册（`assembly::check_registered`，两份名单里每个名字都得在册，别名也认）与子 agent 的名单还得是它拿得到的（`tool_allowlist::sub_agent_can_have`）；产品的每个出生点——主 agent（`registry/birth.rs`）、派发（`subagents/spawn.rs`）、fork（`subagents/fork.rs`）、休眠唤醒（`subagents/delivery.rs`）——都调它，派发方点名的工具不在册、或在册但子 Agent 拿不到，spawn 当场报错点名，不让 agent 带着有空缺的名单出生。
 
 子 Agent 需要用户决策时，通过 `send_to_main` 问主 Agent，由主 Agent 决定是否提问。
 
@@ -166,7 +170,7 @@ Hibernated：从事件流重建 Runtime，再派发
 
 子 Agent 的状态变化走一条通道：会话的通知总线（`NoticeBus`，`agent/sessions/notice_bus.rs`）。会话把每一种变化交给 `Notice::sub_agent_state`（正文从文案出口取），投给主 Agent；主 Agent 在下一个决策边界读到它。
 
-四种变化都叫醒主 Agent。状态是事实枚举 `SubAgentState`，措辞只在 `AssemblyPrompt::sub_agent_state`（产品实现在 `DefaultPrompt`），只有这一份：
+四种变化都叫醒主 Agent。状态是事实枚举 `SubAgentState`，措辞只在 `PromptText::SubAgentState`（产品实现在 `DefaultPrompt`），只有这一份：
 
 ```text
 Standby     一轮跑完回待机                 叫醒

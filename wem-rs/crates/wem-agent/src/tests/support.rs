@@ -7,12 +7,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use wem_agent_core::agent::runtime::TaggedMessage;
 use wem_agent_core::agent::tools::question::{Question, QuestionReply, QuestionResolution};
 use wem_agent_core::agent::tools::{
-    AskSink, Tool, ToolContext, ToolEnv, ToolIdent, ToolRegistry, ToolResources, ToolResult,
+    AskSink, ContextFacts, Tool, ToolContext, ToolEnv, ToolIdent, ToolRegistry, ToolResources,
+    ToolResult,
 };
 
 use crate::agent::catalog::snapshot::CatalogSnapshot;
+use crate::agent::catalog::{Catalog, EndpointInfo};
 use crate::agent::context::EnvironmentProbe;
 use crate::agent::process::{ProcessExecutor, ShellBackend};
 use crate::agent::sessions::SessionRegistry;
@@ -20,6 +23,11 @@ use crate::agent::sessions::notice_bus::NoticeBus;
 use crate::agent::sessions::settings::SessionSettings;
 use crate::agent::tools::ToolCapabilities;
 use wem_agent_core::agent::background::BackgroundRegistry;
+use wem_agent_core::agent::runtime::{Prompt, PromptText};
+use wem_agent_core::model::vocabulary::{ModelMessage, Usage};
+use wem_agent_core::model::{GenerationEvent, GenerationStream, ModelApi, ModelApiError, ToolDef};
+use wem_provider::EndpointConfig;
+use wem_provider::ModelApiKind;
 
 // ─── 会话表 ──────────────────────────────────────────────────
 
@@ -44,6 +52,72 @@ pub(crate) fn registry_with_db(settings: SessionSettings) -> (SessionRegistry, t
         &data_root.path().join("assistant"),
     );
     (registry, data_root)
+}
+
+/// 无库、带一个解得出的默认模型（mock-1）的会话表：要在会话里派发子 agent 的用例用它——
+/// 子 agent 是按需出生，出生检查把「模型解不出来」当 Error 拒。约定同 registry_in_temp_dir
+pub(crate) fn registry_with_model() -> (SessionRegistry, tempfile::TempDir) {
+    let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+    // 模型由假模型应答：这张表里派出的子 agent 会真起一轮，不碰网络
+    let catalog = Catalog::from_endpoints_with(
+        vec![(
+            EndpointConfig {
+                // 图片降级文案与 daemon 装配同一句：真模型接口投影图片时要它
+                no_vision_text: Some(
+                    crate::agent::prompt::DefaultPrompt.text(PromptText::NoVisionSupport),
+                ),
+                ..EndpointConfig::default()
+            },
+            EndpointInfo::new("mock", "http://localhost", ModelApiKind::Chat)
+                .key("k".into())
+                .model("mock-1", 200_000, 8_192),
+        )],
+        Arc::new(|_, _: &EndpointConfig| Arc::new(OneLineText) as Arc<dyn ModelApi>),
+    )
+    .expect("测试目录应能建出来");
+    let registry = SessionRegistry::with_catalog(
+        CatalogSnapshot {
+            catalog,
+            ..CatalogSnapshot::default()
+        },
+        data_root.path(),
+        &data_root.path().join("assistant"),
+    );
+    (registry, data_root)
+}
+
+/// 一句文本就收尾的假模型：带模型的会话表里派出的子 agent 起的那一轮由它应答
+struct OneLineText;
+
+#[async_trait::async_trait]
+impl ModelApi for OneLineText {
+    async fn stream_generation(
+        &self,
+        _system: &str,
+        _messages: &[ModelMessage],
+        _tools: &[ToolDef],
+    ) -> Result<GenerationStream, ModelApiError> {
+        let events = vec![
+            Ok(GenerationEvent::TextDelta {
+                text: "ok".to_string(),
+            }),
+            Ok(GenerationEvent::Done {
+                usage: Usage::default(),
+            }),
+        ];
+        Ok(GenerationStream::new(Box::pin(futures::stream::iter(
+            events,
+        ))))
+    }
+
+    async fn complete_generation(
+        &self,
+        _system: &str,
+        _messages: &[ModelMessage],
+        _tools: &[ToolDef],
+    ) -> Result<String, ModelApiError> {
+        Ok(String::new())
+    }
 }
 
 /// 每份测试现场独一份的会话 id。后台输出、工具产物、文件追踪都落在 sessions/<id>/
@@ -89,7 +163,16 @@ pub(crate) fn probe_registry() -> ToolRegistry {
     crate::agent::tools::builtin_registry(Arc::new(crate::agent::prompt::DefaultPrompt))
 }
 
-/// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
+/// 把一组账上事实装进上下文的快照：模拟「这些消息已在有效上下文里」，
+/// 编辑守卫的用例靠它把 read_file 刚贴的标签交给下一次调用
+pub(crate) fn with_facts(ctx: ToolContext, facts: Vec<TaggedMessage>) -> ToolContext {
+    ToolContext {
+        context: ContextFacts::new(facts),
+        ..ctx
+    }
+}
+
+/// 构造最小 ToolContext：独立的任务登记表、空的账上事实快照；
 /// progress 出口指向无人订阅的事件流（工具回报进度是安全空操作）。
 /// 注册表按装配的样子补齐内置工具——内省工具（source_list / source_get）
 /// 靠它看到来源
@@ -221,6 +304,7 @@ pub(crate) fn test_ctx_with_inbox(
         progress,
         // 单元测试直接驱动工具本体（不经执行门），凭据走过测试专用通道
         clearance: wem_agent_core::agent::permission::Clearance::for_test(),
+        context: ContextFacts::default(),
     };
     (tool_context, inbox)
 }

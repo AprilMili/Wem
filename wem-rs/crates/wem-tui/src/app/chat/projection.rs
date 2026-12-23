@@ -1,4 +1,4 @@
-//! 消息投影 — AgentMessage 到 ChatEntry 的唯一显示协议
+//! 消息投影 — MessageView 到 ChatEntry 的唯一显示协议
 //!
 //! 两条渲染路径共用这一份投影，同一条消息无论从哪条路径来都长一个样：
 //! - 实时：handle_agent_event 收到 InputClaimed，按服务端落库的同一形态
@@ -10,58 +10,52 @@
 //! 通知实时不显示、重启后冒出来）。显示决策收敛到这里之后，这类漂移在
 //! 结构上不可能再发生。
 
-use wem_protocol::wire::agent::message::{MessageKind, MessageView};
-use wem_protocol::{ContentBlockView, MessageSenderView};
+use wem_protocol::ContentBlockView;
+use wem_protocol::wire::agent::message::{MessageKind, MessageRole, MessageView};
 
 use super::ChatEntry;
-
-/// 压缩摘要的固定前缀（写入侧见 wem-core compact.rs：内存里是 User 形态，
-/// 落消息记录时改标 kind = Compact）。它不是谁说的话，是折叠历史的可见替身，
-/// 按 SystemInfo 呈现——两种形态都认
-const COMPACT_SUMMARY_PREFIX: &str = "[Summary of earlier conversation:";
 
 /// 消息 → 对话条目的唯一投影。
 /// 实时路径（handle_agent_event 收到 InputClaimed）与历史重建路径
 /// （rebuild_entries 读库）都经过这里——显示协议只有这一份，不可能漂移。
 ///
-/// 不进对话流的消息（返回 None）：
-/// - Notice 且非 system 来源（任务完成 / 定时唤醒 / 进度报告）
-/// - SYSTEM sender 且非 Notice（注入用，不是对话内容。注意 sender "system"
-///   同时是系统提示的来源标记，只有 Notice 形态是给人看的——回退通知、
-///   系统来源的排队输入——不能一条 sender 过滤连带埋掉）
-/// - Environment / Hook / Compact（不进对话流的注入类；压缩摘要是例外）
-/// - ToolResult 单独处理（由工具卡渲染，不在这里）
+/// 不进对话流（返回 None）的消息：
+/// - 带工具结果块的（工具结果由工具卡渲染）
+/// - 压缩摘要（折叠历史的替身，不是谁说的话）
+/// - 业务标签里的机器心跳（任务完成、任务进度、定时唤醒）：进上下文，人不想读
 pub fn project_message(msg: &MessageView) -> Option<ChatEntry> {
-    // 注入类（环境注入等）：SYSTEM sender 且非 Notice。判据顺序与上面注释
-    // 一致——先放行 Notice 形态的系统提示，再拦真正的注入
-    if msg.sender().as_str() == MessageSenderView::SYSTEM && msg.kind() != MessageKind::Notice {
-        return None;
-    }
-    // 机器事件：Notice 且非 system 来源 = 任务完成 / 定时唤醒 / 进度报告。
-    // 进上下文不进对话流——人类不想读机器心跳，界面上它们只是静默的状态变化
-    if msg.kind() == MessageKind::Notice && msg.sender().as_str() != MessageSenderView::SYSTEM {
-        return None;
-    }
     let text = visible_text(msg);
-    // 压缩摘要：历史折叠的替身，不冒充任何人的发言
-    if text.starts_with(COMPACT_SUMMARY_PREFIX)
-        && matches!(msg.kind(), MessageKind::User | MessageKind::Compact)
-    {
-        return Some(ChatEntry::SystemInfo { text });
-    }
-    match msg.kind() {
-        MessageKind::User => (!text.is_empty()).then_some(ChatEntry::UserMessage { text }),
-        // 子 agent 汇报：带名字的单行，不冒充用户消息
-        MessageKind::SubAgent => Some(ChatEntry::SystemInfo {
-            text: sub_agent_line(&text),
-        }),
-        // 到这里的 Notice 必是 system 来源：系统提示（回退通知 / 系统来源的
-        // 排队输入），与 SystemNotice 事件同一种呈现
-        MessageKind::Notice => Some(ChatEntry::SystemInfo {
+    match msg.kind().label() {
+        MessageKind::CONVERSATION => match msg.role() {
+            // 助手消息：正文 + 思考（纯工具轮没有对话条目，只有工具卡）
+            MessageRole::Assistant => assistant_entry(msg),
+            // 带工具结果块的是工具结果的载体，不是用户说的话
+            MessageRole::User => {
+                if msg
+                    .content()
+                    .iter()
+                    .any(|block| matches!(block, ContentBlockView::ToolResult { .. }))
+                {
+                    return None;
+                }
+                (!text.is_empty()).then_some(ChatEntry::UserMessage { text })
+            }
+        },
+        // 到这里的 Notice 是系统提示（回退通知、系统来源的排队输入），与
+        // SystemNotice 事件同一种呈现
+        MessageKind::NOTICE => Some(ChatEntry::SystemInfo {
             text: format!("ℹ {}", strip_system_label(&text)),
         }),
-        MessageKind::Assistant => assistant_entry(msg),
-        MessageKind::ToolResult | MessageKind::Environment | MessageKind::Compact => None,
+        // 子 agent 汇报：带名字的单行，不冒充用户消息
+        MessageKind::SUB_AGENT => Some(ChatEntry::SystemInfo {
+            text: sub_agent_line(&text),
+        }),
+        // 机器心跳：任务完成 / 进度 / 定时唤醒，界面上只是静默的状态变化
+        MessageKind::TASK | MessageKind::TASK_PROGRESS | MessageKind::TIMER => None,
+        // 压缩摘要：折叠历史的替身，不冒充任何人的发言
+        MessageKind::COMPACT => None,
+        // 别的业务标签原样显示：产品将来加新来源，至少不会静默丢掉
+        _ => Some(ChatEntry::SystemInfo { text }),
     }
 }
 
@@ -131,6 +125,7 @@ fn assistant_entry(msg: &MessageView) -> Option<ChatEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wem_protocol::wire::agent::content::ContentBlockView as Block;
 
     // ─── 必须显示的来源 ──────────────────────────────────
 
@@ -143,27 +138,21 @@ mod tests {
         ));
     }
 
-    /// 系统来源的 Notice（系统来源的排队输入）按系统提示显示；注入时带的
-    /// 「[system]」标签剥掉——那是给模型看的来源标记，不是界面文案
+    /// 系统提示（Notice）：注入时带的「[system]」标签剥掉——那是给模型看的
+    /// 来源标记，不是界面文案
     #[test]
     fn system_notice_folders_with_label_stripped() {
         assert!(matches!(
-            project_message(&MessageView::notice(
-                MessageSenderView::new(MessageSenderView::SYSTEM),
-                "[system] 连接已恢复"
-            )),
+            project_message(&MessageView::notice("[system] 连接已恢复")),
             Some(ChatEntry::SystemInfo { text }) if text == "ℹ 连接已恢复"
         ));
     }
 
-    /// 回退通知也是 system 来源的 Notice，但写入时不带标签——剥不到就原样
+    /// 回退通知也是 Notice，但写入时不带标签——剥不到就原样
     #[test]
     fn rewind_notice_projects_as_is() {
         assert!(matches!(
-            project_message(&MessageView::notice(
-                MessageSenderView::new(MessageSenderView::SYSTEM),
-                "已撤销到快照点 p1"
-            )),
+            project_message(&MessageView::notice("已撤销到快照点 p1")),
             Some(ChatEntry::SystemInfo { text }) if text == "ℹ 已撤销到快照点 p1"
         ));
     }
@@ -172,10 +161,8 @@ mod tests {
     /// 不冒充用户消息
     #[test]
     fn sub_agent_report_becomes_named_line() {
-        let report = MessageView::sub_agent(
-            MessageSenderView::agent("sub-1"),
-            "[sub agent 检索员] 找到了三个候选",
-        );
+        let report =
+            MessageView::custom(MessageKind::SUB_AGENT, "[sub agent 检索员] 找到了三个候选");
         assert!(matches!(
             project_message(&report),
             Some(ChatEntry::SystemInfo { text }) if text == "🤖 检索员：找到了三个候选"
@@ -186,29 +173,32 @@ mod tests {
     #[test]
     fn sub_agent_without_label_displays_raw_text() {
         assert!(matches!(
-            project_message(&MessageView::sub_agent(
-                MessageSenderView::agent("sub-1"),
-                "裸汇报",
-            )),
+            project_message(&MessageView::custom(MessageKind::SUB_AGENT, "裸汇报")),
             Some(ChatEntry::SystemInfo { text }) if text == "裸汇报"
+        ));
+    }
+
+    /// 别的业务标签原样显示，不静默丢消息
+    #[test]
+    fn an_unknown_business_label_shows_as_system_info() {
+        assert!(matches!(
+            project_message(&MessageView::custom("future_source", "将来加的来源")),
+            Some(ChatEntry::SystemInfo { text }) if text == "将来加的来源"
         ));
     }
 
     /// 助手消息：正文成条，思考挂在正文下面（不独立成条）
     #[test]
     fn assistant_text_carries_thinking() {
-        let m = MessageView::assistant_blocks(
-            MessageSenderView::new(MessageSenderView::ASSISTANT),
-            vec![
-                ContentBlockView::Thinking {
-                    text: "先想一下".into(),
-                    signature: None,
-                },
-                ContentBlockView::Text {
-                    text: "结论".into(),
-                },
-            ],
-        );
+        let m = MessageView::assistant_blocks(vec![
+            Block::Thinking {
+                text: "先想一下".into(),
+                signature: None,
+            },
+            Block::Text {
+                text: "结论".into(),
+            },
+        ]);
         assert!(matches!(
             project_message(&m),
             Some(ChatEntry::AssistantText { text, thinking: Some(t), .. })
@@ -219,13 +209,10 @@ mod tests {
     /// 纯思考轮（流截断）：空正文承载思考，不丢显示
     #[test]
     fn assistant_thinking_only_survives_with_empty_text() {
-        let m = MessageView::assistant_blocks(
-            MessageSenderView::new(MessageSenderView::ASSISTANT),
-            vec![ContentBlockView::Thinking {
-                text: "只想到一半".into(),
-                signature: None,
-            }],
-        );
+        let m = MessageView::assistant_blocks(vec![Block::Thinking {
+            text: "只想到一半".into(),
+            signature: None,
+        }]);
         assert!(matches!(
             project_message(&m),
             Some(ChatEntry::AssistantText { text, thinking: Some(t), .. })
@@ -236,52 +223,25 @@ mod tests {
     /// 纯工具轮：没有对话条目（工具卡由 rebuild_entries 的配对逻辑渲染）
     #[test]
     fn assistant_tool_only_has_no_chat_entry() {
-        let m = MessageView::assistant_blocks(
-            MessageSenderView::new(MessageSenderView::ASSISTANT),
-            vec![ContentBlockView::ToolUse {
-                id: "t1".into(),
-                name: "read_file".into(),
-                input: serde_json::json!({"path": "a.rs"}),
-            }],
-        );
+        let m = MessageView::assistant_blocks(vec![Block::ToolUse {
+            id: "t1".into(),
+            name: "read_file".into(),
+            input: serde_json::json!({"path": "a.rs"}),
+        }]);
         assert!(project_message(&m).is_none());
-    }
-
-    /// 压缩摘要：历史折叠的替身，按系统信息呈现。内存里是 User 形态、
-    /// 消息记录里是 Compact 形态，两种都认
-    #[test]
-    fn compact_summary_renders_as_system_info() {
-        let summary = "[Summary of earlier conversation: 做完了重构]";
-        for m in [
-            MessageView::user(summary),
-            MessageView::compact(MessageSenderView::new(MessageSenderView::USER), summary),
-        ] {
-            assert!(
-                matches!(
-                    project_message(&m),
-                    Some(ChatEntry::SystemInfo { text })
-                        if text == summary
-                ),
-                "kind {:?} 的摘要都该显示",
-                m.kind()
-            );
-        }
     }
 
     /// 用户消息的图片附件并入正文（占位行）：图片是消息的一部分
     #[test]
     fn user_image_folds_into_the_message() {
-        let m = MessageView::user_blocks(
-            MessageSenderView::new(MessageSenderView::USER),
-            vec![
-                ContentBlockView::Text {
-                    text: "看这张图".into(),
-                },
-                ContentBlockView::Image {
-                    path: "C:/up/a.png".into(),
-                },
-            ],
-        );
+        let m = MessageView::user_blocks(vec![
+            Block::Text {
+                text: "看这张图".into(),
+            },
+            Block::Image {
+                path: "C:/up/a.png".into(),
+            },
+        ]);
         assert!(matches!(
             project_message(&m),
             Some(ChatEntry::UserMessage { text })
@@ -291,60 +251,33 @@ mod tests {
 
     // ─── 必须不显示的来源 ──────────────────────────────
 
-    /// 机器事件（任务完成 / 定时唤醒 / 进度报告）进上下文不进对话流
+    /// 机器心跳（任务完成 / 进度 / 定时唤醒）进上下文不进对话流
     #[test]
-    fn machine_notices_stay_out() {
-        assert!(
-            project_message(&MessageView::notice(
-                MessageSenderView::new("task:t1"),
-                "[task t1] 构建完成"
-            ))
-            .is_none()
-        );
-        assert!(
-            project_message(&MessageView::notice(
-                MessageSenderView::new("task-progress:t1"),
-                "[task t1 progress] 60%"
-            ))
-            .is_none()
-        );
-        assert!(
-            project_message(&MessageView::notice(
-                MessageSenderView::new("timer"),
-                "[timer] 回来看看"
-            ))
-            .is_none()
-        );
+    fn machine_heartbeats_stay_out() {
+        for (label, text) in [
+            (MessageKind::TASK, "[task t1] 构建完成"),
+            (MessageKind::TASK_PROGRESS, "[task t1 progress] 60%"),
+            (MessageKind::TIMER, "[timer] 回来看看"),
+        ] {
+            assert!(
+                project_message(&MessageView::custom(label, text)).is_none(),
+                "{label} 是机器心跳，不进对话流"
+            );
+        }
     }
 
-    /// 注入类：Environment / Compact 不是对话内容
+    /// 压缩摘要是折叠历史的替身，不进对话流
     #[test]
-    fn injection_kinds_stay_out() {
-        assert!(project_message(&MessageView::environment("cwd 变了")).is_none());
+    fn compact_summary_stays_out() {
         assert!(
             project_message(&MessageView::compact(
-                MessageSenderView::new(MessageSenderView::USER),
-                "普通压缩检查点"
+                "[Summary of earlier conversation: 做完了重构]"
             ))
             .is_none()
         );
     }
 
-    /// SYSTEM sender 且非 Notice：注入用（防御位——现有生产写入都配 Notice，
-    /// 将来谁用 system sender 写别的，默认不进对话流）。子 agent 汇报本来会
-    /// 投影成系统信息，这里换个 system 来源就该被拦下
-    #[test]
-    fn system_sender_non_notice_stays_out() {
-        assert!(
-            project_message(&MessageView::sub_agent(
-                MessageSenderView::new(MessageSenderView::SYSTEM),
-                "注入"
-            ))
-            .is_none()
-        );
-    }
-
-    /// ToolResult 不在投影里：由工具卡配对逻辑渲染
+    /// 工具结果消息不进对话流：由工具卡配对逻辑渲染
     #[test]
     fn tool_result_is_left_to_tool_cards() {
         assert!(project_message(&MessageView::tool_result("t1", "输出", false)).is_none());

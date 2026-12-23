@@ -236,6 +236,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use super::*;
     use crate::tests::roster_entry;
+    use wem_protocol::wire::agent::context::ContextUsedView;
     use wem_protocol::wire::agent::session::{RosterEntryView, RosterStatus, SessionRosterView};
 
     /// 观测到上报后状态栏出现缓存命中率芯片（没有上报时不显示）
@@ -258,12 +259,12 @@ mod tests {
     async fn context_chip_uses_the_single_percent() {
         let mut app = crate::tests::test_app().await;
 
-        app.env.context_used = 0;
-        app.env.context_max = 0;
+        app.env.used = ContextUsedView::default();
+        app.env.budget_tokens = 0;
         assert!(!render_once(&app).contains("ctx"), "窗口未知时不显示芯片");
 
-        app.env.context_used = 90_000;
-        app.env.context_max = 100_000;
+        app.env.used.total = 90_000;
+        app.env.budget_tokens = 100_000;
         assert!(
             render_once(&app).contains("ctx 90%"),
             "芯片应显示 context_percent 的值"
@@ -317,8 +318,8 @@ mod tests {
     async fn observing_a_sub_agent_shows_its_own_model_and_context() {
         let mut app = crate::tests::test_app().await;
         app.env.model = "main-model".into();
-        app.env.context_used = 90_000;
-        app.env.context_max = 100_000;
+        app.env.used.total = 90_000;
+        app.env.budget_tokens = 100_000;
         app.env.total_input_tokens = 10_000;
         app.env.total_cached_input_tokens = 7_500;
         app.env.record_usage_report(10_000, 7_500, 10);
@@ -346,8 +347,11 @@ mod tests {
         app.units.usage.insert(
             "s1".into(),
             crate::app::units::SubUsage {
-                context_used: 30_000,
-                context_max: 60_000,
+                used: ContextUsedView {
+                    total: 30_000,
+                    ..Default::default()
+                },
+                budget_tokens: 60_000,
                 total_input_tokens: 8_000,
                 total_cached_input_tokens: 6_000,
                 last_input_tokens: 8_000,

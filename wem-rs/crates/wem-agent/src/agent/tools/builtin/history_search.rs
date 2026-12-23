@@ -140,10 +140,10 @@ fn render_hit(hit: MessageSearchHit, query: &str) -> String {
 fn push_record(output: &mut String, label: &str, offset: i64, record: &MessageRecord, query: &str) {
     let message = &record.message;
     output.push_str(&format!(
-        "[{label} {offset:+}] seq={} time={} sender={} kind={}\n",
+        "[{label} {offset:+}] seq={} time={} role={} kind={}\n",
         record.seq,
         record.created_at_ms,
-        message.sender().as_str(),
+        message.role(),
         message.kind()
     ));
     let mut content = String::new();
@@ -185,6 +185,16 @@ fn write_message_content(out: &mut String, message: &AgentMessage) {
             }
             ContentBlock::Image { path } => {
                 out.push_str(&format!("[image {path}]\n"));
+            }
+            ContentBlock::ToolChange { added, removed } => {
+                out.push_str("[tool_change");
+                for def in added {
+                    out.push_str(&format!(" +{}", def.name));
+                }
+                for def in removed {
+                    out.push_str(&format!(" -{}", def.name));
+                }
+                out.push_str("]\n");
             }
         }
     }
@@ -314,5 +324,19 @@ mod tests {
 
         assert!(clipped.contains("needle"));
         assert!(clipped.chars().count() <= MAX_RECORD_CHARS);
+    }
+
+    #[test]
+    fn tool_change_blocks_render_added_and_removed_names() {
+        let def = |name: &str| wem_agent_core::model::ToolDef {
+            name: name.into(),
+            description: "说明".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        };
+        let message = AgentMessage::tool_change(vec![def("grep")], vec![def("read_file")], "变化");
+        let mut out = String::new();
+        write_message_content(&mut out, &message);
+        assert!(out.contains("变化"), "{out}");
+        assert!(out.contains("[tool_change +grep -read_file]"), "{out}");
     }
 }

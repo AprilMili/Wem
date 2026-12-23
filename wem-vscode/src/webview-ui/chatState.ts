@@ -40,8 +40,9 @@ export interface PendingApproval {
 }
 
 /**
- * usage 事件落到界面的形态：上下文占用、provider 缓存明细与后台压缩状态。
- * 只留界面要显示的部分，事件里的 by_kind 分账由上下文面板按需另取快照。
+ * 上下文信号与用量回报落到界面的形态：占用、预算与后台压缩状态来自 context_changed，
+ * 服务商最近一次回报的用量来自 usage_reported。
+ * 只留界面要显示的部分，占用的五类分账由上下文面板按需另取快照。
  */
 export interface ChatUsage {
   used: number
@@ -94,7 +95,7 @@ export function emptyChatState(sessionId: string | null = null): ChatState {
   }
 }
 
-/** 订阅快照里的上一轮占用：打开会话即可显示百分比，不必等下一条 usage 事件。 */
+/** 订阅快照里的上一轮占用：打开会话即可显示百分比，不必等下一条 context_changed 事件。 */
 export function usageFromSnapshot(usage: AgentUsageSnapshotView): ChatUsage {
   // 没有样本时四个 token 是 null：不显示数字，也不拿 0 冒充一次测量
   const reported = usage.input_tokens != null || usage.output_tokens != null
@@ -204,30 +205,50 @@ function pushMessageEntries(
   toolIndexes: Map<string, number>,
   message: ProtocolMessage,
 ): void {
-  // 角色由消息语义类别决定：助手回复归 Wem，system 发送者归系统，其余归用户
-  const role =
-    message.kind === 'assistant'
-      ? 'assistant'
-      : message.sender === 'system'
-        ? 'system'
-        : 'user'
+  // 一条消息落成时间线：conversation 按角色分派（用户侧带工具结果块的只回填工具卡）；
+  // compact 是摘要替身、task / task_progress / timer 是机器心跳，都不进对话流；
+  // 其余标签（notice、sub_agent 与业务标签）是一行系统提示
+  switch (message.kind) {
+    case 'conversation':
+      if (message.role === 'assistant') {
+        pushAssistantBlocks(entries, toolIndexes, message)
+      } else if (message.content.some((block) => block.type === 'tool_result')) {
+        fillToolResults(entries, toolIndexes, message)
+      } else {
+        pushUserBlocks(entries, message)
+      }
+      return
+    case 'compact':
+    case 'task':
+    case 'task_progress':
+    case 'timer':
+      return
+    default: {
+      const text = visibleText(message)
+      if (text) entries.push({ kind: 'notice', id: nextId('notice'), text })
+    }
+  }
+}
 
+/** 系统提示行的正文：Text 块逐行拼接，图片以占位行并入（与 TUI 的可见文本一致） */
+function visibleText(message: ProtocolMessage): string {
+  const lines: string[] = []
+  for (const block of message.content) {
+    if (block.type === 'text') lines.push(block.text)
+    else if (block.type === 'image') lines.push(`[image] ${block.path}`)
+  }
+  return lines.join('\n')
+}
+
+function pushAssistantBlocks(
+  entries: Entry[],
+  toolIndexes: Map<string, number>,
+  message: ProtocolMessage,
+): void {
   for (const block of message.content) {
     if (block.type === 'text') {
       if (!block.text) continue
-      if (role === 'user') {
-        entries.push({
-          kind: 'user',
-          id: nextId('user'),
-          content: block.text,
-        })
-      } else if (role === 'assistant') {
-        entries.push({
-          kind: 'assistant',
-          id: nextId('assistant'),
-          content: block.text,
-        })
-      }
+      entries.push({ kind: 'assistant', id: nextId('assistant'), content: block.text })
     } else if (block.type === 'tool_use') {
       toolIndexes.set(block.id, entries.length)
       entries.push({
@@ -237,29 +258,46 @@ function pushMessageEntries(
         argsSummary: formatArgs(block.input),
         status: 'running',
       })
-    } else if (block.type === 'tool_result') {
-      const index = toolIndexes.get(block.tool_use_id)
-      const entry = index === undefined ? undefined : entries[index]
-      if (entry?.kind === 'tool') {
-        entry.status = block.is_error ? 'error' : 'done'
-        const result = block.content
-          .map((item) => {
-            if (item.type === 'text') return item.text
-            if (item.type === 'image') return `[image] ${item.path}`
-            return ''
-          })
+    }
+  }
+}
+
+function pushUserBlocks(entries: Entry[], message: ProtocolMessage): void {
+  for (const block of message.content) {
+    if (block.type === 'text' && block.text) {
+      entries.push({ kind: 'user', id: nextId('user'), content: block.text })
+    }
+  }
+}
+
+/** 工具结果消息不占对话行：结果块按 tool_use id 回填到对应的工具行 */
+function fillToolResults(
+  entries: Entry[],
+  toolIndexes: Map<string, number>,
+  message: ProtocolMessage,
+): void {
+  for (const block of message.content) {
+    if (block.type !== 'tool_result') continue
+    const index = toolIndexes.get(block.tool_use_id)
+    const entry = index === undefined ? undefined : entries[index]
+    if (entry?.kind !== 'tool') continue
+    entry.status = block.is_error ? 'error' : 'done'
+    const result = block.content
+      .map((item) => {
+        if (item.type === 'text') return item.text
+        if (item.type === 'image') return `[image] ${item.path}`
+        return ''
+      })
+      .filter(Boolean)
+      .join('\n')
+    entry.result = block.artifact
+      ? [
+          result,
+          `[full output saved to: ${block.artifact.path} (${block.artifact.original_bytes} bytes)]`,
+        ]
           .filter(Boolean)
           .join('\n')
-        entry.result = block.artifact
-          ? [
-              result,
-              `[full output saved to: ${block.artifact.path} (${block.artifact.original_bytes} bytes)]`,
-            ]
-              .filter(Boolean)
-              .join('\n')
-          : result
-      }
-    }
+      : result
   }
 }
 
@@ -335,24 +373,30 @@ export function applyChatEvent(
       return { ...state, pendingQuestions: event.questions }
     case 'system_notice':
       return { ...state, notice: event.text }
-    case 'usage':
+    case 'context_changed':
+      // 信号自带小数字：占用、预算与压缩状态直接写，不另查快照；回报是另一件事，沿用已记下的那份
       return {
         ...state,
         usage: {
-          used: event.context_used,
-          max: event.context_max,
-          // 请求发出前的那条只带占用：沿用上一次的回报，不拿「没有」冲成 0
-          report: event.report
-            ? {
-                input: event.report.input_tokens,
-                output: event.report.output_tokens,
-                cached: event.report.cached_input_tokens,
-                cacheCreation: event.report.cache_creation_input_tokens,
-              }
-            : (state.usage?.report ?? null),
+          used: event.used.total,
+          max: event.budget_tokens,
+          report: state.usage?.report ?? null,
           compact: event.compact,
         },
       }
+    case 'usage_reported': {
+      // 只记 token；占用走 context_changed
+      const report = {
+        input: event.report.input_tokens,
+        output: event.report.output_tokens,
+        cached: event.report.cached_input_tokens,
+        cacheCreation: event.report.cache_creation_input_tokens,
+      }
+      return {
+        ...state,
+        usage: state.usage ? { ...state.usage, report } : { used: 0, max: 0, report },
+      }
+    }
     case 'phase_changed': {
       switch (event.phase) {
         case 'cancelling':
@@ -376,7 +420,7 @@ export function applyChatEvent(
     }
     case 'retry':
       // 模型调用失败正在退避：状态行说明第几次、等多久、原因，别显得卡死。
-      // 结果由成功后的增量 / 下一个 retry / 最终 error 交代（usage 与队列记账不擦它）
+      // 结果由成功后的增量 / 下一个 retry / 最终 error 交代（usage_reported 与队列记账不擦它）
       return {
         ...state,
         activity: `模型调用失败，${Math.max(1, Math.round(event.delay_ms / 1000))}s 后重试（${event.attempt}/${event.max_attempts}）：${event.reason}`,

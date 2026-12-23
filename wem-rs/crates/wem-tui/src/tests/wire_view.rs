@@ -14,8 +14,10 @@ use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ThinkingLevelConfig;
 use wem_protocol::wire::agent::config::{AgentConfigView, ThinkingSourceView};
 use wem_protocol::wire::agent::context::{
-    CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
-    ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
+    CompactStatus, CompactionHistoryView, CompactionReasonView, ContextEntryStatsView,
+    ContextEntryView, ContextRuntimeView, ContextSegmentView, ContextSnapshot,
+    ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView, ContextUsedView,
+    SystemSourceView,
 };
 use wem_protocol::wire::agent::event::{AgentRunStateView, QuestionOptionView, UserQuestionView};
 use wem_protocol::wire::agent::model::ModelEntryView;
@@ -36,40 +38,33 @@ use wem_protocol::wire::agent::snapshot::{
     AgentHistoryEntryView, AgentHistoryPageView, AgentSnapshotView, TaskOutputResultView,
 };
 use wem_protocol::wire::agent::stats::StatsSnapshot;
-use wem_protocol::{
-    ContentBlockView, MessageKind, MessageSenderView, MessageView, ToolArtifactRefView,
-};
+use wem_protocol::{ContentBlockView, MessageKind, MessageView, ToolArtifactRefView};
 
 pub(crate) fn message_view(message: &AgentMessage) -> MessageView {
-    let (sender, kind, content) = message.parts();
-    let sender = MessageSenderView::new(sender.as_str());
-    let blocks = content.iter().map(block_view).collect::<Vec<_>>();
-    match kind {
-        wem_agent::agent::message::MessageKind::User => MessageView::user_blocks(sender, blocks),
-        wem_agent::agent::message::MessageKind::Assistant => {
-            MessageView::assistant_blocks(sender, blocks)
+    // 块上的标签不出线，与 daemon 的投影同一口径
+    let blocks = message
+        .content()
+        .iter()
+        .filter_map(block_view)
+        .collect::<Vec<_>>();
+    match message.kind() {
+        wem_agent::agent::message::MessageKind::Conversation => {
+            if message.role() == wem_agent_core::model::vocabulary::Role::Assistant {
+                MessageView::assistant_blocks(blocks)
+            } else {
+                MessageView::user_blocks(blocks)
+            }
         }
-        wem_agent::agent::message::MessageKind::ToolResult => {
-            MessageView::tool_results(sender, blocks)
+        wem_agent::agent::message::MessageKind::Compact => MessageView::compact(text_of(&blocks)),
+        wem_agent::agent::message::MessageKind::Notice => MessageView::notice(text_of(&blocks)),
+        wem_agent::agent::message::MessageKind::Custom(label) => {
+            MessageView::custom(label.as_ref(), text_of(&blocks))
         }
-        wem_agent::agent::message::MessageKind::Environment => {
-            MessageView::environment(text_of(&blocks))
-        }
-        wem_agent::agent::message::MessageKind::Compact => {
-            MessageView::compact(sender, text_of(&blocks))
-        }
-        wem_agent::agent::message::MessageKind::Notice => {
-            MessageView::notice(sender, text_of(&blocks))
-        }
-        wem_agent::agent::message::MessageKind::Custom(label) => match business_kind_view(label) {
-            MessageKind::SubAgent => MessageView::sub_agent(sender, text_of(&blocks)),
-            _ => MessageView::notice(sender, text_of(&blocks)),
-        },
     }
 }
 
-fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> ContentBlockView {
-    match block {
+fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Option<ContentBlockView> {
+    Some(match block {
         wem_agent_core::model::vocabulary::ContentBlock::Text { text } => {
             ContentBlockView::Text { text: text.clone() }
         }
@@ -92,46 +87,24 @@ fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Conten
             is_error,
             artifact,
             task_id,
+            tags: _,
         } => ContentBlockView::ToolResult {
             tool_use_id: tool_use_id.clone(),
-            content: content.iter().map(block_view).collect(),
+            content: content.iter().filter_map(block_view).collect(),
             is_error: *is_error,
-            artifact: artifact.as_ref().map(|artifact| {
-                let wem_agent_core::model::vocabulary::ToolArtifactRef {
-                    path,
-                    original_bytes,
-                } = artifact;
-                ToolArtifactRefView {
-                    path: path.clone(),
-                    original_bytes: *original_bytes,
-                }
-            }),
+            artifact: artifact.as_ref().map(artifact_view),
             task_id: task_id.clone(),
         },
         wem_agent_core::model::vocabulary::ContentBlock::Image { path } => {
             ContentBlockView::Image { path: path.clone() }
         }
-    }
+        // 工具变化块只进模型投影，不出线
+        wem_agent_core::model::vocabulary::ContentBlock::ToolChange { .. } => return None,
+    })
 }
 
 fn kind_view(kind: &wem_agent::agent::message::MessageKind) -> MessageKind {
-    match kind {
-        wem_agent::agent::message::MessageKind::User => MessageKind::User,
-        wem_agent::agent::message::MessageKind::Assistant => MessageKind::Assistant,
-        wem_agent::agent::message::MessageKind::ToolResult => MessageKind::ToolResult,
-        wem_agent::agent::message::MessageKind::Environment => MessageKind::Environment,
-        wem_agent::agent::message::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::message::MessageKind::Notice => MessageKind::Notice,
-        wem_agent::agent::message::MessageKind::Custom(label) => business_kind_view(label),
-    }
-}
-
-/// 业务自己的消息记录标签 → 线上那一档（与 daemon 的投影同一张表）
-fn business_kind_view(label: &str) -> MessageKind {
-    match label {
-        wem_agent::agent::message_label::SUB_AGENT_REPORT => MessageKind::SubAgent,
-        _ => MessageKind::Notice,
-    }
+    MessageKind::new(kind.label())
 }
 
 fn text_of(blocks: &[ContentBlockView]) -> String {
@@ -191,7 +164,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         name,
         summary,
         run_state,
-        config,
+        settings,
         thinking: _,
         thinking_levels: _,
         history,
@@ -199,7 +172,7 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         last_seq,
         pending_approval,
         pending_question,
-        usage,
+        context_report,
         last_run,
     } = view;
     AgentSnapshotView {
@@ -210,14 +183,14 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshotView {
         name: name.clone(),
         summary: summary.clone(),
         run_state: run_state.map(run_state_view),
-        config: agent_config_view(config),
+        config: agent_config_view(settings),
         history: history_page_view(history),
         stream_epoch: stream_epoch.clone(),
         last_seq: *last_seq,
         resumed_from: None,
         pending_approval: pending_approval.as_ref().map(approval_view),
         pending_question: pending_question.as_ref().map(question_request_view),
-        usage: usage_view(usage),
+        usage: usage_view(context_report),
         last_run: last_run.as_ref().map(run_ended_view),
     }
 }
@@ -391,23 +364,31 @@ pub(crate) fn context_view(
 ) -> ContextSnapshot {
     let ContextView {
         model,
+        generation,
         context,
         stats,
-        usage,
+        report,
     } = view;
-    let wem_agent_core::agent::runtime::UsageSamples {
+    let wem_agent_core::agent::runtime::ContextReport {
+        step,
+        budget_tokens,
         used,
-        max,
         compact,
-        system_tokens,
-        tools_tokens,
-        runtime_tokens,
-        messages_tokens,
-        by_kind: _,
-        tools_over_budget,
-        last_usage,
         recent_usage,
-    } = usage;
+        segments,
+        history,
+        warnings,
+        // 标签本轮不出线，与 daemon 的投影同一口径
+        facts: _,
+    } = report;
+    let wem_agent_core::agent::runtime::UsedTokens {
+        total,
+        system,
+        environment,
+        tools,
+        summary,
+        messages,
+    } = *used;
     // 线上形状把 system 与工具声明也排成条目；内核里它们是字段，固定最前两位
     let mut entries: Vec<ContextEntryView> = Vec::with_capacity(context.entries.len() + 2);
     entries.push(ContextEntryView::System(context.system.clone()));
@@ -417,6 +398,8 @@ pub(crate) fn context_view(
         session_id: session_id.to_string(),
         agent_id: agent_id.to_string(),
         model: model.clone(),
+        step: *step,
+        generation: *generation,
         entries,
         stats: ContextEntryStatsView {
             environment_count: stats.environment_count,
@@ -426,20 +409,21 @@ pub(crate) fn context_view(
                 .iter()
                 .map(|(kind, count)| (kind_view(kind), *count))
                 .collect(),
-            message_by_sender: stats.by_sender.clone(),
         },
-        tokens: ContextTokenUsageView {
-            system: *system_tokens,
-            tools: *tools_tokens,
-            runtime: *runtime_tokens,
-            messages: *messages_tokens,
-            total: *used,
-            budget: *max,
-            tools_over_budget: *tools_over_budget,
+        used: ContextUsedView {
+            total,
+            system,
+            environment,
+            tools,
+            summary,
+            messages,
         },
+        budget_tokens: *budget_tokens,
         compact: compact_view(*compact),
-        last_usage: last_usage.as_ref().map(usage_sample_view),
         recent_usage: recent_usage.iter().map(usage_sample_view).collect(),
+        segments: segments.iter().map(segment_view).collect(),
+        history: compaction_history_view(history),
+        warnings: warnings.clone(),
     }
 }
 
@@ -477,6 +461,92 @@ fn usage_sample_view(
         tools_tokens: *tools_tokens,
         runtime_tokens: *runtime_tokens,
         messages_tokens: *messages_tokens,
+    }
+}
+
+/// 报告里的一段 → 线上分段：五档一一对应（与 daemon 的投影同一份）
+fn segment_view(segment: &wem_agent_core::agent::runtime::Segment) -> ContextSegmentView {
+    use wem_agent_core::agent::runtime::{Segment, SystemSource};
+    match segment {
+        Segment::System { source, tokens } => ContextSegmentView::System {
+            source: match source {
+                SystemSource::Default => SystemSourceView::Default,
+                SystemSource::Override => SystemSourceView::Override,
+            },
+            tokens: *tokens,
+        },
+        Segment::Tools {
+            sources,
+            count,
+            tokens,
+            deferred_sources,
+            over_budget,
+        } => ContextSegmentView::Tools {
+            sources: sources.clone(),
+            count: *count,
+            tokens: *tokens,
+            deferred_sources: deferred_sources.clone(),
+            over_budget: *over_budget,
+        },
+        Segment::Environment { initial, tokens } => ContextSegmentView::Environment {
+            initial: *initial,
+            tokens: *tokens,
+        },
+        Segment::Summary {
+            tokens,
+            covered_messages,
+        } => ContextSegmentView::Summary {
+            tokens: *tokens,
+            covered_messages: *covered_messages,
+        },
+        Segment::Messages {
+            start,
+            count,
+            tokens,
+            artifacts,
+        } => ContextSegmentView::Messages {
+            start: *start,
+            count: *count,
+            tokens: *tokens,
+            artifacts: artifacts
+                .iter()
+                .map(|(artifact, tokens)| (artifact_view(artifact), *tokens))
+                .collect(),
+        },
+    }
+}
+
+/// 落盘产物的引用 → 线上形状（工具结果块与分段共用）
+fn artifact_view(
+    artifact: &wem_agent_core::model::vocabulary::ToolArtifactRef,
+) -> ToolArtifactRefView {
+    let wem_agent_core::model::vocabulary::ToolArtifactRef {
+        path,
+        original_bytes,
+    } = artifact;
+    ToolArtifactRefView {
+        path: path.clone(),
+        original_bytes: *original_bytes,
+    }
+}
+
+fn compaction_history_view(
+    history: &wem_agent_core::agent::runtime::CompactionHistory,
+) -> CompactionHistoryView {
+    use wem_agent_core::agent::runtime::CompactionReason;
+    let wem_agent_core::agent::runtime::CompactionHistory {
+        folded_messages,
+        summaries,
+        last,
+    } = *history;
+    CompactionHistoryView {
+        folded_messages,
+        summaries,
+        last: last.map(|reason| match reason {
+            CompactionReason::OverLine => CompactionReasonView::OverLine,
+            CompactionReason::Overflow => CompactionReasonView::Overflow,
+            CompactionReason::Manual => CompactionReasonView::Manual,
+        }),
     }
 }
 
@@ -551,14 +621,14 @@ fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunSt
     }
 }
 
-/// 一个 agent 的配置 → 线上配置：模型与会话级思考档位都是配置里的写法（None = 跟随下层）
-fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfigView {
-    let wem_agent::agent::config::AgentConfig {
+/// 一个 agent 的会话级设置 → 线上配置：模型与会话级思考档位都是设置里的写法（None = 跟随下层）
+fn agent_config_view(settings: &wem_agent::agent::config::SessionAgentSettings) -> AgentConfigView {
+    let wem_agent::agent::config::SessionAgentSettings {
         model,
         thinking,
         enabled_sources,
         ..
-    } = config;
+    } = settings;
     AgentConfigView {
         model: model.clone(),
         thinking: thinking.map(thinking_level_config),
@@ -623,16 +693,17 @@ fn queued_input_view(input: &wem_agent_core::agent::inbox::PendingMessage) -> Qu
     }
 }
 
-fn usage_view(samples: &wem_agent_core::agent::runtime::UsageSamples) -> AgentUsageSnapshotView {
+/// 上下文报告 → 线上快照的用量：只出六个数（与 daemon 的 outbound::snapshot 同一份）
+fn usage_view(report: &wem_agent_core::agent::runtime::ContextReport) -> AgentUsageSnapshotView {
+    // 没有样本就是 null：不拿 0 冒充一次测量
+    let last = report.recent_usage.last();
     AgentUsageSnapshotView {
-        input_tokens: samples.last_usage.map(|usage| usage.input_tokens),
-        output_tokens: samples.last_usage.map(|usage| usage.output_tokens),
-        cached_input_tokens: samples.last_usage.map(|usage| usage.cached_input_tokens),
-        cache_creation_input_tokens: samples
-            .last_usage
-            .map(|usage| usage.cache_creation_input_tokens),
-        context_used: samples.used,
-        context_max: samples.max,
+        input_tokens: last.map(|usage| usage.input_tokens),
+        output_tokens: last.map(|usage| usage.output_tokens),
+        cached_input_tokens: last.map(|usage| usage.cached_input_tokens),
+        cache_creation_input_tokens: last.map(|usage| usage.cache_creation_input_tokens),
+        context_used: report.used.total,
+        context_max: report.budget_tokens,
     }
 }
 
@@ -769,9 +840,9 @@ pub(crate) fn rewind_point_view(
 
 // ─── 请求方向：线上词汇 → 内核词汇 ──────────────────────────────
 
-pub(crate) fn agent_config_from_request(
+pub(crate) fn agent_record_from_request(
     request: CreateSessionRequest,
-) -> wem_agent::agent::config::AgentConfig {
+) -> wem_agent::agent::config::AgentRecord {
     let CreateSessionRequest {
         model,
         temperature,
@@ -782,30 +853,30 @@ pub(crate) fn agent_config_from_request(
         thinking,
         enabled_sources,
     } = request;
-    let mut config = wem_agent::agent::config::AgentConfig::default();
+    let mut record = wem_agent::agent::config::AgentRecord::default();
     if let Some(model) = model {
-        config.model = model;
+        record.settings.model = model;
     }
     if let Some(temperature) = temperature {
-        config.temperature = Some(temperature);
+        record.settings.temperature = Some(temperature);
     }
     if let Some(prompt) = system_prompt {
-        config.system_prompt_override = (!prompt.is_empty()).then_some(prompt);
+        record.birth.system_prompt_override = (!prompt.is_empty()).then_some(prompt);
     }
     if let Some(folder) = folder {
-        config.working_dir = std::path::PathBuf::from(folder);
+        record.birth.working_dir = std::path::PathBuf::from(folder);
     }
     if let Some(tools) = allowed_tools {
-        config.allowed_tools = tools;
+        record.birth.allowed_tools = (!tools.is_empty()).then_some(tools);
     }
     if global.unwrap_or(false) {
-        config.is_global = true;
+        record.settings.is_global = true;
     }
-    config.thinking = thinking.map(thinking_level);
+    record.settings.thinking = thinking.map(thinking_level);
     if let Some(sources) = enabled_sources {
-        config.enabled_sources = sources;
+        record.settings.enabled_sources = sources;
     }
-    config
+    record
 }
 
 /// 思考档位：线上枚举 → 领域枚举（一一对应，与 daemon 的解参数同一份）

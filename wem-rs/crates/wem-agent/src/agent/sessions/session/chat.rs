@@ -10,7 +10,6 @@ use std::sync::Arc;
 use crate::agent::events::AgentUpdate;
 use crate::agent::inbox::DeliveryTiming;
 use crate::agent::message::AgentMessage;
-use crate::agent::message::MessageSender;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
@@ -51,7 +50,6 @@ impl Session {
         let mode = delivery.unwrap_or_default();
         let outcome = AgentRuntime::deliver(
             &runtime,
-            &self.id,
             Delivery {
                 input: crate::agent::sessions::inbound_source::InboundSource::User
                     .queued(message, mode),
@@ -141,10 +139,7 @@ impl Session {
         for p in paths {
             content.push(wem_agent_core::model::vocabulary::ContentBlock::Image { path: p });
         }
-        (!content.is_empty()).then_some(AgentMessage::user_blocks(
-            MessageSender::new(MessageSender::USER),
-            content,
-        ))
+        (!content.is_empty()).then_some(AgentMessage::user_blocks(content))
     }
 
     /// 附件物化：复制进会话数据目录（原路径可能被移动/删除，历史里的图要
@@ -231,7 +226,6 @@ impl Session {
         let msg = notice.to_message();
         AgentRuntime::deliver(
             &runtime,
-            &self.id,
             Delivery {
                 input: notice.source.queued(msg, DeliveryTiming::NextStep),
                 request_id: None,
@@ -268,7 +262,7 @@ fn normalize_request_id(request_id: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::AgentRecord;
     use crate::agent::inbox::DeliveryTiming;
 
     /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 一条都不清（打断
@@ -279,7 +273,7 @@ mod tests {
 
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let runtime = mgr.get_session(&id).unwrap().runtime();
         let session = mgr.get_session(&id).unwrap();
@@ -370,7 +364,7 @@ mod tests {
     async fn abort_is_not_blocked_while_the_session_is_closing() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
 

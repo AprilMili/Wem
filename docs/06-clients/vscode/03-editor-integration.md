@@ -32,7 +32,7 @@ flowchart TB
 
 采集出来只是第一步，还得送到模型眼前。这条路是：
 
-插件宿主采集 → webview 渲染成 `<wem_context source="ide">` 块 → `session.update_context` RPC（`UserContext.ide_context` 字段）→ daemon 每一步组装时与上一轮快照比对：首轮（或压缩 / 长时间空闲后重建基线）放进 system 的 `<environment>` 段，之后变了就以 `<environment-update>`（`MessageKind::Environment`，不进对话流）注入会话。
+插件宿主采集 → webview 渲染成 `<wem_context source="ide">` 块 → `session.update_context` RPC（`UserContext.ide_context` 字段）→ daemon 每一步组装时与上一轮快照比对：首轮（或压缩 / 长时间空闲后重建基线）放进 system 的 `<environment>` 段，之后变了就以 `<environment-update>` 注入会话——那是请求装配期的一条 `ContextEntry::Runtime`，不落消息记录。
 
 **上报时机**：快照一变（防抖之后）就上报，而不是等到发消息的时候才报。为什么这么定？因为环境注入区本来就是为了「变化即时注入、下一轮生效」设计的（环境注入规则表里写着：时效敏感项变化时注入）。这样一来，模型无论什么时候被唤醒（用户发消息、任务通知），看到的都是最新的上下文，而不是「上次发消息时」那份旧快照。每次发的是一整段渲染后的 `<wem_context>` 文本（选区上限 40,000 字符），加上 webview 侧 800ms 的节流（`ChatApp.tsx` 的 `onIdeContext`），这条 RPC 的频率完全可接受。
 

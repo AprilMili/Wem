@@ -5,6 +5,7 @@
 //! AgentMessageLog 在 agent_message_log.rs），这里只收接口形状。
 
 use serde::Serialize;
+use wem_agent_core::agent::runtime::InteractionError;
 
 // ─── 启动一轮对话的错误 ────────────────────────────────────────
 
@@ -47,6 +48,31 @@ pub enum UpdateContextError {
     SessionNotFound,
     #[error("Session is closing")]
     SessionClosing,
+}
+
+/// 内核的交互回执错误翻成会话的对外错误。两个 NoPending 各归各的入口——审批入口
+/// 只按审批槽命中，内核不会交回「没有待答的提问」；真走到了也按「没有这一条」报，
+/// 不 panic
+impl From<InteractionError> for ResolvePermissionError {
+    fn from(error: InteractionError) -> Self {
+        match error {
+            InteractionError::NoPendingApproval | InteractionError::NoPendingQuestion => {
+                Self::NoPendingApproval
+            }
+            InteractionError::ChannelClosed => Self::ApprovalChannelClosed,
+        }
+    }
+}
+
+impl From<InteractionError> for ResolveQuestionError {
+    fn from(error: InteractionError) -> Self {
+        match error {
+            InteractionError::NoPendingQuestion | InteractionError::NoPendingApproval => {
+                Self::NoPendingQuestion
+            }
+            InteractionError::ChannelClosed => Self::QuestionChannelClosed,
+        }
+    }
 }
 
 /// 读模型查询（会话快照 / agent 快照 / agent 历史）的失败：对象不存在，

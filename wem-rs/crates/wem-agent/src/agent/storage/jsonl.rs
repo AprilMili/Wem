@@ -255,9 +255,10 @@ fn parse_line((line_no, line): &(usize, String), path: &Path) -> Result<HistoryW
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::message::{MessageKind, MessageSender};
+    use crate::agent::message::{AgentMessage, MessageKind};
     use crate::agent::runtime::RunOutcome;
     use wem_agent_core::agent::inbox::{DeliveryTiming, InputOrigin, QueuedInput};
+    use wem_agent_core::model::vocabulary::{ContentBlock, Tag};
 
     fn user(text: &str) -> HistoryWrite {
         HistoryWrite::Message(AgentMessage::user(text))
@@ -265,7 +266,7 @@ mod tests {
 
     fn summary(text: &str, replaced_messages: usize) -> HistoryWrite {
         HistoryWrite::Compact {
-            summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), text),
+            summary: AgentMessage::compact(text),
             replaced_messages,
         }
     }
@@ -275,7 +276,7 @@ mod tests {
             target_seq,
             snapshot_point: None,
             reason: "test".into(),
-            notice: AgentMessage::notice(MessageSender::new(MessageSender::SYSTEM), "已回退"),
+            notice: AgentMessage::notice("已回退"),
         }
     }
 
@@ -297,7 +298,6 @@ mod tests {
 
         let history = vec![
             user("m0"),
-            HistoryWrite::Message(AgentMessage::environment("env")),
             HistoryWrite::Message(AgentMessage::assistant("m2")),
             summary("S", 2),
             user("m4"),
@@ -442,7 +442,89 @@ mod tests {
         );
         assert_eq!(
             load_initial_context(&path).unwrap()[0].kind(),
-            &MessageKind::User
+            &MessageKind::Conversation
+        );
+    }
+
+    /// 标签随结果块落盘、随消息读回：一条读文件的结果带着 file.seen 写进文件，
+    /// 重放读回的那条消息上标签还在；没有标签的行读回是空
+    #[test]
+    fn tags_ride_with_the_message_through_the_file() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let path = dir.path().join("history.jsonl");
+        let recorder = JsonlRecorder::open(&path).unwrap();
+        let tag = Tag::new(
+            "file.seen",
+            "l:/work/a.rs",
+            serde_json::json!({ "version": "v1", "ranges": null, "exists": true }),
+        );
+        let message = AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+            tool_use_id: "t1".into(),
+            content: vec![ContentBlock::Text { text: "ok".into() }],
+            is_error: false,
+            artifact: None,
+            task_id: None,
+            tags: vec![tag.clone()],
+        }]);
+        recorder
+            .write(HistoryWrite::Message(message.clone()))
+            .unwrap();
+        // 一行没有任何标签的记录，手工追加
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                b"{\"type\":\"message\",\"role\":\"user\",\"kind\":\"conversation\",\"content\":[{\"type\":\"text\",\"text\":\"plain\"}]}\n",
+            )
+            .unwrap();
+
+        let loaded = load_initial_context(&path).unwrap();
+        assert_eq!(loaded.len(), 2);
+        let tags_of = |message: &AgentMessage| -> Vec<Tag> {
+            message
+                .content()
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolResult { tags, .. } => Some(tags.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        };
+        assert_eq!(tags_of(&loaded[0]), vec![tag], "标签随块落盘读回");
+        assert!(tags_of(&loaded[1]).is_empty(), "没有标签的行读回是空");
+    }
+
+    #[test]
+    fn tool_change_block_rides_with_the_notice_through_the_file() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let path = dir.path().join("history.jsonl");
+        let recorder = JsonlRecorder::open(&path).unwrap();
+        let added = wem_agent_core::model::ToolDef {
+            name: "grep".into(),
+            description: "搜索".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        };
+        let removed = wem_agent_core::model::ToolDef {
+            name: "read_file".into(),
+            description: "读文件".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        };
+        let message =
+            AgentMessage::tool_change(vec![added.clone()], vec![removed.clone()], "工具变化");
+        recorder
+            .write(HistoryWrite::Message(message.clone()))
+            .unwrap();
+
+        let loaded = load_initial_context(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].kind(), &MessageKind::Notice);
+        assert_eq!(loaded[0].text_content(), Some("工具变化"));
+        assert_eq!(
+            loaded[0].content(),
+            message.content(),
+            "ToolChange 块原样读回"
         );
     }
 }

@@ -1,0 +1,35 @@
+[package]
+name = "wem-provider"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# 实现依赖契约：模型要会什么（ModelApi）与三家共用的词汇在 wem-agent-core。
+# 方向只有这一条，core 的 Cargo.toml 里没有本 crate，也不依赖 HTTP 客户端
+# （crates/wem-agent-core/tests/dependencies.rs 钉着）
+wem-agent-core = { path = "../wem-agent-core" }
+
+# HTTP 客户端与 SSE 拆帧（跟外面说话的唯一出口）
+reqwest = { version = "0.12", features = ["stream", "json"] }
+eventsource-stream = "0.2.3"
+
+# 图片物化：base64 编码 + 超限缩放重编码（只带编解码器，不带 GUI 等默认特性）
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+# 流式读取的两个计时上限（tokio::time::timeout）
+tokio = { version = "1", features = ["time"] }
+
+# 报文体的 JSON 往返
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 异步 Stream 与 async trait
+futures = "0.3"
+async-trait = "0.1"
+
+[dev-dependencies]
+# 测试落盘用独占临时目录：随作用域删除，不在系统临时目录里留固定名字的垃圾
+tempfile = "3"
+# 假模型服务要本机端口、读写与 #[tokio::test] 的运行时
+tokio = { version = "1", features = ["full"] }

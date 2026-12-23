@@ -3,15 +3,14 @@
 //! 声明、分页与超长行策略、Tool 与 FsTool 实现、注册入口。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::storage::FileReadTracker;
 use crate::agent::tools::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
+use wem_agent_core::model::vocabulary::Tag;
 
 use super::lines::read_one;
 
@@ -24,16 +23,11 @@ pub(super) const MAX_LINE_CHARS: usize = 2000;
 /// 单次调用最多读几个文件：多文件一次取省掉每轮一次完整请求；再多是手滑
 const MAX_FILES_PER_READ: usize = 10;
 
-pub(crate) fn register(
-    reg: &crate::agent::tools::tool_registry::ToolRegistry,
-    file_tracker: Arc<FileReadTracker>,
-) {
-    reg.register_fs(FileRead { file_tracker });
+pub(crate) fn register(reg: &crate::agent::tools::tool_registry::ToolRegistry) {
+    reg.register_fs(FileRead);
 }
 
-pub(crate) struct FileRead {
-    file_tracker: Arc<FileReadTracker>,
-}
+pub(crate) struct FileRead;
 
 #[derive(Deserialize, JsonSchema)]
 struct FileReadArgs {
@@ -167,6 +161,8 @@ impl Tool for FileRead {
 
         let mut out = String::new();
         let mut images: Vec<String> = Vec::new();
+        // 读完成功的事实随结果落账：逐文件各一条（见 file_facts）
+        let mut tags: Vec<Tag> = Vec::new();
         let mut failures = 0usize;
         // 全部来源都是本会话的落盘产物时，这段正文已经是 artifact 的一份副本，
         // 执行器不会再落盘（见 ToolResult::from_artifact）
@@ -178,18 +174,11 @@ impl Tool for FileRead {
             if batch {
                 out.push_str(&format!("=== {} ===\n", entry.path));
             }
-            match read_one(
-                self.file_tracker.as_ref(),
-                ctx,
-                &path,
-                entry.offset,
-                entry.limit,
-            )
-            .await
-            {
+            match read_one(ctx, &path, entry.offset, entry.limit).await {
                 Ok(mut section) => {
                     out.push_str(&section.text);
                     images.append(&mut section.images);
+                    tags.extend(section.seen);
                 }
                 Err(message) => {
                     // 逐文件失败不拖垮整批：其余文件照常读（与 apply_patch 同一纪律）
@@ -208,6 +197,7 @@ impl Tool for FileRead {
             ToolResult::ok_with_images(out, images)
         };
         result.from_artifact = from_artifact;
+        result.tags = tags;
         result
     }
 }
@@ -232,9 +222,7 @@ mod tests {
     use super::*;
 
     fn tool() -> FileRead {
-        FileRead {
-            file_tracker: std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
-        }
+        FileRead
     }
 
     #[test]

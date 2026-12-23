@@ -9,7 +9,7 @@ use crate::agent::AgentKind;
 pub const MAIN_AGENT_ID: &str = "main";
 
 /// 这个 id 在会话里是哪个角色：主 agent 恒为 MAIN_AGENT_ID，其余都是派发出来的
-/// 子 agent。角色决定上下文额度取哪一档、工具面拿哪一份
+/// 子 agent。角色决定上下文额度取哪一档、工具名单是哪一份
 pub fn role_of(agent_id: &str) -> AgentKind {
     if agent_id == MAIN_AGENT_ID {
         AgentKind::Main

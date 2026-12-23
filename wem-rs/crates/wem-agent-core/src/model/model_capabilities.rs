@@ -5,7 +5,56 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::endpoint_config::ThinkingLevel;
+// ─── 思考档位 ─────────────────────────────────────────────────
+
+/// 思考档位，由低到高。线上与配置文件里写小写的线上名
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl ThinkingLevel {
+    /// 全部档位，由低到高。夹取按这个顺序从要的那一档往上找
+    pub const ALL: [ThinkingLevel; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+
+    /// 线上的名字（= serde 名）。展示层要它，Responses 的 reasoning.effort 原样发它，
+    /// 所以必须与序列化一致
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+/// 模型是否支持动态工具更新，以及哪一档。默认 None（顶层恒为当前表，历史
+/// ToolChange 只留文字提醒）；AdditionOnly 由 Responses 实现
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolUpdateSupport {
+    #[default]
+    None,
+    AdditionOnly,
+}
+
+impl ToolUpdateSupport {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AdditionOnly => "addition_only",
+        }
+    }
+}
 
 /// 一个模型的能力声明
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,6 +69,9 @@ pub struct ModelCapabilities {
     pub thinking_levels: Vec<ThinkingLevel>,
     /// 价格（每百万 token 的计费单位；0 = 未声明或免费）
     pub cost: ModelCost,
+    /// 工具表变化怎么投影给模型；不写 = none
+    #[serde(default, skip_serializing_if = "ToolUpdateSupport::is_none")]
+    pub tool_updates: ToolUpdateSupport,
 }
 
 impl ModelCapabilities {
@@ -62,6 +114,7 @@ mod tests {
             },
             thinking_levels: Vec::new(),
             cost: ModelCost::default(),
+            tool_updates: ToolUpdateSupport::None,
         };
         assert_eq!(none.thinking_choices(), vec![ThinkingLevel::Off]);
 
@@ -72,6 +125,36 @@ mod tests {
         assert_eq!(
             some.thinking_choices(),
             vec![ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High]
+        );
+    }
+
+    #[test]
+    fn tool_updates_defaults_to_none_and_names_match_serde() {
+        assert_eq!(ToolUpdateSupport::default(), ToolUpdateSupport::None);
+        for value in [ToolUpdateSupport::None, ToolUpdateSupport::AdditionOnly] {
+            assert_eq!(
+                serde_json::to_value(value).unwrap(),
+                serde_json::json!(value.as_str())
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<ToolUpdateSupport>("\"addition_only\"").unwrap(),
+            ToolUpdateSupport::AdditionOnly
+        );
+    }
+
+    /// as_str 与 serde 名必须逐字一致：Responses 把 as_str 原样发成 reasoning.effort
+    #[test]
+    fn thinking_level_names_match_serde() {
+        for level in ThinkingLevel::ALL {
+            assert_eq!(
+                serde_json::to_value(level).unwrap(),
+                serde_json::json!(level.as_str())
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<ThinkingLevel>("\"high\"").unwrap(),
+            ThinkingLevel::High
         );
     }
 }

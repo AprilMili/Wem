@@ -9,16 +9,20 @@
 use tokio::time::{Duration, timeout};
 
 use crate::agent::message::AgentMessage;
-use wem_agent_core::model::vocabulary::ModelMessage;
+use wem_agent_core::agent::runtime::{Prompt, PromptText, TaggedMessage, collect_tagged};
+use wem_agent_core::model::vocabulary::{FILE_SEEN, ModelMessage};
 
-use super::unit::select_compact_split;
-use crate::agent::context::fold::MessageFold;
 use crate::agent::runtime::provider_input::project_message;
+use wem_agent_core::agent::context::{MessageFold, select_compact_split};
 use wem_agent_core::model::ModelApi;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
 const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 摘要指令附带的「最近读过的文件」上限：摘要要的是「正在碰哪几个文件」，清单越长
+/// 越像目录列表而不是线索；10 个够点名当前工作集，再多就是噪音
+const RECENT_FILES_IN_SUMMARY: usize = 10;
 
 /// 一次摘要请求的形状：要复用的请求前缀（system + 工具定义）与保留尾部的条数。
 ///
@@ -50,7 +54,7 @@ pub(crate) async fn summarize(
     messages: &[AgentMessage],
     request: &SummaryRequest,
     api: &dyn ModelApi,
-    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
+    prompt: &dyn Prompt,
 ) -> Result<MessageFold, String> {
     let Some((old_messages, retained_tail)) =
         select_compact_split(messages, request.keep_tail_messages)
@@ -60,7 +64,13 @@ pub(crate) async fn summarize(
 
     // 摘要请求 = 真实请求的前缀 + 末尾一条指令：工具、system、历史都与正常请求
     // 逐字节一致，缓存才命中（否则整份历史按全价重算）。这条指令是唯一的新输入
-    let instruction = prompt.summary_request();
+    let mut instruction = prompt.text(PromptText::SummaryRequest);
+    // 摘要不等于看过：只把最近读过的路径点给下一手，摘要消息本身不贴 file.seen
+    let files = recent_files(old_messages);
+    if !files.is_empty() {
+        instruction.push_str("\n\n");
+        instruction.push_str(&prompt.text(PromptText::SummaryRecentFiles { files: &files }));
+    }
 
     let mut prefix: Vec<ModelMessage> = old_messages.iter().map(project_message).collect();
     prefix.push(ModelMessage::user(instruction));
@@ -83,10 +93,25 @@ pub(crate) async fn summarize(
     }
     // 被取代的条数 = 快照里进入摘要的那一段；尾部原样留在视图里，不复制内容
     Ok(MessageFold::new(
-        prompt.earlier_summary(&summary),
+        prompt.text(PromptText::EarlierSummary { summary: &summary }),
         messages.len() - retained_tail.len(),
         messages.len(),
     ))
+}
+
+/// 进入摘要的那一段里最近读过的文件（去重，最近读过的在后，只留最后几个）。
+/// 只认 file.seen：产物续读的 artifact.seen 是落盘产物，不是工作碰过的文件
+fn recent_files(messages: &[AgentMessage]) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for TaggedMessage { tags, .. } in collect_tagged(messages, Some(FILE_SEEN), None) {
+        for tag in tags {
+            if !files.contains(&tag.key) {
+                files.push(tag.key);
+            }
+        }
+    }
+    let dropped = files.len().saturating_sub(RECENT_FILES_IN_SUMMARY);
+    files.split_off(dropped)
 }
 
 // ─── 摘要产物自检 ──────────────────────────────────────────────
@@ -118,9 +143,42 @@ fn pseudo_call_marker(text: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::agent::message::MessageKind;
-    use crate::agent::message::MessageSender;
     use serde_json::json;
-    use wem_agent_core::model::vocabulary::ContentBlock;
+    use wem_agent_core::model::vocabulary::{ARTIFACT_SEEN, ContentBlock, Tag};
+
+    /// 一条带标签的工具结果消息：标签挂在结果块上（call 是它回应的那次调用）
+    fn seen_message(call: &str, tags: Vec<Tag>) -> AgentMessage {
+        AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+            tool_use_id: call.into(),
+            content: vec![ContentBlock::Text {
+                text: format!("{call} 的输出"),
+            }],
+            is_error: false,
+            artifact: None,
+            task_id: None,
+            tags,
+        }])
+    }
+
+    /// 摘要附带的最近文件：只认 file.seen、去重、只留进入摘要的那一段
+    #[test]
+    fn recent_files_keeps_file_seen_keys_of_the_range_only() {
+        let seen = |kind: &str, key: &str| Tag::new(kind, key, serde_json::json!({}));
+        let messages = vec![
+            seen_message("t1", vec![seen(FILE_SEEN, "a.rs")]),
+            seen_message("t2", vec![seen(FILE_SEEN, "a.rs"), seen(FILE_SEEN, "b.rs")]),
+            seen_message("t3", vec![seen(ARTIFACT_SEEN, "spilled.log")]),
+            AgentMessage::user("没标签"),
+        ];
+        assert_eq!(recent_files(&messages), ["a.rs", "b.rs"]);
+        assert!(recent_files(&[]).is_empty());
+        // 超过上限只留最近读过的那几个
+        let many: Vec<AgentMessage> = (0..15)
+            .map(|index| seen_message("t1", vec![seen(FILE_SEEN, &format!("f{index}.rs"))]))
+            .collect();
+        assert_eq!(recent_files(&many).len(), RECENT_FILES_IN_SUMMARY);
+        assert_eq!(recent_files(&many)[0], "f5.rs", "前面的被截掉，留最近的");
+    }
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
     /// 摘要产物里若仍残留伪调用标记，要被发现（只告警、不改写）
@@ -178,43 +236,41 @@ mod tests {
                 initial_context: Vec::new(),
                 scope_cancel: tokio_util::sync::CancellationToken::new(),
             },
-            crate::agent::context::manager::ContextManagerDeps {
-                prompt: std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
-                probe: std::sync::Arc::new(crate::tests::TestProbe),
-                recorder: std::sync::Arc::new(
-                    wem_agent_core::agent::runtime::InMemoryRecorder::default(),
-                ),
-                catalog: crate::agent::catalog::snapshot::handle(Default::default()),
-            },
+            std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
+            std::sync::Arc::new(crate::tests::TestProbe),
+            std::sync::Arc::new(wem_agent_core::agent::runtime::InMemoryRecorder::default()),
+            crate::agent::runtime::ContextManagerConfig::default(),
         );
+        let tool_use = |call: &str| {
+            AgentMessage::assistant_blocks(vec![ContentBlock::ToolUse {
+                id: call.into(),
+                name: "read_file".into(),
+                input: json!({ "path": "a.rs" }),
+            }])
+        };
         cm.set_messages(vec![
             AgentMessage::user("问题：改 a.rs"),
-            AgentMessage::assistant_blocks(
-                MessageSender::new(MessageSender::ASSISTANT),
-                vec![ContentBlock::ToolUse {
-                    id: "t1".into(),
-                    name: "read_file".into(),
-                    input: json!({ "path": "a.rs" }),
-                }],
+            tool_use("t1"),
+            seen_message(
+                "t1",
+                vec![
+                    Tag::new(FILE_SEEN, "a.rs", serde_json::json!({ "version": "v1" })),
+                    Tag::new(ARTIFACT_SEEN, "spilled.log", serde_json::json!({})),
+                ],
             ),
-            AgentMessage::tool_results(
-                MessageSender::new(MessageSender::TOOL),
-                vec![ContentBlock::ToolResult {
-                    tool_use_id: "t1".into(),
-                    content: vec![ContentBlock::Text { text: "ok".into() }],
-                    is_error: false,
-                    artifact: None,
-                    task_id: None,
-                }],
+            // 尾部是一整轮工具往返：调用与结果同进同出
+            tool_use("t2"),
+            seen_message(
+                "t2",
+                vec![Tag::new(FILE_SEEN, "tail.rs", serde_json::json!({}))],
             ),
-            AgentMessage::user("TAIL-MARK 尾部不进摘要"),
         ]);
         let fold = summarize(
             cm.messages(),
             &SummaryRequest {
                 system: "SYS".into(),
                 tools: Vec::new(),
-                keep_tail_messages: 1,
+                keep_tail_messages: 2,
             },
             &api,
             cm.prompt().as_ref(),
@@ -222,7 +278,9 @@ mod tests {
         .await
         .expect("摘要成功");
         assert!(
-            cm.apply_compact(fold).await.expect("落账成功"),
+            cm.apply_compact(fold, crate::agent::runtime::CompactionReason::OverLine)
+                .await
+                .expect("落账成功"),
             "没有并发写入时快照不过期"
         );
 
@@ -252,11 +310,22 @@ mod tests {
             .collect();
         assert!(texts[0].contains("问题：改 a.rs"), "范围从第一条开始");
         assert!(
-            texts.iter().all(|text| !text.contains("TAIL-MARK")),
+            texts.iter().all(|text| !text.contains("t2 的输出")),
             "尾部不进摘要"
         );
+        assert!(
+            texts[3].contains("a.rs")
+                && !texts[3].contains("spilled.log")
+                && !texts[3].contains("tail.rs"),
+            "指令附带进入摘要那一段里最近读过的文件（只认 file.seen）: {}",
+            texts[3]
+        );
         drop(seen);
-        assert_eq!(cm.messages().len(), 2, "摘要 + 保留的尾部");
+        assert_eq!(cm.messages().len(), 3, "摘要 + 保留的尾部两条");
         assert_eq!(cm.messages()[0].kind(), &MessageKind::Compact);
+        assert!(
+            collect_tagged(&cm.messages()[..1], None, None).is_empty(),
+            "摘要不等于看过：摘要消息不贴 file.seen"
+        );
     }
 }

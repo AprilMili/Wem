@@ -92,7 +92,7 @@ store_impls! {
         fn write_input(agent_id: &str, write: InputWrite<'_>, now: &str) -> Result<(), RepoError> => session::write_input;
         fn delete_session_facts(session_id: &str, agent_ids: &[String]) -> Result<(), RepoError> => session::delete_session_facts;
         fn messages_after(agent_id: &str, after_seq: i64) -> Result<Vec<MessageRow>, RepoError> => session::messages_after;
-        fn recent_tool_calls(agent_id: &str, limit: usize) -> Result<Vec<MessageRow>, RepoError> => session::recent_tool_calls;
+        fn recent_messages(agent_id: &str, limit: usize) -> Result<Vec<MessageRow>, RepoError> => session::recent_messages;
         fn history_actions(agent_id: &str) -> Result<Vec<HistoryActionRow>, RepoError> => session::history_actions;
         fn history_action_payloads_since(agent_id: &str, from_at_seq: i64) -> Result<Vec<String>, RepoError> => session::history_action_payloads_since;
         fn pending_inputs(agent_id: &str) -> Result<Vec<InputRow>, RepoError> => session::pending_inputs;

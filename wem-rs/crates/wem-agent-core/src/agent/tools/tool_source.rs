@@ -41,6 +41,16 @@ impl std::fmt::Display for ToolSource {
     }
 }
 
+/// 核心来源 = 内置来源：coding agent 的基础能力，直接进模型声明面，
+/// 不需要来源开关。
+///
+/// 判据只有前缀一处。另存一份内置名单就是同一批名字的第三份拷贝：注册处改名
+/// 而忘改名单，那个来源的工具会静默从模型声明面消失，要开来源开关才回来。
+/// 将来真有「内置但可选」的来源，那时再加一个显式标记，且只加在需要的那一处
+pub fn is_core_source(source: &str) -> bool {
+    source.starts_with(ToolSource::BUILTIN_PREFIX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::ToolSource;

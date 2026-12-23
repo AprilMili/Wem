@@ -12,28 +12,42 @@ use crate::model::{
 use futures::stream;
 
 use crate::agent::runtime::component_set::{self, ComponentSet};
-use crate::agent::runtime::profile::AgentProfile;
-use crate::agent::runtime::{AgentRuntime, ContextManager, ContextPolicy, UserContext};
+use crate::agent::runtime::profile::{AgentProfile, DEFAULT_TOOL_SCHEMA_BUDGET_TOKENS};
+use crate::agent::runtime::{
+    AgentRuntime, ContextManager, ContextManagerConfig, Prompt, PromptText, UserContext,
+};
 use crate::agent::tools::tool_context::ToolContext;
 
 // ─── 最小运行时 ────────────────────────────────────────────────
 
-/// 最小 runtime：组件集按用例给，出生档案除 id 与工作目录外全默认。
+/// 最小 runtime：组件集按用例给，出生档案除 id 与工作目录外全默认，作用域键每份
+/// 独一份——工具产物与后台输出按它落目录，固定名字会让并行用例互相覆盖。
 /// 取件、占位这类用例只碰运行时自己的状态，不必真起 provider / 工具安装 / 执行服务
 pub(crate) fn test_runtime(
     components: ComponentSet,
     working_dir: &std::path::Path,
 ) -> AgentRuntime {
+    test_runtime_in_scope(components, working_dir, &unique_scope_id("test"))
+}
+
+/// 同 test_runtime，作用域键由用例给：要断言「键从档案到收尾」的用例得认得它
+pub(crate) fn test_runtime_in_scope(
+    components: ComponentSet,
+    working_dir: &std::path::Path,
+    scope_id: &str,
+) -> AgentRuntime {
     AgentRuntime::new(
         AgentProfile {
             id: "main".to_string(),
             agent_id: None,
+            scope_id: scope_id.to_string(),
             working_dir: working_dir.to_path_buf(),
             budget_tokens: None,
             context_max_tokens: None,
-            allowed_tools: Vec::new(),
+            allowed_tools: None,
+            denied_tools: Vec::new(),
             system_prompt_override: None,
-            context_policy: ContextPolicy::default(),
+            tool_schema_budget_tokens: DEFAULT_TOOL_SCHEMA_BUDGET_TOKENS,
             user_context: UserContext::default(),
             initial_context: Vec::new(),
             scope_cancel: tokio_util::sync::CancellationToken::new(),
@@ -83,9 +97,6 @@ impl crate::agent::runtime::RunRecorder for NoopRecorder {
         _: &crate::agent::runtime::ModelOutputFact,
     ) -> Result<crate::agent::message::AgentMessage, crate::agent::runtime::RecorderError> {
         Ok(crate::agent::message::AgentMessage::assistant_blocks(
-            crate::agent::message::MessageSender::new(
-                crate::agent::message::MessageSender::ASSISTANT,
-            ),
             Vec::new(),
         ))
     }
@@ -96,9 +107,6 @@ impl crate::agent::runtime::RunRecorder for NoopRecorder {
         _: String,
     ) -> Result<crate::agent::message::AgentMessage, crate::agent::runtime::RecorderError> {
         Ok(crate::agent::message::AgentMessage::assistant_blocks(
-            crate::agent::message::MessageSender::new(
-                crate::agent::message::MessageSender::ASSISTANT,
-            ),
             Vec::new(),
         ))
     }
@@ -108,9 +116,6 @@ impl crate::agent::runtime::RunRecorder for NoopRecorder {
         _: &[crate::agent::runtime::ToolResultFact],
     ) -> Result<crate::agent::message::AgentMessage, crate::agent::runtime::RecorderError> {
         Ok(crate::agent::message::AgentMessage::assistant_blocks(
-            crate::agent::message::MessageSender::new(
-                crate::agent::message::MessageSender::ASSISTANT,
-            ),
             Vec::new(),
         ))
     }
@@ -331,10 +336,51 @@ fn quiet_stream() -> GenerationEventStream {
 
 pub(crate) struct TestContextManager {
     messages: std::sync::Mutex<Vec<crate::agent::message::AgentMessage>>,
-    /// 最近一次组装请求里的额度：usage 的 max 从它来
+    /// 额度：随组装请求或 set_budget 进来，报告的分母从它来
     last_budget_tokens: std::sync::atomic::AtomicU32,
     /// 组装必定交回这句 Err（None = 正常组装）：替「装不下、不许发送」那条业务回报
     assemble_failure: Option<String>,
+}
+
+impl TestContextManager {
+    /// 空工具面的上下文：替身不装配，条目就是账上的消息
+    fn context_of_messages(&self) -> crate::agent::runtime::ModelContext {
+        crate::agent::runtime::ModelContext {
+            system: String::new(),
+            tool_set: crate::agent::tools::AgentToolSet::empty(),
+            entries: self
+                .messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned()
+                .map(crate::agent::runtime::ContextEntry::Message)
+                .collect(),
+        }
+    }
+
+    /// 报告按真实的口径拼：替身不估 token，分类全 0，只有额度与步数是真的
+    fn describe(
+        &self,
+        step: Option<u64>,
+        context: &crate::agent::runtime::ModelContext,
+    ) -> crate::agent::runtime::ContextReport {
+        let usage = crate::agent::runtime::UsageSamples {
+            max: self
+                .last_budget_tokens
+                .load(std::sync::atomic::Ordering::Relaxed),
+            ..Default::default()
+        };
+        crate::agent::runtime::ContextReport::describe(crate::agent::runtime::ReportInput {
+            step,
+            usage: &usage,
+            context,
+            system_source: crate::agent::runtime::SystemSource::Default,
+            history: crate::agent::runtime::CompactionHistory::default(),
+            summary_covered: None,
+            warnings: Vec::new(),
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -357,6 +403,18 @@ impl ContextManager for TestContextManager {
             .clone()
     }
 
+    async fn tagged(
+        &self,
+        kind: Option<&str>,
+        key: Option<&str>,
+    ) -> Vec<crate::agent::runtime::TaggedMessage> {
+        crate::agent::runtime::collect_tagged(
+            &self.messages.lock().unwrap_or_else(|e| e.into_inner()),
+            kind,
+            key,
+        )
+    }
+
     async fn clear(&self) {
         self.messages
             .lock()
@@ -367,7 +425,8 @@ impl ContextManager for TestContextManager {
     async fn assemble(
         &self,
         req: crate::agent::runtime::AssembleRequest,
-    ) -> Result<crate::agent::runtime::ModelContext, String> {
+        mode: crate::agent::runtime::AssemblyMode,
+    ) -> Result<crate::agent::runtime::Assembled, String> {
         if let Some(message) = &self.assemble_failure {
             return Err(message.clone());
         }
@@ -375,50 +434,19 @@ impl ContextManager for TestContextManager {
             req.context_budget_tokens,
             std::sync::atomic::Ordering::Relaxed,
         );
-        let tool_set = crate::agent::tools::AgentToolSet::resolve(
-            &req.tools,
-            &req.tool_names,
-            &req.agent_id,
-            req.context_policy.tool_schema_budget_tokens,
-        );
-        Ok(crate::agent::runtime::ModelContext {
+        // 与生产的管理器同一条路：工具表是循环算好随请求进来的，这里原样冻结进产物
+        let tool_set = (*req.tools).clone();
+        let context = crate::agent::runtime::ModelContext {
             system: String::new(),
             tool_set,
-            entries: self
-                .messages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .cloned()
-                .map(crate::agent::runtime::ContextEntry::Message)
-                .collect(),
-        })
-    }
-
-    async fn preview(
-        &self,
-        req: crate::agent::runtime::PreviewRequest,
-    ) -> Result<crate::agent::runtime::ContextPreview, String> {
-        let tool_set = crate::agent::tools::AgentToolSet::resolve(
-            &req.tools,
-            &req.tool_names,
-            &req.agent_id,
-            req.context_policy.tool_schema_budget_tokens,
-        );
-        Ok(crate::agent::runtime::ContextPreview {
-            context: crate::agent::runtime::ModelContext {
-                system: String::new(),
-                tool_set,
-                entries: self
-                    .messages
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .cloned()
-                    .map(crate::agent::runtime::ContextEntry::Message)
-                    .collect(),
-            },
-            usage: crate::agent::runtime::UsageSamples::default(),
+            entries: self.context_of_messages().entries,
+        };
+        let is_step = matches!(mode, crate::agent::runtime::AssemblyMode::Step { .. });
+        let step = is_step.then_some(req.step);
+        let report = self.describe(step, &context);
+        Ok(crate::agent::runtime::Assembled {
+            context: is_step.then_some(context),
+            report,
         })
     }
 
@@ -434,20 +462,18 @@ impl ContextManager for TestContextManager {
         }
     }
 
-    async fn take_stalled_notice(&self) -> Option<String> {
-        None
+    async fn reconfigure(&self, _: ContextManagerConfig) {}
+
+    async fn set_budget(&self, context_budget_tokens: u32) {
+        self.last_budget_tokens
+            .store(context_budget_tokens, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    async fn report(&self) -> crate::agent::runtime::ContextReport {
+        self.describe(None, &self.context_of_messages())
     }
 
     async fn record_usage(&self, _: crate::model::vocabulary::Usage) {}
-
-    async fn usage(&self) -> crate::agent::runtime::UsageSamples {
-        crate::agent::runtime::UsageSamples {
-            max: self
-                .last_budget_tokens
-                .load(std::sync::atomic::Ordering::Relaxed),
-            ..Default::default()
-        }
-    }
 }
 
 /// 上下文管理器出生工厂的替身：按出生输入造一个替身
@@ -457,6 +483,7 @@ impl crate::agent::runtime::ContextManagerFactory for TestContextFactory {
     fn create(
         &self,
         init: crate::agent::runtime::ContextManagerInit,
+        _: crate::agent::runtime::ContextShared,
     ) -> crate::agent::runtime::ContextHandle {
         Arc::new(TestContextManager {
             messages: std::sync::Mutex::new(init.initial_context),
@@ -473,6 +500,7 @@ impl crate::agent::runtime::ContextManagerFactory for FailingAssembleFactory {
     fn create(
         &self,
         init: crate::agent::runtime::ContextManagerInit,
+        _: crate::agent::runtime::ContextShared,
     ) -> crate::agent::runtime::ContextHandle {
         Arc::new(TestContextManager {
             messages: std::sync::Mutex::new(init.initial_context),
@@ -503,43 +531,140 @@ pub(crate) fn probe_registry() -> crate::agent::tools::ToolRegistry {
 //
 // 返回可辨认的 token。内核测试守机制（哪段进了 system、通知发没发）；
 // 措辞的逐字守卫与折叠统计在业务侧（DefaultPrompt 的用例）。
-// trait 的方法必须全部实现是语言规定，这里一律一行 token——不是产品文案的副本
 
 #[derive(Default)]
 pub(crate) struct TestPrompt;
-impl TestPrompt {
-    pub(crate) fn placeholder_factory() -> impl Fn(&str) -> String {
-        move |tool_use_id| Self.lost_result_placeholder(tool_use_id)
-    }
 
-    pub(crate) fn lost_result_placeholder(&self, tool_use_id: &str) -> String {
-        format!("<lost-result:{tool_use_id}>")
-    }
+impl TestPrompt {
+    /// 折叠之后顶上的那一行：折叠与组装的用例拿它比对
+    pub(crate) const REPEAT_RESULT_STUB: &'static str = "<repeat-result:见上文>";
 }
 
-impl crate::agent::loop_prompt::LoopPrompt for TestPrompt {
-    fn tool_calls_incomplete(&self, errors: &str) -> String {
-        format!("<tool-calls-incomplete:{errors}>")
-    }
-
-    fn cancelled_tool_result(&self) -> String {
-        "<cancelled-tool-result>".into()
-    }
-
-    fn stop_hook_block(&self, reason: &str) -> String {
-        format!("<stop-hook-block:{reason}>")
-    }
-
-    fn budget_exceeded(&self, cap: u64) -> String {
-        format!("<budget-exceeded:{cap}>")
-    }
-
-    fn tools_changed(&self, added: &[String], removed: &[String]) -> String {
-        format!(
-            "<tools-changed:+{}:-{}>",
-            added.join(","),
-            removed.join(",")
-        )
+impl Prompt for TestPrompt {
+    fn text(&self, text: PromptText<'_>) -> String {
+        match text {
+            // ─── 内核时机 ────────────────────────────────────────────
+            PromptText::ToolCallsIncomplete { errors } => {
+                format!("<tool-calls-incomplete:{errors}>")
+            }
+            PromptText::CancelledToolResult => "<cancelled-tool-result>".into(),
+            PromptText::StopHookBlock { reason } => format!("<stop-hook-block:{reason}>"),
+            PromptText::BudgetExceeded { cap } => format!("<budget-exceeded:{cap}>"),
+            PromptText::ToolsChanged { added, removed } => format!(
+                "<tools-changed:+{}:-{}>{}",
+                added
+                    .iter()
+                    .filter(|name| !removed.contains(name))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(","),
+                removed
+                    .iter()
+                    .filter(|name| !added.contains(name))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(","),
+                {
+                    let updated: Vec<&String> =
+                        added.iter().filter(|name| removed.contains(name)).collect();
+                    if updated.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "<updated:{}>",
+                            updated
+                                .iter()
+                                .map(|name| name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        )
+                    }
+                }
+            ),
+            PromptText::UnknownTool { name, available } => {
+                format!("<unknown-tool:{name}:{}>", available.join(","))
+            }
+            PromptText::RepeatResultStub => Self::REPEAT_RESULT_STUB.to_string(),
+            PromptText::LostResultPlaceholder { tool_use_id } => {
+                format!("<lost-result:{tool_use_id}>")
+            }
+            // ─── 装配 ────────────────────────────────────────────────
+            PromptText::MainIdentity { working_dir } => {
+                format!("<main-identity:{}>", working_dir.display())
+            }
+            PromptText::SubAgentIdentity {
+                parent,
+                task_summary,
+            } => {
+                format!("<sub-agent-identity:{parent}:{task_summary}>")
+            }
+            PromptText::CopyIdentity {
+                origin,
+                task_summary,
+            } => {
+                format!("<copy-identity:{origin}:{task_summary}>")
+            }
+            PromptText::Rules => "<rules>".into(),
+            PromptText::OverrideRules => "<override-rules>".into(),
+            PromptText::Safety => "<safety>".into(),
+            PromptText::ToolsSection { guides } => format!(
+                "<tools-section:{}>",
+                guides
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            PromptText::FolderDoc { entries, truncated } => {
+                format!("<folder-doc:{}:{truncated}>", entries.len())
+            }
+            PromptText::EnvironmentBlock { snapshot } => {
+                format!("<environment-block:{}>", snapshot.working_dir)
+            }
+            PromptText::EnvironmentUpdate { snapshot } => {
+                format!("<environment-update:{}>", snapshot.working_dir)
+            }
+            PromptText::NoVisionSupport => "<no-vision-support>".into(),
+            PromptText::CompactStalled => "<compact-stalled>".into(),
+            PromptText::SourcesDeferred { sources } => {
+                format!("<sources-deferred:{}>", sources.join(","))
+            }
+            PromptText::ContextOverflow { overflow } => format!(
+                "<context-overflow:{}/{}>",
+                overflow.used_tokens, overflow.budget_tokens
+            ),
+            PromptText::FoldDigest { digest } => {
+                format!("<fold-digest:{}>", digest.dropped_results)
+            }
+            PromptText::SummaryRequest => "<summary-request>".into(),
+            PromptText::SummaryRecentFiles { files } => {
+                format!("<summary-recent-files:{}>", files.join(","))
+            }
+            PromptText::EarlierSummary { summary } => format!("<earlier-summary:{summary}>"),
+            PromptText::ReportChannelName => "<report-channel>".into(),
+            // ─── 通知与拒绝 ──────────────────────────────────────────
+            PromptText::FileNotRead => "<file-not-read>".into(),
+            PromptText::FileModifiedSinceRead => "<file-modified-since-read>".into(),
+            PromptText::FileRangeUnseen { ranges } => format!(
+                "<file-range-unseen:{}>",
+                ranges
+                    .iter()
+                    .map(|(start, end)| format!("{start}-{end}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            PromptText::SubAgentState { state } => format!("<sub-agent-state:{state:?}>"),
+            PromptText::TaskInterruption { running } => {
+                format!("<task-interruption:{}>", running.len())
+            }
+            PromptText::TaskProgress { elapsed, tail } => {
+                format!("<task-progress:{elapsed}:{tail}>")
+            }
+            PromptText::TaskAttention { elapsed, tail } => {
+                format!("<task-attention:{elapsed}:{tail}>")
+            }
+            PromptText::TaskTimedOut { summary } => format!("<task-timed-out:{summary}>"),
+        }
     }
 }
 
@@ -852,6 +977,7 @@ pub(crate) fn test_capabilities(
         },
         thinking_levels: Vec::new(),
         cost: crate::model::model_capabilities::ModelCost::default(),
+        tool_updates: crate::model::model_capabilities::ToolUpdateSupport::None,
     }
 }
 
@@ -898,87 +1024,4 @@ impl crate::agent::runtime::ModelSelector for TestSelector {
             }),
         }
     }
-}
-
-// ─── provider 投影用的图片 ──────────────────────────────────
-
-/// 一张 1×1 的 png。投影函数吃真实文件路径，所以测试必须把它落盘。
-const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
-/// 在独占的临时目录里写一张 1×1 png，返回目录与图片路径。
-///
-/// 调用方必须把目录绑到变量上并活到测试结尾，否则图片会在投影读取之前被删掉。
-/// 用独占目录而不是固定文件名：并行跑测试时固定名字会互相覆盖，还留下永不清理的垃圾。
-pub(crate) fn write_test_png(name: &str) -> (tempfile::TempDir, String) {
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(ONE_PIXEL_PNG)
-        // 常量是编译期固定的合法 base64，解码只可能成功
-        .expect("ONE_PIXEL_PNG 不是合法 base64");
-    let dir = tempfile::tempdir().expect("系统临时目录不可用，投影测试无法落盘");
-    let path = dir.path().join(name);
-    std::fs::write(&path, bytes).expect("临时目录不可写，投影测试无法落盘");
-    let shown = path.to_string_lossy().into_owned();
-    (dir, shown)
-}
-
-// ─── 假模型服务 ────────────────────────────────────────────────
-
-/// 起一个只应答一次的假模型服务：收下一条 HTTP 请求，按事件流回给定的正文，
-/// 把请求原文交回来。三个协议适配器靠它断言「真发出去的请求体」。
-/// 交回 base_url 与收请求的任务（任务结束时给出请求原文）
-pub(crate) async fn capture_request(
-    body: &'static str,
-) -> (String, tokio::task::JoinHandle<String>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("测试用的本机端口可绑定");
-    let addr = listener.local_addr().expect("已绑定的端口有地址");
-    let server = tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.expect("模型客户端会连上来");
-        let mut request = Vec::new();
-        let mut buf = [0u8; 4096];
-        while !request_is_complete(&request) {
-            let n = sock.read(&mut buf).await.expect("读取请求");
-            if n == 0 {
-                break;
-            }
-            request.extend_from_slice(&buf[..n]);
-        }
-        // 事件流解析器按 content-type 认流：按 text/event-stream 回，正文照给
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        sock.write_all(response.as_bytes()).await.expect("写回响应");
-        String::from_utf8_lossy(&request).into_owned()
-    });
-    (format!("http://{addr}"), server)
-}
-
-/// 请求读全了：头部收尾的空行在，且正文长度达到 Content-Length 声明值
-pub(crate) fn request_is_complete(raw: &[u8]) -> bool {
-    let Some(split) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
-        return false;
-    };
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let declared = head.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if !name.eq_ignore_ascii_case("content-length") {
-            return None;
-        }
-        value.trim().parse::<usize>().ok()
-    });
-    raw.len() - split - 4 >= declared.unwrap_or(0)
-}
-
-/// 请求原文里的 JSON 正文（头部收尾的空行之后那一段）
-pub(crate) fn request_body(request: &str) -> serde_json::Value {
-    let (_, body) = request
-        .split_once("\r\n\r\n")
-        .expect("假服务端收到的请求带头部收尾的空行");
-    serde_json::from_str(body).expect("请求体是 JSON")
 }

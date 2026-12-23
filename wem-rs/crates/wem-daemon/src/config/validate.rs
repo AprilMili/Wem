@@ -5,7 +5,9 @@
 //! 可以写）才是两端共享的，在 wem_protocol::settings。
 
 use wem_agent::agent::tools::ToolRegistry;
-use wem_protocol::settings::{HarnessConfigTable, MASKED_KEY_PREFIX, McpServerConfig};
+use wem_protocol::settings::{
+    ContextManagerConfig, HarnessConfigTable, MASKED_KEY_PREFIX, McpServerConfig,
+};
 
 /// 每条规则挡什么写在它的报错文案里，用户看得见的那一份才是唯一的一份。
 pub(crate) fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
@@ -109,6 +111,21 @@ pub(crate) fn is_masked_key(key: &str) -> bool {
     key.starts_with(MASKED_KEY_PREFIX)
 }
 
+// ─── 上下文管理器的配置 ──────────────────────────────────────────
+
+/// 压缩线的范围。下限：压完要落到窗口一半以下才算压成，线比一半还低就永远压不回
+/// 线下，压不动计数会把自动压缩停掉；上限：给硬上限留余量，贴着上限的线等于
+/// 超窗才压
+pub(crate) fn validate_context_config(config: &ContextManagerConfig) -> Result<(), String> {
+    let threshold = config.compact_threshold;
+    if !(0.5..=0.95).contains(&threshold) {
+        return Err(format!(
+            "[agent].context 的 compact_threshold={threshold} 越界：允许 0.5–0.95"
+        ));
+    }
+    Ok(())
+}
+
 // ─── harness 配置 ────────────────────────────────────────────────
 
 /// harness 配置表校验：越界与未知名当场拒，文案点名「哪个配置、哪个字段、允许范围」。
@@ -121,13 +138,6 @@ pub(crate) fn validate_harness_configs(
         let name = name.trim();
         if name.is_empty() {
             return Err("harness 配置的名字不能为空".to_string());
-        }
-        if let Some(threshold) = config.compact_threshold
-            && !(0.5..=0.95).contains(&threshold)
-        {
-            return Err(format!(
-                "harness 配置「{name}」的 compact_threshold={threshold} 越界：允许 0.5–0.95"
-            ));
         }
         if let Some(tools) = &config.tools {
             for tool in tools {
@@ -158,7 +168,10 @@ pub(crate) fn validate_harness_configs(
 
 #[cfg(test)]
 mod tests {
-    use super::{McpServerConfig, validate_harness_configs, validate_mcp_servers};
+    use super::{
+        ContextManagerConfig, McpServerConfig, validate_context_config, validate_harness_configs,
+        validate_mcp_servers,
+    };
     use wem_agent::agent::tools::ToolRegistry;
     use wem_protocol::settings::HarnessConfigTable;
 
@@ -280,16 +293,20 @@ mod tests {
 
     /// 越界的报错要点名「配置名 + 字段 + 允许范围」
     #[test]
-    fn out_of_range_harness_config_fields_are_rejected_by_name() {
-        let registry = tool_registry();
-        let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
-            "lax": { "compact_threshold": 0.99 }
-        }))
-        .expect("parse harness configs");
-        let error = validate_harness_configs(&table, &registry).expect_err("越界必须拒");
-        assert!(error.contains("lax"), "{error}");
-        assert!(error.contains("compact_threshold"), "{error}");
+    fn out_of_range_context_fields_are_rejected_by_name() {
+        let config = ContextManagerConfig {
+            compact_threshold: 0.99,
+            ..ContextManagerConfig::default()
+        };
+        let error = validate_context_config(&config).expect_err("越界必须拒");
+        assert!(error.contains("[agent].context"), "{error}");
+        assert!(error.contains("compact_threshold=0.99"), "{error}");
         assert!(error.contains("0.5–0.95"), "{error}");
+
+        assert_eq!(
+            validate_context_config(&ContextManagerConfig::default()),
+            Ok(())
+        );
     }
 
     /// 工具名必须在注册表里（别名也算）：写错名字当场点名
@@ -336,17 +353,18 @@ mod tests {
         assert!(error.contains("prompt"), "{error}");
     }
 
-    /// 装得上的那一套字段：模型、工具、角色说明、预算、压缩线、压缩策略全写齐也通过
+    /// 装得上的那一套字段：模型、思考档、工具、角色说明、预算全写齐也通过（思考档是
+    /// 闭合枚举，非法值在解文件那一步就拒；模型支不支持留给生效时的夹取与自检）
     #[test]
     fn a_fully_wired_harness_config_passes() {
         let registry = tool_registry();
         let table: HarnessConfigTable = serde_json::from_value(serde_json::json!({
             "reviewer": {
                 "model": "mock-2",
+                "thinking": "high",
                 "tools": ["read_file", "grep"],
                 "prompt": "只读评审：只看，不改。",
-                "budget_tokens": 40000,
-                "compact_threshold": 0.6
+                "budget_tokens": 40000
             }
         }))
         .expect("parse harness configs");

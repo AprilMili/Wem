@@ -119,7 +119,7 @@ impl Tool for SpawnAgent {
             Err(e) => return ToolResult::error(e),
         };
         let ctrl = &self.control;
-        // 派发归属主 agent：子 agent 的工具面里没有 spawn（tool_surface），
+        // 派发归属主 agent：子 agent 的出生名单里没有 spawn（tool_allowlist），
         // 这里是那条约束能被读到的最后一道说明
         if ctx.ident.agent_id != crate::agent::sessions::MAIN_AGENT_ID {
             return ToolResult::error(
@@ -476,7 +476,7 @@ pub struct SendToMain {
 #[async_trait]
 impl Tool for SendToMain {
     fn name(&self) -> &str {
-        crate::agent::sessions::tool_surface::RETURN_CHANNEL
+        crate::agent::sessions::tool_allowlist::RETURN_CHANNEL
     }
 
     fn description(&self) -> &str {

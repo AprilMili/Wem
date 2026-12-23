@@ -4,13 +4,17 @@
 //! 顺序消费，行号视图（从第 1 行开始、按行分页）在这里不合用：一次往后的续读
 //! 要按「上一趟读到哪儿」接上，而一段日志的行长度与正文字数是两回事。字符计数
 //! 让每次读回多少正文可预期，也让续读位置只有一个数要说。
+//! 读到的那一段记成 artifact.seen（字符区间）：它是产物不是工作区文件，不进
+//! 文件守卫的账，单独一个种类，不与 file.seen 的行区间混。
 
 use std::path::Path;
 
 use crate::agent::tools::ToolContext;
+use crate::agent::tools::file_facts::{Seen, content_version};
 use crate::agent::tools::result::{SPILL_PREVIEW_CHARS, spill_limit_chars};
+use wem_agent_core::model::vocabulary::ARTIFACT_SEEN;
 
-use super::lines::{FileSection, record_read};
+use super::lines::FileSection;
 
 /// 不显式传 limit 时一次读回的字符数：与落盘预览同量。模型读 artifact 是为了看
 /// 预览之后的那一段，给它一个预览的量，与它本来能看到的正文相当
@@ -20,7 +24,6 @@ const DEFAULT_ARTIFACT_CHARS: usize = SPILL_PREVIEW_CHARS;
 /// limit 是本次最多读多少字符（缺省 DEFAULT_ARTIFACT_CHARS）。返回值末尾写明
 /// 读了哪一段、共多少字符、接着读传什么 offset。
 pub(super) async fn read_artifact(
-    tracker: &crate::agent::storage::FileReadTracker,
     ctx: &ToolContext,
     path: &Path,
     offset: Option<usize>,
@@ -29,14 +32,13 @@ pub(super) async fn read_artifact(
     let content = tokio::fs::read_to_string(path)
         .await
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-    record_read(tracker, ctx, path, content.len() as u64, &content);
     let total = content.chars().count();
     let start = offset.unwrap_or(1).max(1).saturating_sub(1); // 1-based → 0-based
     if start >= total {
-        return Ok(FileSection {
-            text: format!("(empty range: artifact has {total} chars)\n"),
-            images: Vec::new(),
-        });
+        return Ok(FileSection::text(
+            format!("(empty range: artifact has {total} chars)\n"),
+            None,
+        ));
     }
     // 一次读的量不超过「一条结果能占的量」：再多也会在组装出口被切掉，模型拿不到，
     // 只白占一次往返。下限 1：limit=0 会让续读建议原地打转
@@ -66,9 +68,15 @@ pub(super) async fn read_artifact(
             end
         ));
     }
+    let seen = Seen::ranged(content_version(content.as_bytes()), vec![[start + 1, end]]).tag(
+        ARTIFACT_SEEN,
+        path,
+        &ctx.env.working_dir,
+    );
     Ok(FileSection {
         text,
         images: Vec::new(),
+        seen: Some(seen),
     })
 }
 
@@ -112,19 +120,19 @@ mod tests {
         // 前 5 个字符单字节、后 5 个字符三字节：字节范围与字符范围在边界上必然不同
         let body = format!("{}{}", "a".repeat(5), "中".repeat(5));
         let (_work_dir, _sessions_root, ctx, path) = artifact_file(&body);
-        let tracker = std::sync::Arc::new(crate::agent::storage::FileReadTracker::new());
 
-        let section = read_artifact(tracker.as_ref(), &ctx, &path, Some(4), Some(3))
-            .await
-            .unwrap();
+        let section = read_artifact(&ctx, &path, Some(4), Some(3)).await.unwrap();
 
         assert_eq!(
             section.text,
             "aa中\n(read chars 4-6 of 10; use offset=7 to continue)\n"
         );
-        let tail = read_artifact(tracker.as_ref(), &ctx, &path, Some(9), None)
-            .await
-            .unwrap();
+        // 读到的字符区间记成 artifact.seen：key 是产物路径，不是工作区文件
+        let seen: Seen =
+            serde_json::from_value(section.seen.expect("读到内容就贴标签").data).unwrap();
+        assert_eq!(seen.ranges, Some(vec![[4, 6]]));
+        assert_eq!(seen.version, content_version(body.as_bytes()));
+        let tail = read_artifact(&ctx, &path, Some(9), None).await.unwrap();
         assert_eq!(
             tail.text,
             "中中\n(read chars 9-10 of 10; end of artifact)\n"
@@ -136,15 +144,10 @@ mod tests {
     #[tokio::test]
     async fn out_of_range_offset_and_zero_limit_still_guide_the_model() {
         let (_work_dir, _sessions_root, ctx, path) = artifact_file("0123456789");
-        let tracker = std::sync::Arc::new(crate::agent::storage::FileReadTracker::new());
 
-        let past_end = read_artifact(tracker.as_ref(), &ctx, &path, Some(11), None)
-            .await
-            .unwrap();
+        let past_end = read_artifact(&ctx, &path, Some(11), None).await.unwrap();
         assert_eq!(past_end.text, "(empty range: artifact has 10 chars)\n");
-        let zero_limit = read_artifact(tracker.as_ref(), &ctx, &path, Some(1), Some(0))
-            .await
-            .unwrap();
+        let zero_limit = read_artifact(&ctx, &path, Some(1), Some(0)).await.unwrap();
         assert_eq!(
             zero_limit.text,
             "0\n(read chars 1-1 of 10; use offset=2 to continue)\n"

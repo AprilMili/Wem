@@ -1,4 +1,4 @@
-use crate::model::vocabulary::ToolArtifactRef;
+use crate::model::vocabulary::{Tag, ToolArtifactRef};
 use serde::{Deserialize, Serialize};
 
 use super::artifact_store::ArtifactStore;
@@ -60,6 +60,11 @@ pub struct ToolResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     pub outcome: Outcome,
+    /// 工具交回的机器可读事实（见 vocabulary 的 tag）。记录器把每条结果的标签
+    /// 放进它那个 ToolResult 块，随消息落盘与重放；错误结果也可以带——失败的事实
+    /// 也是事实，贴不贴由工具决定
+    #[serde(default)]
+    pub tags: Vec<Tag>,
 }
 
 impl ToolResult {
@@ -71,6 +76,7 @@ impl ToolResult {
             from_artifact: false,
             task_id: None,
             outcome: Outcome::Done { bad: false },
+            tags: Vec::new(),
         }
     }
     /// 工具没干成（参数错、内部异常）——计入连续失败保护
@@ -82,6 +88,7 @@ impl ToolResult {
             from_artifact: false,
             task_id: None,
             outcome: Outcome::Fault,
+            tags: Vec::new(),
         }
     }
     pub fn denied(content: impl Into<String>) -> Self {
@@ -92,6 +99,7 @@ impl ToolResult {
             from_artifact: false,
             task_id: None,
             outcome: Outcome::Denied,
+            tags: Vec::new(),
         }
     }
     /// 干完了但结果不好：给模型标红，不计入连续失败保护
@@ -103,6 +111,7 @@ impl ToolResult {
             from_artifact: false,
             task_id: None,
             outcome: Outcome::Done { bad: true },
+            tags: Vec::new(),
         }
     }
     /// 文字 + 图片的成功结果（图片路径相对/绝对均可，投影时按绝对路径读）
@@ -114,11 +123,17 @@ impl ToolResult {
             from_artifact: false,
             task_id: None,
             outcome: Outcome::Done { bad: false },
+            tags: Vec::new(),
         }
     }
     /// 记下这次调用转成的后台任务 id（只有后台化的工具结果才有）
     pub fn with_task_id(mut self, task_id: Option<String>) -> Self {
         self.task_id = task_id;
+        self
+    }
+    /// 贴上事实标签：随结果消息落盘，成为账上「模型看过什么」的依据
+    pub fn with_tags(mut self, tags: Vec<Tag>) -> Self {
+        self.tags = tags;
         self
     }
     /// 给模型看的错误标记
@@ -326,6 +341,17 @@ mod tests {
                 .task_id
                 .as_deref(),
             Some("t-1")
+        );
+    }
+
+    /// 标签默认为空，贴上的原样带着；错误结果也可以带（失败的事实也是事实）
+    #[test]
+    fn tags_default_to_empty_and_ride_along_on_any_outcome() {
+        let tag = crate::model::vocabulary::Tag::new("probe.seen", "a", serde_json::json!(1));
+        assert!(ToolResult::ok("done").tags.is_empty());
+        assert_eq!(
+            ToolResult::error("boom").with_tags(vec![tag.clone()]).tags,
+            vec![tag]
         );
     }
 }

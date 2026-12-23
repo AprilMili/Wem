@@ -6,6 +6,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use wem_agent::agent::SessionRegistry;
+use wem_agent::agent::events::AgentUpdate;
 use wem_agent::agent::events::event_stream::SequencedUpdate;
 use wem_protocol::wire::rpc::notifications;
 
@@ -15,28 +16,24 @@ use crate::api::wire::stream::sink::{SendOutcome, WsSink, notify};
 
 // ─── 事件转发 ───────────────────────────────────────────────────
 
-/// 单个 Agent 订阅的转发任务。
+/// 单个 Agent 订阅的转发任务。内核的 ContextChanged 只说「变了」：同一代的信号只
+/// 查一次报告、推一次，小数字由 agent_stream_event 补上
 pub(super) async fn forward_agent_events(
     mut events: broadcast::Receiver<SequencedUpdate>,
     watermark: SnapshotWatermark,
     replay: Vec<SequencedUpdate>,
+    sessions: Arc<SessionRegistry>,
     session_id: String,
     agent_id: String,
     sink: WsSink,
     closed: CancellationToken,
 ) {
+    // 最近推过的上下文代数：同一代再来的信号不查也不推
+    let mut pushed_context_generation: Option<u64> = None;
     // 先把断线期间没看到的事件按序补上，再接实时流。两段之间不丢不重：订阅在取
     // 补发内容之前就建立了，重叠的那部分由水位挡掉
     for event in replay {
-        if matches!(
-            notify(
-                &sink,
-                notifications::AGENT_EVENT,
-                &agent_stream_event(&event)
-            )
-            .await,
-            SendOutcome::Closed
-        ) {
+        if !forward_one(&sessions, &event, &mut pushed_context_generation, &sink).await {
             return;
         }
     }
@@ -47,11 +44,8 @@ pub(super) async fn forward_agent_events(
                     if watermark.covers(&event) {
                         continue;
                     }
-                    if matches!(
-                        notify(&sink, notifications::AGENT_EVENT, &agent_stream_event(&event))
-                            .await,
-                        SendOutcome::Closed
-                    ) {
+                    if !forward_one(&sessions, &event, &mut pushed_context_generation, &sink).await
+                    {
                         break;
                     }
                 }
@@ -80,6 +74,29 @@ pub(super) async fn forward_agent_events(
             _ = closed.cancelled() => break,
         }
     }
+}
+
+/// 推一条内核更新。同代的 ContextChanged 已经推过就跳过；查不到报告的信号没有帧可推。
+/// 返回 false = 连接已断，转发任务该退出
+async fn forward_one(
+    sessions: &SessionRegistry,
+    event: &SequencedUpdate,
+    pushed_context_generation: &mut Option<u64>,
+    sink: &WsSink,
+) -> bool {
+    if let AgentUpdate::ContextChanged { generation } = &event.update {
+        if *pushed_context_generation == Some(*generation) {
+            return true;
+        }
+        *pushed_context_generation = Some(*generation);
+    }
+    let Some(frame) = agent_stream_event(sessions, event).await else {
+        return true;
+    };
+    !matches!(
+        notify(sink, notifications::AGENT_EVENT, &frame).await,
+        SendOutcome::Closed
+    )
 }
 
 pub(super) async fn forward_session_metadata(
@@ -159,6 +176,17 @@ mod tests {
     use wem_agent::agent::events::event_stream::SequencedUpdate;
     use wem_protocol::wire::agent::event::AgentStreamEvent;
 
+    /// 一台只用来喂转发任务的注册表：事件不经过会话，但签名要它
+    fn idle_hub() -> (
+        tempfile::TempDir,
+        std::sync::Arc<wem_agent::agent::SessionRegistry>,
+    ) {
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        // 目录绑在元组里活到用例结尾：注册表的路径指向它
+        let sessions = hub_with_db(data_root.path());
+        (data_root, sessions)
+    }
+
     fn stream_event(epoch: &str, seq: u64) -> SequencedUpdate {
         SequencedUpdate {
             scope_id: "s".into(),
@@ -178,10 +206,12 @@ mod tests {
         let (events_tx, events_rx) = broadcast::channel(8);
         let (sink, mut outbox) = mpsc::channel(8);
         let closed = CancellationToken::new();
+        let (_data_root, sessions) = idle_hub();
         let task = tokio::spawn(forward_agent_events(
             events_rx,
             SnapshotWatermark::new("e1".into(), 2),
             Vec::new(),
+            sessions,
             "s".into(),
             "main".into(),
             sink,
@@ -229,10 +259,12 @@ mod tests {
         let (events_tx, events_rx) = broadcast::channel(8);
         let (sink, mut outbox) = mpsc::channel(8);
         let closed = CancellationToken::new();
+        let (_data_root, sessions) = idle_hub();
         let task = tokio::spawn(forward_agent_events(
             events_rx,
             SnapshotWatermark::new("e1".into(), 2),
             vec![stream_event("e1", 1), stream_event("e1", 2)],
+            sessions,
             "s".into(),
             "main".into(),
             sink,
@@ -262,7 +294,7 @@ mod tests {
         let data_root = tempfile::tempdir().expect("系统临时目录不可用");
         let sessions = hub_with_db(data_root.path());
         let id = sessions
-            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentRecord::default())
             .expect("建会话");
         let events = sessions
             .subscribe_agent_events(&id, "main")
@@ -276,6 +308,7 @@ mod tests {
             events,
             SnapshotWatermark::new(epoch.clone(), stream.last_seq()),
             Vec::new(),
+            sessions.clone(),
             id.clone(),
             "main".into(),
             sink,
@@ -304,6 +337,74 @@ mod tests {
         let _ = task.await;
     }
 
+    fn frame_params(frame: axum::extract::ws::Message) -> serde_json::Value {
+        let axum::extract::ws::Message::Text(text) = frame else {
+            panic!("应为文本帧");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).expect("JSON 帧");
+        value["params"]["event"].clone()
+    }
+
+    /// 同一代的 ContextChanged 只查一次、推一次：第二个信号不产生帧，后面的事件照常
+    /// 转发；推出去的那一帧带着查来的小数字（刚建的会话没有额度：预算 0、没有采样）
+    #[tokio::test]
+    async fn the_same_context_generation_is_pushed_once() {
+        let data_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let sessions = hub_with_db(data_root.path());
+        let id = sessions
+            .create_session(wem_agent::agent::config::AgentRecord::default())
+            .expect("建会话");
+        let events = sessions
+            .subscribe_agent_events(&id, "main")
+            .await
+            .expect("订阅主 agent");
+        let stream = sessions.get_event_sender(&id).expect("事件流");
+        let (sink, mut outbox) = mpsc::channel(8);
+        let closed = CancellationToken::new();
+        let task = tokio::spawn(forward_agent_events(
+            events,
+            SnapshotWatermark::new(stream.epoch().to_string(), stream.last_seq()),
+            Vec::new(),
+            sessions.clone(),
+            id.clone(),
+            "main".into(),
+            sink,
+            closed.clone(),
+        ));
+
+        stream.send(AgentUpdate::ContextChanged { generation: 7 });
+        stream.send(AgentUpdate::ContextChanged { generation: 7 });
+        stream.send(AgentUpdate::TextDelta {
+            text: "后续事件".into(),
+        });
+
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(2), outbox.recv())
+            .await
+            .expect("应推上下文信号")
+            .expect("通道开");
+        assert_eq!(
+            frame_params(changed),
+            serde_json::json!({
+                "type": "context_changed",
+                "generation": 7,
+                "used": { "total": 0, "system": 0, "environment": 0, "tools": 0, "summary": 0, "messages": 0 },
+                "budget_tokens": 0,
+                "compact": "idle",
+            })
+        );
+        let text = tokio::time::timeout(std::time::Duration::from_secs(2), outbox.recv())
+            .await
+            .expect("同代的第二个信号跳过之后，后面的事件照常转发")
+            .expect("通道开");
+        assert_eq!(frame_params(text)["type"], "text_delta");
+        assert!(
+            outbox.try_recv().is_err(),
+            "同代的第二个 ContextChanged 不产生帧"
+        );
+        closed.cancel();
+        let _ = task.await;
+    }
+
     /// 名册的转发同理：会话回到内存时推一次全量，还挂着的订阅者据此对齐
     ///（卸载期间子 Agent 以休眠态恢复，状态与卸载前不同）
     #[tokio::test]
@@ -311,7 +412,7 @@ mod tests {
         let data_root = tempfile::tempdir().expect("系统临时目录不可用");
         let sessions = hub_with_db(data_root.path());
         let id = sessions
-            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentRecord::default())
             .expect("建会话");
         let metadata = sessions
             .subscribe_session_metadata(&id)

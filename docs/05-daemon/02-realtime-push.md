@@ -17,7 +17,7 @@ flowchart LR
     writer --> socket["唯一 socket 写者"]
 ```
 
-- Session 订阅只负责元数据：roster、排队输入、工具面代际。
+- Session 订阅只负责元数据：roster、排队输入。
 - Agent 订阅只负责一个 Agent 的过程流；主 Agent 和子 Agent 互不串流。
 - 每条连接可订阅多个 Agent；断线后由客户端重建订阅。
 - daemon 没有「所有会话全局广播」；未订阅的数据不会进入这条连接。
@@ -31,10 +31,12 @@ flowchart LR
 历史尾部和 history cursor
 stream_epoch 与 last_seq
 完整 pending approval / question
-usage 与 last_run
+usage（最近一次上报、占用与预算，取自上下文报告）与 last_run
 ```
 
 `AgentStreamEvent` 在线事件带 `session_id`、`agent_id`、`epoch`、`seq`。序号在同一纪元内单调。纪元只在流被新建时换：会话闲置卸载再重建时事件流被原样认领，纪元不变、序号接着走（订阅归连接，不随会话对象消亡），所以序号缺口只来自断线或丢帧。
+
+内核的 `ContextChanged` 只带代数。转发任务收到后查一次这个成员的上下文报告，把占用的分类、预算与压缩状态补进 `context_changed` 事件；同一代的信号只查一次、推一次，查不到报告的信号没有帧可推（`api/wire/stream/subscription/forward.rs`、`api/wire/projection/events.rs`）。
 
 快照和事件流之间不留缝：订阅时先挂上转发任务，再取快照，取完把「同一 `epoch` 且 `seq` 不超过快照水位」的事件丢掉（`api/wire/stream/subscription/watermark.rs` 的 `SnapshotWatermark`）。顺序是先接住、再按水位去重，不是先丢一段再补。
 
@@ -74,6 +76,6 @@ usage 与 last_run
 ## 通知分工
 
 - `agent.event`：已订阅 Agent 的过程流；
-- `session.metadata`：已订阅 Session 的 roster、队列和 工具面代际；
+- `session.metadata`：已订阅 Session 的 roster 与队列；
 - `agent.error`：会话级错误，包括 `session.send` 受理后的启动失败和广播丢帧后让客户端重取状态的提示；
 - 知识库变更由 `document.changed` / `document.deleted` 承载，带着工作空间的句柄和文档 ID。接口处理完一次改动会发，监听扫出磁盘上的变化也会发。

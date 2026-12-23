@@ -1,4 +1,4 @@
-//! 产品的模型路由：拿模型目录快照加会话配置表回答「这一轮用哪个模型」。
+//! 产品的模型路由：拿模型目录快照加逐 agent 的会话级设置表回答「这一轮用哪个模型」。
 //!
 //! 目录热重载是整份快照换掉，这里持句柄就够：热重载后下一次问就是新表。
 
@@ -7,15 +7,15 @@ use std::sync::{Arc, LockResult, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuar
 
 use crate::agent::catalog::build::resolve_configured;
 use crate::agent::catalog::snapshot::{CatalogHandle, CatalogSnapshot, load};
-use crate::agent::config::AgentConfig;
+use crate::agent::config::SessionAgentSettings;
 use wem_agent_core::agent::runtime::{ModelSelector, ResolveFailure};
 use wem_agent_core::model::Model;
 
-/// 上一次给某个 agent 解析出的模型，连同它依据的两样事实（快照与配置）：
+/// 上一次给某个 agent 解析出的模型，连同它依据的两样事实（快照与设置）：
 /// 两者都没变就复用这个模型对象
 struct ResolvedOnce {
     snapshot: Arc<CatalogSnapshot>,
-    config: AgentConfig,
+    settings: SessionAgentSettings,
     model: Model,
 }
 
@@ -23,9 +23,9 @@ struct ResolvedOnce {
 pub struct ConfigSelector {
     /// 目录快照句柄：模型路由表随整份目录一起换，不另持一份可独立更新的副本
     catalog: CatalogHandle,
-    /// 逐 agent 的活配置（主 agent 的键是 main_agent_key(会话 id)）。路由按身份回答
+    /// 逐 agent 的活设置（主 agent 的键是 main_agent_key(会话 id)）。路由按身份回答
     /// 「这一轮用哪个模型」时读它；会话侧与这张表是同一份 Arc
-    configs: AgentConfigTable,
+    settings: AgentSettingsTable,
     /// 主 agent 在表里的键（业务约定：main_agent_key(会话 id)）。内核传空串
     /// 表示「主 agent」，这里换成表里的键
     main_key: String,
@@ -35,39 +35,39 @@ pub struct ConfigSelector {
     resolved: Mutex<HashMap<String, ResolvedOnce>>,
 }
 
-/// 逐 agent 的活配置表：会话创建/派发时写入，`/model`（含思考档）与配置
+/// 逐 agent 的活设置表：会话创建/派发时写入，`/model`（含思考档）与设置
 /// 更新处改写；路由与界面投影都读它。会话与路由器共享同一份
 #[derive(Clone, Default)]
-pub struct AgentConfigTable(Arc<RwLock<HashMap<String, AgentConfig>>>);
+pub struct AgentSettingsTable(Arc<RwLock<HashMap<String, SessionAgentSettings>>>);
 
-impl AgentConfigTable {
+impl AgentSettingsTable {
     /// 空表（装配点建会话时调用一次，之后与 Session 共享同一份）
     pub fn empty() -> Self {
         Self::default()
     }
 
-    pub fn read(&self) -> LockResult<RwLockReadGuard<'_, HashMap<String, AgentConfig>>> {
+    pub fn read(&self) -> LockResult<RwLockReadGuard<'_, HashMap<String, SessionAgentSettings>>> {
         self.0.read()
     }
 
-    pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, HashMap<String, AgentConfig>>> {
+    pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, HashMap<String, SessionAgentSettings>>> {
         self.0.write()
     }
 }
 
 impl ConfigSelector {
-    pub fn new(catalog: CatalogHandle, configs: AgentConfigTable, main_key: String) -> Self {
+    pub fn new(catalog: CatalogHandle, settings: AgentSettingsTable, main_key: String) -> Self {
         Self {
             catalog,
-            configs,
+            settings,
             main_key,
             resolved: Mutex::new(HashMap::new()),
         }
     }
 
-    /// 某个 agent 的当前配置（None = 表里没有：调用方按「空配置」处理）
-    pub fn config_of(&self, agent_id: &str) -> Option<AgentConfig> {
-        self.configs
+    /// 某个 agent 的当前设置（None = 表里没有：调用方按「空设置」处理）
+    pub fn settings_of(&self, agent_id: &str) -> Option<SessionAgentSettings> {
+        self.settings
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(agent_id)
@@ -82,18 +82,18 @@ impl ModelSelector for ConfigSelector {
         } else {
             agent_id
         };
-        let config = self.config_of(key).unwrap_or_default();
+        let settings = self.settings_of(key).unwrap_or_default();
         let snapshot = load(&self.catalog);
         {
             let resolved = self.resolved.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = resolved.get(key)
                 && Arc::ptr_eq(&cached.snapshot, &snapshot)
-                && cached.config == config
+                && cached.settings == settings
             {
                 return Ok(cached.model.clone());
             }
         }
-        let model = resolve_configured(&config, &snapshot.catalog, key)?;
+        let model = resolve_configured(&settings, &snapshot.catalog, key)?;
         self.resolved
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -101,7 +101,7 @@ impl ModelSelector for ConfigSelector {
                 key.to_string(),
                 ResolvedOnce {
                     snapshot,
-                    config,
+                    settings,
                     model: model.clone(),
                 },
             );
@@ -116,7 +116,7 @@ mod tests {
     use crate::agent::catalog::declaration::{EndpointInfo, test_model};
     use crate::agent::catalog::model_settings::{ModelSettings, RouteConfig};
     use crate::agent::catalog::snapshot::{CatalogSnapshot, handle, replace};
-    use wem_agent_core::model::ModelApiKind;
+    use wem_provider::ModelApiKind;
 
     /// 换「走哪家供应商」只换下一轮交回的那个对象：目录（热重载整份快照换掉）
     /// 改完，同一个 agent 的下一轮 resolve 拿到的是另一个模型——内核一行不动
@@ -150,17 +150,17 @@ mod tests {
             })
         };
         let loaded = |provider: Option<&str>| catalog(provider).expect("装配测试用的模型目录");
-        let configs = AgentConfigTable::empty();
-        configs.write().unwrap_or_else(|e| e.into_inner()).insert(
+        let settings = AgentSettingsTable::empty();
+        settings.write().unwrap_or_else(|e| e.into_inner()).insert(
             "main-s1".to_string(),
-            AgentConfig {
+            SessionAgentSettings {
                 // 空模型 = 用这一版的默认选择（热重载换的正是它）；点名了模型才会盖过它
                 model: String::new(),
                 ..Default::default()
             },
         );
         let catalog_handle = handle(loaded(Some("auto/gpt-x")));
-        let selector = ConfigSelector::new(catalog_handle.clone(), configs, "main-s1".to_string());
+        let selector = ConfigSelector::new(catalog_handle.clone(), settings, "main-s1".to_string());
         let name_of = |selector: &ConfigSelector| {
             selector
                 .resolve("")
@@ -187,8 +187,8 @@ mod tests {
         assert_eq!(name_of(&selector), "gpt-x");
     }
 
-    /// 内核每个 Step 边界都会问一次：快照与配置都没变时拿回同一个接口对象
-    ///（不重建 HTTP 客户端）；换快照或改配置才重新解析
+    /// 内核每个 Step 边界都会问一次：快照与设置都没变时拿回同一个接口对象
+    ///（不重建 HTTP 客户端）；换快照或改设置才重新解析
     #[test]
     fn an_unchanged_resolution_reuses_the_same_model_object() {
         let catalog = |model: &str| {
@@ -206,10 +206,10 @@ mod tests {
                 ..CatalogSnapshot::default()
             }
         };
-        let configs = AgentConfigTable::empty();
-        configs.write().unwrap_or_else(|e| e.into_inner()).insert(
+        let settings = AgentSettingsTable::empty();
+        settings.write().unwrap_or_else(|e| e.into_inner()).insert(
             "main-s1".to_string(),
-            AgentConfig {
+            SessionAgentSettings {
                 model: "openai/gpt-x".to_string(),
                 ..Default::default()
             },
@@ -217,7 +217,7 @@ mod tests {
         let catalog_handle = handle(catalog("gpt-x"));
         let selector = ConfigSelector::new(
             catalog_handle.clone(),
-            configs.clone(),
+            settings.clone(),
             "main-s1".to_string(),
         );
 
@@ -241,15 +241,15 @@ mod tests {
             "整份快照换掉后要重新解析"
         );
 
-        configs.write().unwrap_or_else(|e| e.into_inner()).insert(
+        settings.write().unwrap_or_else(|e| e.into_inner()).insert(
             "main-s1".to_string(),
-            AgentConfig {
+            SessionAgentSettings {
                 model: "openai/gpt-x".to_string(),
                 temperature: Some(0.3),
                 ..Default::default()
             },
         );
-        let retuned = resolved(&selector, "改配置后解析");
+        let retuned = resolved(&selector, "改设置后解析");
         assert!(
             !Arc::ptr_eq(&reloaded.api, &retuned.api),
             "配置变了要重新解析"

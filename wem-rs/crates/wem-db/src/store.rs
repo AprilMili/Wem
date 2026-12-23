@@ -85,9 +85,8 @@ pub trait SessionStore {
 
     /// after_seq 之后的消息，按 seq 升序
     fn messages_after(&self, agent_id: &str, after_seq: i64) -> Result<Vec<MessageRow>, RepoError>;
-    /// 最近 limit 条带工具块的消息，新的在前
-    fn recent_tool_calls(&self, agent_id: &str, limit: usize)
-    -> Result<Vec<MessageRow>, RepoError>;
+    /// 最近 limit 条消息，新的在前
+    fn recent_messages(&self, agent_id: &str, limit: usize) -> Result<Vec<MessageRow>, RepoError>;
     /// 全部历史操作，按 at_seq、seq 升序
     fn history_actions(&self, agent_id: &str) -> Result<Vec<HistoryActionRow>, RepoError>;
     /// at_seq 不早于 from_at_seq 的历史操作正文
@@ -196,7 +195,7 @@ forward_through_arc! {
         fn write_input(agent_id: &str, write: InputWrite<'_>, now: &str) -> Result<(), RepoError>;
         fn delete_session_facts(session_id: &str, agent_ids: &[String]) -> Result<(), RepoError>;
         fn messages_after(agent_id: &str, after_seq: i64) -> Result<Vec<MessageRow>, RepoError>;
-        fn recent_tool_calls(agent_id: &str, limit: usize) -> Result<Vec<MessageRow>, RepoError>;
+        fn recent_messages(agent_id: &str, limit: usize) -> Result<Vec<MessageRow>, RepoError>;
         fn history_actions(agent_id: &str) -> Result<Vec<HistoryActionRow>, RepoError>;
         fn history_action_payloads_since(agent_id: &str, from_at_seq: i64) -> Result<Vec<String>, RepoError>;
         fn pending_inputs(agent_id: &str) -> Result<Vec<InputRow>, RepoError>;

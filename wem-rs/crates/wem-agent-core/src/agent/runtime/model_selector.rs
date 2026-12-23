@@ -3,7 +3,7 @@
 //!
 //! 路由表与「当前选的是哪个模型、什么采样参数」都是业务状态（从产品配置
 //! 长出来、被 /model 改）；内核只按身份问一次。接口里不出现配置形状，
-//! 与 ToolSurface / RunRecorder 同一套做法
+//! 与 RunRecorder 同一套做法
 
 use crate::model::{Model, ModelCapabilities};
 

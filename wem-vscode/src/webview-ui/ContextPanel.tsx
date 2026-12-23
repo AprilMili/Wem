@@ -3,30 +3,35 @@ import { compactSession, fetchContext } from './chatApi'
 import type { CompactStatus } from './generated/CompactStatus'
 import type { ContextEntryView } from './generated/ContextEntryView'
 import type { ContextSnapshot } from './generated/ContextSnapshot'
-import type { ContextTokenUsageView } from './generated/ContextTokenUsageView'
 import type { MessageView as ProtocolMessage } from './generated/MessageView'
 import type { MessageKind } from './generated/MessageKind'
 
 // ─── 常量与标签 ────────────────────────────────
 
-type TokenKey = 'system' | 'tools' | 'runtime' | 'messages'
+type TokenKey = 'system' | 'environment' | 'tools' | 'summary' | 'messages'
 
-/** 上下文 token 的五路构成（四路分项 + 总计对预算），顺序即堆叠顺序。 */
+/** 占用的五类分账（报告的口径），顺序即堆叠顺序。 */
 const TOKEN_SEGMENTS: ReadonlyArray<{ key: TokenKey; label: string }> = [
   { key: 'system', label: 'System 提示' },
+  { key: 'environment', label: '环境项' },
   { key: 'tools', label: '工具声明' },
-  { key: 'runtime', label: '运行时注入' },
+  { key: 'summary', label: '压缩摘要' },
   { key: 'messages', label: '消息' },
 ]
 
-const MESSAGE_KIND_LABELS: Record<MessageKind, string> = {
-  user: '用户',
-  assistant: '助手',
-  tool_result: '工具结果',
-  environment: '环境',
+const MESSAGE_KIND_LABELS: Record<string, string> = {
+  conversation: '对话',
   compact: '压缩摘要',
-  sub_agent: '子 Agent',
   notice: '提示',
+  sub_agent: '子 Agent',
+  task: '任务',
+  task_progress: '任务进度',
+  timer: '定时',
+}
+
+/** 已知类别的显示名；业务自己的标签线上不解释，原样显示 */
+function messageKindLabel(kind: MessageKind): string {
+  return MESSAGE_KIND_LABELS[kind] ?? kind
 }
 
 const COMPACT_LABELS: Record<CompactStatus, string> = {
@@ -122,7 +127,7 @@ function buildRows(entries: ContextEntryView[]): {
     if (entry.type === 'message') {
       messages.push({
         id: `message-${index}`,
-        kind: MESSAGE_KIND_LABELS[entry.payload.kind],
+        kind: messageKindLabel(entry.payload.kind),
         text: messageText(entry.payload) || '（空内容）',
       })
     } else {
@@ -239,7 +244,7 @@ export function ContextPanel({
           {!snapshot && loading && <div className="ctx-empty">正在读取上下文…</div>}
           {snapshot && (
             <>
-              <TokenComposition tokens={snapshot.tokens} />
+              <TokenComposition snapshot={snapshot} />
               <section className="ctx-section">
                 <header className="ctx-section-head">
                   <span>条目</span>
@@ -265,7 +270,7 @@ export function ContextPanel({
                   <div className="ctx-kinds">
                     {snapshot.stats.message_by_kind.map(([kind, count]) => (
                       <span key={kind}>
-                        {MESSAGE_KIND_LABELS[kind]} {count}
+                        {messageKindLabel(kind)} {count}
                       </span>
                     ))}
                   </div>
@@ -299,24 +304,25 @@ export function ContextPanel({
 
 // ─── 区块 ──────────────────────────────────────
 
-function TokenComposition({ tokens }: { tokens: ContextTokenUsageView }): React.ReactElement {
+function TokenComposition({ snapshot }: { snapshot: ContextSnapshot }): React.ReactElement {
+  const { used, budget_tokens: budget } = snapshot
   // 堆叠宽度以「总量与预算中的较大者」为标尺：条尾的空隙就是剩余预算
-  const scale = Math.max(tokens.total, tokens.budget, 1)
-  const ratio = percentOf(tokens.total, tokens.budget)
+  const scale = Math.max(used.total, budget, 1)
+  const ratio = percentOf(used.total, budget)
+  const toolsOverBudget = snapshot.segments.some(
+    (segment) => segment.type === 'tools' && segment.payload.over_budget,
+  )
   return (
     <section className="ctx-section">
       <header className="ctx-section-head">
         <span>Token 构成</span>
         <span className="ctx-section-meta">
-          {formatTokens(tokens.total)} / {formatTokens(tokens.budget)} · {ratio.toFixed(0)}%
+          {formatTokens(used.total)} / {formatTokens(budget)} · {ratio.toFixed(0)}%
         </span>
       </header>
-      <div
-        className="ctx-bar"
-        title={`总量 ${tokens.total} · 预算 ${tokens.budget}`}
-      >
+      <div className="ctx-bar" title={`总量 ${used.total} · 预算 ${budget}`}>
         {TOKEN_SEGMENTS.map(({ key }) => {
-          const value = tokens[key]
+          const value = used[key]
           if (value <= 0) return null
           return (
             <span
@@ -334,12 +340,12 @@ function TokenComposition({ tokens }: { tokens: ContextTokenUsageView }): React.
             <span className={`ctx-dot ${key}`} />
             <span className="ctx-legend-label">{label}</span>
             <span className="ctx-legend-value">
-              {formatTokens(tokens[key])} · {percentOf(tokens[key], tokens.budget).toFixed(0)}%
+              {formatTokens(used[key])} · {percentOf(used[key], budget).toFixed(0)}%
             </span>
           </li>
         ))}
       </ul>
-      {tokens.tools_over_budget && (
+      {toolsOverBudget && (
         <p className="ctx-warn">
           工具声明超出软预算：可选项后已延迟暴露，核心工具不受影响。
         </p>

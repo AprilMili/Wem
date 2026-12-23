@@ -1,14 +1,13 @@
 //! 发给模型的入参：一次模型调用的两个入参，以及内部形状 → 入参的投影。
 //!
 //! 真实请求与摘要请求共用这一份：摘要请求要命中 prompt cache，前缀必须与
-//! 真实请求逐字节一致，投影规则各写一份就开始漂移。业务自定义的角色
-//!（子 agent 汇报、系统提示、环境注入）在这里决定「翻译成什么」或「丢掉」，
-//! 引擎不认识这些角色。
+//! 真实请求逐字节一致，投影规则各写一份就开始漂移。消息的角色就是模型那一侧
+//! 的角色，投影不改写也不丢消息。
 
-use crate::agent::message::{AgentMessage, MessageKind};
+use crate::agent::message::AgentMessage;
 use crate::agent::runtime::context_entry::ContextEntry;
 use crate::agent::runtime::model_context::ModelContext;
-use crate::model::vocabulary::{ContentBlock, ModelMessage, Role};
+use crate::model::vocabulary::{ContentBlock, ModelMessage};
 
 /// 一次模型调用的两个入参：system 字段与按序的消息
 pub struct ProviderInput {
@@ -16,14 +15,11 @@ pub struct ProviderInput {
     pub messages: Vec<ModelMessage>,
 }
 
-/// 一条消息记录怎么变成一条模型消息：角色按种类定，ToolResult 里的 artifact
-/// 引用补进正文头部——模型看到的是「输出被截断、全文在哪个文件」，而不是一份
-/// 没头没尾的结果
+/// 一条消息记录怎么变成一条模型消息：角色照消息自己的角色（消息记录一侧的
+/// 构造纪律已核过块与角色的搭配），ToolResult 里的 artifact 引用补进正文头部
+/// ——模型看到的是「输出被截断、全文在哪个文件」，而不是一份没头没尾的结果
 pub fn project_message(message: &AgentMessage) -> ModelMessage {
-    let role = match message.kind() {
-        MessageKind::Assistant => Role::Assistant,
-        _ => Role::User,
-    };
+    let role = message.role();
     let mut content = message.content().to_vec();
     for block in &mut content {
         if let ContentBlock::ToolResult {
@@ -43,8 +39,8 @@ pub fn project_message(message: &AgentMessage) -> ModelMessage {
     ModelMessage { role, content }
 }
 
-/// 内部视图 → 模型输入的投影：System 条目与首次 Runtime 基线拼成 system 字段；消息、Hook 与
-/// 后续 Runtime 更新按列表顺序投影成消息。结构不变量（基线在前缀、更新在尾部）
+/// 内部视图 → 模型输入的投影：首次 Runtime 基线拼成 system 字段；消息与后续
+/// Runtime 更新按列表顺序投影成消息。结构不变量（基线在前缀、更新在尾部）
 /// 由构造顺序保证：ModelContext 只在组装里构造，system 恒在最前
 #[derive(Clone, Copy, Default)]
 pub struct ContextProjector;

@@ -163,16 +163,16 @@ pub(super) fn messages_after(
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// 最近 limit 条带工具块的消息（assistant 的 tool_use、tool_result 的结果），新的在前
-pub(super) fn recent_tool_calls(
+/// 最近 limit 条消息，新的在前。不按种类过滤：种类是语义标签，认不出消息里
+/// 装着哪种块，要挑带工具块的行由读的一侧按块挑
+pub(super) fn recent_messages(
     conn: &Connection,
     agent_id: &str,
     limit: usize,
 ) -> Result<Vec<MessageRow>, RepoError> {
     let mut stmt = conn.prepare(
         "SELECT seq, created_at, created_at_ms, payload FROM agent_messages
-         WHERE agent_id = ?1 AND type IN ('assistant', 'tool_result')
-         ORDER BY seq DESC LIMIT ?2",
+         WHERE agent_id = ?1 ORDER BY seq DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![agent_id, limit as i64], message_row)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

@@ -61,7 +61,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::agent::catalog::snapshot::CatalogSnapshot;
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::AgentRecord;
     use crate::agent::runtime::AgentRunState;
     use crate::agent::sessions::registry::SessionRegistry;
     use crate::agent::sessions::settings::SessionSettings;
@@ -87,7 +87,7 @@ mod tests {
     }
 
     fn new_session(hub: &SessionRegistry) -> String {
-        hub.create_session(AgentConfig::default())
+        hub.create_session(AgentRecord::default())
             .expect("create session")
     }
 

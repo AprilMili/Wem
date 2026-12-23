@@ -20,11 +20,12 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
-use crate::agent::message::MessageSender;
+
 use crate::agent::runtime::component_set::{ComponentHandle, ComponentSet, RoutedModel, load};
 use crate::agent::runtime::run_ended::RunOutcome;
 use crate::agent::runtime::{
-    AssembleRequest, CompactMode, ContextHandle, ContextProjector, ProviderInput,
+    AssembleRequest, AssemblyMode, CompactMode, ContextHandle, ContextProjector, PromptText,
+    ProviderInput,
 };
 
 use crate::agent::message::AgentMessage;
@@ -40,6 +41,7 @@ use super::tool_batch::{
     malformed_tool_calls, reorder_tool_results,
 };
 use super::tool_gate::{ToolCallOutcome, ToolGate};
+use crate::agent::tools::AgentToolSet;
 
 /// 连续失败保护阈值：连续 N 步工具调用全部失败 → 终止循环（防模型死循环烧 token）
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
@@ -58,6 +60,8 @@ struct StepInput {
     model: String,
     /// 本 Step 解析出的协议适配器（step 级定格：路由器只在每个 step 边界重问）
     api: Arc<dyn crate::model::ModelApi>,
+    /// 这是第几步：超窗恢复后重新组装时报告仍对得上这一步
+    step: u64,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + 工具声明面）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
@@ -414,7 +418,7 @@ impl AgentLoop {
         }
     }
 
-    /// Turn 开始：拍组件集快照 → 取走排队输入 → 工具面有增减就通知模型 → 解析模型 →
+    /// Turn 开始：拍组件集快照 → 取走排队输入 → 工具集有增减就通知模型 → 解析模型 →
     /// 按这份快照造执行门。先取走排队里的输入（空闲起轮时积压的、竞态窗口里入队的），
     /// 先于任何新输入落位，保持「排队的在前、新说的在后」。用户输入只有队列这一条入口：
     /// deliver 入队，这里与每个 step 边界取走、落账、进上下文
@@ -423,7 +427,7 @@ impl AgentLoop {
         let drained = { self.runtime.lock().await.inbox.claim_next_step() };
         self.record_claimed_inputs(&components, drained).await?;
         self.runtime.lock().await.set_state(AgentRunState::Running);
-        self.announce_tool_surface(&components).await?;
+        self.announce_tool_set(&components).await?;
         let model = self.resolve_step_model(&components).await?;
         // 执行门是 Turn 级对象：按这一拍的组件集快照新造，带本轮的取消令牌
         let tool_runner = Arc::new(ToolGate::new(
@@ -439,24 +443,45 @@ impl AgentLoop {
         })
     }
 
-    /// 工具面有增减就注入一条通知：模型不会凭记忆去调已经没了的工具。
-    /// 上一 Turn 的名单记在运行时上，跨 Turn、跨 Run 都比
-    async fn announce_tool_surface(&self, components: &ComponentSet) -> Result<(), AgentError> {
+    /// 工具表有变化就注入一条通知：模型不会凭记忆去调已经没了的工具。
+    /// 上一 Turn 的整表记在运行时上，跨 Turn 比较；通知带完整定义，provider
+    /// 据此投影 additional_tools，None 档只看文字
+    async fn announce_tool_set(&self, components: &ComponentSet) -> Result<(), AgentError> {
         let change = {
             let mut rt = self.runtime.lock().await;
-            let names = components
-                .surface
-                .names(&rt.allowed_tools, &components.tools);
-            rt.tool_surface_change(names)
+            let defs = self.tool_set(&rt, components).defs().to_vec();
+            rt.tool_set_change(defs)
         };
         let Some((added, removed)) = change else {
             return Ok(());
         };
-        let notice = AgentMessage::notice(
-            MessageSender::new("runtime-notice"),
-            components.prompt.tools_changed(&added, &removed),
-        );
+        let added_names: Vec<String> = added.iter().map(|def| def.name.clone()).collect();
+        let removed_names: Vec<String> = removed.iter().map(|def| def.name.clone()).collect();
+        let text = components.prompt.text(PromptText::ToolsChanged {
+            added: &added_names,
+            removed: &removed_names,
+        });
+        let notice = AgentMessage::tool_change(added, removed, text);
         self.record_notice(components, notice).await
+    }
+
+    /// 这一步的工具表：按出生名单与注册表此刻的状态解析（名单是出生事实，来源
+    /// 开关与 MCP 增减是注册表的活状态，都只在这一次解析生效）。预算取出生档案里的
+    /// 那一个数。表只在这里算：Turn 开头的增减通知比它的名字，组装请求把它整个交给
+    /// 管理器——管理器不认识注册表，声明与执行用的就是这一份
+    fn tool_set(
+        &self,
+        rt: &crate::agent::runtime::AgentRuntime,
+        components: &ComponentSet,
+    ) -> Arc<AgentToolSet> {
+        Arc::new(AgentToolSet::resolve(
+            &components.tools,
+            rt.allowed_tools.as_deref(),
+            &rt.denied_tools,
+            &rt.scope_id,
+            &rt.agent_id.clone().unwrap_or_default(),
+            rt.tool_schema_budget_tokens,
+        ))
     }
 
     /// 一步一步跑完这个 Turn：每步取走新输入、组装上下文、问模型，再按输出跑工具
@@ -483,8 +508,7 @@ impl AgentLoop {
             let steered = { self.runtime.lock().await.inbox.claim_next_step() };
             self.record_claimed_inputs(&components, steered).await?;
 
-            let input = self.prepare_step(turn).await?;
-            self.broadcast_usage(&components, &input, None, None).await;
+            let input = self.prepare_step(turn, u64::from(state.step.count)).await?;
             // 圈数不设上限（上限只来自 token 预算）
             components.sink.send(AgentUpdate::StepProgress {
                 step: state.step.count,
@@ -605,8 +629,8 @@ impl AgentLoop {
 
     /// 上下文怎么组装、超限怎么压、token 怎么计量，全部委托 ContextManager
     ///（实现在 wem-agent 的 agent::context）；这里只把 Turn 定格的路由、预算与
-    /// 工具面交给它，再把组装产物收成 StepInput
-    async fn prepare_step(&self, turn: &Turn) -> Result<StepInput, AgentError> {
+    /// 这一步算好的工具表交给它，再把组装产物收成 StepInput
+    async fn prepare_step(&self, turn: &Turn, step: u64) -> Result<StepInput, AgentError> {
         let model = turn.model.model.clone();
         let api = turn.model.api.clone();
         // 权限引擎的锁只包这一次读取，不与运行时锁嵌套
@@ -614,50 +638,57 @@ impl AgentLoop {
 
         let request = {
             let rt = self.runtime.lock().await;
-            // 工具面由业务装配：每步按最新注册表重算（MCP 来源在线增减、来源开关
-            // 都只在下一次解析生效），内核只认这份名单
-            let tool_names = turn
-                .components
-                .surface
-                .names(&rt.allowed_tools, &turn.components.tools);
+            // 每步按出生名单与最新注册表重算（MCP 来源在线增减、来源开关都只在
+            // 下一次解析生效）；算好的表整个交给管理器，声明与执行用同一份
+            let tools = self.tool_set(&rt, &turn.components);
             AssembleRequest {
+                step,
                 working_dir: rt.working_dir.clone(),
                 model: turn.model.model.clone(),
-                // 主 agent 没有 id（只是关联键）：空串就是「主」
-                agent_id: rt.agent_id.clone().unwrap_or_default(),
                 system_prompt_override: rt.system_prompt_override.clone(),
-                // 这个 agent 的四样输入每步随请求交给管理器：策略、额度（Turn 换了
-                // 模型就跟着换）、用户上下文、名册
-                context_policy: rt.context_policy.clone(),
+                // 这个 agent 的三样输入每步随请求交给管理器：额度（Turn 换了模型
+                // 就跟着换）、用户上下文、名册
                 context_budget_tokens: turn.model.context_budget_tokens,
                 user_context: rt.user_context.clone(),
                 roster_summary: rt.roster_summary.clone(),
-                tools: turn.components.tools.clone(),
-                tool_names,
-                api: api.clone(),
+                tools,
                 permission_bypass,
             }
         };
-        // 上下文只有一个出口：统一走组装器
+        // 上下文只有一个出口：统一走组装器。报告随产物一起回来——占用、分段、
+        // 警告都从它读，不另问管理器第二遍
         let assembled = self
             .context_manager
-            .assemble(request)
+            .assemble(request, AssemblyMode::Step { api: api.clone() })
             .await
             .map_err(AgentError::ContextNotSent)?;
+        let report = assembled.report;
+        let context = assembled.context.ok_or_else(|| {
+            AgentError::ContextNotSent("上下文管理器在 Step 模式下没有交回要发的上下文".to_string())
+        })?;
 
-        // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发
-        if let Some(notice) = self.context_manager.take_stalled_notice().await {
+        // 报告里的警告只在变化时广播（压不动一旦出现就每步都在报告里，每步广播
+        // 一次等于刷屏）
+        let fresh = {
+            let mut rt = self.runtime.lock().await;
+            rt.context_warnings_to_announce(&report.warnings)
+        };
+        for text in fresh {
             turn.components
                 .sink
-                .send(AgentUpdate::SystemNotice { text: notice });
+                .send(AgentUpdate::SystemNotice { text });
         }
+        // 只发信号：占用由订阅方经 ContextManager::report 查。分段不随事件推——
+        // 每步几百段太重
+        self.runtime.lock().await.announce_context_changed();
         // assemble 出口估算也触发一次：冷启动首步没有真实 usage，这是兜底信号
         self.trigger_background_compaction(&api).await;
 
         Ok(StepInput {
             model,
             api,
-            context: assembled,
+            step,
+            context,
         })
     }
 
@@ -685,9 +716,7 @@ impl AgentLoop {
                     return Err(AgentError::ContextTooLong(message));
                 }
                 // 旧的组装产物已超长，必须重新组装
-                let retry_input = self.prepare_step(turn).await?;
-                self.broadcast_usage(components, &retry_input, None, None)
-                    .await;
+                let retry_input = self.prepare_step(turn, input.step).await?;
                 self.generate_model_output(components, &retry_input).await
             }
             AgentError::StreamInterrupted { text, thinking } => {
@@ -968,12 +997,10 @@ impl AgentLoop {
                 malformed.join("；")
             )));
         }
-        let notice = AgentMessage::notice(
-            MessageSender::new("runtime-nudge"),
-            components
-                .prompt
-                .tool_calls_incomplete(&malformed.join("；")),
-        );
+        let notice =
+            AgentMessage::notice(components.prompt.text(PromptText::ToolCallsIncomplete {
+                errors: &malformed.join("；"),
+            }));
         self.record_notice(components, notice).await?;
         components.sink.send(AgentUpdate::SystemNotice {
             text: "工具参数不完整，已丢弃本批调用并请求模型重试".to_string(),
@@ -997,7 +1024,7 @@ impl AgentLoop {
         let leftover = self.runtime.lock().await.inbox.drain();
         if !leftover.is_empty() {
             self.record_claimed_inputs(components, leftover).await?;
-            // 新输入可能换了模型、换组件可能改了工具面：下一个 Turn 重新拍快照、重新解析
+            // 新输入可能换了模型、工具箱可能变了：下一个 Turn 重新拍快照、重新解析
             return Ok(StepFlow::NextTurn);
         }
         // 落定不在这里：状态、幂等账、收口信号、队列接力都归收尾函数
@@ -1035,13 +1062,12 @@ impl AgentLoop {
         if let crate::agent::hook::HookDecision::Block(reason) = outcome.decision {
             state.failure.stop_denials += 1;
             if state.failure.stop_denials <= MAX_STOP_DENIALS {
-                let text = components.prompt.stop_hook_block(&reason);
-                // 它是循环对模型的私话，不是人说的：与催报告、工具面变化同一种消息
-                self.record_notice(
-                    components,
-                    AgentMessage::notice(MessageSender::new("runtime-nudge"), text),
-                )
-                .await?;
+                let text = components
+                    .prompt
+                    .text(PromptText::StopHookBlock { reason: &reason });
+                // 它是循环对模型的私话，不是人说的：与催报告、工具集变化同一种消息
+                self.record_notice(components, AgentMessage::notice(text))
+                    .await?;
                 return Ok(true);
             }
             components.sink.send(AgentUpdate::SystemNotice {
@@ -1053,8 +1079,8 @@ impl AgentLoop {
 
     // ─── 算账 ──────────────────────────────────────────────────────────────
 
-    /// 记这一步的用量。有服务商回报就拿它校准估算、计入统计与预算；占用照样广播，
-    /// 取自估算值，否则新会话第一步在界面上永远看不到占用
+    /// 记这一步的用量。有服务商回报就拿它校准估算、计入统计与预算，再把这条事实
+    /// 广播出去（统计、校准、tok/s 与成本都从它取）；没有回报就没有事实可报
     async fn account_usage(
         &self,
         components: &ComponentSet,
@@ -1069,6 +1095,11 @@ impl AgentLoop {
             components
                 .stats
                 .record_tokens(usage.input_tokens as u64, usage.output_tokens as u64);
+            components.sink.send(AgentUpdate::UsageReported {
+                model: input.model.clone(),
+                endpoint: output.endpoint.clone(),
+                report: usage,
+            });
         }
         state.budget.used += reported.map_or(0, |u| (u.input_tokens + u.output_tokens) as u64);
         if let Some(cap) = state.budget.cap
@@ -1077,8 +1108,7 @@ impl AgentLoop {
             if !state.budget.exhausted {
                 state.budget.exhausted = true;
                 let notice = AgentMessage::notice(
-                    MessageSender::new("runtime-nudge"),
-                    components.prompt.budget_exceeded(cap),
+                    components.prompt.text(PromptText::BudgetExceeded { cap }),
                 );
                 self.record_notice(components, notice).await?;
                 components.sink.send(AgentUpdate::SystemNotice {
@@ -1088,8 +1118,6 @@ impl AgentLoop {
                 return Err(AgentError::BudgetExceeded { cap });
             }
         }
-        self.broadcast_usage(components, input, reported, output.endpoint.clone())
-            .await;
         // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
         self.trigger_background_compaction(&input.api).await;
         Ok(())
@@ -1104,28 +1132,6 @@ impl AgentLoop {
         {
             tracing::warn!(%reason, "后台压缩触发失败（实现承诺这一档不报错）");
         }
-    }
-
-    /// 广播上下文占用（估算 + 校准后的唯一真数，口径只有一处）。两个调用点：
-    /// 请求发出前（让占用立刻跟上本步组装后的样子，此时没有回报）与本步
-    /// 完成后（带上服务商回报与端点）
-    async fn broadcast_usage(
-        &self,
-        components: &ComponentSet,
-        input: &StepInput,
-        reported: Option<Usage>,
-        endpoint: Option<String>,
-    ) {
-        let snap = self.context_manager.usage().await;
-        components.sink.send(AgentUpdate::Usage {
-            model: input.model.clone(),
-            endpoint,
-            context_used: snap.used,
-            context_max: snap.max,
-            compact: snap.compact,
-            by_kind: snap.by_kind,
-            report: reported,
-        });
     }
 }
 
@@ -1246,7 +1252,10 @@ mod tests {
             AgentUpdate::StepProgress { step } => format!("StepProgress({step})"),
             AgentUpdate::PhaseChanged { phase } => format!("PhaseChanged({phase:?})"),
             AgentUpdate::Retry { attempt, .. } => format!("Retry({attempt})"),
-            AgentUpdate::Usage { .. } => "Usage".to_string(),
+            AgentUpdate::UsageReported { .. } => "UsageReported".to_string(),
+            AgentUpdate::ContextChanged { generation } => {
+                format!("ContextChanged({generation})")
+            }
             AgentUpdate::SystemNotice { .. } => "SystemNotice".to_string(),
             AgentUpdate::UserQuestionRequired { .. } => "UserQuestionRequired".to_string(),
             AgentUpdate::LoopEnd => "LoopEnd".to_string(),
@@ -1257,7 +1266,6 @@ mod tests {
 
     /// 能真跑一轮的 loop 夹具：脚本化假模型 + 真实工具箱 + 记录型出口
     struct LoopRig {
-        scope_id: String,
         runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
         /// 组件集的共享句柄：与 runtime 里的同一个，钩子热替换经它
         components: ComponentHandle,
@@ -1269,15 +1277,11 @@ mod tests {
         /// 经监督者跑一轮并等它收尾：完成、取消、失败都走同一条收尾路，
         /// 收口信号（RunSettled）只从那里发出
         async fn run_settled(&self) {
-            crate::agent::runtime::AgentRuntime::prepare_run(
-                self.runtime.clone(),
-                self.scope_id.clone(),
-                None,
-            )
-            .await
-            .spawn()
-            .wait()
-            .await;
+            crate::agent::runtime::AgentRuntime::prepare_run(self.runtime.clone(), None)
+                .await
+                .spawn()
+                .wait()
+                .await;
         }
 
         /// 取走至今记录的全部事件（断言之间清空，两轮互不掺和）
@@ -1352,7 +1356,6 @@ mod tests {
         let components = runtime.lock().await.components.clone();
         (
             LoopRig {
-                scope_id: "sink-order".to_string(),
                 runtime,
                 components,
                 context_manager,
@@ -1448,7 +1451,7 @@ mod tests {
             .take_updates()
             .into_iter()
             .filter_map(|update| match update {
-                AgentUpdate::Usage { model, .. } => Some(model),
+                AgentUpdate::UsageReported { model, .. } => Some(model),
                 _ => None,
             })
             .collect();
@@ -1483,7 +1486,7 @@ mod tests {
     }
 
     /// 解析不出模型：报给用户的是选择器给的原因（连同可用模型清单），不是内核
-    /// 自编一句；这一步就此收场——不组装、不广播这一圈的占用与步号
+    /// 自编一句；这一步就此收场——不组装、不发这一圈的上下文信号与步号
     #[tokio::test]
     async fn a_missing_model_reports_the_reason_the_selector_gave() {
         let reason = "模型 'ghost' 未注册（没有端点声明它）；可用的模型：mock-1、mock-2";
@@ -1504,7 +1507,7 @@ mod tests {
                 "Error",
                 "RunSettled(Failed)"
             ],
-            "路由不上就没有这一步：不组装、不广播 Usage 与步号"
+            "路由不上就没有这一步：不组装、不发 ContextChanged 与步号"
         );
         let errors: Vec<&String> = updates
             .iter()
@@ -1524,7 +1527,7 @@ mod tests {
     }
 
     /// 组装失败：报的是业务给的那句原文（不套「Event log write failed」的壳），
-    /// 这一步没发送——不广播这一圈的占用与步号
+    /// 这一步没发送——不发这一圈的上下文信号与步号
     #[tokio::test]
     async fn an_assembly_failure_reports_the_business_text_without_a_prefix() {
         let reason = "上下文装不下（已用 210000 / 上限 200000）：压过之后仍超上限";
@@ -1550,7 +1553,7 @@ mod tests {
                 "Error",
                 "RunSettled(Failed)"
             ],
-            "组装失败：这一步没发送，不广播 Usage 与步号"
+            "组装失败：这一步没发送，不发 ContextChanged 与步号"
         );
         let errors: Vec<&String> = updates
             .iter()
@@ -1651,7 +1654,8 @@ mod tests {
     }
 
     /// 循环发出的每一种事件都经 sink，且顺序与逐条广播一致：一轮里从 claim
-    /// 到落定的全部信号按发生序到达；失败路径（Error → RunSettled）同样不漏
+    /// 到落定的全部信号按发生序到达；失败路径（Error → RunSettled）同样不漏。
+    /// 占用只在组装后发一条 ContextChanged 信号，服务商回报每步一条 UsageReported
     #[tokio::test]
     async fn every_loop_event_reaches_the_sink_in_emission_order() {
         let (rig, _dir) = loop_rig(vec![
@@ -1672,26 +1676,26 @@ mod tests {
             vec![
                 "InputClaimed",
                 "PhaseChanged(PreparingStep)",
-                "Usage",
+                "ContextChanged(1)",
                 "StepProgress(0)",
                 "PhaseChanged(GeneratingModel)",
-                "Usage",
+                "UsageReported",
                 "SystemNotice",
-                "Usage",
+                "ContextChanged(2)",
                 "StepProgress(1)",
                 "PhaseChanged(GeneratingModel)",
-                "Usage",
+                "UsageReported",
                 "PhaseChanged(ExecutingTools)",
                 "ToolCallBegin",
                 "ToolCallEnd",
                 "LoopEnd",
                 "PhaseChanged(PreparingStep)",
-                "Usage",
+                "ContextChanged(3)",
                 "StepProgress(2)",
                 "PhaseChanged(GeneratingModel)",
                 "ThinkingDelta",
                 "TextDelta",
-                "Usage",
+                "UsageReported",
                 "PhaseChanged(Completed)",
                 "RunSettled(Completed)",
             ]
@@ -1703,7 +1707,7 @@ mod tests {
             rig.recorded_kinds(),
             vec![
                 "PhaseChanged(PreparingStep)",
-                "Usage",
+                "ContextChanged(4)",
                 "StepProgress(0)",
                 "PhaseChanged(GeneratingModel)",
                 "PhaseChanged(Failed)",
@@ -1933,13 +1937,9 @@ mod tests {
         }))
         .await;
         let started = tokio::time::Instant::now();
-        let handle = crate::agent::runtime::AgentRuntime::prepare_run(
-            rig.runtime.clone(),
-            rig.scope_id.clone(),
-            None,
-        )
-        .await
-        .spawn();
+        let handle = crate::agent::runtime::AgentRuntime::prepare_run(rig.runtime.clone(), None)
+            .await
+            .spawn();
         tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
             .await
             .expect("应进入建流");
@@ -1987,13 +1987,9 @@ mod tests {
         });
         let (rig, _dir) = loop_rig_with(provider.clone() as Arc<dyn crate::model::ModelApi>).await;
         let mut events = rig.recorder.stream().subscribe();
-        let _handle = crate::agent::runtime::AgentRuntime::prepare_run(
-            rig.runtime.clone(),
-            rig.scope_id.clone(),
-            None,
-        )
-        .await
-        .spawn();
+        let _handle = crate::agent::runtime::AgentRuntime::prepare_run(rig.runtime.clone(), None)
+            .await
+            .spawn();
         tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
             .await
             .expect("应进入建流");

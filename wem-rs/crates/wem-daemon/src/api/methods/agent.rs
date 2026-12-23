@@ -344,7 +344,7 @@ mod tests {
             &home.path().join("assistant"),
         ));
         let session_id = sessions
-            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentRecord::default())
             .expect("建会话");
         for i in 0..205 {
             wem_agent::repo::session_repo::append(

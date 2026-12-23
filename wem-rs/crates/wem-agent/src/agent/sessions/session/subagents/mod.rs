@@ -5,21 +5,18 @@
 //! - fork.rs：克隆主 agent 成子 agent，主 agent 让出前台
 //! - delivery.rs：主到子、子到主的投递，空闲子 agent 的休眠
 //!
-//! 子 agent 不能再派生：它们的工具面里没有 spawn 那组工具（tool_surface.rs）。
+//! 子 agent 不能再派生：它们的出生名单里没有 spawn 那组工具（tool_allowlist.rs）。
 //! 子 agent 的建立、状态、收尾、通知全在这里：内核只管一个 agent 怎么跑，不为业务回调。
 
 use std::sync::Arc;
 
-use crate::agent::config::AgentConfig;
-use crate::agent::message::MessageKind;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use tokio::sync::Mutex;
 
 use crate::agent::message::AgentMessage;
 
-use crate::agent::prompt::SubAgentState;
-use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
+use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, PromptText, SubAgentState};
 use crate::agent::sessions::channels::SessionChannels;
 use crate::agent::sessions::notice_bus::Notice;
 
@@ -48,7 +45,7 @@ impl Session {
     /// 子 agent 的状态变化经通知总线告诉主 agent；正文从产品的文案出口取
     pub(super) async fn notify_sub_agent_state(&self, agent_id: &str, state: SubAgentState) {
         let name = self.agent_label(agent_id).await;
-        let text = self.deps.prompt.sub_agent_state(state);
+        let text = self.deps.prompt.text(PromptText::SubAgentState { state });
         self.inbox
             .notify(Notice::sub_agent_state(agent_id, name, text));
     }

@@ -683,13 +683,13 @@ mod tests {
     #[tokio::test]
     async fn resync_keeps_usage_while_session_switch_resets() {
         let mut app = crate::tests::test_app().await;
-        app.env.context_used = 50_000;
-        app.env.context_max = 200_000;
+        app.env.used.total = 50_000;
+        app.env.budget_tokens = 200_000;
 
         // 同会话 + 快照无用量：本地保留（中断后重取快照的路径）
         app.restore_usage_after_load(false, Default::default());
-        assert_eq!(app.env.context_used, 50_000);
-        assert_eq!(app.env.context_max, 200_000);
+        assert_eq!(app.env.used.total, 50_000);
+        assert_eq!(app.env.budget_tokens, 200_000);
 
         // 同会话 + 快照有新观测：按快照刷新
         app.restore_usage_after_load(
@@ -700,11 +700,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(app.env.context_used, 60_000);
+        assert_eq!(app.env.used.total, 60_000);
 
         // 切会话：清空；快照也空 → 显示新会话的空状态
         app.restore_usage_after_load(true, Default::default());
-        assert_eq!(app.env.context_used, 0);
+        assert_eq!(app.env.used.total, 0);
     }
 
     /// 同会话重建（断线恢复 / 事件滞后）保留排队区与执行单元：排队条目和

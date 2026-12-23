@@ -28,7 +28,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | 段 | 内容 |
 |---|---|
 | `database` | `path`——数据库文件位置，默认数据根下的 `wem.db`。启动时打开一次，**改了要重启**。 |
-| `agent` | 主体：模型与路由、工具、hooks、MCP、上下文策略（逐字段见下） |
+| `agent` | 主体：模型与路由、工具、hooks、MCP、上下文管理器的配置（逐字段见下） |
 | `audio` | 语音识别：`default`（用哪个 provider）+ `providers` 列表（`id` / `name` / `wire`（`openai` 或 `local`）/ `base_url` / `api_key` / `env_key` / `model`）。生效规则：`default` 指定且存在就用它，否则本地 provider 兜底，再否则第一个 |
 
 ### agent 段字段表
@@ -52,7 +52,8 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 | `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口。新建会话的默认值，会话创建时显式给的优先 | 无（不限） | 热重载，新建的会话即用新值 |
 | `context_limits` | 主/子 Agent 各自可用的上下文额度；装配时业务按角色取其中一个数交给内核，内核再与模型窗口取较小值 | 无（跟随模型窗口） | 热重载，新装配的 agent 生效（已在内存的沿用装配时那一个数） |
-| `context_policy` | 上下文策略的全局默认（压缩阈值、保留尾部等；会话可覆盖）。每个 agent 出生时记下生效的那一份 | 代码默认 | 热重载，新建的 agent 即用新值 |
+| `context` | 上下文管理器的配置：`compact_threshold`（压缩线，允许 0.5–0.95）、`compact_keep_tail`、`compact_max_retries`、`include_environment`（环境层开关）。每个 agent 的上下文管理器出生时拿一份 | 代码默认 | 热重载，经内核的 reconfigure 推到每个会话的每个成员（在途的压缩结果是按旧线压的，作废） |
+| `tool_schema_budget` | 工具声明的软预算（token；0 = 不限）：可选来源超限时整组推迟。出生时记进 agent 的档案，每步解析工具表按它 | 16384 | 热重载，新装配的 agent 生效（已在内存的沿用出生时那一个数） |
 | `harness` | harness 配置表（名字 → 一套装配预设，见下） | 空 | 热重载（下次按名读它时用新表） |
 
 
@@ -71,6 +72,22 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 省略或写 `0` 表示跟随模型声明的 `ctx`。配置值大于模型窗口时，以模型窗口为准。
 
+上下文管理器的配置单独一段；harness 预设里不再有 `compact_threshold`：
+
+```json
+{
+  "agent": {
+    "context": {
+      "compact_threshold": 0.85,
+      "compact_keep_tail": 4,
+      "compact_max_retries": 2,
+      "include_environment": true
+    },
+    "tool_schema_budget": 16384
+  }
+}
+```
+
 ### harness 配置
 
 `agent.harness` 是名字到一套**装配预设**的映射：`spawn_agent(harness: "reviewer")` 按名读它，装出那个子 agent。字段全可缺省，缺省 = 沿用主 agent 那份：
@@ -78,12 +95,12 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | 字段 | 含义 |
 |---|---|
 | `model` | 用哪个模型（必须是已注册的；写模型 id 或 `<端点 id>/<模型>` 都认） |
-| `tools` | 工具名单（必须落在主 agent 可用范围之内，且子 agent 拿得到） |
+| `thinking` | 思考档（`off` / `low` / `medium` / `high`）。不参与「只能更紧」：模型不支持的档照常夹到最近的可用档，夹过的事实进名册与自检 |
+| `tools` | 工具名单（必须落在主 agent 可用范围之内，且子 agent 拿得到；别名也认，归一在派发那一刻做） |
 | `prompt` | 角色说明，接在子 agent 身份段之后进 system |
 | `budget_tokens` | 单次 Run 的 token 预算（不能超过主 agent 的） |
-| `compact_threshold` | 压缩线 |
 
-启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」。越权的组合（工具超出主 agent、预算比主宽、模型未注册）在派发那一刻拒，不静默夹掉。设计与为什么这么切见 [可装配 harness](../03-agent-core/01-agent-core与可装配harness/01-agent%20core%20与可装配%20harness.md)。
+启动、写盘、热重载三处都过校验，越界与未知名当场拒，报错点名「哪个配置、哪个字段、允许范围」（`thinking` 是闭合枚举，非法值在解文件那一步就拒）；`[agent].context.compact_threshold` 的范围校验（0.5–0.95）跟着键走，同样在这三处拒。越权的组合（工具超出主 agent、预算比主宽、模型未注册）在派发那一刻拒，不静默夹掉。预设经 `harness::apply` 一处落到子 agent 的会话级设置（`model`、`thinking`）与出生事实（`tools`、`budget_tokens`、`prompt` 接在身份段后）上。设计与为什么这么切见 [可装配 harness](../03-agent-core/01-agent-core与可装配harness/01-agent%20core%20与可装配%20harness.md)。
 
 ### endpoints 列表
 
@@ -101,7 +118,9 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 **客户端身份**：发往模型的请求统一带 `User-Agent: wem/<版本>`——网关按 UA 认客户端，HTTP 库的默认库名会被当成通用 SDK。
 
-**models 的写法**：每项是 `{ "id": "...", "thinking": "medium", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "thinking_levels": ["low", "medium", "high"], "cost": { ... } } }`。`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。能力为什么必填、`thinking_levels` 与条目 `thinking` 的含义和校验，都在 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)；模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
+**models 的写法**：每项是 `{ "id": "...", "thinking": "medium", "capabilities": { "context_window": 200000, "max_output": 8192, "input": { "text": true, "image": false }, "thinking_levels": ["low", "medium", "high"], "cost": { ... }, "tool_updates": "none" } }`。`input.image` = 能看图（没声明的模型收到图片会降级成文字占位）。能力为什么必填、`thinking_levels` 与条目 `thinking` 的含义和校验，都在 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)；模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。表单里的「从服务商拉取」只回模型名候选，**不能当能力来源**，保存前要补齐能力。
+
+能力里还有一项 `tool_updates`：取值 `none` / `addition_only`，不写就是 `none`，说这个模型怎么接工具表变化（见 [三家的报文](../03-agent-core/02-model/02-三家的报文.md)）。只有 `responses` 协议的端点能写 `addition_only`；别的协议这么写，注册时报错点名模型、端点与协议，不静默当 `none` 用。
 
 **两级怎么合流**：局域（端点条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例：局域先占位，全局只补缺。合流在装配时做，见下文「装配链」。思考档位不是这两层，见上表 `thinking` 那一行。
 
@@ -113,7 +132,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 ### 报错与迁移（旧键不再被接受）
 
-`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
+`providers`（→ `endpoints`）、端点里的 `wire`（→ `protocol`）、`default_model`（→ `model`，值写 `"<端点或路由>/<模型>"`）、`provider`（→ `[routes.<名字>]` + `"model": "<路由>/<模型>"`）、`context_policy.compact_model`（→ `[agent].compaction.model`，值写 `"<端点或路由>/<模型>"`）、`context_policy`（→ `[agent].context`，压缩三数与环境层开关；`tool_schema_budget` 搬到 `[agent]` 原位，写在 `context` 里也报错）、harness 配置里的 `compact_threshold`（已删除，预设不写压缩数字；压缩线配在 `[agent].context.compact_threshold`）都在读取时直接报错，错误里点名旧键与它的新写法，例子都是能照抄的写法。
 
 思考那一组的旧键（`thinking_enabled` / `reasoning_effort`，以及模型能力里的 `reasoning`）怎么换、打到哪一层，见 [端点与选择](../08-agent-service/03-model-endpoints/01-endpoints-and-selection.md)。
 
@@ -162,6 +181,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 - 桌面端的「设置 → MCP」编的就是 `mcp_servers` 这一节，同一个 RPC；每个 server 最近一次没连上的原因由 `agent.mcp.status` 读（键是 server 名），与 `source_get` 目录里看到的是同一份事实；
 - 保存时先构建并应用、再落盘（不等 watcher 的防抖），有错当场显示在表单里；监听 300ms 后读回刚写的这份，认出它就是正在生效的那份（`config/file.rs` 的 `Applied` 记着喂出当前快照的文件原文），不再应用第二遍；
 - 表单里的「从服务商拉取」调 `agent.endpoint.models`：拿表单当前填的地址与协议去探测 `GET {base_url}/models`（key 若是打码值，daemon 用已保存的真 key）。**拉取成功 = 地址和 key 都配对了**，兼作一次连接测试；拉到的模型要再保存一次才落盘。Anthropic 兼容端点的 `base_url` 有几种写法，探测按候选顺序试：`{base_url}/models`、不带 `/v1` 时再试 `{base_url}/v1/models`（智谱只认带 v1 的）、再兜底同一主机的 `{origin}/models`（OpenAI 兼容面，Bearer 认证——DeepSeek 的 `/anthropic` 路径没有列表接口，根路径有）；全部 404 时错误里点明「该地址没有模型列表接口，模型 id 按服务商文档手工填写」，不是地址或 key 配错。
+- 表单里每个模型有一行「工具更新」，用 `←→` 在 `none` / `addition_only` 之间切换。读回时按 `capabilities.tool_updates` 填，保存时显式写回这个字段（没改过也写 `none`）。协议不是 `responses` 却选了 `addition_only`，表单本地就拒并指到这一行；daemon 落盘前同样拒。
 
 ## 改完怎么生效
 
@@ -182,7 +202,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 
 ## 装配链：配置到运行时
 
-「配置 → 能用的模型接口」之间有两段：core 的 `model` 只用已合流的 `EndpointConfig` 构造模型接口，把配置读进来、合流、装进运行时的那一段在这里。
+「配置 → 能用的模型接口」之间有两段：`wem-provider` 的 `build_model_api` 只用已合流的 `EndpointConfig`（住 `wem-provider/src/endpoint_config.rs`）构造模型接口，把配置读进来、合流、装进运行时的那一段在这里。
 
 ```mermaid
 flowchart TB

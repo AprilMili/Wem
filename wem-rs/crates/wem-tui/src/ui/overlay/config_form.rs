@@ -430,6 +430,15 @@ fn render_edit(f: &mut Frame, app: &mut App) {
             &format!("{},{}", m.cost_in, m.cost_out),
             noted("Enter 输入「输入,输出」每百万 token"),
         );
+        labeled(
+            &mut lines,
+            &mut cursor,
+            4,
+            Some("工具更新"),
+            FieldRow::ModelToolUpdates(i),
+            &m.tool_updates,
+            noted("←→ 切换 none/addition_only"),
+        );
     }
     lines.push(row_line(
         vec![Span::raw("  "), Span::styled("＋ 添加模型", subtle)],

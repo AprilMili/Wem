@@ -25,13 +25,12 @@ mod stats;
 
 pub(crate) use audio::audio_status_view;
 pub(crate) use config::thinking_level_config;
-pub(crate) use context::{compact_view, context_view};
+pub(crate) use context::{compact_view, context_view, used_view};
 pub(crate) use files::{directory_listing_view, file_content_view, file_write_outcome_view};
 pub(crate) use knowledge::{
     assets_put_result_view, block_lookup_view, block_node_view, document_snapshot_view,
     document_summary_view, search_hit_view,
 };
-pub(crate) use message::kind_view;
 pub(crate) use pending::user_question_view;
 pub(crate) use permission::{decision_reason_view, permission_snapshot_view, rule_update_view};
 pub(crate) use run::{delivery_mode_view, inbound_source_view, run_outcome_view};

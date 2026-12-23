@@ -55,9 +55,9 @@
 }
 ```
 
-`id`、`name`、`base_url`、`protocol` 四项必填。`id` 是端点的标识，选择串和日志都用它，不能含 `/`，也不能跟路由名同名；`protocol` 说这家讲哪种方言，取值 `chat`、`responses`、`anthropic_messages`，对应 core 的三个实现。
+`id`、`name`、`base_url`、`protocol` 四项必填。`id` 是端点的标识，选择串和日志都用它，不能含 `/`，也不能跟路由名同名；`protocol` 说这家讲哪种方言，取值 `chat`、`responses`、`anthropic_messages`，对应 `wem-provider` 的三个实现。配置文件这一份枚举在 `wem-protocol` 的 settings（`settings::ModelApiKind`）；模型层的那一份在 `wem-provider`（`wem_provider::{ModelApiKind, normalize_model}`），业务从它取，`normalize_model` 也用它剥展示标注。两份之间由 daemon 的 `config/translate.rs` 翻。
 
-`models` 每项是「模型名加能力」。能力整块必填，五项一个不少：窗口、输出上限、能收什么、支持哪些思考档、价格。模型名可以带 `[1M]` 这类展示标注，请求前会被剥掉，同一端点里不按标注区分模型。
+`models` 每项是「模型名加能力」。能力整块必填，五项一个不少：窗口、输出上限、能收什么、支持哪些思考档、价格；另有可选的第六项 `tool_updates`（不写就是 `none`）。模型名可以带 `[1M]` 这类展示标注，请求前会被剥掉，同一端点里不按标注区分模型。
 
 ## 能力为什么必填
 
@@ -66,6 +66,14 @@
 校验只在 `Catalog::from_endpoints` 这一处做，过了之后所有地方都读注册时校验过的那一份，不再从别处兜底。
 
 思考档的声明也在这一处校验：`thinking_levels` 里不用写 `off`（关闭恒可选，写了算配置错）、同一档不能写两遍、模型条目里写的默认档 `thinking` 必须是它自己声明支持的之一。三种都在注册时按模型点名报错。
+
+## 工具更新档：这个模型怎么接工具表变化
+
+能力里可选的 `tool_updates` 说这个模型怎么接工具表变化：`none`（不写就是它）或 `addition_only`。两档的含义与三家协议的投影见 [三家的报文](../../03-agent-core/02-model/02-三家的报文.md)。
+
+目前只有 `responses` 协议实现 `addition_only`。校验在 `Catalog::from_endpoints` 这一处做：非 `responses` 协议的端点声明 `addition_only` 时报错，点名模型、端点与协议，不静默当 `none` 用；TUI 配置表单本地也拦同一条。
+
+档位是每个模型自己的声明，所以跟着模型走：`Catalog::resolve_selection` 给路由的每个候选按它自己声明的档位造模型接口，压缩那一路（`compaction_api_for`）也一样带它自己模型的档位。发请求时它经 `EndpointConfig.tool_updates` 交给 `wem-provider`。
 
 ## 凭据：明文或环境变量
 
@@ -77,7 +85,7 @@
 
 同一个参数可能来自两个地方：端点自己写的，和 `agent.*` 里的全局值。规则是端点优先、全局兜底。`max_tokens`、`thinking_budget` 用端点的，没写就用 `agent.max_tokens`、`agent.thinking_budget`。请求头是特例：端点的头先占位，全局的只补端点没有的同名项。思考档位不走这条两层规则，它是四层，见下一节。
 
-合成动作都在 `build_endpoints` 里，全局与端点的字段在那里合成一份 core 的 `EndpointConfig`。
+合成动作都在 `build_endpoints` 里，全局与端点的字段在那里合成一份 `EndpointConfig`（住 `wem-provider/src/endpoint_config.rs`，业务造，provider 读）。
 
 ## 思考档位：四档，四层，夹取要看得见
 
@@ -225,4 +233,4 @@ core 每个 Step 开始时调一次 `ModelSelector::resolve(agent_id)`，业务�
 
 说的是三种协议之一，就只需要写一条端点：`id`、`name`、`base_url`、`protocol`，选 `api_key` 或 `env_key`，把模型和能力写进 `models`，再在 `[agent].model` 写上选择串（全目录只有这一家声明这个模型时写裸模型名也行）。想先验证地址和凭据，用「从服务商拉取」试一次，成功了再发真实消息。
 
-说一种全新协议，要动 core 三处：`ModelApiKind` 加变体、`model/model_api/` 下加一个实现、`build_model_api` 里按新变体造它。业务这边不动，它只认 `ModelApi` 这一个接口。
+说一种全新协议，要动三处：`wem-protocol` settings 的 `ModelApiKind`（`settings/provider.rs`，配置文件形状）与 `wem-provider` 的 `ModelApiKind` 各加一个变体，daemon 的 `config/translate.rs` 补一条对应；`wem-provider` 的 `model_api/` 下加一个实现、`factory.rs` 的 `build_model_api` 里按新变体造它。业务这边不动，它只认 `ModelApi` 这一个接口。

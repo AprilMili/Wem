@@ -316,6 +316,17 @@ impl SessionRegistry {
         Some(session.context_view(agent_id).await)
     }
 
+    /// 某个成员此刻的上下文报告（daemon 收到 ContextChanged 信号后查小数字）。
+    /// None = 会话不存在；Err = 成员没有运行时这一类请求错误
+    pub async fn agent_context_report(
+        &self,
+        id: &str,
+        agent_id: &str,
+    ) -> Option<Result<wem_agent_core::agent::runtime::ContextReport, String>> {
+        let session = self.commands().load(id).await?;
+        Some(session.context_report(agent_id).await)
+    }
+
     pub async fn list_permissions(
         &self,
         id: &str,
@@ -425,7 +436,7 @@ impl SessionRegistry {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::AgentRecord;
     use crate::agent::runtime::AgentRunState;
 
     /// 没装载的会话没有在跑的轮次：中止幂等成立，不报「会话不存在」
@@ -442,7 +453,7 @@ mod tests {
     async fn aborting_a_loaded_session_cancels_its_current_turn() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         session

@@ -29,6 +29,8 @@ fn block_logical(chat, tick, width, region) -> LogicalLines {
 }
 ```
 
+一条记录下来的消息（`MessageView`）变成哪个条目，只看它的角色与类别标签（`app/chat/projection.rs`）：对话按角色落成用户消息或助手回复；`Compact` 不进对话流；`Notice` 按系统提示显示；子 agent 的汇报（`sub_agent`）显示成带名字的单行；`task`、`task_progress`、`timer` 不进对话流；其余业务标签当普通系统行。工具结果由工具卡渲染，不走这条路。
+
 走到这里，还只是「逻辑行」。要真正画到屏幕上，还差两步。
 
 ## 第二步：把太长的逻辑行折成几行「视觉行」

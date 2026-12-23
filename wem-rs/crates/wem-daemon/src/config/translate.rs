@@ -8,7 +8,8 @@
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
 //!
 //! 为什么住在 daemon 而不是 wem-agent：内核不依赖接口层（wem-agent 的
-//! tests/dependencies.rs 钉着），读文件、翻译文件形状是应用层的事。翻译出的
+//! tests/dependencies.rs 钉着），读文件、翻译文件形状是应用层的事，协议种类从
+//! 配置形状翻成 wem-provider 的词汇。翻译出的
 //! ModelSettings 交给 wem-agent 的 CatalogSnapshot::build 造成目录快照，
 //! SessionSettings 整份换进句柄
 
@@ -16,15 +17,17 @@ use wem_agent::agent::catalog::model_settings::{CompactionConfig, RouteConfig};
 use wem_agent::agent::catalog::{EndpointInfo, ModelInfo, ModelSettings};
 use wem_agent::agent::config::ContextLimits;
 use wem_agent::agent::hook::{HookConfig, HookEvent};
-use wem_agent::agent::prompt::{AssemblyPrompt, DefaultPrompt};
+use wem_agent::agent::prompt::DefaultPrompt;
 use wem_agent::agent::sessions::harness::{HarnessConfig, HarnessConfigTable};
 use wem_agent::agent::sessions::settings::SessionSettings;
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
-use wem_agent_core::agent::runtime::ContextPolicy;
-use wem_agent_core::model::ModelApiKind;
-use wem_agent_core::model::{ModelCapabilities, ModelCost, ModelInput, ThinkingLevel};
+use wem_agent_core::agent::runtime::{ContextManagerConfig, Prompt, PromptText};
+use wem_agent_core::model::{
+    ModelCapabilities, ModelCost, ModelInput, ThinkingLevel, ToolUpdateSupport,
+};
 use wem_protocol::settings;
+use wem_provider::ModelApiKind;
 
 // ─── agent 段 ─────────────────────────────────────────────────
 
@@ -48,7 +51,8 @@ pub(crate) fn model_settings(s: &settings::AgentSettings) -> ModelSettings {
         max_sub_agents: _,
         idle_timeout_secs: _,
         context_limits: _,
-        context_policy: _,
+        context: _,
+        tool_schema_budget_tokens: _,
         harness: _,
     } = s;
     ModelSettings {
@@ -74,11 +78,12 @@ pub(crate) fn model_settings(s: &settings::AgentSettings) -> ModelSettings {
         custom_headers: custom_headers.clone(),
         endpoints: endpoints.iter().map(endpoint).collect(),
         // 图片降级文案是模型可见的话：产品只有默认文案这一套，从它取
-        no_vision_text: Some(DefaultPrompt.no_vision_support()),
+        no_vision_text: Some(DefaultPrompt.text(PromptText::NoVisionSupport)),
     }
 }
 
-/// [agent] 段 → 产品的会话设置：钩子、池上限、空闲超时、额度、全局策略、harness 表、shell
+/// [agent] 段 → 产品的会话设置：钩子、池上限、空闲超时、额度、上下文管理器的配置与
+/// 工具声明预算、harness 表、shell
 pub(crate) fn session_settings(s: &settings::AgentSettings) -> SessionSettings {
     let settings::AgentSettings {
         model: _,
@@ -93,7 +98,8 @@ pub(crate) fn session_settings(s: &settings::AgentSettings) -> SessionSettings {
         hooks,
         endpoints: _,
         context_limits,
-        context_policy,
+        context,
+        tool_schema_budget_tokens,
         temperature: _,
         shell,
         budget_tokens,
@@ -105,7 +111,8 @@ pub(crate) fn session_settings(s: &settings::AgentSettings) -> SessionSettings {
         max_sub_agents: *max_sub_agents,
         idle_timeout_secs: *idle_timeout_secs,
         context_limits: context_limits_view(context_limits),
-        context_policy: context_policy_view(context_policy),
+        context: context_manager_config(context),
+        tool_schema_budget_tokens: *tool_schema_budget_tokens,
         harness: harness_configs(harness),
         shell: shell.clone(),
         budget_tokens: *budget_tokens,
@@ -172,7 +179,15 @@ fn model_info(model: &settings::ModelInfo) -> ModelInfo {
                     input_per_million: capabilities.cost.input_per_million,
                     output_per_million: capabilities.cost.output_per_million,
                 },
+                tool_updates: tool_update_support(capabilities.tool_updates),
             }),
+    }
+}
+
+fn tool_update_support(mode: settings::ToolUpdateConfig) -> ToolUpdateSupport {
+    match mode {
+        settings::ToolUpdateConfig::None => ToolUpdateSupport::None,
+        settings::ToolUpdateConfig::AdditionOnly => ToolUpdateSupport::AdditionOnly,
     }
 }
 
@@ -239,34 +254,32 @@ fn harness_configs(table: &settings::HarnessConfigTable) -> HarnessConfigTable {
 fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
     let settings::HarnessConfig {
         model,
+        thinking,
         tools,
         prompt,
         budget_tokens,
-        compact_threshold,
     } = config;
     HarnessConfig {
         model: model.clone(),
+        thinking: thinking.map(thinking_level),
         tools: tools.clone(),
         prompt: prompt.clone(),
         budget_tokens: *budget_tokens,
-        compact_threshold: *compact_threshold,
     }
 }
 
-fn context_policy_view(policy: &settings::ContextPolicy) -> ContextPolicy {
-    let settings::ContextPolicy {
+fn context_manager_config(config: &settings::ContextManagerConfig) -> ContextManagerConfig {
+    let settings::ContextManagerConfig {
         compact_threshold,
         compact_keep_tail,
         compact_max_retries,
         include_environment,
-        tool_schema_budget_tokens,
-    } = policy;
-    ContextPolicy {
+    } = config;
+    ContextManagerConfig {
         compact_threshold: *compact_threshold,
         compact_keep_tail: *compact_keep_tail,
         compact_max_retries: *compact_max_retries,
         include_environment: *include_environment,
-        tool_schema_budget_tokens: *tool_schema_budget_tokens,
     }
 }
 
@@ -325,5 +338,46 @@ pub(crate) fn audio_config(config: &settings::AudioConfig) -> AudioConfig {
                 }
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declared(tool_updates: Option<&str>) -> settings::ModelInfo {
+        let mut capabilities = serde_json::json!({
+            "context_window": 128_000,
+            "max_output": 8_192,
+            "input": { "text": true, "image": false },
+            "thinking_levels": [],
+            "cost": { "input_per_million": 0.0, "output_per_million": 0.0 }
+        });
+        if let Some(mode) = tool_updates {
+            capabilities["tool_updates"] = serde_json::json!(mode);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "capabilities": capabilities,
+        }))
+        .expect("能力声明合法")
+    }
+
+    #[test]
+    fn model_capabilities_carry_tool_updates() {
+        assert_eq!(
+            model_info(&declared(Some("addition_only")))
+                .capabilities
+                .expect("能力")
+                .tool_updates,
+            ToolUpdateSupport::AdditionOnly
+        );
+        assert_eq!(
+            model_info(&declared(None))
+                .capabilities
+                .expect("能力")
+                .tool_updates,
+            ToolUpdateSupport::None
+        );
     }
 }

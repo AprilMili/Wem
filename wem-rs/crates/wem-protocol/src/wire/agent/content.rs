@@ -11,6 +11,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::wire::agent::message::MessageRole;
+
 /// 消息内容块（文本 / 思考 / 工具调用 / 工具结果 / 图片）
 ///
 /// Thinking 只出现在 Assistant 消息里，且必须随块原样回传，否则下一轮报错。
@@ -72,6 +74,18 @@ impl ToolArtifactRefView {
 }
 
 impl ContentBlockView {
+    /// 内容块与角色的搭配规律，只此一条（来自模型协议）：思考与工具调用只能在
+    /// 助手侧，工具结果只能在用户侧，正文与图片两侧都行。MessageView::build 照它核
+    pub fn fits_role(&self, role: MessageRole) -> bool {
+        match self {
+            ContentBlockView::Thinking { .. } | ContentBlockView::ToolUse { .. } => {
+                role == MessageRole::Assistant
+            }
+            ContentBlockView::ToolResult { .. } => role == MessageRole::User,
+            ContentBlockView::Text { .. } | ContentBlockView::Image { .. } => true,
+        }
+    }
+
     /// 图片扩展名到 MIME 类型；非图片扩展名返回 None。
     ///
     /// 只列三家协议通吃的格式（Anthropic 仅 png/jpeg/gif/webp，bmp 会被 400）。

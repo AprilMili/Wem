@@ -21,7 +21,9 @@ impl SessionRegistry {
 
     /// 热重载：目录与钩子先全部重建，任一步失败全部保留旧态；全成才换句柄——
     /// 目录快照、产品设置、钩子三份一起换，读的一方不会拿到「新目录配旧钩子」
-    /// 的组合超过一拍。生效语义：下一轮执行（正在跑的不中断）。配置文件的
+    /// 的组合超过一拍。权限规则跟着重读，推进每个现有会话的引擎（见
+    /// reload_permission_rules）；上下文管理器的配置同样推进每个成员的管理器（见
+    /// push_context_config）。生效语义：下一轮执行（正在跑的不中断）。配置文件的
     /// 读取是 daemon 的职责。经 SessionDeps 的共享句柄替换——全部 Session 立即可见
     pub fn reload(
         &self,
@@ -41,7 +43,35 @@ impl SessionRegistry {
         replace_catalog(&self.deps.catalog, fresh);
         replace_settings(&self.deps.settings, settings.clone());
         self.deps.hooks.replace(hooks);
+        self.reload_permission_rules();
+        self.push_context_config(settings.context);
         Ok(summary)
+    }
+
+    /// 把重读的权限规则推进每个现有会话（主与子共用一份引擎，一个会话推一次），
+    /// 顺带把挂着等用户点头的审批按新规则重判。引擎与运行时的锁是 async 锁，提交
+    /// 跑在阻塞线程上等不了，起一个任务逐会话推——任务只做几次锁与纯计算，提交
+    /// 返回后的下一次判定就落在新规则上。之后出生的会话自己读盘，不必管
+    fn reload_permission_rules(&self) {
+        let sessions = self.catalog.list();
+        tokio::spawn(async move {
+            for session in sessions {
+                session.reload_permission_rules().await;
+            }
+        });
+    }
+
+    /// 把新的上下文管理器配置推进每个现有会话的每个成员（主与子各一个管理器）。
+    /// 与权限规则同一条路径：提交跑在阻塞线程上等不了 async 锁，起一个任务逐会话
+    /// 推——任务只做几次锁，提交返回后的下一次组装就按新线判。之后出生的会话
+    /// 自己从设置快照里拿，不必管
+    fn push_context_config(&self, config: wem_agent_core::agent::runtime::ContextManagerConfig) {
+        let sessions = self.catalog.list();
+        tokio::spawn(async move {
+            for session in sessions {
+                session.reload_context_config(config).await;
+            }
+        });
     }
 
     pub fn list_models(&self) -> Vec<String> {

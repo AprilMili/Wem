@@ -1,37 +1,10 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 工具声明：交给模型接口的名字、说明与参数 JSON Schema。
+/// 两种报文的线格式（Chat 与 Responses）在 wem-provider 里投影。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDef {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
-}
-
-/// Chat / Responses 共用的 function 体（{name, description, parameters}）：
-/// 两种报文只差外层包不包一个 "function" 键
-fn function_body(tool: &ToolDef) -> Value {
-    serde_json::json!({
-        "name": tool.name,
-        "description": tool.description,
-        "parameters": tool.input_schema,
-    })
-}
-
-pub(crate) fn chat_tool_schema(tool: &ToolDef) -> Value {
-    serde_json::json!({
-        "type": "function",
-        "function": function_body(tool),
-    })
-}
-
-pub(crate) fn responses_tool_schema(tool: &ToolDef) -> Value {
-    let Value::Object(body) = function_body(tool) else {
-        // function_body 固定返回 object
-        unreachable!("function_body 总是返回对象")
-    };
-    let mut out = serde_json::Map::new();
-    out.insert("type".into(), Value::String("function".into()));
-    out.extend(body);
-    Value::Object(out)
 }

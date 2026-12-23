@@ -11,26 +11,26 @@ use crate::agent::catalog::errors::route_without_endpoints;
 use crate::agent::catalog::model_catalog::Catalog;
 use crate::agent::catalog::model_settings::{ModelSettings, RouteConfig};
 
-use crate::agent::config::AgentConfig;
+use crate::agent::config::SessionAgentSettings;
 use wem_agent_core::agent::runtime::ResolveFailure;
-use wem_agent_core::model::EndpointConfig;
 use wem_agent_core::model::Model;
+use wem_provider::EndpointConfig;
 
-/// 按一份 agent 配置在目录里解析这一轮的模型。配置表与快照从哪来是调用方的事，
+/// 按一份会话级设置在目录里解析这一轮的模型。设置表与快照从哪来是调用方的事，
 /// 路由规则只有这一份：产品的 ConfigSelector（查会话配置表）与独立使用的
 /// ByNameSelector 都走它。key 是缓存路由键：同一会话（同一 agent）的前缀才可能命中
 pub(crate) fn resolve_configured(
-    config: &AgentConfig,
+    settings: &SessionAgentSettings,
     registry: &Catalog,
     key: &str,
 ) -> Result<Model, ResolveFailure> {
     // 交给 route 的仍是「有没有点名」的原始事实：空 = 走这一版的默认选择（[agent].model）
-    let lookup = if config.model.trim().is_empty() {
+    let lookup = if settings.model.trim().is_empty() {
         ""
     } else {
-        config.model.trim()
+        settings.model.trim()
     };
-    match registry.resolve_turn(lookup, config.temperature, config.thinking, Some(key)) {
+    match registry.resolve_turn(lookup, settings.temperature, settings.thinking, Some(key)) {
         Ok(resolved) => Ok(Model {
             name: resolved.model,
             api: resolved.api,
@@ -137,7 +137,7 @@ fn build_endpoints(settings: &ModelSettings) -> Result<Vec<EndpointRoute>, Strin
         let headers = merge_headers(settings, &info);
         if let Some((name, _)) = headers
             .iter()
-            .find(|(name, value)| !wem_agent_core::model::http::is_valid_header(name, value))
+            .find(|(name, value)| !wem_provider::http::is_valid_header(name, value))
         {
             return Err(format!(
                 "端点 '{}' 的 HTTP header '{name}' 名字或值非法",
@@ -168,6 +168,8 @@ fn build_endpoints(settings: &ModelSettings) -> Result<Vec<EndpointRoute>, Strin
             no_vision_text: settings.no_vision_text.clone(),
             // 缓存路由 key 是会话一级的值，装配端点模板时不填，Turn 开始按 agent 填
             prompt_cache_key: None,
+            // 工具更新档位随模型能力走，模板上不留值
+            tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
         };
         apply_generation_defaults(&mut endpoint, settings, &info);
 
@@ -209,9 +211,9 @@ fn apply_generation_defaults(
 mod tests {
     use super::*;
     use crate::agent::catalog::declaration::test_model;
-    use crate::agent::config::{AgentConfig, EffectiveThinking, ThinkingLayer};
-    use wem_agent_core::model::ModelApiKind;
+    use crate::agent::config::{EffectiveThinking, SessionAgentSettings, ThinkingLayer};
     use wem_agent_core::model::ThinkingLevel::{Low, Off};
+    use wem_provider::ModelApiKind;
 
     fn settings() -> ModelSettings {
         ModelSettings::default()
@@ -336,7 +338,7 @@ mod tests {
         cfg.endpoints = vec![deepseek_like()];
         cfg.thinking = Low;
         let catalog = build_catalog(&cfg).expect("目录");
-        let config = AgentConfig::default();
+        let config = SessionAgentSettings::default();
         let shown = catalog.resolve_window(&config);
         assert_eq!(shown.model, "deepseek-v4-flash");
         assert_eq!(

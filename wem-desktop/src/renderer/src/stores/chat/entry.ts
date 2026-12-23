@@ -74,7 +74,7 @@ export interface SessionContext {
   lastNotice: string | null
   /** 进行时状态行文案（「正在执行 shell_exec…」；null = 空闲） */
   activity: string | null
-  /** 上下文用量（每次模型调用后 Usage 事件刷新；null = 尚无数据） */
+  /** 上下文用量（每步组装后 context_changed 事件刷新；null = 尚无数据） */
   usage: { used: number; max: number } | null
 }
 

@@ -109,8 +109,9 @@ mod tests {
     use super::super::log::{load_actions, load_messages, load_messages_after};
     use super::super::timeline_rows;
     use super::{effective_messages, fold_messages, fold_start};
-    use crate::agent::message::{AgentMessage, MessageSender};
+    use crate::agent::message::AgentMessage;
     use crate::agent::storage::history::HistoryWrite;
+    use wem_agent_core::model::vocabulary::{ContentBlock, Tag};
     use wem_db::Db;
 
     /// 视图里的对话正文：空正文（回退动作的装饰行）不算对话内容
@@ -134,6 +135,81 @@ mod tests {
             .take(limit)
             .map(|row| row.message)
             .collect()
+    }
+
+    /// 标签随结果块进库、随有效视图读回：payload 就是消息的 JSON，块上的 tags
+    /// 原样往返；没有标签的行读回是空
+    #[test]
+    fn tags_roundtrip_through_the_database_payload() {
+        let db = crate::repo::init_memory_db();
+        let tag = Tag::new(
+            "file.seen",
+            "l:/work/a.rs",
+            serde_json::json!({ "version": "v1", "ranges": [[1, 3]], "exists": true }),
+        );
+        append(
+            &db,
+            "s1",
+            Some("s1"),
+            &AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+                tool_use_id: "t1".into(),
+                content: vec![ContentBlock::Text { text: "ok".into() }],
+                is_error: false,
+                artifact: None,
+                task_id: None,
+                tags: vec![tag.clone()],
+            }]),
+            "t",
+        )
+        .unwrap();
+        // 一行没有任何标签的记录：按 payload 形状直写进表
+        let plain =
+            r#"{"role":"user","kind":"conversation","content":[{"type":"text","text":"plain"}]}"#;
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO agent_messages (agent_id, seq, type, payload, created_at, created_at_ms)
+                 VALUES ('s1', 1, 'conversation', ?1, 't', 0)",
+                [plain],
+            )
+            .unwrap();
+        });
+
+        let view = effective_messages(&db, "s1").unwrap();
+        assert_eq!(view.len(), 2);
+        let tags_of = |message: &AgentMessage| -> Vec<Tag> {
+            message
+                .content()
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolResult { tags, .. } => Some(tags.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        };
+        assert_eq!(tags_of(&view[0]), vec![tag], "标签随 payload 原样读回");
+        assert!(tags_of(&view[1]).is_empty(), "没有标签的行读回是空");
+    }
+
+    #[test]
+    fn tool_change_block_roundtrips_through_the_database_payload() {
+        let db = crate::repo::init_memory_db();
+        let added = wem_agent_core::model::ToolDef {
+            name: "grep".into(),
+            description: "搜索".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        };
+        let removed = wem_agent_core::model::ToolDef {
+            name: "read_file".into(),
+            description: "读文件".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        };
+        let message =
+            AgentMessage::tool_change(vec![added.clone()], vec![removed.clone()], "工具变化");
+        append(&db, "s1", Some("s1"), &message, "t").unwrap();
+        let view = effective_messages(&db, "s1").unwrap();
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].content(), message.content());
     }
 
     /// 清空边界：恢复会话时只重放清空之后的消息（/clear 的持久一半）。
@@ -194,7 +270,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact("summary"),
                 // 取代前 4 条（m0..m3），保留尾部 m4、m5
                 replaced_messages: snapshot.len() - 2,
             },
@@ -245,7 +321,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact("summary"),
                 // 只取代回退后视图的第一条，边界落在 seq 0
                 replaced_messages: 1,
             },
@@ -294,7 +370,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "S1"),
+                summary: AgentMessage::compact("S1"),
                 replaced_messages: 4,
             },
             "t",
@@ -306,7 +382,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "S2"),
+                summary: AgentMessage::compact("S2"),
                 replaced_messages: 2,
             },
             "t",
@@ -345,7 +421,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact("summary"),
                 replaced_messages: 0,
             },
             "t",
@@ -388,7 +464,7 @@ mod tests {
             agent_id,
             None,
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "摘要"),
+                summary: AgentMessage::compact("摘要"),
                 replaced_messages,
             },
             "t",
@@ -405,7 +481,7 @@ mod tests {
                 target_seq,
                 snapshot_point: None,
                 reason: "test".into(),
-                notice: AgentMessage::notice(MessageSender::new(MessageSender::SYSTEM), "已回退"),
+                notice: AgentMessage::notice("已回退"),
             },
             "t",
         )
@@ -581,14 +657,14 @@ mod tests {
             for _ in 0..(6 + rng.below(30)) {
                 let last_seq = super::super::max_seq(&db, &agent_id).unwrap().unwrap_or(-1);
                 match rng.below(100) {
-                    // 消息：用户与助手交替；少数是环境注入（折叠时跳过不进视图，
+                    // 消息：用户与助手交替；少数是摘要行（折叠时跳过不进视图，
                     // 但它的 seq 可以是历史操作的锚点）
                     roll if roll < 4 => {
                         append(
                             &db,
                             &agent_id,
                             None,
-                            &AgentMessage::environment(format!("env {}", last_seq + 1)),
+                            &AgentMessage::compact(format!("S{}", last_seq + 1)),
                             "t",
                         )
                         .unwrap();
@@ -612,10 +688,7 @@ mod tests {
                             &agent_id,
                             None,
                             &HistoryWrite::Compact {
-                                summary: AgentMessage::compact(
-                                    MessageSender::new(MessageSender::USER),
-                                    format!("摘要 {history}"),
-                                ),
+                                summary: AgentMessage::compact(format!("摘要 {history}")),
                                 replaced_messages: rng.below(view_len as u64 + 1) as usize,
                             },
                             "t",

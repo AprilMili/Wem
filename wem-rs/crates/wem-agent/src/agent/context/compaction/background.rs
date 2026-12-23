@@ -18,6 +18,7 @@ use super::super::manager::DefaultContextManager;
 use super::compact::SummaryRequest;
 use super::compact::summarize;
 use crate::agent::message::AgentMessage;
+use crate::agent::runtime::Prompt;
 
 use wem_agent_core::model::ModelApi;
 
@@ -38,10 +39,7 @@ pub(crate) async fn run(
     request: SummaryRequest,
     job_id: u64,
 ) {
-    let (messages, prompt): (
-        Vec<AgentMessage>,
-        Arc<dyn crate::agent::prompt::AssemblyPrompt>,
-    ) = cm.summary_snapshot().await;
+    let (messages, prompt): (Vec<AgentMessage>, Arc<dyn Prompt>) = cm.summary_snapshot().await;
     let result = tokio::select! {
         _ = job.cancel.cancelled() => None,
         r = summarize(&messages, &request, job.api.as_ref(), prompt.as_ref()) => Some(r),

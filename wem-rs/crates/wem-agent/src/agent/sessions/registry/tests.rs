@@ -1,8 +1,9 @@
 //! 会话注册表与生命周期的场景测试：装配、隔离、停泊、销毁、文件读取。
 
 use super::*;
+use crate::agent::config::{BirthRecord, SessionAgentSettings};
 
-/// 建会话的 model 认清单里的选择串（<端点>/<模型>），落到配置里的是裸模型名
+/// 建会话的 model 认清单里的选择串（<端点>/<模型>），落到设置里的是裸模型名
 ///（roster 与发给 API 的名字都读它）；裸名与空串原样不动
 #[tokio::test]
 async fn create_session_stores_the_bare_model_name_for_a_prefixed_selection() {
@@ -10,7 +11,7 @@ async fn create_session_stores_the_bare_model_name_for_a_prefixed_selection() {
     use crate::agent::catalog::declaration::{EndpointInfo, test_model};
     use crate::agent::catalog::model_settings::ModelSettings;
     use crate::agent::catalog::snapshot::CatalogSnapshot;
-    use wem_agent_core::model::ModelApiKind;
+    use wem_provider::ModelApiKind;
 
     let data_root = tempfile::tempdir().unwrap();
     let mut settings = ModelSettings::default();
@@ -36,18 +37,23 @@ async fn create_session_stores_the_bare_model_name_for_a_prefixed_selection() {
 
     for (given, stored) in [("GLM/glm-5.3", "glm-5.3"), ("glm-5.3", "glm-5.3"), ("", "")] {
         let id = mgr
-            .create_session(AgentConfig {
-                model: given.into(),
-                working_dir: data_root.path().to_path_buf(),
-                ..Default::default()
+            .create_session(AgentRecord {
+                settings: SessionAgentSettings {
+                    model: given.into(),
+                    ..Default::default()
+                },
+                birth: BirthRecord {
+                    working_dir: data_root.path().to_path_buf(),
+                    ..Default::default()
+                },
             })
             .expect("create session");
-        let config = mgr
+        let settings = mgr
             .get_session(&id)
             .unwrap()
-            .config_of(&crate::repo::agent_repo::main_agent_key(&id))
-            .expect("主 agent 配置在表里");
-        assert_eq!(config.model, stored, "建会话传入 {given:?}");
+            .settings_of(&crate::repo::agent_repo::main_agent_key(&id))
+            .expect("主 agent 设置在表里");
+        assert_eq!(settings.model, stored, "建会话传入 {given:?}");
     }
 }
 
@@ -61,71 +67,232 @@ async fn global_session_branches_folder_and_anchor() {
 
     // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
     let id = mgr
-        .create_session(AgentConfig {
-            is_global: true,
-            working_dir: std::path::PathBuf::from("C:/somewhere/else"),
-            ..Default::default()
+        .create_session(AgentRecord {
+            settings: SessionAgentSettings {
+                is_global: true,
+                ..Default::default()
+            },
+            birth: BirthRecord {
+                working_dir: std::path::PathBuf::from("C:/somewhere/else"),
+                ..Default::default()
+            },
         })
         .expect("create session");
 
-    let config = mgr
-        .get_session(&id)
-        .unwrap()
-        .config_of(&crate::repo::agent_repo::main_agent_key(&id))
-        .expect("主 agent 配置在表里");
-    assert!(config.is_global);
-    assert_eq!(config.working_dir, assistant_dir);
+    let session = mgr.get_session(&id).unwrap();
+    let settings = session
+        .settings_of(&crate::repo::agent_repo::main_agent_key(&id))
+        .expect("主 agent 设置在表里");
+    assert!(settings.is_global);
+    assert_eq!(
+        session
+            .working_dir_of(crate::agent::sessions::MAIN_AGENT_ID)
+            .await,
+        Some(assistant_dir.clone()),
+        "出生事实里的工作目录是锚点"
+    );
     // 锚点目录确实落盘
     assert!(assistant_dir.is_dir());
 
     // 对照：文件夹会话 working_dir 正常保留
     let proj = mgr
-        .create_session(AgentConfig {
-            working_dir: std::path::PathBuf::from("."),
+        .create_session(AgentRecord {
+            birth: BirthRecord {
+                working_dir: std::path::PathBuf::from("."),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .expect("create folder session");
-    let proj_config = mgr
+    let proj_dir = mgr
         .get_session(&proj)
         .unwrap()
-        .config_of(&crate::repo::agent_repo::main_agent_key(&proj))
-        .expect("主 agent 配置在表里");
-    assert!(!proj_config.working_dir.as_os_str().is_empty());
+        .working_dir_of(crate::agent::sessions::MAIN_AGENT_ID)
+        .await
+        .expect("主 agent 恒有工作目录");
+    assert!(!proj_dir.as_os_str().is_empty());
 }
 
+/// 出生事实随登记行持久化：会话换出内存再装载，工作目录、预算、两份名单、身份段
+/// 与出生那一刻一致；登记行里存的就是这一份（设置改了也不动它）。主 agent 的拒绝
+/// 名单在出生点补上回传通道——它没有上级
 #[tokio::test]
-async fn session_keeps_tool_policy_without_materializing_the_registry() {
-    let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
-    let expected = vec!["read_file".to_string(), "not_installed_yet".to_string()];
+async fn birth_facts_survive_an_unload_and_reload() {
+    let work = tempfile::tempdir().unwrap();
+    let (mgr, _data_root) = registry_with_db();
+    let expected = BirthRecord {
+        working_dir: work.path().to_path_buf(),
+        budget_tokens: Some(50_000),
+        system_prompt_override: Some("只看仓库结构".to_string()),
+        // 主 agent 点名了一份允许名单：它不再是全量，而是出生时交出的这一份
+        allowed_tools: Some(vec!["read_file".to_string(), "glob".to_string()]),
+        denied_tools: vec!["grep".to_string(), "send_to_main".to_string()],
+    };
     let id = mgr
-        .create_session(AgentConfig {
-            allowed_tools: expected.clone(),
+        .create_session(AgentRecord {
+            settings: SessionAgentSettings {
+                model: "m1".into(),
+                ..Default::default()
+            },
+            birth: BirthRecord {
+                denied_tools: vec!["grep".to_string()],
+                ..expected.clone()
+            },
+        })
+        .expect("create session");
+    let key = crate::repo::agent_repo::main_agent_key(&id);
+
+    let before = birth_facts_of(&mgr.get_session(&id).unwrap()).await;
+    assert_eq!(before, expected, "运行时上的就是出生时交出的那一份");
+
+    // 改设置不动出生事实：登记行里那一段原样
+    mgr.set_session_thinking(&id, Some(wem_agent_core::model::ThinkingLevel::High))
+        .await
+        .unwrap();
+    let stored =
+        crate::repo::agent_repo::get_record(mgr.deps.db.as_ref().expect("带库的装配"), &key)
+            .expect("登记行在");
+    assert_eq!(stored.birth, expected);
+    assert_eq!(
+        stored.settings.thinking,
+        Some(wem_agent_core::model::ThinkingLevel::High)
+    );
+
+    assert!(mgr.unload_session(&id).await);
+    assert!(mgr.load_session(&id).await, "从库重建");
+    let after = birth_facts_of(&mgr.get_session(&id).unwrap()).await;
+    assert_eq!(after, expected, "重开后出生事实与出生那一刻一致");
+    let restored = mgr
+        .get_session(&id)
+        .unwrap()
+        .settings_of(&key)
+        .expect("主 agent 设置在表里");
+    assert_eq!(restored.model, "m1", "设置也从登记行回来");
+}
+
+/// 一个活着的成员此刻的出生事实：从它的运行时投影
+async fn birth_facts_of(session: &Session) -> BirthRecord {
+    let runtime = session.runtime();
+    let rt = runtime.lock().await;
+    BirthRecord::from_runtime(&rt)
+}
+
+/// 一个成员此刻声明给模型的工具名：走真实的解析路径（与下一步发给模型的同一份）
+async fn declared_tool_names(session: &Session, agent_id: &str) -> Vec<String> {
+    session
+        .context_view(agent_id)
+        .await
+        .expect("context view")
+        .context
+        .tool_set
+        .defs()
+        .iter()
+        .map(|def| def.name.clone())
+        .collect()
+}
+
+/// 一个成员的出生名单（允许、拒绝），从运行时读
+async fn birth_lists(
+    runtime: &Arc<tokio::sync::Mutex<wem_agent_core::agent::runtime::AgentRuntime>>,
+) -> (Option<Vec<String>>, Vec<String>) {
+    let rt = runtime.lock().await;
+    (rt.allowed_tools.clone(), rt.denied_tools.clone())
+}
+
+/// 只有名字的探针工具：名单的用例只看名字，不执行
+struct NamedTool(&'static str);
+
+#[async_trait::async_trait]
+impl crate::agent::tools::Tool for NamedTool {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        "名单探针"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn summary(&self, _: &serde_json::Value, _: &crate::agent::tools::ToolResult) -> String {
+        "probe".to_string()
+    }
+    async fn execute(
+        &self,
+        _: serde_json::Value,
+        _: &crate::agent::tools::ToolContext,
+    ) -> crate::agent::tools::ToolResult {
+        crate::agent::tools::ToolResult::ok("ok")
+    }
+}
+
+/// 主 agent 的出生名单：允许 None（全量，跟着注册表走），拒绝只有回传通道。
+/// 解析出的工具集里没有 send_to_main，新注册的工具下一步自动出现
+#[tokio::test]
+async fn the_main_agent_is_born_with_everything_but_the_return_channel() {
+    use crate::agent::tools::tool_source::ToolSource;
+    let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+    let id = mgr
+        .create_session(AgentRecord::default())
+        .expect("create session");
+    let session = mgr.get_session(&id).unwrap();
+    assert_eq!(
+        birth_lists(&session.runtime()).await,
+        (None, vec!["send_to_main".to_string()]),
+        "主 agent 的名单是出生事实"
+    );
+
+    let names = declared_tool_names(&session, crate::agent::sessions::MAIN_AGENT_ID).await;
+    assert!(names.contains(&"spawn_agent".to_string()), "{names:?}");
+    assert!(names.contains(&"ask_user".to_string()), "{names:?}");
+    assert!(
+        !names.contains(&"send_to_main".to_string()),
+        "回传通道被拒绝名单拿掉：{names:?}"
+    );
+
+    mgr.tool_registry().register_in(
+        ToolSource::builtin("probe"),
+        Arc::new(NamedTool("probe_newcomer")),
+    );
+    let names = declared_tool_names(&session, crate::agent::sessions::MAIN_AGENT_ID).await;
+    assert!(
+        names.contains(&"probe_newcomer".to_string()),
+        "全量名单跟着注册表走，新注册的工具自动出现：{names:?}"
+    );
+}
+
+/// 主 agent 点名了一份允许名单：声明面就是这一份（协议里的 allowed_tools 不再被忽略）
+#[tokio::test]
+async fn a_main_agent_born_with_an_allow_list_only_declares_those_tools() {
+    let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+    let id = mgr
+        .create_session(AgentRecord {
+            birth: BirthRecord {
+                allowed_tools: Some(vec!["read_file".to_string(), "glob".to_string()]),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .expect("create session");
-
-    let config = mgr
-        .get_session(&id)
-        .unwrap()
-        .config_of(&crate::repo::agent_repo::main_agent_key(&id))
-        .expect("主 agent 配置在表里");
-    assert_eq!(config.allowed_tools, expected);
+    let session = mgr.get_session(&id).unwrap();
+    let names = declared_tool_names(&session, crate::agent::sessions::MAIN_AGENT_ID).await;
+    assert_eq!(names, vec!["glob".to_string(), "read_file".to_string()]);
 }
 
-#[test]
-fn agent_communication_tools_are_role_directional() {
-    use crate::agent::tools::ToolSurface;
-    let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
-    let main_names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-        Default::default(),
-        crate::agent::AgentKind::Main,
-    )
-    .names(&[], &mgr.deps.tools);
-    let main = crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &main_names, "", 0);
-    assert!(main.contains("send_to_sub_agent"));
-    assert!(!main.contains("send_to_main"));
-    assert!(main.contains("release_agent"));
-    assert!(main.contains("stop_sub_agent"));
+/// 谁能用哪些工具是出生时的两份名单：主 agent 有派发与管理、没有回传通道；
+/// 子 agent 恒有回传通道，派发、管理与用户通道都不在它的允许名单里
+#[tokio::test]
+async fn agent_communication_tools_follow_the_birth_lists() {
+    let (mgr, _data_root) = crate::tests::registry_with_model();
+    let id = mgr
+        .create_session(AgentRecord::default())
+        .expect("create session");
+    let session = mgr.get_session(&id).unwrap();
+
+    let main = declared_tool_names(&session, crate::agent::sessions::MAIN_AGENT_ID).await;
+    assert!(main.contains(&"send_to_sub_agent".to_string()));
+    assert!(main.contains(&"release_agent".to_string()));
+    assert!(main.contains(&"stop_sub_agent".to_string()));
+    assert!(!main.contains(&"send_to_main".to_string()));
     for name in [
         "fork_current",
         "release_agent",
@@ -134,74 +301,170 @@ fn agent_communication_tools_are_role_directional() {
         "stop_sub_agent",
         "spawn_agent",
     ] {
-        assert!(mgr.deps.tools.get(name).is_some(), "{name} 应注册");
+        let entry = mgr
+            .tool_registry()
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} 应注册"));
         assert!(
-            mgr.deps
-                .tools
-                .get(name)
-                .is_some_and(|entry| entry.source.is_none()),
+            entry.source.is_none(),
             "{name} 应是运行时协议操作，不属于任何来源"
         );
     }
     assert!(
-        !mgr.deps
-            .tools
+        !mgr.tool_registry()
             .source_ids()
             .iter()
             .any(|source_id| source_id.as_str().starts_with("runtime:"))
     );
 
-    let sub_names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-        Default::default(),
-        crate::agent::AgentKind::Sub,
-    )
-    .names(&[], &mgr.deps.tools);
-    let sub = crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &sub_names, "sub-1", 0);
-    assert!(sub.contains("send_to_main"));
-    assert!(!sub.contains("send_to_sub_agent"));
-    assert!(!sub.contains("release_agent"));
-    assert!(
-        !sub.contains("stop_sub_agent"),
-        "打断别的 agent 是主 agent 的事：子 agent 只在自己的活里干活"
+    let sub_id = session
+        .spawn_sub_agent("只看名单，不必真跑", None, None, None)
+        .await
+        .expect("spawn sub agent");
+    let entry = session.sub_agents.get(&sub_id).unwrap().value().clone();
+    let runtime = entry.lock().await.runtime.clone().unwrap();
+    let (allowed, denied) = birth_lists(&runtime).await;
+    let allowed = allowed.expect("子 agent 的允许名单恒有");
+    assert_eq!(denied, Vec::<String>::new(), "子 agent 没有拒绝名单");
+    assert!(allowed.contains(&"send_to_main".to_string()), "{allowed:?}");
+    for name in [
+        "spawn_agent",
+        "fork_current",
+        "release_agent",
+        "stop_sub_agent",
+        "send_to_sub_agent",
+        "agent_list",
+        "ask_user",
+    ] {
+        assert!(
+            !allowed.contains(&name.to_string()),
+            "{name} 不该在子 agent 的名单里: {allowed:?}"
+        );
+    }
+    let sub = declared_tool_names(&session, &sub_id).await;
+    assert!(sub.contains(&"send_to_main".to_string()));
+    assert!(!sub.contains(&"spawn_agent".to_string()));
+}
+
+/// 派发方用改名前的旧名点名（file_read）：出生名单按注册表的规范名落
+///（旧名直接求交会被静默剔除，子 agent 因此丢掉读文件工具——实测八个子 agent
+/// 里五个报「没有 read_file」的根因）
+#[tokio::test]
+async fn a_sub_agent_requested_with_stale_names_is_born_with_the_canonical_ones() {
+    let (mgr, _data_root) = crate::tests::registry_with_model();
+    let id = mgr
+        .create_session(AgentRecord::default())
+        .expect("create session");
+    let session = mgr.get_session(&id).unwrap();
+    let sub_id = session
+        .spawn_sub_agent(
+            "读一个文件",
+            Some(vec!["file_read".to_string(), "file_write".to_string()]),
+            None,
+            None,
+        )
+        .await
+        .expect("spawn sub agent");
+    let entry = session.sub_agents.get(&sub_id).unwrap().value().clone();
+    let runtime = entry.lock().await.runtime.clone().unwrap();
+    let (allowed, _) = birth_lists(&runtime).await;
+    assert_eq!(
+        allowed,
+        Some(vec![
+            "read_file".to_string(),
+            "write_file".to_string(),
+            "send_to_main".to_string()
+        ]),
+        "旧名归一成规范名；回传通道不受收窄裁剪"
     );
 }
 
-/// 子 agent 继承的是一份改名前的旧白名单（会话配置持久化了当时的
-/// 工具集快照，里面写的是 file_read 一类旧名）。
-/// 求交前必须归一到规范名。
-/// 否则旧名被字面剔除，子 agent 丢掉读文件工具。
-/// 实测八个子 agent 里五个报「没有 read_file」的根因就在这里。
-/// 回传通道不受白名单裁剪，在真实装配下同样要在。
-#[test]
-fn sub_agent_with_stale_allowlist_keeps_core_tools() {
-    use crate::agent::tools::ToolSurface;
+/// 出生校验：派发时点名的工具不在册、或在册但子 agent 拿不到，spawn 当场报错点名，
+/// 不让 agent 带着有空缺的名单出生
+#[tokio::test]
+async fn spawning_with_a_tool_the_sub_agent_cannot_have_is_refused_by_name() {
+    let (mgr, _data_root) = crate::tests::registry_with_model();
+    let id = mgr
+        .create_session(AgentRecord::default())
+        .expect("create session");
+    let session = mgr.get_session(&id).unwrap();
+
+    let error = session
+        .spawn_sub_agent("t", Some(vec!["nope".to_string()]), None, None)
+        .await
+        .expect_err("不在册的名字必须拒");
+    assert!(error.contains("nope"), "{error}");
+    assert!(error.contains("不在注册表"), "{error}");
+    assert!(error.contains("read_file"), "要列出可用的：{error}");
+
+    let error = session
+        .spawn_sub_agent("t", Some(vec!["spawn_agent".to_string()]), None, None)
+        .await
+        .expect_err("派发工具只属于主 agent");
+    assert!(error.contains("spawn_agent"), "{error}");
+    let error = session
+        .spawn_sub_agent("t", Some(vec!["ask_user".to_string()]), None, None)
+        .await
+        .expect_err("用户通道只属于主 agent");
+    assert!(error.contains("ask_user"), "{error}");
+    assert_eq!(session.sub_count(), 0, "没出生就不入表");
+}
+
+/// 主 agent 的出生名单里有不在册的名字：建会话当场拒，不留半个会话
+#[tokio::test]
+async fn a_main_agent_born_with_an_unregistered_tool_name_is_refused() {
     let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
-    let stale = vec!["file_read".to_string(), "file_write".to_string()];
-    let names = crate::agent::sessions::tool_surface::SessionToolSurface::new(
-        Default::default(),
-        crate::agent::AgentKind::Sub,
-    )
-    .names(&stale, &mgr.deps.tools);
-    let set = crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &names, "", 0);
+    let error = mgr
+        .create_session(AgentRecord {
+            birth: BirthRecord {
+                allowed_tools: Some(vec!["ghost".to_string()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect_err("不在册的名字必须拒");
     assert!(
-        set.contains("read_file"),
-        "旧名 file_read 应归一为 read_file"
+        error.contains("ghost") && error.contains("read_file"),
+        "{error}"
     );
-    assert!(
-        set.contains("write_file"),
-        "旧名 file_write 应归一为 write_file"
-    );
-    assert!(set.contains("send_to_main"), "回传通道始终在");
+    assert!(mgr.list_session_summaries(None).unwrap().is_empty());
+}
+
+/// 会话的出生不因模型拒：模型解不出来照常建会话（名册上看得到、/model 改得了），
+/// 名册那一行一条 Error；会话出生里能拦的只有名单
+#[tokio::test]
+async fn a_session_is_born_even_when_its_model_does_not_resolve() {
+    let (mgr, data_root) = crate::tests::registry_with_model();
+    let id = mgr
+        .create_session(AgentRecord {
+            settings: SessionAgentSettings {
+                model: "m-a".into(),
+                ..Default::default()
+            },
+            birth: BirthRecord {
+                working_dir: data_root.path().to_path_buf(),
+                ..Default::default()
+            },
+        })
+        .expect("模型解不出来也建会话");
+    let readiness = mgr
+        .get_session(&id)
+        .unwrap()
+        .readiness_of(crate::agent::sessions::MAIN_AGENT_ID)
+        .await;
+    assert_eq!(readiness.len(), 1, "{readiness:?}");
+    assert_eq!(readiness[0].level, crate::agent::assembly::Level::Error);
+    assert!(readiness[0].message.contains("m-a"), "{readiness:?}");
 }
 
 #[tokio::test]
 async fn agent_events_are_isolated_by_explicit_subscription() {
     let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
     let a = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session a");
     let b = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session b");
     let mut events_a = mgr.get_event_sender(&a).unwrap().subscribe();
     let mut events_b = mgr.get_event_sender(&b).unwrap().subscribe();
@@ -230,7 +493,7 @@ async fn agent_events_are_isolated_by_explicit_subscription() {
 async fn retirement_notes_interrupted_tasks() {
     let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     let session = mgr.get_session(&id).unwrap();
     let _guard = session
@@ -256,7 +519,7 @@ async fn retirement_notes_interrupted_tasks() {
 async fn destroy_removes_session_data_dir() {
     let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     let dir = mgr.deps.sessions_root.join(&id);
     std::fs::create_dir_all(&dir).unwrap();
@@ -272,7 +535,7 @@ async fn unload_session_requires_idle() {
 
     let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     let runtime = mgr.get_session(&id).unwrap().runtime();
     runtime.lock().await.set_state(AgentRunState::Running);
@@ -287,7 +550,7 @@ async fn unload_session_requires_idle() {
 async fn unload_then_load_restores_persisted_session() {
     let (mgr, _data_root) = registry_with_db();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
 
     assert!(mgr.unload_session(&id).await);
@@ -305,7 +568,7 @@ fn registry_with_db() -> (SessionRegistry, tempfile::TempDir) {
 async fn unloading_parks_the_channels_and_a_reload_continues_the_same_stream() {
     let (mgr, _data_root) = registry_with_db();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     let mut events = mgr
         .subscribe_agent_events(&id, "main")
@@ -357,7 +620,7 @@ async fn idle_unload_takes_only_sessions_that_are_idle_and_free() {
 
     let (mgr, _data_root) = registry_with_db();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     let runtime = mgr.get_session(&id).unwrap().runtime();
     let idle = Duration::ZERO;
@@ -408,7 +671,7 @@ async fn a_full_parking_table_stops_unloading_instead_of_evicting_subscribers() 
     let mut ids = Vec::new();
     for _ in 0..=PARKED_CHANNELS_LIMIT {
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         watchers.push(mgr.subscribe_session_metadata(&id).await.expect("metadata"));
         ids.push(id);
@@ -435,7 +698,7 @@ async fn a_full_parking_table_stops_unloading_instead_of_evicting_subscribers() 
 async fn destroying_an_unloaded_session_closes_its_parked_channels() {
     let (mgr, _data_root) = registry_with_db();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     let mut events = mgr
         .subscribe_agent_events(&id, "main")
@@ -460,7 +723,7 @@ async fn parked_channels_are_reclaimed_once_nobody_is_watching() {
 
     let (mgr, _data_root) = registry_with_db();
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     let events = mgr
         .subscribe_agent_events(&id, "main")
@@ -484,10 +747,10 @@ async fn parked_channels_are_reclaimed_once_nobody_is_watching() {
     );
 }
 
-/// 配置读不出来就拒绝装载（fail-closed）：行缺失与坏 JSON 两条路径都不得
-/// 用 `AgentConfig::default()` 顶上，也不得留下半个会话
+/// 登记行读不出来就拒绝装载（fail-closed）：行缺失与坏 JSON 两条路径都不得
+/// 用 `AgentRecord::default()` 顶上，也不得留下半个会话
 #[tokio::test]
-async fn loading_refuses_when_agent_config_is_broken_or_missing()
+async fn loading_refuses_when_agent_record_is_broken_or_missing()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::Builder::new()
         .prefix("wem-config-broken-")
@@ -504,7 +767,7 @@ async fn loading_refuses_when_agent_config_is_broken_or_missing()
         &dir.path().join("assistant"),
     );
     let id = mgr
-        .create_session(AgentConfig::default())
+        .create_session(AgentRecord::default())
         .expect("create session");
     assert!(
         mgr.unload_session(&id).await,
@@ -512,7 +775,7 @@ async fn loading_refuses_when_agent_config_is_broken_or_missing()
     );
     let key = crate::repo::agent_repo::main_agent_key(&id);
 
-    // 坏 JSON：读配置出错 → 拒绝装载
+    // 坏 JSON：读登记行出错 → 拒绝装载
     {
         let conn = rusqlite::Connection::open(&path)?;
         conn.execute(
@@ -522,7 +785,7 @@ async fn loading_refuses_when_agent_config_is_broken_or_missing()
     }
     assert!(
         !mgr.load_session(&id).await,
-        "读配置出错必须拒绝装载，而不是拿默认值顶上"
+        "读登记行出错必须拒绝装载，而不是拿默认值顶上"
     );
     assert!(mgr.get_session(&id).is_none(), "失败后不得留下会话");
 
@@ -531,9 +794,299 @@ async fn loading_refuses_when_agent_config_is_broken_or_missing()
         let conn = rusqlite::Connection::open(&path)?;
         conn.execute("DELETE FROM agents WHERE id = ?1", [&key])?;
     }
-    assert!(!mgr.load_session(&id).await, "配置行缺失同样拒绝装载");
+    assert!(!mgr.load_session(&id).await, "登记行缺失同样拒绝装载");
     assert!(mgr.get_session(&id).is_none(), "失败后不得留下会话");
     Ok(())
+}
+
+// ─── 权限规则热重载 ──────────────────────────────────────────
+
+/// 写一份文件夹权限配置：deny read_file
+fn deny_read_file_in(working_dir: &std::path::Path) {
+    std::fs::create_dir_all(working_dir.join(".wem")).expect("建 .wem 目录");
+    std::fs::write(
+        working_dir.join(".wem").join("permissions.json"),
+        r#"{"deny": ["read_file"]}"#,
+    )
+    .expect("写文件夹权限配置");
+}
+
+/// 热重载后同一成员下一次判定按新规则：文件夹权限文件加了 deny，重载把新规则推进
+/// 会话的引擎——审批沉淀的 Session 规则留着；挂着等用户点头的审批按新规则重判，
+/// 新规则拒绝的直接送出拒绝，不再等用户
+#[tokio::test]
+async fn reloaded_rules_reach_the_engine_and_rejudge_a_pending_approval() {
+    use crate::agent::permission::{
+        ApprovalDecision, Behavior, Decision, DecisionReason, RuleSource, RuleValue, ToolFacts,
+    };
+    use wem_agent_core::agent::runtime::{AgentRunState, ApprovalRequest, PendingInteraction};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+    let id = mgr
+        .create_session(AgentRecord {
+            birth: BirthRecord {
+                working_dir: dir.path().to_path_buf(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("create session");
+    let session = mgr.get_session(&id).unwrap();
+    let runtime = session.runtime();
+    let permission = runtime.lock().await.permission();
+    // 审批沉淀一条 Session allow：它要活过重载
+    permission
+        .lock()
+        .await
+        .apply_approval(&ApprovalDecision::AllowAlways {
+            rule: RuleValue::tool("write_file"),
+        });
+    // 挂起一条等用户点头的 read_file 审批
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut rt = runtime.lock().await;
+        rt.pending_interaction
+            .claim(PendingInteraction::Approval {
+                request: ApprovalRequest {
+                    approval_id: "approval-1".to_string(),
+                    tool_name: "read_file".to_string(),
+                    args: serde_json::json!({"files": [{"path": "a.txt"}]}),
+                    message: String::new(),
+                    reason: DecisionReason::SafetyCheck {
+                        reason: "探针".to_string(),
+                    },
+                    suggestions: Vec::new(),
+                },
+                reply: tx,
+            })
+            .expect("槽空着");
+        rt.set_state(AgentRunState::WaitingForUser);
+    }
+    let read_file = ToolFacts {
+        name: "read_file",
+        paths: &[],
+        command: None,
+        provider_verdict: None,
+    };
+    assert!(
+        matches!(
+            permission.lock().await.check(&read_file),
+            Decision::Allow { .. }
+        ),
+        "重载前：没规则，放行"
+    );
+
+    deny_read_file_in(dir.path());
+    session.reload_permission_rules().await;
+
+    assert!(
+        matches!(
+            permission.lock().await.check(&read_file),
+            Decision::Deny { .. }
+        ),
+        "热重载后同一成员下一次判定按新规则"
+    );
+    let rules = permission.lock().await.snapshot().rules;
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule.source == RuleSource::Session && rule.behavior == Behavior::Allow),
+        "审批沉淀活着: {rules:?}"
+    );
+    assert!(
+        matches!(rx.await, Ok(ApprovalDecision::Deny)),
+        "挂起的审批按新规则重判：拒绝直接送出，不再等用户"
+    );
+    let rt = runtime.lock().await;
+    assert!(!rt.pending_interaction.is_pending(), "槽已取走");
+    assert_eq!(rt.state(), AgentRunState::Running, "等用户的运行态复位");
+}
+
+/// 注册表的热重载覆盖所有会话：规则推在后台任务里，等它落进每个会话的引擎
+#[tokio::test]
+async fn a_registry_reload_reaches_every_session() {
+    use crate::agent::catalog::declaration::{EndpointInfo, test_model};
+    use crate::agent::permission::{Decision, ToolFacts};
+    use wem_provider::ModelApiKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    deny_read_file_in(dir.path());
+    let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
+    let ids: Vec<String> = (0..2)
+        .map(|_| {
+            mgr.create_session(AgentRecord {
+                birth: BirthRecord {
+                    working_dir: dir.path().to_path_buf(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .expect("create session")
+        })
+        .collect();
+
+    // 热重载要构建目录：给一份最小的端点表（与建目录的其他用例同一形状）
+    let mut model = ModelSettings::default();
+    model.endpoints = vec![EndpointInfo {
+        id: "mock".into(),
+        name: "mock".into(),
+        base_url: "http://localhost".into(),
+        protocol: ModelApiKind::Chat,
+        models: vec![test_model("mock-1", None)],
+        ..EndpointInfo::blank("mock")
+    }];
+    mgr.reload(&model, &SessionSettings::default())
+        .expect("reload");
+
+    let read_file = ToolFacts {
+        name: "read_file",
+        paths: &[],
+        command: None,
+        provider_verdict: None,
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    for id in &ids {
+        let permission = mgr
+            .get_session(id)
+            .unwrap()
+            .runtime()
+            .lock()
+            .await
+            .permission();
+        loop {
+            if matches!(
+                permission.lock().await.check(&read_file),
+                Decision::Deny { .. }
+            ) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "重载的规则应在期限内推进会话 {id} 的引擎"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// 注册表的热重载把新的上下文管理器配置推到每个会话的每个成员：同一成员的手动
+/// 压缩按新配置保留尾部（默认 4 → 2），审批沉淀不受影响（那是权限引擎的事）。
+/// 配置推在后台任务里，等到它落进成员的管理器为止
+#[tokio::test]
+async fn a_registry_reload_pushes_the_context_config_to_every_member() {
+    use crate::agent::catalog::declaration::{EndpointInfo, test_model};
+    use crate::agent::permission::{ApprovalDecision, Behavior, RuleSource, RuleValue};
+    use wem_agent_core::agent::runtime::{CompactMode, ContextManagerConfig, Prompt, PromptText};
+    use wem_agent_core::model::vocabulary::ModelMessage;
+    use wem_agent_core::model::{GenerationStream, ModelApi, ModelApiError, ToolDef};
+    use wem_provider::ModelApiKind;
+
+    /// 摘要替身：永远给一段短摘要
+    struct SummaryApi;
+
+    #[async_trait::async_trait]
+    impl ModelApi for SummaryApi {
+        async fn stream_generation(
+            &self,
+            _system: &str,
+            _messages: &[ModelMessage],
+            _tools: &[ToolDef],
+        ) -> Result<GenerationStream, ModelApiError> {
+            unreachable!("压缩不走流式生成");
+        }
+
+        async fn complete_generation(
+            &self,
+            _system: &str,
+            _messages: &[ModelMessage],
+            _tools: &[ToolDef],
+        ) -> Result<String, ModelApiError> {
+            Ok("摘要".into())
+        }
+    }
+
+    let (mgr, _data_root) = crate::tests::registry_with_model();
+    let id = mgr
+        .create_session(AgentRecord::default())
+        .expect("create session");
+    let session = mgr.get_session(&id).unwrap();
+    let sub_id = session
+        .spawn_sub_agent("只看配置，不必真跑", None, None, None)
+        .await
+        .expect("spawn sub agent");
+
+    // 审批沉淀：重载前放行过一次 write_file，重载后这条 Session 规则还在
+    let main_runtime = session.runtime();
+    let permission = main_runtime.lock().await.permission();
+    permission
+        .lock()
+        .await
+        .apply_approval(&ApprovalDecision::AllowAlways {
+            rule: RuleValue::tool("write_file"),
+        });
+
+    // 热重载要构建目录：给一份最小的端点表（与建目录的其他用例同一形状）
+    let mut model = ModelSettings::default();
+    model.endpoints = vec![EndpointInfo {
+        id: "mock".into(),
+        name: "mock".into(),
+        base_url: "http://localhost".into(),
+        protocol: ModelApiKind::Chat,
+        models: vec![test_model("mock-1", None)],
+        ..EndpointInfo::blank("mock")
+    }];
+    // 派出的子 agent 会真起一轮、走这张目录里的模型：图片降级文案与 daemon 装配同一句，
+    // 缺了真模型接口投影图片时会当场失败
+    model.no_vision_text =
+        Some(crate::agent::prompt::DefaultPrompt.text(PromptText::NoVisionSupport));
+    let settings = SessionSettings {
+        context: ContextManagerConfig {
+            compact_keep_tail: 2,
+            ..ContextManagerConfig::default()
+        },
+        ..SessionSettings::default()
+    };
+    mgr.reload(&model, &settings).expect("reload");
+
+    // 配置推在后台任务里：手动压缩保留的尾部条数就是配置落没落的证据
+    //（默认保留 4 条 → 压完 5 条；新配置保留 2 条 → 压完 3 条）
+    let sub_runtime = session.sub_agents.get(&sub_id).unwrap().value().clone();
+    let sub_runtime = sub_runtime.lock().await.runtime.clone().unwrap();
+    let api: Arc<dyn ModelApi> = Arc::new(SummaryApi);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    for runtime in [main_runtime.clone(), sub_runtime] {
+        loop {
+            let manager = runtime.lock().await.context_handle();
+            manager
+                .replace_all(
+                    (0..6)
+                        .map(|_| crate::agent::message::AgentMessage::user("字".repeat(200)))
+                        .collect(),
+                )
+                .await;
+            let compacted = manager
+                .compact(CompactMode::Immediate, api.clone())
+                .await
+                .unwrap_or(false);
+            if compacted && manager.messages().await.len() == 3 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "热重载的配置应在期限内推进成员的上下文管理器"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    let rules = permission.lock().await.snapshot().rules;
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule.source == RuleSource::Session && rule.behavior == Behavior::Allow),
+        "审批沉淀活着: {rules:?}"
+    );
 }
 
 // ─── 文件系统只读视图（fs.list / fs.read）───────────────────
@@ -542,8 +1095,11 @@ async fn loading_refuses_when_agent_config_is_broken_or_missing()
 fn session_in(dir: &std::path::Path) -> (SessionRegistry, String, tempfile::TempDir) {
     let (mgr, data_root) = registry_with_db();
     let id = mgr
-        .create_session(AgentConfig {
-            working_dir: dir.to_path_buf(),
+        .create_session(AgentRecord {
+            birth: BirthRecord {
+                working_dir: dir.to_path_buf(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .expect("create session");

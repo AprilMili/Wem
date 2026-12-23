@@ -10,6 +10,7 @@ name = "wem_daemon"
 [dependencies]
 wem-agent = { path = "../wem-agent" }
 wem-agent-core = { path = "../wem-agent-core" }
+wem-provider = { path = "../wem-provider" }
 
 wem-knowledge = { path = "../wem-knowledge" }
 wem-protocol = { path = "../wem-protocol" }

@@ -1,17 +1,25 @@
-//! 上下文的投影：一次上下文快照（条目、按项占用、预算、后台压缩状态、用量样本）。
+//! 上下文的投影：agent.context 返回的报告快照（占用、分段、压缩历史、警告、用量采样），
+//! 外加按条目渲染要用的组合产物。
 //!
 //! 条目里排在最前的 system 与工具声明在内核里是字段，这里补成条目：界面按条目渲染。
+//! ContextChanged 事件带的小数字（占用的分类、预算、压缩状态）也从这里投影。
 
 use wem_agent::agent::context::ContextView;
 
+use wem_agent_core::agent::runtime::{
+    CompactionHistory, CompactionReason, ContextReport, Segment, SystemSource, UsedTokens,
+};
 use wem_protocol::wire::agent::context::{
-    CompactStatus, ContextEntryStatsView, ContextEntryView, ContextRuntimeView, ContextSnapshot,
-    ContextTokenUsageView, ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView,
+    CompactStatus, CompactionHistoryView, CompactionReasonView, ContextEntryStatsView,
+    ContextEntryView, ContextRuntimeView, ContextSegmentView, ContextSnapshot,
+    ContextToolDefinitionView, ContextToolSetView, ContextUsageSampleView, ContextUsedView,
+    SystemSourceView,
 };
 
-use super::message::{kind_view, message_view};
+use super::message::{artifact_view, kind_view, message_view};
 
-/// 上下文快照：内核的观测 + 这一请求的会话与成员 id
+/// 上下文快照：内核的报告 + 这一请求的会话与成员 id。报告的字段一一对应出线；
+/// facts（有效消息上的标签）的出线形状随后加
 pub(crate) fn context_view(
     view: &ContextView,
     session_id: &str,
@@ -19,24 +27,23 @@ pub(crate) fn context_view(
 ) -> ContextSnapshot {
     let ContextView {
         model,
+        generation,
         context,
         stats,
-        usage,
+        report,
     } = view;
-    let wem_agent_core::agent::runtime::UsageSamples {
+    let ContextReport {
+        step,
+        budget_tokens,
         used,
-        max,
         compact,
-        system_tokens,
-        tools_tokens,
-        runtime_tokens,
-        messages_tokens,
-        // 分账只出线在 Usage 事件里：ContextSnapshot 的 tokens 是按项的占用
-        by_kind: _,
-        tools_over_budget,
-        last_usage,
         recent_usage,
-    } = usage;
+        segments,
+        history,
+        warnings,
+        // 标签线随后给出线形状；这一步不出线
+        facts: _,
+    } = report;
     // 线上形状把 system 与工具声明也排成条目（界面按条目渲染）；它们在内核里是
     // 字段，恒在且固定在最前两位
     let mut entries: Vec<ContextEntryView> = Vec::with_capacity(context.entries.len() + 2);
@@ -47,6 +54,8 @@ pub(crate) fn context_view(
         session_id: session_id.to_string(),
         agent_id: agent_id.to_string(),
         model: model.clone(),
+        step: *step,
+        generation: *generation,
         entries,
         stats: ContextEntryStatsView {
             environment_count: stats.environment_count,
@@ -56,21 +65,14 @@ pub(crate) fn context_view(
                 .iter()
                 .map(|(kind, count)| (kind_view(kind), *count))
                 .collect(),
-            message_by_sender: stats.by_sender.clone(),
         },
-        // 线上是「按项占用 + 总量 + 预算」一组：内核那边就是这一次的用量快照
-        tokens: ContextTokenUsageView {
-            system: *system_tokens,
-            tools: *tools_tokens,
-            runtime: *runtime_tokens,
-            messages: *messages_tokens,
-            total: *used,
-            budget: *max,
-            tools_over_budget: *tools_over_budget,
-        },
+        used: used_view(used),
+        budget_tokens: *budget_tokens,
         compact: compact_view(*compact),
-        last_usage: last_usage.as_ref().map(usage_sample_view),
         recent_usage: recent_usage.iter().map(usage_sample_view).collect(),
+        segments: segments.iter().map(segment_view).collect(),
+        history: compaction_history_view(history),
+        warnings: warnings.clone(),
     }
 }
 
@@ -80,6 +82,26 @@ pub(crate) fn compact_view(status: wem_agent_core::agent::runtime::CompactStatus
         wem_agent_core::agent::runtime::CompactStatus::Idle => CompactStatus::Idle,
         wem_agent_core::agent::runtime::CompactStatus::Running => CompactStatus::Running,
         wem_agent_core::agent::runtime::CompactStatus::Pending => CompactStatus::Pending,
+    }
+}
+
+/// 占用的分类 → 线上形状：六个数一一对应（ContextChanged 事件与 agent.context 快照共用）
+pub(crate) fn used_view(used: &UsedTokens) -> ContextUsedView {
+    let UsedTokens {
+        total,
+        system,
+        environment,
+        tools,
+        summary,
+        messages,
+    } = *used;
+    ContextUsedView {
+        total,
+        system,
+        environment,
+        tools,
+        summary,
+        messages,
     }
 }
 
@@ -110,6 +132,82 @@ fn usage_sample_view(
         tools_tokens: *tools_tokens,
         runtime_tokens: *runtime_tokens,
         messages_tokens: *messages_tokens,
+    }
+}
+
+/// 报告里的一段 → 线上分段：五档一一对应，字段逐个构造（不带 ..）
+fn segment_view(segment: &Segment) -> ContextSegmentView {
+    match segment {
+        Segment::System { source, tokens } => ContextSegmentView::System {
+            source: system_source_view(*source),
+            tokens: *tokens,
+        },
+        Segment::Tools {
+            sources,
+            count,
+            tokens,
+            deferred_sources,
+            over_budget,
+        } => ContextSegmentView::Tools {
+            sources: sources.clone(),
+            count: *count,
+            tokens: *tokens,
+            deferred_sources: deferred_sources.clone(),
+            over_budget: *over_budget,
+        },
+        Segment::Environment { initial, tokens } => ContextSegmentView::Environment {
+            initial: *initial,
+            tokens: *tokens,
+        },
+        Segment::Summary {
+            tokens,
+            covered_messages,
+        } => ContextSegmentView::Summary {
+            tokens: *tokens,
+            covered_messages: *covered_messages,
+        },
+        Segment::Messages {
+            start,
+            count,
+            tokens,
+            artifacts,
+        } => ContextSegmentView::Messages {
+            start: *start,
+            count: *count,
+            tokens: *tokens,
+            artifacts: artifacts
+                .iter()
+                .map(|(artifact, tokens)| (artifact_view(artifact), *tokens))
+                .collect(),
+        },
+    }
+}
+
+fn system_source_view(source: SystemSource) -> SystemSourceView {
+    match source {
+        SystemSource::Default => SystemSourceView::Default,
+        SystemSource::Override => SystemSourceView::Override,
+    }
+}
+
+fn compaction_history_view(history: &CompactionHistory) -> CompactionHistoryView {
+    let CompactionHistory {
+        folded_messages,
+        summaries,
+        last,
+    } = *history;
+    CompactionHistoryView {
+        folded_messages,
+        summaries,
+        last: last.map(compaction_reason_view),
+    }
+}
+
+fn compaction_reason_view(reason: CompactionReason) -> CompactionReasonView {
+    match reason {
+        CompactionReason::OverLine => CompactionReasonView::OverLine,
+        CompactionReason::Overflow => CompactionReasonView::Overflow,
+        CompactionReason::Manual => CompactionReasonView::Manual,
     }
 }
 

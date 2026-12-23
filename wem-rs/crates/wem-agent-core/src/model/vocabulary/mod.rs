@@ -4,9 +4,11 @@
 pub mod content;
 pub mod model_message;
 pub mod role;
+pub mod tag;
 pub mod usage;
 
 pub use content::{ContentBlock, ToolArtifactRef};
 pub use model_message::ModelMessage;
 pub use role::Role;
+pub use tag::{ARTIFACT_SEEN, FILE_SEEN, Tag};
 pub use usage::{Usage, from_anthropic_parts, has_any};

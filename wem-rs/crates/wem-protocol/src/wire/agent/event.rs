@@ -16,12 +16,16 @@
 //! PhaseChanged(准备) → ThinkingDelta(思考文字增量)* → TextDelta(回复片段)*
 //!   → ToolCallBegin(要求用工具) → [PermissionRequired(等你批准)?]
 //!   → ToolCallEnd(结果摘要) → PhaseChanged(回到准备) → …（循环）
-//!   → Usage(本轮 token) → RunSettled(收口)
+//!   → ContextChanged(上下文变了，带占用的分类与预算) → UsageReported(服务商回报) → RunSettled(收口)
 //! 模型调用失败时先来 Retry（退避重试中），下一条事件说明这次重试的结果。
 //! ```
 //!
 //! ToolCallBegin.id ↔ ToolCallEnd.id 靠 id 对应，思路与
 //! ToolUse/ToolResult 配对一致。
+//!
+//! 占用的三层分工：内核只发「变了」的信号（AgentUpdate::ContextChanged 只带代数），
+//! daemon 收到后查一次报告把小数字随信号推给客户端（状态栏的 ctx% 与压缩标记
+//! 直接用它），整份报告（分段、历史、警告）由客户端按需查 agent.context
 //!
 //! ## 状态枚举的层次
 //!
@@ -32,6 +36,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::wire::agent::context::{CompactStatus, ContextUsedView};
 use crate::wire::agent::permission::{DecisionReasonView, RuleUpdateView};
 use crate::wire::agent::run::{DeliveryMode, InboundSourceView, RunOutcome};
 
@@ -105,7 +110,7 @@ pub struct AgentStreamEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentEvent, PhaseView, UsageReport};
+    use super::{AgentEvent, CompactStatus, ContextUsedView, PhaseView, UsageReport};
 
     /// 线上名与 Display 是同一个字符串：日志里读到的和客户端收到的一致。
     /// 只有 GeneratingModel 换过名字，其余随变体名 snake_case
@@ -129,24 +134,25 @@ mod tests {
         }
     }
 
-    fn usage_json(report: Option<UsageReport>) -> serde_json::Value {
-        serde_json::to_value(AgentEvent::Usage {
+    fn usage_json(endpoint: Option<&str>) -> serde_json::Value {
+        serde_json::to_value(AgentEvent::UsageReported {
             model: "deepseek-v4".to_string(),
-            endpoint: Some("auto".to_string()),
-            context_used: 1_000,
-            context_max: 2_000,
-            compact: Default::default(),
-            by_kind: Vec::new(),
-            report,
+            endpoint: endpoint.map(str::to_string),
+            report: UsageReport {
+                input_tokens: 1_200,
+                output_tokens: 300,
+                cached_input_tokens: 1_000,
+                cache_creation_input_tokens: 0,
+            },
         })
         .expect("serialize")
     }
 
-    /// 没有回报时 report 这个键不出现：「没有」不能在线上写成 0
+    /// 不报名号的端点：endpoint 这个键不出现（「没有」不写成空串）
     #[test]
-    fn usage_without_a_report_omits_the_field() {
+    fn usage_reported_omits_a_missing_endpoint() {
         let json = usage_json(None);
-        assert!(json.get("report").is_none(), "{json}");
+        assert!(json.get("endpoint").is_none(), "{json}");
     }
 
     /// 重试事件的线上名与字段就是文档里那四个：attempt / max_attempts / delay_ms / reason
@@ -171,16 +177,50 @@ mod tests {
         );
     }
 
+    /// 用量回报的线上形状：模型、端点与四个分量；没有占用的字段（那是报告的事）
     #[test]
-    fn usage_carries_the_report_when_there_is_one() {
-        let json = usage_json(Some(UsageReport {
-            input_tokens: 1_200,
-            output_tokens: 300,
-            cached_input_tokens: 1_000,
-            cache_creation_input_tokens: 0,
-        }));
-        assert_eq!(json["report"]["input_tokens"], 1_200);
-        assert_eq!(json["report"]["cached_input_tokens"], 1_000);
+    fn usage_reported_carries_the_provider_report() {
+        let json = usage_json(Some("auto"));
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "usage_reported",
+                "model": "deepseek-v4",
+                "endpoint": "auto",
+                "report": {
+                    "input_tokens": 1_200,
+                    "output_tokens": 300,
+                    "cached_input_tokens": 1_000,
+                    "cache_creation_input_tokens": 0,
+                },
+            })
+        );
+    }
+
+    /// 上下文信号带着 daemon 查来的小数字：占用的分类、预算、压缩状态
+    #[test]
+    fn context_changed_carries_used_budget_and_compact_status() {
+        let json = serde_json::to_value(AgentEvent::ContextChanged {
+            generation: 7,
+            used: ContextUsedView {
+                total: 1_000,
+                messages: 1_000,
+                ..Default::default()
+            },
+            budget_tokens: 2_000,
+            compact: CompactStatus::Running,
+        })
+        .expect("serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "context_changed",
+                "generation": 7,
+                "used": { "total": 1_000, "system": 0, "environment": 0, "tools": 0, "summary": 0, "messages": 1_000 },
+                "budget_tokens": 2_000,
+                "compact": "running",
+            })
+        );
     }
 }
 
@@ -335,28 +375,28 @@ pub enum AgentEvent {
         delay_ms: u64,
         reason: String,
     },
-    /// 上下文占用：现在用了多少、窗口多大、后台压缩的状态（状态栏轻量标记：
-    /// Running=后台摘要中，Pending=待应用）、按来源的分账（「上下文被什么吃掉了」，
-    /// 降序）。请求发出前发一次（估算，让占用立刻跟上），本步完成后再发一次。
-    /// report 是服务商对刚完成那次模型调用上报的用量，只有本步完成后才有。服务商
-    /// 没给用量时这一项不出现：「没有」不能写成 0，否则界面分不清「这次命中
-    /// 为零」和「还没有回报」
-    Usage {
+    /// 服务商对刚完成那次模型调用上报的用量：每步至多一条事实，统计、校准、
+    /// tok/s 与成本都从它取。上下文占用不在里面（见 ContextChanged）
+    UsageReported {
         /// 这一轮实际用的模型名（界面按它显示「现在用哪个」，不按配置猜）
         model: String,
         /// 这一路端点的名号（自动路由换了一家之后报的是实际那一家）
         #[ts(optional)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<String>,
-        context_used: u32,
-        context_max: u32,
+        report: UsageReport,
+    },
+    /// 上下文变了（每步组装后；换模型、手动压缩、清空、回退之后也发）。内核只发
+    /// 代数；占用的分类、预算与压缩状态由 daemon 查一次报告补上，状态栏直接用它。
+    /// 整份报告（分段、历史、警告）由客户端按需查 agent.context
+    ContextChanged {
+        #[ts(type = "number")]
+        generation: u64,
+        used: ContextUsedView,
+        /// 这一步的硬上限（ctx% 的分母）
+        budget_tokens: u32,
         #[serde(default)]
-        compact: crate::wire::agent::context::CompactStatus,
-        #[serde(default)]
-        by_kind: Vec<(crate::wire::agent::message::MessageKind, u32)>,
-        #[ts(optional)]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        report: Option<UsageReport>,
+        compact: CompactStatus,
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice {

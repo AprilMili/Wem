@@ -48,15 +48,15 @@ struct ListSessionsParams {
 
 pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let r: CreateSessionRequest = decode(params)?;
-    let mut config = inbound::agent_config(r);
-    // 会话级未显式指定预算时用 [agent].budget_tokens（当前设置快照，热重载即生效）
-    if config.budget_tokens.is_none() {
-        config.budget_tokens = state.daemon.session_manager.default_budget_tokens();
+    let mut record = inbound::agent_record(r);
+    // 出生事实未显式指定预算时用 [agent].budget_tokens（当前设置快照，新建的会话即用新值）
+    if record.birth.budget_tokens.is_none() {
+        record.birth.budget_tokens = state.daemon.session_manager.default_budget_tokens();
     }
     let id = state
         .daemon
         .session_manager
-        .create_session(config)
+        .create_session(record)
         .map_err(AppError::Internal)?;
     to_value(CreatedSession { session_id: id })
 }

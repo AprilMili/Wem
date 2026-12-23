@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use wem_agent_core::model::GenerationEvent;
-use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiFactory, ModelApiKind};
+use wem_agent_core::model::ModelApi;
+use wem_provider::{EndpointConfig, ModelApiFactory, ModelApiKind};
 
 use super::declaration::{EndpointInfo, ModelInfo, test_model};
 use super::model_catalog::{Catalog, ModelEntry};

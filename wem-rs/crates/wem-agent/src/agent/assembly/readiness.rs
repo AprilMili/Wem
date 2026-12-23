@@ -1,15 +1,22 @@
 //! 装配自检：一台 agent 装完之后，能不能跑、第一次用到哪一块会碰壁。
 //!
-//! 只算现成能算的：模型在目录里解不解得出来、凭据拿不拿得到、思考档有没有被夹、
+//! 只算现成能算的：模型在目录里解不出来、凭据拿不拿得到、思考档有没有被夹、
 //! 工作目录在不在、工具来源刚才有没有连上。不发请求、不试钩子——那些要跑起来才知道。
 //! 全部现算不缓存（内存判断加一次 stat）：roster 每次推送都会重算。
+//!
+//! 发现的形状（Level、Finding）、留痕（warn_findings）与拒出生的拼法（birth_refusal）
+//! 全 crate 只有这一份：名册的自检（readiness）、产品的出生检查（sessions::birth_check）
+//! 与独立使用的出生点（AgentBuilder）都用它
 
-use crate::agent::catalog::CatalogSnapshot;
-use crate::agent::config::{AgentConfig, ThinkingLayer};
+use std::path::Path;
+
+use crate::agent::catalog::snapshot::CatalogSnapshot;
+use crate::agent::config::{SessionAgentSettings, ThinkingLayer};
 use crate::agent::tools::ToolRegistry;
 use wem_agent_core::model::ThinkingLevel;
 
-/// 发现的一档：Error = 跑不起来；Warning = 跑得起来，第一次用到那一块才会碰壁
+/// 发现的一档：Error = 跑不起来（出生检查里：不出生）；Warning = 跑得起来，
+/// 第一次用到那一块才会碰壁
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Error,
@@ -25,29 +32,25 @@ impl Level {
     }
 }
 
-/// 一条自检发现：档位 + 给人看的一句话（点名到具体端点 / 环境变量 / 目录）
+/// 一条发现：档位 + 给人看的一句话（点名到具体端点 / 环境变量 / 目录）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub level: Level,
     pub message: String,
 }
 
-/// 汇总自检：每个检查项一个小函数，加一项就加一个函数、往 findings 里推
-pub fn readiness(
-    config: &AgentConfig,
-    tools: &ToolRegistry,
-    catalog: &CatalogSnapshot,
-) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    check_model(config, catalog, &mut findings);
-    check_credential(config, catalog, &mut findings);
-    check_thinking(config, catalog, &mut findings);
-    check_working_dir(config, &mut findings);
-    check_tool_sources(tools, &mut findings);
-    findings
+/// 出生点的闸门：有 Error 就是那条报错（全部 Error 逐条换行，一条不丢），没有就 None。
+/// 没拒的发现交给 warn_findings 留痕
+pub fn birth_refusal(findings: &[Finding]) -> Option<String> {
+    let errors: Vec<&str> = findings
+        .iter()
+        .filter(|finding| finding.level == Level::Error)
+        .map(|finding| finding.message.as_str())
+        .collect();
+    (!errors.is_empty()).then(|| errors.join("\n"))
 }
 
-/// 装配点留痕：有发现才打，一次装配一条 warn 带全部发现（不逐条刷屏）
+/// 装配点留痕：有发现才打，一次出生一条 warn 带全部发现（不逐条刷屏）
 pub fn warn_findings(agent: &str, findings: &[Finding]) {
     if findings.is_empty() {
         return;
@@ -57,23 +60,67 @@ pub fn warn_findings(agent: &str, findings: &[Finding]) {
         .map(|finding| format!("[{}] {}", finding.level.label(), finding.message))
         .collect::<Vec<_>>()
         .join("；");
-    tracing::warn!(agent, "装配自检：{detail}");
+    tracing::warn!(agent, "出生检查：{detail}");
+}
+
+/// 名册的自检：此刻跑不跑得起来。模型解不出来是 Error（第一轮就会失败）；凭据、
+/// 思考档、工作目录、工具来源是 Warning（跑得起来，用到那一块才碰壁）
+pub fn readiness(
+    settings: &SessionAgentSettings,
+    working_dir: &Path,
+    tools: &ToolRegistry,
+    catalog: &CatalogSnapshot,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    environment(
+        settings,
+        working_dir,
+        tools,
+        catalog,
+        Level::Error,
+        &mut findings,
+    );
+    findings
+}
+
+/// 五项环境检查，每个检查项一个小函数，加一项就加一个函数、往 findings 里推。
+/// 模型的档位由问的问题定（名册问跑不跑得起来，恒 Error；出生检查看是谁在出生），
+/// 其余四项恒为 Warning
+pub(crate) fn environment(
+    settings: &SessionAgentSettings,
+    working_dir: &Path,
+    tools: &ToolRegistry,
+    catalog: &CatalogSnapshot,
+    model_level: Level,
+    findings: &mut Vec<Finding>,
+) {
+    check_model(settings, &catalog.catalog, model_level, findings);
+    check_credential(settings, &catalog.catalog, findings);
+    check_thinking(settings, &catalog.catalog, findings);
+    check_working_dir(working_dir, findings);
+    check_tool_sources(tools, findings);
 }
 
 /// 模型：按这一轮的规则在目录里解一次，解不出来就用目录那句原文（已含可用清单）
-fn check_model(config: &AgentConfig, catalog: &CatalogSnapshot, findings: &mut Vec<Finding>) {
-    if let Err(message) = catalog.catalog.resolve(&config.model) {
-        findings.push(Finding {
-            level: Level::Error,
-            message,
-        });
+fn check_model(
+    settings: &SessionAgentSettings,
+    catalog: &crate::agent::catalog::Catalog,
+    level: Level,
+    findings: &mut Vec<Finding>,
+) {
+    if let Err(message) = catalog.resolve(&settings.model) {
+        findings.push(Finding { level, message });
     }
 }
 
 /// 凭据：这一轮可能用到的每一家端点（路由的候选逐家）都得拿得到凭据。
 /// 拿不拿得到由 Credential 判，这里只问到每一家
-fn check_credential(config: &AgentConfig, catalog: &CatalogSnapshot, findings: &mut Vec<Finding>) {
-    let Ok(endpoints) = catalog.catalog.selection_endpoints(&config.model) else {
+fn check_credential(
+    settings: &SessionAgentSettings,
+    catalog: &crate::agent::catalog::Catalog,
+    findings: &mut Vec<Finding>,
+) {
+    let Ok(endpoints) = catalog.selection_endpoints(&settings.model) else {
         // 模型根本解不出来，check_model 已经报过，这里不再重复一句
         return;
     };
@@ -94,8 +141,12 @@ fn check_credential(config: &AgentConfig, catalog: &CatalogSnapshot, findings: &
 /// 全局默认（[agent].thinking）被模型适配成能用的档不算配置错，不报——用户什么都没设，
 /// 只是默认按能力落在了这一档。夹没夹过照实进名册的 source（clamped）。
 /// 模型解不出来时 check_model 已经报过，那一档没有声明可依，不算夹取
-fn check_thinking(config: &AgentConfig, catalog: &CatalogSnapshot, findings: &mut Vec<Finding>) {
-    let shown = catalog.catalog.resolve_window(config);
+fn check_thinking(
+    settings: &SessionAgentSettings,
+    catalog: &crate::agent::catalog::Catalog,
+    findings: &mut Vec<Finding>,
+) {
+    let shown = catalog.resolve_window(settings);
     let thinking = shown.thinking;
     if shown.context_window.is_none()
         || !thinking.is_clamped()
@@ -124,9 +175,9 @@ fn check_thinking(config: &AgentConfig, catalog: &CatalogSnapshot, findings: &mu
     });
 }
 
-/// 工作目录得在：不在（或不是目录）的话 shell 与文件工具第一次调用就会失败
-fn check_working_dir(config: &AgentConfig, findings: &mut Vec<Finding>) {
-    let dir = &config.working_dir;
+/// 工作目录得在：不在（或不是目录）的话 shell 与文件工具第一次调用才会失败，
+/// 对话照常——所以是 Warning
+fn check_working_dir(dir: &Path, findings: &mut Vec<Finding>) {
     if dir.is_dir() {
         return;
     }
@@ -136,7 +187,7 @@ fn check_working_dir(config: &AgentConfig, findings: &mut Vec<Finding>) {
         "不存在"
     };
     findings.push(Finding {
-        level: Level::Error,
+        level: Level::Warning,
         message: format!(
             "工作目录 {} {what}：shell 与文件工具第一次调用就会失败",
             dir.display()
@@ -158,10 +209,10 @@ fn check_tool_sources(tools: &ToolRegistry, findings: &mut Vec<Finding>) {
 mod tests {
     use super::*;
     use crate::agent::catalog::declaration::EndpointInfo;
-    use crate::agent::catalog::model_settings::ModelSettings;
+    use crate::agent::catalog::model_settings::{ModelSettings, RouteConfig};
     use crate::agent::tools::tool_source::ToolSource;
-    use wem_agent_core::model::ModelApiKind;
     use wem_agent_core::model::ThinkingLevel::{High, Low, Medium, Off};
+    use wem_provider::ModelApiKind;
 
     /// 一个能建出目录的端点：明文 key、声明一个模型。模型支持全部思考档——
     /// 全局默认 medium 落在支持集里，「都过了」的用例才不会被夹取的警告搅了
@@ -194,12 +245,11 @@ mod tests {
         .expect("测试目录应能建出来")
     }
 
-    /// 配置里的 model 写全名，工作目录是一个真目录
-    fn config(dir: &std::path::Path, model: &str) -> AgentConfig {
-        AgentConfig {
+    /// 设置里的 model 写全名
+    fn settings(model: &str) -> SessionAgentSettings {
+        SessionAgentSettings {
             model: model.to_string(),
-            working_dir: dir.to_path_buf(),
-            ..AgentConfig::default()
+            ..SessionAgentSettings::default()
         }
     }
 
@@ -210,7 +260,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("临时工作目录");
         let catalog = catalog_with(vec![endpoint("glm")], "glm/glm-5.3");
         let findings = readiness(
-            &config(dir.path(), "glm-5.3"),
+            &settings("glm-5.3"),
+            dir.path(),
             &ToolRegistry::new(),
             &catalog,
         );
@@ -226,7 +277,12 @@ mod tests {
             Ok(_) => panic!("没注册的模型解不出来"),
             Err(message) => message,
         };
-        let findings = readiness(&config(dir.path(), "nope"), &ToolRegistry::new(), &catalog);
+        let findings = readiness(
+            &settings("nope"),
+            dir.path(),
+            &ToolRegistry::new(),
+            &catalog,
+        );
         assert_eq!(
             findings,
             vec![Finding {
@@ -247,7 +303,8 @@ mod tests {
         let catalog = catalog_with(vec![by_env], "glm/glm-5.3");
 
         let findings = readiness(
-            &config(dir.path(), "glm-5.3"),
+            &settings("glm-5.3"),
+            dir.path(),
             &ToolRegistry::new(),
             &catalog,
         );
@@ -261,7 +318,12 @@ mod tests {
             "要点名那个环境变量: {findings:?}"
         );
 
-        let unknown = readiness(&config(dir.path(), "nope"), &ToolRegistry::new(), &catalog);
+        let unknown = readiness(
+            &settings("nope"),
+            dir.path(),
+            &ToolRegistry::new(),
+            &catalog,
+        );
         assert_eq!(unknown.len(), 1, "模型解不出来时只报那一条: {unknown:?}");
         assert_eq!(unknown[0].level, Level::Error);
     }
@@ -275,7 +337,8 @@ mod tests {
         open.env_key = None;
         let catalog = catalog_with(vec![open], "ollama/glm-5.3");
         let findings = readiness(
-            &config(dir.path(), "glm-5.3"),
+            &settings("glm-5.3"),
+            dir.path(),
             &ToolRegistry::new(),
             &catalog,
         );
@@ -285,26 +348,24 @@ mod tests {
     /// 路由的候选逐家查凭据：第一家明文、第二家要环境变量且没设 → 报第二家那一条
     #[test]
     fn every_route_candidate_is_checked_for_its_credential() {
-        use crate::agent::catalog::model_settings::RouteConfig;
-
         let dir = tempfile::tempdir().expect("临时工作目录");
         let mut by_env = endpoint("gateway");
         by_env.api_key = None;
         by_env.env_key = Some("WEM_TEST_READINESS_ROUTE_KEY".to_string());
-        let mut settings = ModelSettings {
+        let mut model_settings = ModelSettings {
             model: "auto/glm-5.3".to_string(),
             endpoints: vec![endpoint("official"), by_env],
             ..ModelSettings::default()
         };
-        settings.routes.insert(
+        model_settings.routes.insert(
             "auto".to_string(),
             RouteConfig {
                 endpoints: vec!["official".to_string(), "gateway".to_string()],
             },
         );
-        let catalog = CatalogSnapshot::build(&settings).expect("带路由的目录应能建出来");
+        let catalog = CatalogSnapshot::build(&model_settings).expect("带路由的目录应能建出来");
 
-        let findings = readiness(&config(dir.path(), ""), &ToolRegistry::new(), &catalog);
+        let findings = readiness(&settings(""), dir.path(), &ToolRegistry::new(), &catalog);
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].level, Level::Warning);
         assert!(findings[0].message.contains("gateway"), "{findings:?}");
@@ -320,8 +381,8 @@ mod tests {
     fn a_global_default_adapted_to_the_model_is_not_a_warning() {
         let dir = tempfile::tempdir().expect("临时工作目录");
         let catalog = catalog_with(vec![thinking_free("glm")], "glm/glm-5.3");
-        let agent = config(dir.path(), "glm-5.3");
-        let findings = readiness(&agent, &ToolRegistry::new(), &catalog);
+        let agent = settings("glm-5.3");
+        let findings = readiness(&agent, dir.path(), &ToolRegistry::new(), &catalog);
         assert!(findings.is_empty(), "{findings:?}");
         let shown = catalog.catalog.resolve_window(&agent).thinking;
         assert_eq!(
@@ -341,7 +402,8 @@ mod tests {
         model_default.thinking = Some(Low);
         let catalog = catalog_with(vec![model_default], "glm/glm-5.3");
         let findings = readiness(
-            &config(dir.path(), "glm-5.3"),
+            &settings("glm-5.3"),
+            dir.path(),
             &ToolRegistry::new(),
             &catalog,
         );
@@ -355,11 +417,11 @@ mod tests {
 
         // 会话显式设 high：同一句，档是会话给的
         let catalog = catalog_with(vec![thinking_free("glm")], "glm/glm-5.3");
-        let agent = AgentConfig {
+        let agent = SessionAgentSettings {
             thinking: Some(High),
-            ..config(dir.path(), "glm-5.3")
+            ..settings("glm-5.3")
         };
-        let findings = readiness(&agent, &ToolRegistry::new(), &catalog);
+        let findings = readiness(&agent, dir.path(), &ToolRegistry::new(), &catalog);
         assert_eq!(
             findings,
             vec![Finding {
@@ -384,7 +446,8 @@ mod tests {
         let catalog = catalog_with(vec![partial], "glm/glm-5.3");
 
         let findings = readiness(
-            &config(dir.path(), "glm-5.3"),
+            &settings("glm-5.3"),
+            dir.path(),
             &ToolRegistry::new(),
             &catalog,
         );
@@ -398,15 +461,22 @@ mod tests {
         );
     }
 
-    /// 工作目录不在：报 Error，点名那个路径
+    /// 工作目录不在（或不是目录）：Warning 不拦——对话照常，shell 与文件工具第一次
+    /// 调用才碰壁；点名那个路径
     #[test]
-    fn a_missing_working_dir_is_an_error() {
+    fn a_missing_working_dir_is_a_warning() {
         let dir = tempfile::tempdir().expect("临时工作目录");
         let missing = dir.path().join("not-there");
         let catalog = catalog_with(vec![endpoint("glm")], "glm/glm-5.3");
-        let findings = readiness(&config(&missing, "glm-5.3"), &ToolRegistry::new(), &catalog);
+        let findings = readiness(
+            &settings("glm-5.3"),
+            &missing,
+            &ToolRegistry::new(),
+            &catalog,
+        );
         assert_eq!(findings.len(), 1, "{findings:?}");
-        assert_eq!(findings[0].level, Level::Error);
+        assert_eq!(findings[0].level, Level::Warning);
+        assert!(birth_refusal(&findings).is_none(), "不拦出生: {findings:?}");
         assert!(
             findings[0].message.contains(&missing.display().to_string()),
             "{findings:?}"
@@ -416,7 +486,7 @@ mod tests {
         // 同名的文件（不是目录）也算：工具的工作根落不到它上面
         let file = dir.path().join("a-file");
         std::fs::write(&file, "x").expect("写测试文件");
-        let findings = readiness(&config(&file, "glm-5.3"), &ToolRegistry::new(), &catalog);
+        let findings = readiness(&settings("glm-5.3"), &file, &ToolRegistry::new(), &catalog);
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert!(findings[0].message.contains("不是目录"), "{findings:?}");
     }
@@ -431,7 +501,7 @@ mod tests {
             &ToolSource::mcp("github"),
             Some("缺环境变量 GITHUB_TOKEN".into()),
         );
-        let findings = readiness(&config(dir.path(), "glm-5.3"), &tools, &catalog);
+        let findings = readiness(&settings("glm-5.3"), dir.path(), &tools, &catalog);
         assert_eq!(
             findings,
             vec![Finding {
@@ -439,5 +509,34 @@ mod tests {
                 message: "工具来源 mcp:github 没连上：缺环境变量 GITHUB_TOKEN".to_string(),
             }]
         );
+    }
+
+    /// 多条 Error 拼成一条报错：逐条换行，一条不丢；没有 Error 就是 None
+    #[test]
+    fn birth_refusal_joins_every_error_with_newlines() {
+        assert!(birth_refusal(&[]).is_none());
+        assert!(
+            birth_refusal(&[Finding {
+                level: Level::Warning,
+                message: "只是警告".to_string()
+            }])
+            .is_none()
+        );
+        let refusal = birth_refusal(&[
+            Finding {
+                level: Level::Error,
+                message: "第一条".to_string(),
+            },
+            Finding {
+                level: Level::Warning,
+                message: "夹在中间的警告".to_string(),
+            },
+            Finding {
+                level: Level::Error,
+                message: "第二条".to_string(),
+            },
+        ])
+        .expect("有 Error 必须拒");
+        assert_eq!(refusal, "第一条\n第二条", "只收 Error，逐条换行");
     }
 }

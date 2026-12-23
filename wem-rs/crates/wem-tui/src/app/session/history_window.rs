@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use wem_protocol::ContentBlockView;
-use wem_protocol::wire::agent::message::{MessageKind, MessageView};
+use wem_protocol::wire::agent::message::{MessageKind, MessageRole, MessageView};
 use wem_protocol::wire::agent::session::SessionSnapshot;
 use wem_protocol::wire::agent::snapshot::{AgentHistoryEntryView, AgentHistoryPageView};
 
@@ -142,7 +142,8 @@ fn choose_history_start(
 }
 
 fn is_user_turn_start(message: &MessageView) -> bool {
-    message.kind() == MessageKind::User
+    message.role() == MessageRole::User
+        && message.kind().is(MessageKind::CONVERSATION)
         && message
             .content()
             .iter()
@@ -186,8 +187,8 @@ pub(crate) fn rebuild_entries(messages: &[MessageView]) -> Vec<ChatEntry> {
         }
         // 工具配对（跨消息状态）：assistant 的 tool_use 建卡；后续消息里的
         // tool_result 块回填对应卡片。与正文投影正交
-        match msg.kind() {
-            MessageKind::Assistant => {
+        match msg.role() {
+            MessageRole::Assistant => {
                 for block in msg.content() {
                     let ContentBlockView::ToolUse { id, name, input } = block else {
                         continue;
@@ -212,7 +213,7 @@ pub(crate) fn rebuild_entries(messages: &[MessageView]) -> Vec<ChatEntry> {
                 }
             }
             // tool_result 挂在 user 侧（非 assistant 消息）——按 id 回填卡片
-            _ => {
+            MessageRole::User => {
                 for block in msg.content() {
                     let ContentBlockView::ToolResult {
                         tool_use_id,

@@ -33,7 +33,7 @@ flowchart TB
 | `queuedInputs` | `input_queued` |
 | `pendingApproval` | `permission_required` |
 | `pendingQuestions` | `user_question_required` |
-| `usage` | `usage` |
+| `usage` | `context_changed` 写占用、预算与压缩状态；`usage_reported` 只记 token |
 | `notice` | `system_notice` |
 | `activity` | `thinking_delta` 写「思考中」、`tool_call_begin` 写工具名，`text_delta` 与新起的助手条目收掉它；`retry` 写「第几次 / 等多久 / 原因」，`phase_changed(cancelling)` 写「取消中…」 |
 | `streaming` | 本地提交置 true，`run_settled` / `error` 置 false |

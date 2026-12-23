@@ -30,6 +30,8 @@ pub struct ModelForm {
     /// 每百万 token 的价格，文本形态（空 = 0）。浮点输入框不友好，保存时解析
     pub cost_in: String,
     pub cost_out: String,
+    /// 动态工具更新档位：none / addition_only（←→ 切换）
+    pub tool_updates: String,
 }
 
 impl ModelForm {
@@ -43,6 +45,7 @@ impl ModelForm {
             thinking_levels: String::new(),
             cost_in: String::new(),
             cost_out: String::new(),
+            tool_updates: "none".into(),
         }
     }
 
@@ -82,6 +85,17 @@ impl ModelForm {
             parse(&self.cost_out, "cost.output_per_million")?,
         ))
     }
+
+    /// 动态工具更新档位：协议只认 none / addition_only
+    pub(super) fn tool_update(&self) -> Result<wem_protocol::settings::ToolUpdateConfig, String> {
+        let name = self.tool_updates.trim();
+        wem_protocol::settings::ToolUpdateConfig::from_str_name(name).ok_or_else(|| {
+            format!(
+                "模型 '{}' 的 tool_updates 不认识：'{name}'（只认 none / addition_only）",
+                self.id
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,6 +134,7 @@ pub enum FieldRow {
     ModelImage(usize),
     ModelLevels(usize),
     ModelCost(usize),
+    ModelToolUpdates(usize),
     AddModel,
 }
 
@@ -132,7 +147,8 @@ impl FieldRow {
             | Self::ModelMaxOut(i)
             | Self::ModelImage(i)
             | Self::ModelLevels(i)
-            | Self::ModelCost(i) => Some(*i),
+            | Self::ModelCost(i)
+            | Self::ModelToolUpdates(i) => Some(*i),
             _ => None,
         }
     }
@@ -155,7 +171,8 @@ impl FieldRow {
             Self::ModelMaxOut(i) => Self::ModelImage(*i),
             Self::ModelImage(i) => Self::ModelLevels(*i),
             Self::ModelLevels(i) => Self::ModelCost(*i),
-            Self::ModelCost(i) => {
+            Self::ModelCost(i) => Self::ModelToolUpdates(*i),
+            Self::ModelToolUpdates(i) => {
                 if i + 1 < model_count {
                     Self::Model(i + 1)
                 } else {
@@ -177,7 +194,7 @@ impl FieldRow {
                 if *i == 0 {
                     Self::ApiKey
                 } else {
-                    Self::ModelCost(i - 1)
+                    Self::ModelToolUpdates(i - 1)
                 }
             }
             Self::ModelCtx(i) => Self::Model(*i),
@@ -185,9 +202,10 @@ impl FieldRow {
             Self::ModelImage(i) => Self::ModelMaxOut(*i),
             Self::ModelLevels(i) => Self::ModelImage(*i),
             Self::ModelCost(i) => Self::ModelLevels(*i),
+            Self::ModelToolUpdates(i) => Self::ModelCost(*i),
             Self::AddModel => {
                 if model_count > 0 {
-                    Self::ModelCost(model_count - 1)
+                    Self::ModelToolUpdates(model_count - 1)
                 } else {
                     Self::ApiKey
                 }
@@ -202,25 +220,32 @@ mod tests {
 
     #[test]
     fn field_row_navigation_covers_all_rows() {
-        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → 五项能力 → Model(1) → …
+        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → 六项能力 → Model(1) → …
         assert_eq!(FieldRow::ApiKey.next(0), FieldRow::AddModel);
         assert_eq!(FieldRow::ApiKey.next(2), FieldRow::Model(0));
-        // 每个模型占六个导航位：id + 五项能力，走完接下一个模型
+        // 每个模型占七个导航位：id + 六项能力，走完接下一个模型
         assert_eq!(FieldRow::Model(0).next(2), FieldRow::ModelCtx(0));
         assert_eq!(FieldRow::ModelCtx(0).next(2), FieldRow::ModelMaxOut(0));
         assert_eq!(FieldRow::ModelMaxOut(0).next(2), FieldRow::ModelImage(0));
         assert_eq!(FieldRow::ModelImage(0).next(2), FieldRow::ModelLevels(0));
         assert_eq!(FieldRow::ModelLevels(0).next(2), FieldRow::ModelCost(0));
-        assert_eq!(FieldRow::ModelCost(0).next(2), FieldRow::Model(1));
-        assert_eq!(FieldRow::ModelCost(1).next(2), FieldRow::AddModel);
+        assert_eq!(
+            FieldRow::ModelCost(0).next(2),
+            FieldRow::ModelToolUpdates(0)
+        );
+        assert_eq!(FieldRow::ModelToolUpdates(0).next(2), FieldRow::Model(1));
+        assert_eq!(FieldRow::ModelToolUpdates(1).next(2), FieldRow::AddModel);
         assert_eq!(FieldRow::Model(0).prev(2), FieldRow::ApiKey);
-        assert_eq!(FieldRow::Model(1).prev(2), FieldRow::ModelCost(0));
+        assert_eq!(FieldRow::Model(1).prev(2), FieldRow::ModelToolUpdates(0));
         assert_eq!(FieldRow::ModelCtx(0).prev(2), FieldRow::Model(0));
-        assert_eq!(FieldRow::ModelCost(0).prev(2), FieldRow::ModelLevels(0));
+        assert_eq!(
+            FieldRow::ModelToolUpdates(0).prev(2),
+            FieldRow::ModelCost(0)
+        );
         assert_eq!(FieldRow::ModelLevels(0).prev(2), FieldRow::ModelImage(0));
         assert_eq!(FieldRow::ModelImage(0).prev(2), FieldRow::ModelMaxOut(0));
         // AddModel 的上一行依赖模型数（无模型时回 ApiKey）
-        assert_eq!(FieldRow::AddModel.prev(2), FieldRow::ModelCost(1));
+        assert_eq!(FieldRow::AddModel.prev(2), FieldRow::ModelToolUpdates(1));
         assert_eq!(FieldRow::AddModel.prev(0), FieldRow::ApiKey);
     }
 }

@@ -1,6 +1,5 @@
 //! 输入怎么投递，一轮运行怎么收尾。
 
-use crate::wire::agent::agent_kind::MAIN_AGENT_ID;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -77,26 +76,20 @@ pub enum InboundSourceView {
 impl InboundSourceView {
     /// 该来源的一条入站文本消息（进历史后仍可辨来源）。
     ///
-    /// 来源与消息身份（类别 + 发送者）的对应只此一份：服务端落库与客户端
-    /// 实时投影都从它取，两边不会各判各的
+    /// 来源与消息形状（角色 + 类别标签）的对应只此一份：服务端落库与客户端
+    /// 实时投影都从它取，两边不会各判各的。标签与产品侧 InboundSource 那套词
+    /// 同一个词根
     pub fn message(&self, text: impl Into<String>) -> MessageView {
         use crate::wire::agent::content::ContentBlockView;
-        use crate::wire::agent::sender::MessageSenderView;
+        use crate::wire::agent::message::MessageKind;
         let text = text.into();
         match self {
-            Self::User => MessageView::user_blocks(
-                MessageSenderView::agent(MAIN_AGENT_ID),
-                vec![ContentBlockView::Text { text }],
-            ),
-            Self::Task { id } => {
-                MessageView::notice(MessageSenderView::new(format!("task:{id}")), text)
-            }
-            Self::TaskProgress { id } => {
-                MessageView::notice(MessageSenderView::new(format!("task-progress:{id}")), text)
-            }
-            Self::SubAgent { id, .. } => MessageView::sub_agent(MessageSenderView::agent(id), text),
-            Self::Timer => MessageView::notice(MessageSenderView::new("timer"), text),
-            Self::System => MessageView::notice(MessageSenderView::new("system"), text),
+            Self::User => MessageView::user_blocks(vec![ContentBlockView::Text { text }]),
+            Self::Task { .. } => MessageView::custom(MessageKind::TASK, text),
+            Self::TaskProgress { .. } => MessageView::custom(MessageKind::TASK_PROGRESS, text),
+            Self::SubAgent { .. } => MessageView::custom(MessageKind::SUB_AGENT, text),
+            Self::Timer => MessageView::custom(MessageKind::TIMER, text),
+            Self::System => MessageView::notice(text),
         }
     }
 }
@@ -104,18 +97,27 @@ impl InboundSourceView {
 #[cfg(test)]
 mod tests {
     use super::InboundSourceView;
-    use crate::wire::agent::message::MessageKind;
+    use crate::wire::agent::message::{MessageKind, MessageRole};
 
-    /// 任务进度与完成通知各带各的来源前缀、都归 notice；是否进对话流、
-    /// 唤不唤醒内核，这些行为住在内核的内部对象上，线上形状只带变体与数据
+    /// 任务进度、完成通知与子 agent 汇报各带各的类别标签：是否进对话流、唤不
+    /// 唤醒内核，这些行为住在内核与产品的内部对象上，线上形状只带角色与标签
     #[test]
-    fn task_progress_and_done_carry_their_own_source_prefixes() {
+    fn task_progress_and_done_carry_their_own_kind_labels() {
         let source = InboundSourceView::TaskProgress { id: "bg-1".into() };
         let message = source.message("60%");
-        assert_eq!(message.kind(), MessageKind::Notice);
-        assert_eq!(message.sender().as_str(), "task-progress:bg-1");
+        assert!(message.kind().is(MessageKind::TASK_PROGRESS));
+        assert_eq!(message.role(), MessageRole::User);
 
         let done = InboundSourceView::Task { id: "bg-1".into() };
-        assert_eq!(done.message("完成").sender().as_str(), "task:bg-1");
+        assert!(done.message("完成").kind().is(MessageKind::TASK));
+
+        let report = InboundSourceView::SubAgent {
+            id: "sub-1".into(),
+            name: "worker".into(),
+        };
+        assert!(report.message("干完了").kind().is(MessageKind::SUB_AGENT));
+
+        let system = InboundSourceView::System;
+        assert!(system.message("连接已恢复").kind().is(MessageKind::NOTICE));
     }
 }

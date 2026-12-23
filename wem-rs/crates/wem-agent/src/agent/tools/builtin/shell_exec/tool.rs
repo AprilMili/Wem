@@ -369,7 +369,6 @@ mod tests {
         crate::agent::tools::builtin::register(
             &registry,
             std::sync::Arc::new(crate::agent::tools::NoHistory),
-            std::sync::Arc::new(crate::agent::storage::FileReadTracker::new()),
             std::sync::Arc::new(crate::agent::storage::SharedSnapshots::in_memory()),
             std::sync::Arc::new(crate::agent::prompt::DefaultPrompt),
             /* shell */ None,

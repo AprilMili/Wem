@@ -23,7 +23,7 @@
 
 ## 三、现状（按代码实读）
 
-- 触发：只有一条压缩线（默认预算的 85%，`ContextPolicy::compact_threshold`），到线才压；另有手动 `/compact`。连续两次压不动就停手（`compact_max_retries`）。
+- 触发：只有一条压缩线（默认预算的 85%，`ContextManagerConfig::compact_threshold`），到线才压；另有手动 `/compact`。连续两次压不动就停手（`compact_max_retries`）。
 - 手段：先机械压缩（本地瞬时、不花模型调用），压完仍不够小再走 LLM 结构化摘要（checkpoint + 保留尾部 + 增量更新）。
 - 已有的便宜手段：重复只读结果折叠、超长结果截断、大结果 artifact。
 - 缓存：压缩后前缀必然全变，付一次。

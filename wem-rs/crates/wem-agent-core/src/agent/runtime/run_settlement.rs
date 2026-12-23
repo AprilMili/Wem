@@ -16,6 +16,7 @@ use crate::agent::tools::ToolResult;
 use crate::model::vocabulary::ContentBlock;
 
 use super::agent::{AgentRunState, AgentRuntime, WorkLease};
+use super::prompt_text::PromptText;
 use super::recorder::ToolResultFact;
 use super::run_ended::{RunEnded, RunOutcome};
 use super::runtime_error::AgentError;
@@ -62,7 +63,7 @@ pub(crate) async fn record_cancelled_tool_results(
         .into_iter()
         .map(|call_id| ToolResultFact {
             call_id: call_id.to_string(),
-            outcome: ToolResult::denied(components.prompt.cancelled_tool_result()),
+            outcome: ToolResult::denied(components.prompt.text(PromptText::CancelledToolResult)),
         })
         .collect();
     if facts.is_empty() {
@@ -78,7 +79,6 @@ pub(crate) async fn record_cancelled_tool_results(
 /// （收口信号），客户端不必判断「Error 算不算结束」
 pub(crate) async fn settle_run(
     runtime: &Arc<Mutex<AgentRuntime>>,
-    scope_id: &str,
     generation: u64,
     components: &ComponentSet,
     work_lease: Option<WorkLease>,
@@ -134,17 +134,13 @@ pub(crate) async fn settle_run(
         RunOutcome::Failed => stats.record_error(),
     }
 
-    relay_backlog(runtime, scope_id, work_lease).await;
+    relay_backlog(runtime, work_lease).await;
 }
 
 /// 一轮结束后的队列契约：仍排着的条目由新一轮接力投递。循环内的排干点只覆盖
 /// 「正常收尾」——取消 / 出错 / 强制中止在到达它之前就退出了。正常收尾时队列
 /// 已空，这里是空操作；会话关闭时不动队列（行未销账，重装载会重投）
-async fn relay_backlog(
-    runtime: &Arc<Mutex<AgentRuntime>>,
-    scope_id: &str,
-    work_lease: Option<WorkLease>,
-) {
+async fn relay_backlog(runtime: &Arc<Mutex<AgentRuntime>>, work_lease: Option<WorkLease>) {
     let mut work_lease = work_lease;
     let prepared = {
         let mut rt = runtime.lock().await;
@@ -154,12 +150,7 @@ async fn relay_backlog(
         // 起轮前置（提档 / 换令牌）与投递空闲分支同一份：新的一轮把积压条目
         // 当作本轮输入，第一步边界即投递
         AgentRuntime::begin_turn_locked(&mut rt, None);
-        AgentRuntime::prepare_run_locked(
-            &rt,
-            runtime.clone(),
-            scope_id.to_string(),
-            work_lease.take(),
-        )
+        AgentRuntime::prepare_run_locked(&rt, runtime.clone(), work_lease.take())
     };
     prepared.spawn();
 }
@@ -167,7 +158,7 @@ async fn relay_backlog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::message::{AgentMessage, MessageSender};
+    use crate::agent::message::AgentMessage;
     use crate::agent::runtime::agent::AgentRunState;
     use crate::agent::runtime::component_set::ComponentSet;
     use std::sync::Arc;
@@ -175,7 +166,6 @@ mod tests {
     /// 一条点名了若干工具调用的 assistant 消息（tool_use 已落盘，结果还没有）
     fn assistant_calling(ids: &[&str]) -> AgentMessage {
         AgentMessage::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
             ids.iter()
                 .map(|id| ContentBlock::ToolUse {
                     id: id.to_string(),
@@ -221,7 +211,6 @@ mod tests {
 
         settle_run(
             &runtime,
-            "scope-1",
             generation,
             &components,
             None,
@@ -243,7 +232,7 @@ mod tests {
             ContentBlock::Text { text } => Some(text.clone()),
             _ => None,
         });
-        let cancelled = components.prompt.cancelled_tool_result();
+        let cancelled = components.prompt.text(PromptText::CancelledToolResult);
         assert_eq!(
             text.as_deref(),
             Some(cancelled.as_str()),
@@ -279,7 +268,6 @@ mod tests {
 
         settle_run(
             &runtime,
-            "scope-1",
             generation,
             &components,
             None,
@@ -291,6 +279,102 @@ mod tests {
             results_for(&context_manager, "call-1").await.len(),
             1,
             "一个调用只能有一条结果"
+        );
+    }
+
+    /// 作用域键从出生档案到收尾：第一个 Run 自己没调工具，排着的输入由收尾接力成
+    /// 第二个 Run——它的工具上下文带的就是档案里那个键，不是投递方另给的
+    #[tokio::test]
+    async fn the_scope_key_in_the_birth_profile_reaches_the_run_relayed_at_settlement() {
+        struct ScopeProbe(Arc<std::sync::Mutex<Vec<String>>>);
+
+        #[async_trait::async_trait]
+        impl crate::agent::tools::Tool for ScopeProbe {
+            fn name(&self) -> &str {
+                "scope_probe"
+            }
+            fn description(&self) -> &str {
+                "探针：记下工具上下文里的作用域键"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type": "object"})
+            }
+            fn summary(
+                &self,
+                _: &serde_json::Value,
+                _: &crate::agent::tools::ToolResult,
+            ) -> String {
+                "scope".into()
+            }
+            async fn execute(
+                &self,
+                _: serde_json::Value,
+                ctx: &crate::agent::tools::ToolContext,
+            ) -> crate::agent::tools::ToolResult {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ctx.ident.scope_id.clone());
+                crate::agent::tools::ToolResult::ok("ok")
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut components = ComponentSet::new(
+            Arc::new(crate::tests::TestSelector::with(
+                "mock-1",
+                Arc::new(crate::tests::ScriptedProvider::new(vec![
+                    crate::tests::call_stream("scope_probe", "{}"),
+                ])),
+            )),
+            Arc::new(crate::tests::TestContextFactory),
+            Arc::new(crate::tests::TestPrompt::default()),
+        );
+        let registry = crate::agent::tools::ToolRegistry::new();
+        registry.register_in(
+            crate::agent::tools::tool_source::ToolSource::builtin("probe"),
+            Arc::new(ScopeProbe(seen.clone())),
+        );
+        components.tools = Arc::new(registry);
+        components.recorder = Arc::new(crate::tests::NoopRecorder);
+        components.sink = Arc::new(crate::agent::events::event_stream::AgentEventStream::new(
+            "scope-1", "main",
+        ));
+        let runtime = Arc::new(Mutex::new(crate::tests::test_runtime_in_scope(
+            components.clone(),
+            dir.path(),
+            "scope-1",
+        )));
+        // 排一条输入再让第一轮收尾：收尾看见队列非空，接力起第二个 Run
+        let generation = {
+            let mut rt = runtime.lock().await;
+            rt.inbox.enqueue(crate::agent::inbox::PendingMessage {
+                id: "queued-1".to_string(),
+                input: crate::tests::test_queued(AgentMessage::user("你好"), 1, "user"),
+            });
+            rt.run_generation
+        };
+        settle_run(
+            &runtime,
+            generation,
+            &components,
+            None,
+            Ok(RunOutcome::Completed),
+        )
+        .await;
+        // settle_run 返回时接力的那一轮已经在跑：等它收尾
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while runtime.lock().await.is_busy() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("接力的一轮应在限时内收尾");
+        assert_eq!(
+            *seen.lock().unwrap_or_else(|e| e.into_inner()),
+            vec!["scope-1".to_string()],
+            "工具上下文里的作用域键是出生档案里那一个"
         );
     }
 }

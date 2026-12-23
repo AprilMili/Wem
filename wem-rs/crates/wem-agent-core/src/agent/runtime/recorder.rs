@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use crate::agent::inbox::PendingMessage;
 use crate::agent::inbox::QueuedInput;
-use crate::agent::message::{AgentMessage, MessageSender};
+use crate::agent::message::AgentMessage;
 use crate::agent::runtime::RunEnded;
 use crate::agent::tools::{ToolResult, model_input};
 use crate::model::vocabulary::ContentBlock;
@@ -90,7 +90,7 @@ impl ModelOutputFact {
                 input: model_input(&tool_call.args_json),
             });
         }
-        AgentMessage::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), blocks)
+        AgentMessage::assistant_blocks(blocks)
     }
 
     /// 断流保全的半截输出：签名没拿到，按无签名落
@@ -106,7 +106,8 @@ impl ModelOutputFact {
 
 impl ToolResultFact {
     /// 同一步的全部 tool_result 合成一条消息（与 assistant 的 tool_use 一一对应相邻）；
-    /// 事实里的产出（文字 + 图片路径 + 出错标记）在此组装成内容块列表
+    /// 事实里的产出（文字 + 图片路径 + 出错标记 + 标签）在此组装成内容块列表。
+    /// 标签跟着结果块走：账扫块里的标签，摘要顶替掉这条消息时事实随之消失
     pub fn to_message(facts: &[Self]) -> AgentMessage {
         let blocks = facts
             .iter()
@@ -126,10 +127,11 @@ impl ToolResultFact {
                     is_error: fact.outcome.is_error(),
                     artifact: fact.outcome.artifact.clone(),
                     task_id: fact.outcome.task_id.clone(),
+                    tags: fact.outcome.tags.clone(),
                 }
             })
             .collect();
-        AgentMessage::tool_results(MessageSender::new(MessageSender::TOOL), blocks)
+        AgentMessage::tool_results(blocks)
     }
 }
 
@@ -178,7 +180,7 @@ pub trait RunRecorder: Send + Sync {
     ) -> Result<Vec<AgentMessage>, RecorderError>;
 
     /// 核心生成的通知（预算到线、催收报告、hook 拒绝理由、畸形调用提醒）。
-    /// 措辞归 LoopPrompt（内核构造），业务只落记录——落盘成功后内核 append
+    /// 措辞归 PromptText（内核构造），业务只落记录——落盘成功后内核 append
     /// 自己构造的那条，对象不必绕一圈交回
     async fn notice(&self, message: AgentMessage) -> Result<(), RecorderError>;
 
@@ -304,6 +306,7 @@ impl RunRecorder for InMemoryRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::vocabulary::Tag;
 
     /// 模型输出的三段按输出顺序落成一条助手消息；断流保全的没有签名
     #[test]
@@ -334,5 +337,42 @@ mod tests {
         let interrupted = ModelOutputFact::interrupted("半截".into(), String::new());
         assert_eq!(interrupted.thinking_signature, None, "断流没有签名");
         assert!(interrupted.tool_calls.is_empty(), "断流不会有工具调用");
+    }
+
+    /// 每条结果的标签进它自己那个结果块：事实跟着结果走，错误结果的也不落
+    #[test]
+    fn result_tags_ride_on_their_own_result_blocks() {
+        let seen = |key: &str| Tag::new("file.seen", key, serde_json::json!({ "version": "v" }));
+        let message = ToolResultFact::to_message(&[
+            ToolResultFact {
+                call_id: "a".into(),
+                outcome: ToolResult::ok("ok").with_tags(vec![seen("a.rs")]),
+            },
+            ToolResultFact {
+                call_id: "b".into(),
+                outcome: ToolResult::error("boom").with_tags(vec![seen("b.rs")]),
+            },
+            ToolResultFact {
+                call_id: "c".into(),
+                outcome: ToolResult::ok("no tags"),
+            },
+        ]);
+        let tagged: Vec<(&str, Vec<&str>)> = message
+            .content()
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id, tags, ..
+                } => Some((
+                    tool_use_id.as_str(),
+                    tags.iter().map(|tag| tag.key.as_str()).collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tagged,
+            [("a", vec!["a.rs"]), ("b", vec!["b.rs"]), ("c", vec![])]
+        );
     }
 }

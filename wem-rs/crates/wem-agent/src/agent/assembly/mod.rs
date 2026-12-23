@@ -1,17 +1,19 @@
-//! 装配层：把一份 agent 配置装成一个能跑的 Agent，带默认值。
+//! 装配层：把出生事实装成一个能跑的 Agent，带默认值。
 //!
-//! 内核的 Agent::assemble 是唯一的装配方法（只认组件集与出生档案）；这一层站在配置
-//! 与内核之间，做三件事：
-//! - 配置叠加在调用方：harness 预设叠到主 agent 的配置上（sessions::harness::apply_to），
-//!   定稿的 AgentConfig 才交进来；
-//! - 校验也在调用方、在 create_agent 之前（模型注册没有、工具是不是子集、预算有没有超）；
-//! - 产品的配方在这里：create_agent 把配置与出生事实翻成出生档案，压缩策略按名字取实现；
-//!   独立使用的默认组件集在 standalone（自己控制每一步），常见几项的链式写法在 AgentBuilder。
-//! - 装完自检在 readiness：模型解不解得出来、凭据拿不拿得到、思考档有没有被夹、
-//!   工作目录在不在、工具来源刚才有没有连上。装配点留一条 warn，roster 行带同一份发现
+//! 内核的 Agent::assemble 是唯一的装配方法（只认组件集与出生档案）；这一层站在
+//! 产品与内核之间，做三件事：
+//! - 出生名单的在册校验在 birth_lists（产品子 agent 另加「拿得到」的判据，在 sessions 的
+//!   birth_check）；
+//! - 装配自检在 readiness：模型解不解得出来、凭据拿不拿得到、思考档有没有被夹、
+//!   工作目录在不在、工具来源刚才有没有连上，连同发现的形状与留痕。独立使用的出生点
+//!   （AgentBuilder）拿这两样拼自己的出生检查；产品的主/子 agent 走 sessions 的
+//!   birth_check（它把这两样与角色、预设合在一起查），Error 拒、Warning 留痕；
+//! - 独立使用的配方：standalone 给默认组件集（自己控制每一步，再直接构造
+//!   AgentProfile 调 Agent::assemble），AgentBuilder 把最常见的几项收成链式写法。
 //!
-//! 两类调用方：产品的 SessionRegistry 与子 agent 池造齐组件集后调 create_agent；没有产品
-//! 的调用方用 AgentBuilder 或 standalone。独立使用的最短样子（可运行的在 examples/hello.rs）：
+//! 两类调用方：产品的 SessionRegistry 与子 agent 池在各自的出生点构造 AgentProfile、
+//! 调 Agent::assemble；没有产品的调用方用 AgentBuilder 或 standalone。独立使用的最短
+//! 样子（可运行的在 examples/hello.rs）：
 //!
 //! ```ignore
 //! let data_root = std::env::current_dir()?;
@@ -19,12 +21,12 @@
 //! let reply = agent.prompt("用一句话介绍你自己").await?;
 //! ```
 
+pub mod birth_lists;
 pub mod builder;
-pub mod create_agent;
 pub mod readiness;
 pub mod standalone;
 
+pub use birth_lists::check_registered;
 pub use builder::AgentBuilder;
-pub use create_agent::{AgentIdentity, create_agent};
-pub use readiness::{Finding, Level, readiness, warn_findings};
-pub use standalone::standalone;
+pub use readiness::{Finding, Level, birth_refusal, readiness, warn_findings};
+pub use standalone::{standalone, standalone_catalog, standalone_components};

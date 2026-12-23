@@ -306,6 +306,25 @@ impl PermissionEngine {
         }
     }
 
+    /// 当前规则集（热重载时另一份引擎的规则从这里取）
+    pub fn rules(&self) -> &RuleSet {
+        &self.rules
+    }
+
+    /// 原地换掉配置来的规则（配置热重载）：审批沉淀下来的 Session 规则与免打扰
+    /// 开关不动。判定每次调用都做，换完下一次判定就按新规则；正在等用户点头的
+    /// 审批由调用方按新规则重判（会话层），引擎自己不认识挂起的交互
+    pub fn replace_rules(&mut self, rules: RuleSet) {
+        let mut merged = rules.list();
+        merged.extend(
+            self.rules
+                .list()
+                .into_iter()
+                .filter(|rule| rule.source == RuleSource::Session),
+        );
+        self.rules = RuleSet::from_rules(merged);
+    }
+
     /// 权限配置读取/解析错误。调用方应展示给用户；非空时 check 会拒绝。
     pub fn config_errors(&self) -> &[PermissionConfigError] {
         &self.config_errors
@@ -860,6 +879,75 @@ mod tests {
         assert!(matches!(
             engine.check(&call_bash("npm run dev", None)),
             Decision::Ask { .. }
+        ));
+    }
+
+    /// 热重载换规则：配置来的规则整份换成新的，审批沉淀的 Session 规则留着，
+    /// 免打扰不动——下一次判定就按新规则
+    #[test]
+    fn replace_rules_swaps_configured_rules_and_keeps_session_rules_and_bypass() {
+        let configured =
+            |source: RuleSource, behavior: Behavior, value: RuleValue| PermissionRule {
+                source,
+                behavior,
+                value,
+            };
+        let old = RuleSet::from_rules(vec![configured(
+            RuleSource::Global,
+            Behavior::Deny,
+            RuleValue::with_content("shell_exec", "cargo test:*"),
+        )]);
+        let mut engine = PermissionEngine::with_rules(old, true);
+        engine.apply_approval(&ApprovalDecision::AllowAlways {
+            rule: RuleValue::tool("write_file"),
+        });
+
+        let fresh = RuleSet::from_rules(vec![
+            configured(
+                RuleSource::Folder,
+                Behavior::Ask,
+                RuleValue::with_content("shell_exec", "cargo test:*"),
+            ),
+            configured(
+                RuleSource::Global,
+                Behavior::Deny,
+                RuleValue::tool("read_file"),
+            ),
+        ]);
+        engine.replace_rules(fresh);
+
+        assert!(engine.snapshot().bypass, "免打扰不动");
+        let rules = engine.snapshot().rules;
+        assert_eq!(
+            rules
+                .iter()
+                .filter(
+                    |rule| rule.source == RuleSource::Session && rule.behavior == Behavior::Allow
+                )
+                .count(),
+            1,
+            "审批沉淀只留那一条 Session allow: {rules:?}"
+        );
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule.behavior == Behavior::Deny && rule.value.tool_name == "read_file"),
+            "新配置的 deny 进来了"
+        );
+        assert!(
+            !rules
+                .iter()
+                .any(|rule| rule.behavior == Behavior::Deny && rule.value.tool_name == "shell_exec"),
+            "旧配置的 deny 不再在"
+        );
+        // 下一次判定按新规则：旧的 deny 成了 ask；bypass 下 ask 不问、直接放行
+        assert!(matches!(
+            engine.check(&call_bash("cargo test", None)),
+            Decision::Allow { .. }
+        ));
+        assert!(matches!(
+            engine.check(&call_read(&[PathBuf::from("/tmp/proj/src/main.rs")])),
+            Decision::Deny { .. }
         ));
     }
 }

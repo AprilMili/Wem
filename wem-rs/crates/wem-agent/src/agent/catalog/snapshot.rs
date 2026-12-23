@@ -90,12 +90,7 @@ pub(crate) fn compaction_api_for(
         return Ok(None);
     };
     let resolved = catalog
-        .resolve_selection(
-            selection,
-            crate::agent::config::AgentConfig::default().temperature,
-            None,
-            None,
-        )
+        .resolve_selection(selection, None, None, None)
         .map_err(|error| format!("[agent].compaction.model 无效：{error}"))?;
     Ok(Some(resolved.api))
 }
@@ -129,12 +124,10 @@ mod tests {
     fn compaction_api_follows_the_configured_selection_only() {
         use crate::agent::catalog::declaration::test_model;
         use crate::agent::catalog::{EndpointInfo, ModelSelectionPath};
-        use wem_agent_core::model::EndpointConfig;
+        use wem_provider::EndpointConfig;
 
         let routed: Arc<dyn ModelApi> = Arc::new(
-            wem_agent_core::model::model_api::chat::OpenaiCompletions::new(
-                EndpointConfig::default(),
-            ),
+            wem_provider::model_api::chat::OpenaiCompletions::new(EndpointConfig::default()),
         );
         let factory = routed.clone();
         let catalog = Catalog::from_endpoints_with(
@@ -174,7 +167,7 @@ mod tests {
         use crate::agent::catalog::ModelSelectionPath;
         use crate::agent::catalog::declaration::{EndpointInfo, test_model};
         use crate::agent::catalog::model_settings::ModelSettings;
-        use wem_agent_core::model::ModelApiKind;
+        use wem_provider::ModelApiKind;
 
         let mut settings = ModelSettings::default();
         settings.endpoints = vec![EndpointInfo {
@@ -250,7 +243,7 @@ mod tests {
     fn readers_never_see_a_half_replaced_snapshot() {
         use crate::agent::catalog::declaration::test_model;
         use crate::agent::catalog::{EndpointInfo, ModelSelectionPath};
-        use wem_agent_core::model::EndpointConfig;
+        use wem_provider::EndpointConfig;
 
         let catalog = Catalog::from_endpoints(vec![(
             EndpointConfig::default(),

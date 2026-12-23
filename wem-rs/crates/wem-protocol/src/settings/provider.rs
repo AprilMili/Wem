@@ -46,6 +46,39 @@ impl ModelApiKind {
     }
 }
 
+// ─── 动态工具更新档位 ─────────────────────────────────────────
+
+/// 模型声明自己支持哪一档动态工具更新。默认 none（顶层恒为当前表）；
+/// addition_only 目前只有 Responses 协议实现，其它协议声明它会在注册时被拒
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolUpdateConfig {
+    #[default]
+    None,
+    AdditionOnly,
+}
+
+impl ToolUpdateConfig {
+    pub const ALL: [ToolUpdateConfig; 2] = [Self::None, Self::AdditionOnly];
+
+    /// 线上的名字（= serde 名）
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AdditionOnly => "addition_only",
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// 名字 → 变体（表单读回与校验用）
+    pub fn from_str_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|value| value.as_str() == name)
+    }
+}
+
 // ─── 思考档位（配置文件与报文共用一份词表）─────────────────────
 
 /// 思考档位，由低到高。配置文件里写的与报文里传的是同一份词表（serde 名就是线上名：
@@ -92,7 +125,7 @@ impl ThinkingLevelConfig {
 
 /// 一个模型的声明：id + 能力。
 ///
-/// 能力整份必填（五项缺一项就是配置错，serde 会在那项上报缺）——
+/// 能力整份必填（前五项缺一项就是配置错，serde 会在那项上报缺；tool_updates 可选）——
 /// 「没声明」不许冒充成某档默认能力。发现接口拉回来的名单不含能力，
 /// 只能当可选名字用，保存前必须在表单里把能力补齐
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -113,7 +146,7 @@ impl ModelInfo {
     }
 }
 
-/// 模型能力声明（wem.json 里写的形状，五项都要写）
+/// 模型能力声明（wem.json 里写的形状：前五项必填，tool_updates 不写 = none）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelCapabilities {
     /// 上下文窗口（token）：压缩阈值与截断按它算
@@ -126,6 +159,9 @@ pub struct ModelCapabilities {
     pub thinking_levels: Vec<ThinkingLevelConfig>,
     /// 价格（每百万 token 的计费单位）
     pub cost: ModelCost,
+    /// 动态工具更新的投影档位；不写 = none
+    #[serde(default, skip_serializing_if = "ToolUpdateConfig::is_none")]
+    pub tool_updates: ToolUpdateConfig,
 }
 
 /// 模型能接收的输入模态
@@ -398,6 +434,7 @@ mod tests {
                         input_per_million: 0.0,
                         output_per_million: 0.0,
                     },
+                    tool_updates: ToolUpdateConfig::None,
                 }),
                 thinking: None,
             },
@@ -426,5 +463,35 @@ mod tests {
         );
         // 无标注的原样返回
         assert_eq!(normalize_model("deepseek-v4-flash"), "deepseek-v4-flash");
+    }
+
+    /// tool_updates 不写默认 none；两档名与 serde 一致；未知值（如未实现的
+    /// in_history）在文件边界就报错
+    #[test]
+    fn tool_updates_defaults_to_none_and_names_match_serde() {
+        let parse = |extra: &str| {
+            serde_json::from_str::<ModelInfo>(&format!(
+                r#"{{"id":"m","capabilities":{{"context_window":1,"max_output":1,"input":{{"text":true,"image":false}},"thinking_levels":[],"cost":{{"input_per_million":0.0,"output_per_million":0.0}}{extra}}}}}"#
+            ))
+        };
+        let missing = parse("").unwrap().capabilities.unwrap();
+        assert_eq!(missing.tool_updates, ToolUpdateConfig::None);
+        let addition = parse(r#","tool_updates":"addition_only""#)
+            .unwrap()
+            .capabilities
+            .unwrap();
+        assert_eq!(addition.tool_updates, ToolUpdateConfig::AdditionOnly);
+        let bad = parse(r#","tool_updates":"in_history""#).expect_err("未实现的档位应拒绝");
+        assert!(bad.to_string().contains("in_history"), "{bad}");
+
+        for value in ToolUpdateConfig::ALL {
+            assert_eq!(
+                serde_json::to_value(value).unwrap(),
+                serde_json::json!(value.as_str())
+            );
+            assert_eq!(ToolUpdateConfig::from_str_name(value.as_str()), Some(value));
+        }
+        assert_eq!(ToolUpdateConfig::default(), ToolUpdateConfig::None);
+        assert_eq!(ToolUpdateConfig::from_str_name("bogus"), None);
     }
 }

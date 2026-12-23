@@ -5,7 +5,7 @@
 
 use crate::agent::events::AgentUpdate;
 use crate::agent::message::AgentMessage;
-use crate::agent::message::MessageSender;
+
 use crate::repo::session_repo::{RewindPoint, RewindPointKind};
 
 use crate::agent::storage::HistoryWrite;
@@ -88,7 +88,7 @@ impl Session {
         // 全程持有主运行锁：从空闲检查到内存窗口重建之间不允许新 Run 插进来。
         // 回退会改变“哪些事实属于当前世界”，与执行现场交错会出现旧任务写新视图。
         let runtime = self.runtime();
-        let rt = runtime.lock().await;
+        let mut rt = runtime.lock().await;
         if rt.is_busy() {
             return Err(format!(
                 "会话正在运行（{:?}），先等这轮结束再回退",
@@ -152,16 +152,13 @@ impl Session {
 
         // 模型也需要知道用户放弃了后续走向；这条消息随 Rewound 之后进入
         // 新的有效视图，不包含被回退掉的未来内容。
-        let notice = AgentMessage::notice(
-            MessageSender::new(MessageSender::SYSTEM),
-            if restored_files == 0 {
-                "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
-            } else {
-                format!(
-                    "对话已回退到指定位置，并恢复 {restored_files} 个文件；后续内容不再作为上下文。"
-                )
-            },
-        );
+        let notice = AgentMessage::notice(if restored_files == 0 {
+            "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
+        } else {
+            format!(
+                "对话已回退到指定位置，并恢复 {restored_files} 个文件；后续内容不再作为上下文。"
+            )
+        });
 
         if let Err(error) = history.write(&HistoryWrite::Rewind {
             target_seq,
@@ -186,6 +183,8 @@ impl Session {
         let new_view = history.effective_messages()?;
         rt.context_manager.clear().await;
         rt.context_manager.replace_all(new_view).await;
+        // 账变了：发一条信号，占用由订阅方查报告
+        rt.announce_context_changed();
 
         let _ = self.main_agent.event_tx.send(AgentUpdate::SystemNotice {
             text: if restored_files == 0 {
@@ -216,9 +215,9 @@ impl Session {
         // 拒绝性的检查都放在占运行位之前：被拒绝的请求不碰运行态。
         // 压缩模型配了就用快照里造好的接口（与后台压缩同一路由），没配沿用
         // 会话当前模型
-        let agent_config = self
-            .config_of(&crate::repo::agent_repo::main_agent_key(&self.id))
-            .ok_or_else(|| "会话缺少主 agent 配置".to_string())?;
+        let settings = self
+            .settings_of(&crate::repo::agent_repo::main_agent_key(&self.id))
+            .ok_or_else(|| "会话缺少主 agent 设置".to_string())?;
         let current = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         let provider = match current.compaction_api.clone() {
             Some(api) => api,
@@ -226,9 +225,9 @@ impl Session {
                 current
                     .catalog
                     .resolve_turn(
-                        &agent_config.model,
-                        agent_config.temperature,
-                        agent_config.thinking,
+                        &settings.model,
+                        settings.temperature,
+                        settings.thinking,
                         None,
                     )?
                     .api
@@ -254,6 +253,7 @@ impl Session {
             occupancy.release().await;
             match result {
                 Ok(_) => {
+                    runtime.lock().await.announce_context_changed();
                     event_tx.send(AgentUpdate::SystemNotice {
                         text: "上下文已压缩：旧对话收进摘要，窗口已释放".to_string(),
                     });
@@ -288,6 +288,7 @@ impl Session {
             drop(rt);
             self.agent_message_log().write(&HistoryWrite::Clear)?;
             cm.clear().await;
+            runtime.lock().await.announce_context_changed();
         }
         Ok(())
     }
@@ -295,7 +296,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::AgentRecord;
 
     use crate::agent::catalog::snapshot::CatalogSnapshot;
     use crate::agent::sessions::registry::SessionRegistry;
@@ -315,7 +316,7 @@ mod tests {
             &data_root.path().join("assistant"),
         );
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let history = session.agent_message_log();
@@ -371,7 +372,7 @@ mod tests {
     async fn rewind_rejects_running_conversation() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let runtime = mgr.get_session(&id).unwrap().runtime();
         runtime

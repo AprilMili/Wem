@@ -348,7 +348,7 @@ impl App {
                     };
                     format!(
                         "{} / {} ({}%){}",
-                        self.env.context_used, self.env.context_max, pct, compact_tag
+                        self.env.used.total, self.env.budget_tokens, pct, compact_tag
                     )
                 } else {
                     "-".to_string()
@@ -369,18 +369,22 @@ impl App {
                     }
                     None => "-".to_string(),
                 };
-                // 按来源分账：「上下文被什么吃掉了」（降序，占比 ≥1% 才显示）
-                let breakdown = if self.env.by_kind.is_empty() {
+                // 占用的五类分账（报告的口径）：「上下文被什么吃掉了」，占比 ≥1% 才显示
+                let breakdown = if self.env.used.total == 0 {
                     String::new()
                 } else {
-                    let total = self.env.by_kind.iter().map(|(_, v)| v).sum::<u32>().max(1);
-                    let parts: Vec<String> = self
-                        .env
-                        .by_kind
-                        .iter()
-                        .filter(|(_, v)| *v * 100 / total >= 1)
-                        .map(|(s, v)| format!("{} {}", s, v))
-                        .collect();
+                    let used = self.env.used;
+                    let parts: Vec<String> = [
+                        ("system", used.system),
+                        ("env", used.environment),
+                        ("tools", used.tools),
+                        ("summary", used.summary),
+                        ("messages", used.messages),
+                    ]
+                    .into_iter()
+                    .filter(|(_, tokens)| *tokens as u64 * 100 / used.total as u64 >= 1)
+                    .map(|(label, tokens)| format!("{label} {tokens}"))
+                    .collect();
                     format!("\nbreakdown  {}", parts.join(" · "))
                 };
                 // 单次上报的账：累计值回答「会话花了多少」，这一行回答
@@ -748,15 +752,15 @@ mod tests {
     #[tokio::test]
     async fn status_shares_the_single_context_percent() {
         let mut app = crate::tests::test_app().await;
-        app.env.context_max = 0;
+        app.env.budget_tokens = 0;
         app.handle_slash_command("/status");
         assert!(
             system_text(&app).contains("context  -"),
             "窗口未知时显示占位符"
         );
 
-        app.env.context_used = 50_000;
-        app.env.context_max = 200_000;
+        app.env.used.total = 50_000;
+        app.env.budget_tokens = 200_000;
         app.handle_slash_command("/status");
         assert!(
             system_text(&app).contains("50000 / 200000 (25%)"),

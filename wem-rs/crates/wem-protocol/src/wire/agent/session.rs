@@ -69,7 +69,9 @@ pub struct SessionSnapshot {
     pub main_agent: AgentSnapshotView,
 }
 
-/// 创建会话的请求（客户端发给服务端，可选字段覆盖默认 AgentConfig）
+/// 创建会话的请求（客户端发给服务端）。可选字段分两家：model / temperature / thinking /
+/// enabled_sources / global 是会话级设置，运行中可改；system_prompt / folder / allowed_tools
+/// 是出生事实，出生时定下、之后不改。两边都覆盖服务端的缺省
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct CreateSessionRequest {
     pub model: Option<String>,

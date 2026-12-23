@@ -9,15 +9,17 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use wem_agent_core::model::ModelCapabilities;
-use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiFactory};
-use wem_agent_core::model::{ModelApiKind, ThinkingLevel, build_model_api, normalize_model};
+use wem_agent_core::model::{ModelApi, ThinkingLevel};
+use wem_agent_core::model::{ModelCapabilities, ToolUpdateSupport};
+use wem_provider::{
+    EndpointConfig, ModelApiFactory, ModelApiKind, build_model_api, normalize_model,
+};
 
 use super::declaration::EndpointInfo;
 use super::errors::{missing_capability, thinking_declaration_error};
 use super::model_settings::RouteConfig;
 use super::selection::ModelSelection;
-use crate::agent::config::{AgentConfig, EffectiveThinking, resolve_thinking};
+use crate::agent::config::{EffectiveThinking, SessionAgentSettings, resolve_thinking};
 
 /// 默认的造法：按报文种类现造。它只是把 `build_model_api` 包成一个 `ModelApiFactory`
 fn default_factory() -> Arc<dyn ModelApiFactory> {
@@ -191,6 +193,14 @@ impl Catalog {
                         missing.join("、")
                     ));
                 }
+                if capabilities.tool_updates == ToolUpdateSupport::AdditionOnly
+                    && info.protocol != ModelApiKind::Responses
+                {
+                    return Err(format!(
+                        "模型 '{model}'（端点 '{endpoint}'）声明了 tool_updates = addition_only，但端点协议是 '{}'：addition_only 目前只支持 responses 协议",
+                        info.protocol.as_str()
+                    ));
+                }
                 if let Some(reason) = thinking_declaration_error(m) {
                     return Err(format!("模型 '{model}'（端点 '{endpoint}'）的 {reason}"));
                 }
@@ -332,7 +342,7 @@ impl Catalog {
         )
     }
 
-    /// 按 agent 配置解析界面要的那一份：模型名、声明窗口、生效的思考档。
+    /// 按会话级设置解析界面要的那一份：模型名、声明窗口、生效的思考档。
     /// 模型：空串走这一版的默认（`[agent].model` 的选择，没配就退第一个注册的模型），
     /// 其余走与 resolve 同一条规则（`<端点>/<模型>` 或裸模型名）。
     ///
@@ -343,18 +353,24 @@ impl Catalog {
     ///
     /// 思考档与取接口那一轮是同一个合流（resolve_thinking）：名册显示的就是本轮真用的。
     /// 模型解不出来时没有声明可依，按「什么都不支持」夹取
-    pub fn resolve_window<'a>(&'a self, config: &'a AgentConfig) -> ModelResolution<'a> {
-        match self.resolve(&config.model) {
+    pub fn resolve_window<'a>(&'a self, settings: &'a SessionAgentSettings) -> ModelResolution<'a> {
+        match self.resolve(&settings.model) {
             Ok(entry) => ModelResolution {
                 model: entry.model(),
                 context_window: Some(entry.capabilities.context_window),
-                thinking: self.thinking_of(entry, config.thinking),
+                thinking: self.thinking_of(entry, settings.thinking),
                 thinking_levels: entry.capabilities.thinking_choices(),
             },
             Err(_) => ModelResolution {
-                model: self.requested_name(&config.model),
+                model: self.requested_name(&settings.model),
                 context_window: None,
-                thinking: resolve_thinking(config.thinking, None, None, self.thinking_default, &[]),
+                thinking: resolve_thinking(
+                    settings.thinking,
+                    None,
+                    None,
+                    self.thinking_default,
+                    &[],
+                ),
                 thinking_levels: vec![ThinkingLevel::Off],
             },
         }
@@ -414,7 +430,7 @@ mod tests {
     use super::*;
     use crate::agent::catalog::declaration::{ModelInfo, test_model};
     use crate::agent::catalog::selection::ModelSelectionPath;
-    use crate::agent::config::AgentConfig;
+    use crate::agent::config::SessionAgentSettings;
     use wem_agent_core::model::ThinkingLevel::{self, High, Low, Medium, Off};
 
     /// 同名模型声明在两个端点上合法（路由 failover 的前提）：各占一条，清单里两条都
@@ -533,6 +549,7 @@ mod tests {
                     },
                     thinking_levels: levels,
                     cost: ModelCost::default(),
+                    tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
                 }),
             };
         // 端点默认 low；全局默认 medium
@@ -591,7 +608,7 @@ mod tests {
         }));
 
         // 空配置 = 走这一版的默认选择。变量名不叫 config：夹具 config() 在下面还要用
-        let session = AgentConfig::default();
+        let session = SessionAgentSettings::default();
         let shown = registry.resolve_window(&session);
         assert_eq!(shown.model, "chosen-model");
         assert_eq!(shown.context_window, Some(1_000_000));
@@ -628,6 +645,7 @@ mod tests {
                 },
                 thinking_levels,
                 cost: wem_agent_core::model::ModelCost::default(),
+                tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
             }),
         };
         let error_of = |model: ModelInfo| {
@@ -686,6 +704,7 @@ mod tests {
                 },
                 thinking_levels: Vec::new(),
                 cost: wem_agent_core::model::ModelCost::default(),
+                tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
             }),
         };
         let error = registry_error(Catalog::from_endpoints(vec![(
@@ -788,9 +807,9 @@ mod tests {
         .expect("registry");
 
         let shown = |model: &str| {
-            let config = AgentConfig {
+            let config = SessionAgentSettings {
                 model: model.to_string(),
-                ..AgentConfig::default()
+                ..SessionAgentSettings::default()
             };
             let shown = registry.resolve_window(&config);
             (shown.model.to_string(), shown.context_window)
@@ -824,5 +843,28 @@ mod tests {
         assert_eq!(registry.model_reference(shared), "gateway/shared");
         let unique = registry.resolve("only-here").expect("裸名");
         assert_eq!(registry.model_reference(unique), "only-here");
+    }
+
+    /// addition_only 只由 Responses 实现：其他协议声明它必须在注册期点名拒绝，
+    /// 不许静默当 none 用
+    #[test]
+    fn addition_only_is_rejected_on_non_responses_protocols() {
+        let mut model = test_model("m", None);
+        model.capabilities.as_mut().expect("能力").tool_updates = ToolUpdateSupport::AdditionOnly;
+        for protocol in [ModelApiKind::Chat, ModelApiKind::AnthropicMessages] {
+            let mut endpoint = info("ep", vec![model.clone()]);
+            endpoint.protocol = protocol;
+            let error = registry_error(Catalog::from_endpoints(vec![(config(), endpoint)]));
+            assert!(error.contains("addition_only"), "{error}");
+            assert!(error.contains("ep"), "{error}");
+            assert!(error.contains("m"), "{error}");
+            assert!(error.contains(protocol.as_str()), "{error}");
+        }
+        let mut endpoint = info("resp", vec![model]);
+        endpoint.protocol = ModelApiKind::Responses;
+        assert!(
+            Catalog::from_endpoints(vec![(config(), endpoint)]).is_ok(),
+            "Responses 声明 addition_only 合法"
+        );
     }
 }

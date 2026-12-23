@@ -16,7 +16,8 @@ use wem_agent::agent::events::AgentUpdate;
 use wem_agent::agent::sessions::SessionRegistry;
 use wem_agent::agent::sessions::session::RosterStatus;
 use wem_agent::agent::sessions::settings::SessionSettings;
-use wem_agent_core::model::{EndpointConfig, ModelApi, ModelApiError};
+use wem_agent_core::model::{ModelApi, ModelApiError};
+use wem_provider::EndpointConfig;
 
 mod support;
 
@@ -124,6 +125,7 @@ fn build_hub_with_two_providers(
                 },
                 thinking_levels: Vec::new(),
                 cost: wem_agent_core::model::ModelCost::default(),
+                tool_updates: wem_agent_core::model::ToolUpdateSupport::None,
             }),
             thinking: None,
         }]
@@ -173,16 +175,16 @@ fn build_hub_with_two_providers(
     ))
 }
 
-/// 一套测试用的 harness 配置：换模型、只读两个工具、加一句角色说明
+/// 一套测试用的 harness 配置：换模型、设思考档、只读两个工具、加一句角色说明
 fn reviewer_harness() -> wem_agent::agent::sessions::harness::HarnessConfigTable {
     harness_table(
         "reviewer",
         wem_agent::agent::sessions::harness::HarnessConfig {
             model: Some("mock-2".to_string()),
+            thinking: Some(wem_agent_core::model::ThinkingLevel::High),
             tools: Some(vec!["read_file".to_string(), "grep".to_string()]),
             prompt: Some("只读评审：只看，不改。".to_string()),
             budget_tokens: Some(40_000),
-            compact_threshold: Some(0.6),
         },
     )
 }
@@ -217,7 +219,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
         .context_view("main")
         .await
         .expect("main context snapshot");
-    assert_eq!(main.usage.max, 120_000);
+    assert_eq!(main.report.budget_tokens, 120_000);
 
     let sub_id = session
         .spawn_sub_agent("inspect one file", None, Some("worker".into()), None)
@@ -227,7 +229,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
         .context_view(&sub_id)
         .await
         .expect("sub agent context snapshot");
-    assert_eq!(sub.usage.max, 60_000);
+    assert_eq!(sub.report.budget_tokens, 60_000);
 }
 
 /// 按 harness 配置派发的子 agent：模型、工具面、角色说明都来自那份配置
@@ -259,6 +261,16 @@ async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
         .expect("子 agent 在名册里");
     assert_eq!(sub.model, "mock-2", "模型来自 harness 配置");
     assert_eq!(roster.main_agent.model, "mock-1", "主 agent 不受影响");
+    // 思考档进会话级设置（不参与「只能更紧」；模型不支持照常夹取并进自检）
+    assert_eq!(
+        hub.agent_snapshot(&id, &sub_id, None, 1)
+            .await
+            .expect("子 agent 快照")
+            .settings
+            .thinking,
+        Some(wem_agent_core::model::ThinkingLevel::High),
+        "harness 的 thinking 落到子 agent 的设置"
+    );
 
     // 工具面就是配置点名的那两个（回传通道照旧不受白名单裁剪）
     let view = session
@@ -316,10 +328,10 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
             "wide",
             wem_agent::agent::sessions::harness::HarnessConfig {
                 model: None,
+                thinking: None,
                 tools: Some(tools.into_iter().map(str::to_string).collect()),
                 prompt: None,
                 budget_tokens,
-                compact_threshold: None,
             },
         )
     };
@@ -366,11 +378,16 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
         data_root.path(),
     );
     let id = hub
-        .create_session(wem_agent::agent::config::AgentConfig {
-            model: "mock-1".to_string(),
-            working_dir: dir.clone(),
-            budget_tokens: Some(10_000),
-            ..Default::default()
+        .create_session(wem_agent::agent::config::AgentRecord {
+            settings: wem_agent::agent::config::SessionAgentSettings {
+                model: "mock-1".to_string(),
+                ..Default::default()
+            },
+            birth: wem_agent::agent::config::BirthRecord {
+                working_dir: dir.clone(),
+                budget_tokens: Some(10_000),
+                ..Default::default()
+            },
         })
         .expect("create session");
     let session = hub.get_session(&id).expect("session");
@@ -383,6 +400,44 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
     assert!(
         session.roster().await.sub_agents.is_empty(),
         "三次拒都没造出成员"
+    );
+}
+
+/// 按 harness 落下的名单与角色说明就是出生事实：派发出的子 agent 声明面就是定稿的
+/// 名单（规范名、带回传通道），角色说明接在身份段后面进了 system
+#[tokio::test]
+async fn a_harness_dispatch_leaves_its_birth_facts_on_the_sub_agent() {
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
+    let data_root = data_root();
+    let hub = build_hub_with_harness(provider, reviewer_harness(), data_root.path());
+    let (_dir, dir) = work_dir();
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent("review the diff", None, None, Some("reviewer".into()))
+        .await
+        .expect("按 harness 配置派发");
+
+    let view = session
+        .context_view(&sub_id)
+        .await
+        .expect("子 agent 上下文");
+    let mut declared: Vec<&str> = view
+        .context
+        .tool_set
+        .defs()
+        .iter()
+        .map(|def| def.name.as_str())
+        .collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        vec!["grep", "read_file", "send_to_main"],
+        "名单是定稿的那一份（规范名、带回传通道）"
+    );
+    assert!(
+        view.context.system.contains("只读评审：只看，不改。"),
+        "角色说明接在身份段后面进了 system"
     );
 }
 
@@ -445,8 +500,9 @@ async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
     assert_eq!(session.roster().await.main_agent.model, "mock-2");
 }
 
-/// 切到小窗口模型：空闲时没有一轮在跑，预算变化也要立刻广播——界面的 ctx%
-/// 否则要等下一轮才换分母
+/// 切到小窗口模型：空闲时没有一轮在跑，上下文变化也要立刻广播（ContextChanged
+/// 只带代数不带数字）——订阅方按它去查报告，拿到的预算已按新窗口算，界面的
+/// ctx% 否则要等下一轮才换分母
 #[tokio::test]
 async fn switching_to_a_smaller_model_announces_the_new_context_budget_at_once() {
     let provider = Arc::new(MockProtocol::new(Vec::new()));
@@ -471,24 +527,26 @@ async fn switching_to_a_smaller_model_announces_the_new_context_budget_at_once()
         .expect("切到小窗口模型");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let mut announced = None;
+    let mut changed = false;
     while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
         let Ok(event) = tokio::time::timeout(remaining, events.recv()).await else {
             break;
         };
-        if let AgentUpdate::Usage {
-            model, context_max, ..
-        } = event.expect("事件流没关").update
-        {
-            announced = Some((model, context_max));
+        if let AgentUpdate::ContextChanged { .. } = event.expect("事件流没关").update {
+            changed = true;
             break;
         }
     }
-    assert_eq!(
-        announced,
-        Some(("small".to_string(), 32_000)),
-        "切换落地后立刻收到一条按新窗口算的占用快照"
+    assert!(
+        changed,
+        "切换落地后立刻广播一条 ContextChanged（订阅方按它查报告）"
     );
+    let report = hub
+        .agent_context_report(&id, "main")
+        .await
+        .expect("会话在")
+        .expect("主 agent 的上下文报告");
+    assert_eq!(report.budget_tokens, 32_000, "报告里的预算按新窗口算");
 }
 
 #[tokio::test]
@@ -717,10 +775,10 @@ async fn releasing_a_sub_agent_reports_released_without_a_payload() {
     wait_for_calls(&main_provider, 2, "释放通知应叫醒主 agent").await;
 }
 
-/// 回归：会话的 allowed_tools 里存的是改名前的旧名（老会话持久化了当时
-/// 的工具集快照，写的是 file_read），子 agent 派发时继承它。修复前求交按字面
-/// 比较，旧名对不上规范名被静默剔除，子 agent 拿不到读文件工具——实测八个
-/// 子 agent 里五个因此绕过 apply_patch 的读前守卫，改用 shell 直接改文件。
+/// 回归：派发方点名的工具写的是改名前的旧名（file_read），子 agent 出生时
+/// 名单按注册表的规范名落。修复前求交按字面比较，旧名对不上规范名被静默剔除，
+/// 子 agent 拿不到读文件工具——实测八个子 agent 里五个因此绕过 apply_patch
+/// 的读前守卫，改用 shell 直接改文件。
 /// 这里走完整链路验证：真读一个文件，工具结果不是错误。
 #[tokio::test]
 async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
@@ -738,18 +796,27 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
     ]));
     let data_root = data_root();
     let hub = build_hub(provider.clone(), data_root.path());
-    // 老会话的白名单：改名前的写法
+    // 派发方点名：改名前的写法
     let id = hub
-        .create_session(wem_agent::agent::config::AgentConfig {
-            model: "mock-1".to_string(),
-            working_dir: dir.clone(),
-            allowed_tools: vec!["file_read".to_string()],
-            ..Default::default()
+        .create_session(wem_agent::agent::config::AgentRecord {
+            settings: wem_agent::agent::config::SessionAgentSettings {
+                model: "mock-1".to_string(),
+                ..Default::default()
+            },
+            birth: wem_agent::agent::config::BirthRecord {
+                working_dir: dir.clone(),
+                ..Default::default()
+            },
         })
         .expect("create session");
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
-        .spawn_sub_agent("read the probe file", None, None, None)
+        .spawn_sub_agent(
+            "read the probe file",
+            Some(vec!["file_read".to_string()]),
+            None,
+            None,
+        )
         .await
         .expect("spawn sub agent");
     // 工具调用事件走该 agent 自己的流（订阅哪个 agent 就只收哪个），
@@ -857,10 +924,10 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
         "slow-worker",
         wem_agent::agent::sessions::harness::HarnessConfig {
             model: Some("mock-sub".to_string()),
+            thinking: None,
             tools: None,
             prompt: None,
             budget_tokens: None,
-            compact_threshold: None,
         },
     );
     let data_root = data_root();
@@ -873,10 +940,15 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
     let (_dir, dir) = work_dir();
     // 主 agent 自己的模型也要落在这张登记表里（两个端点各一个模型）
     let id = hub
-        .create_session(wem_agent::agent::config::AgentConfig {
-            model: "mock-main".to_string(),
-            working_dir: dir.clone(),
-            ..Default::default()
+        .create_session(wem_agent::agent::config::AgentRecord {
+            settings: wem_agent::agent::config::SessionAgentSettings {
+                model: "mock-main".to_string(),
+                ..Default::default()
+            },
+            birth: wem_agent::agent::config::BirthRecord {
+                working_dir: dir.clone(),
+                ..Default::default()
+            },
         })
         .expect("create session");
     let mut events = session_events(&hub, &id);
@@ -1098,20 +1170,25 @@ async fn two_model_session(main_steps: Vec<Step>, sub_steps: Vec<Step>) -> TwoMo
             "worker-harness",
             wem_agent::agent::sessions::harness::HarnessConfig {
                 model: Some("mock-sub".to_string()),
+                thinking: None,
                 tools: None,
                 prompt: None,
                 budget_tokens: None,
-                compact_threshold: None,
             },
         ),
         data_root.path(),
     );
     let (_dir, dir) = work_dir();
     let id = hub
-        .create_session(wem_agent::agent::config::AgentConfig {
-            model: "mock-main".to_string(),
-            working_dir: dir.clone(),
-            ..Default::default()
+        .create_session(wem_agent::agent::config::AgentRecord {
+            settings: wem_agent::agent::config::SessionAgentSettings {
+                model: "mock-main".to_string(),
+                ..Default::default()
+            },
+            birth: wem_agent::agent::config::BirthRecord {
+                working_dir: dir.clone(),
+                ..Default::default()
+            },
         })
         .expect("create session");
     let events = session_events(&hub, &id);
@@ -1376,9 +1453,15 @@ fn work_dir() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 fn new_session(hub: &Arc<SessionRegistry>, dir: &std::path::Path) -> String {
-    hub.create_session(wem_agent::agent::config::AgentConfig {
-        model: "mock-1".to_string(),
-        working_dir: dir.to_path_buf(),
+    hub.create_session(wem_agent::agent::config::AgentRecord {
+        settings: wem_agent::agent::config::SessionAgentSettings {
+            model: "mock-1".to_string(),
+            ..Default::default()
+        },
+        birth: wem_agent::agent::config::BirthRecord {
+            working_dir: dir.to_path_buf(),
+            ..Default::default()
+        },
         ..Default::default()
     })
     .expect("create session")
@@ -1462,10 +1545,10 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     let session = hub.get_session(&id).unwrap();
 
     let initial = session.context_view("main").await.unwrap();
-    assert_eq!(initial.usage.max, 123_456);
-    assert!(initial.usage.system_tokens > 0);
-    assert!(initial.usage.tools_tokens > 0);
-    assert_eq!(initial.usage.messages_tokens, 0);
+    assert_eq!(initial.report.budget_tokens, 123_456);
+    assert!(initial.report.used.system > 0);
+    assert!(initial.report.used.tools > 0);
+    assert_eq!(initial.report.used.messages, 0);
 
     // 留下一轮真实的对话：一条用户消息、一条回复
     let mut events = session_events(&hub, &id);
@@ -1489,8 +1572,8 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
         .context_view("main")
         .await
         .unwrap();
-    assert_eq!(restored.usage.max, 123_456);
-    assert!(restored.usage.messages_tokens > 0);
+    assert_eq!(restored.report.budget_tokens, 123_456);
+    assert!(restored.report.used.messages > 0);
 }
 
 /// 闲置卸载之后接着聊：会话换出内存，下一条消息把它从库重建。订阅者不断、
@@ -1567,7 +1650,6 @@ async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
 async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
     use std::time::Duration;
     use wem_agent::agent::context::ContextView;
-    use wem_agent::agent::message::MessageKind;
     use wem_agent_core::agent::runtime::ContextEntry;
 
     let (_dir, dir) = work_dir();
@@ -1594,15 +1676,13 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
         .await
         .expect("压缩成功");
 
-    // 模型视角的对话条目。环境注入随会话是否已有环境基线而变，不参与比较
+    // 模型视角的对话条目。环境基线是 Runtime 条目（不是消息），不参与比较
     let conversation = |view: &ContextView| -> Vec<String> {
         view.context
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                ContextEntry::Message(message) if message.kind() != &MessageKind::Environment => {
-                    Some(format!("{message:?}"))
-                }
+                ContextEntry::Message(message) => Some(format!("{message:?}")),
                 _ => None,
             })
             .collect()
@@ -2049,11 +2129,17 @@ async fn budget_nudges_the_model_to_wrap_up_instead_of_killing_the_run() {
     let data_root = data_root();
     let hub = build_hub(provider.clone(), data_root.path());
     let id = hub
-        .create_session(wem_agent::agent::config::AgentConfig {
-            model: "mock-1".to_string(),
-            working_dir: dir.clone(),
-            budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即到线
-            ..Default::default()
+        .create_session(wem_agent::agent::config::AgentRecord {
+            settings: wem_agent::agent::config::SessionAgentSettings {
+                model: "mock-1".to_string(),
+                ..Default::default()
+            },
+            birth: wem_agent::agent::config::BirthRecord {
+                working_dir: dir.clone(),
+                // 每次调用 usage 10+5=15 > 5：第一步即到线
+                budget_tokens: Some(5),
+                ..Default::default()
+            },
         })
         .expect("create session");
     let mut events = session_events(&hub, &id);
@@ -2106,11 +2192,14 @@ async fn snapshot_carries_context_usage() {
         .await
         .expect("会话快照应可读取");
     assert!(
-        snap.usage.used > 0,
+        snap.context_report.used.total > 0,
         "会话快照应携带上下文占用（0 会让重订阅把 ctx% 冲成 0）: {:?}",
-        snap.usage
+        snap.context_report.used
     );
-    assert!(snap.usage.max > 0, "快照应携带上下文预算");
+    assert!(
+        snap.context_report.budget_tokens > 0,
+        "快照应携带上下文预算"
+    );
 }
 
 /// 同一 request_id 投递两次只处理一次：只起一轮、上下文里只有一份。
@@ -2120,8 +2209,6 @@ async fn snapshot_carries_context_usage() {
 /// 收尾后还能再起一轮）。
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_request_id_is_delivered_once() {
-    use wem_agent::agent::message::MessageKind;
-
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProtocol::new(vec![Step::Text("答复".into())]));
     let data_root = data_root();
@@ -2169,7 +2256,8 @@ async fn duplicate_request_id_is_delivered_once() {
         .iter()
         .filter(|entry| match entry {
             wem_agent::repo::session_repo::HistoryEntry::Message { message, .. } => {
-                message.kind() == &MessageKind::User && message.text_content() == Some("只处理一次")
+                message.role() == wem_agent_core::model::vocabulary::Role::User
+                    && message.text_content() == Some("只处理一次")
             }
             _ => false,
         })

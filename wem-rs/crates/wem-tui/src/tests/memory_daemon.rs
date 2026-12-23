@@ -79,10 +79,10 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
-        let config = opts
-            .map(super::wire_view::agent_config_from_request)
+        let record = opts
+            .map(super::wire_view::agent_record_from_request)
             .unwrap_or_default();
-        self.runtime.create_session(config)
+        self.runtime.create_session(record)
     }
 
     async fn start_chat(&self, session_id: &str, request: StartChatRequest) -> Result<(), String> {

@@ -66,9 +66,7 @@ pub fn history_page(
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind() != &MessageKind::Environment
-            && row.message.kind() != &MessageKind::Compact
-        {
+        if row.message.kind() != &MessageKind::Compact {
             entries.push(HistoryEntry::Message {
                 seq: row.seq,
                 message: row.message,
@@ -122,7 +120,7 @@ fn is_tool_result_entry(entry: &HistoryEntry) -> bool {
     let HistoryEntry::Message { message, .. } = entry else {
         return false;
     };
-    message.kind() == &MessageKind::ToolResult
+    message.has_tool_result()
 }
 
 fn apply_action_to_entries(
@@ -180,7 +178,7 @@ fn history_entry_seq(entry: &HistoryEntry) -> i64 {
 mod tests {
     use super::super::super::append::{append, write_history};
     use super::{HistoryEntry, history_page};
-    use crate::agent::message::{AgentMessage, MessageSender};
+    use crate::agent::message::AgentMessage;
     use crate::agent::storage::history::HistoryWrite;
 
     /// 压缩只影响模型视图：界面历史保留压缩之前的全部消息，只留一个边界标记。
@@ -202,7 +200,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: AgentMessage::compact("summary"),
                 replaced_messages: 4,
             },
             "t",
@@ -248,10 +246,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: AgentMessage::compact(
-                    MessageSender::new(MessageSender::USER),
-                    "x".repeat(100_000),
-                ),
+                summary: AgentMessage::compact("x".repeat(100_000)),
                 replaced_messages: 1,
             },
             "t",

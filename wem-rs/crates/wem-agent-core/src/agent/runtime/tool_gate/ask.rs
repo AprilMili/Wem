@@ -11,7 +11,7 @@ use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::permission::ApprovalDecision;
 use crate::agent::runtime::{AgentRunState, ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::tools::question::{Question, QuestionReply, QuestionResolution};
-use crate::agent::tools::{AgentToolSet, ToolResult};
+use crate::agent::tools::{AgentToolSet, ContextFacts, ToolResult};
 
 use super::cleared_call::ClearedCall;
 use super::gate::ToolGate;
@@ -27,6 +27,7 @@ impl ToolGate {
         &self,
         call: &CandidateCall<'_>,
         ask: &super::judge::AskPrompt,
+        context: &ContextFacts,
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
@@ -116,7 +117,7 @@ impl ToolGate {
             footprint: call.footprint.clone(),
         };
         Some(
-            self.run_cleared(&cleared, tool_set, working_dir, scope_id)
+            self.run_cleared(&cleared, context, tool_set, working_dir, scope_id)
                 .await,
         )
     }
@@ -157,9 +158,7 @@ async fn suspend<T>(
     {
         let mut rt = runtime.lock().await;
         rt.pending_interaction.release();
-        if rt.state() == AgentRunState::WaitingForUser {
-            rt.set_state(AgentRunState::Running);
-        }
+        rt.resume_after_interaction();
     }
     Some(value)
 }

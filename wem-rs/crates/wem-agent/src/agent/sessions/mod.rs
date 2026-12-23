@@ -11,6 +11,7 @@
 
 pub mod agent_key;
 pub mod agent_tools;
+pub mod birth_check;
 pub(crate) mod channels;
 pub mod control;
 pub mod harness;
@@ -24,7 +25,7 @@ pub(crate) mod session_catalog;
 pub mod session_commands;
 pub mod session_deps;
 pub mod settings;
-pub(crate) mod tool_surface;
+pub(crate) mod tool_allowlist;
 pub mod types;
 
 pub use agent_key::{MAIN_AGENT_ID, role_of};

@@ -1,85 +1,49 @@
 //! 消息的投影：内核的消息记录与内容块 → 线上的 MessageView 与 ContentBlockView。
 //!
-//! 消息在三处出线：历史页、上下文快照、名册与队列。块与种类各自穷尽 match：
-//! 内核加一种块或一档种类，这里先编译不过。
+//! 消息在三处出线：历史页、上下文快照、名册与队列。块逐种穷尽 match：
+//! 内核加一种块，这里先编译不过。角色照消息自己的角色，类别照内核的标签——
+//! 两个档位的词是同一套，出线不改写。
 
 use wem_agent::agent::message::AgentMessage;
-use wem_agent::agent::message_label;
+use wem_agent_core::model::vocabulary::Role;
 
-use wem_protocol::{
-    ContentBlockView, MessageKind, MessageSenderView, MessageView, ToolArtifactRefView,
-};
+use wem_protocol::{ContentBlockView, MessageKind, MessageView, ToolArtifactRefView};
 
 // ─── 消息 ───────────────────────────────────────────────────────
 
-/// 一条消息记录 → 线上消息。种类在两边各有一份，这里用内核那一份做 match，
-/// 每一档走线上那一档自己的构造入口：种类与内容块的搭配仍由接口对象把关。
+/// 一条消息记录 → 线上消息。块级入口原样带走块，文本类（压缩摘要、提示、业务
+/// 标签）按各自的入口拼正文，角色与内容块的搭配仍由接口对象把关。
+/// 块上的标签不出线：界面要显示 agent 读过哪些文件时再投影
 pub(crate) fn message_view(message: &AgentMessage) -> MessageView {
-    // 三个部件一次取齐（内核那边是穷尽解构：消息记录里加字段时那边先编译不过）
-    let (sender, kind, content) = message.parts();
-    let sender = sender_view(sender);
-    let blocks = content.iter().map(block_view).collect::<Vec<_>>();
-    match kind {
-        // 块式入口：正文与附件图片、思考与工具调用原样带走
-        wem_agent::agent::message::MessageKind::User => MessageView::user_blocks(sender, blocks),
-        wem_agent::agent::message::MessageKind::Assistant => {
-            MessageView::assistant_blocks(sender, blocks)
+    let blocks: Vec<ContentBlockView> = message.content().iter().filter_map(block_view).collect();
+    match message.kind() {
+        wem_agent::agent::message::MessageKind::Conversation => {
+            // 消息只有用户与助手两种角色（内核的构造入口定死）；不是助手的按用户
+            // 侧还原，别让一行来历不明的数据掀翻投影
+            if message.role() == Role::Assistant {
+                MessageView::assistant_blocks(blocks)
+            } else {
+                MessageView::user_blocks(blocks)
+            }
         }
-        wem_agent::agent::message::MessageKind::ToolResult => {
-            MessageView::tool_results(sender, blocks)
+        wem_agent::agent::message::MessageKind::Compact => MessageView::compact(text_of(&blocks)),
+        wem_agent::agent::message::MessageKind::Notice => MessageView::notice(text_of(&blocks)),
+        wem_agent::agent::message::MessageKind::Custom(label) => {
+            MessageView::custom(label.as_ref(), text_of(&blocks))
         }
-        // 文本类：这几档只装正文（消息记录一侧的构造纪律已核），正文拼回一段。环境与
-        // hook 的发送者在接口对象里是固定的一份，照它自己的入口定
-        wem_agent::agent::message::MessageKind::Environment => {
-            MessageView::environment(text_of(&blocks))
-        }
-        wem_agent::agent::message::MessageKind::Compact => {
-            MessageView::compact(sender, text_of(&blocks))
-        }
-        wem_agent::agent::message::MessageKind::Notice => {
-            MessageView::notice(sender, text_of(&blocks))
-        }
-        // 业务自己的种类：查表出线，线上仍是产品的那几档；不认识的落 notice 并留痕
-        wem_agent::agent::message::MessageKind::Custom(label) => match business_kind_view(label) {
-            MessageKind::SubAgent => MessageView::sub_agent(sender, text_of(&blocks)),
-            _ => MessageView::notice(sender, text_of(&blocks)),
-        },
     }
 }
 
-fn sender_view(sender: &wem_agent::agent::message::MessageSender) -> MessageSenderView {
-    MessageSenderView::new(sender.as_str())
-}
-
-/// 种类级投影：八档一一对应。消息本体按档分支构造（见 message_view），
-/// 分类统计与用量事件的分账走这里
+/// 类别级投影：内核的种类带的就是出线那个串（两边同一套词），上下文统计的
+/// 类别轴走这里
 pub(crate) fn kind_view(kind: &wem_agent::agent::message::MessageKind) -> MessageKind {
-    match kind {
-        wem_agent::agent::message::MessageKind::User => MessageKind::User,
-        wem_agent::agent::message::MessageKind::Assistant => MessageKind::Assistant,
-        wem_agent::agent::message::MessageKind::ToolResult => MessageKind::ToolResult,
-        wem_agent::agent::message::MessageKind::Environment => MessageKind::Environment,
-        wem_agent::agent::message::MessageKind::Compact => MessageKind::Compact,
-        wem_agent::agent::message::MessageKind::Notice => MessageKind::Notice,
-        wem_agent::agent::message::MessageKind::Custom(label) => business_kind_view(label),
-    }
+    MessageKind::new(kind.label())
 }
 
-/// 业务自己的消息记录标签 → 线上那一档。查表覆盖业务现有的全部标签；不认识的
-/// 落 notice（线上没有「未知」档，取最接近的机器消息）并留一条 warn
-fn business_kind_view(label: &str) -> MessageKind {
-    match label {
-        message_label::SUB_AGENT_REPORT => MessageKind::SubAgent,
-        other => {
-            tracing::warn!(kind = other, "未知的业务消息种类，出线按 notice 投影");
-            MessageKind::Notice
-        }
-    }
-}
-
-/// 块级投影：五种块一一对应。工具结果里的子块与 artifact 引用递归翻。
-fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> ContentBlockView {
-    match block {
+/// 块级投影：工具变化块只服务模型投影（additional_tools），不出线——出线保留
+/// 同消息的 Text 正文即可。工具结果里的子块与 artifact 引用递归翻，块上的标签不出线
+fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Option<ContentBlockView> {
+    Some(match block {
         wem_agent_core::model::vocabulary::ContentBlock::Text { text } => {
             ContentBlockView::Text { text: text.clone() }
         }
@@ -102,9 +66,10 @@ fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Conten
             is_error,
             artifact,
             task_id,
+            tags: _,
         } => ContentBlockView::ToolResult {
             tool_use_id: tool_use_id.clone(),
-            content: content.iter().map(block_view).collect(),
+            content: content.iter().filter_map(block_view).collect(),
             is_error: *is_error,
             artifact: artifact.as_ref().map(artifact_view),
             task_id: task_id.clone(),
@@ -112,10 +77,12 @@ fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Conten
         wem_agent_core::model::vocabulary::ContentBlock::Image { path } => {
             ContentBlockView::Image { path: path.clone() }
         }
-    }
+        wem_agent_core::model::vocabulary::ContentBlock::ToolChange { .. } => return None,
+    })
 }
 
-fn artifact_view(
+/// 落盘产物的引用 → 线上引用（消息里的工具结果与上下文报告的分段共用）
+pub(crate) fn artifact_view(
     artifact: &wem_agent_core::model::vocabulary::ToolArtifactRef,
 ) -> ToolArtifactRefView {
     let wem_agent_core::model::vocabulary::ToolArtifactRef {
@@ -145,29 +112,27 @@ fn text_of(blocks: &[ContentBlockView]) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use wem_agent::agent::message::{AgentMessage, MessageSender};
-    use wem_agent_core::model::vocabulary::{ContentBlock, ToolArtifactRef};
+    use wem_agent::agent::message::AgentMessage;
+    use wem_agent_core::model::ToolDef;
+    use wem_agent_core::model::vocabulary::{ContentBlock, Tag, ToolArtifactRef};
 
-    /// 五种块、八种种类各自翻成线上形状：断言的是整条 JSON（字段名与结构），
-    /// 哪天真把线上字段改了，这条先红
+    /// 五种块、四种类别各自翻成线上形状：断言的是整条 JSON（字段名与结构），
+    /// 哪天真把线上字段改了，这条先红。块上的标签不出线
     #[test]
     fn message_view_carries_every_block_and_kind_to_the_wire() {
         let cases = vec![
             (
-                AgentMessage::user_blocks(
-                    MessageSender::agent("main"),
-                    vec![
-                        ContentBlock::Text {
-                            text: "看图".into(),
-                        },
-                        ContentBlock::Image {
-                            path: "uploads/a.png".into(),
-                        },
-                    ],
-                ),
+                AgentMessage::user_blocks(vec![
+                    ContentBlock::Text {
+                        text: "看图".into(),
+                    },
+                    ContentBlock::Image {
+                        path: "uploads/a.png".into(),
+                    },
+                ]),
                 json!({
-                    "sender": "agent:main",
-                    "kind": "user",
+                    "role": "user",
+                    "kind": "conversation",
                     "content": [
                         { "type": "text", "text": "看图" },
                         { "type": "image", "path": "uploads/a.png" },
@@ -175,26 +140,23 @@ mod tests {
                 }),
             ),
             (
-                AgentMessage::assistant_blocks(
-                    MessageSender::new(MessageSender::ASSISTANT),
-                    vec![
-                        ContentBlock::Thinking {
-                            text: "先读文件".into(),
-                            signature: Some("sig".into()),
-                        },
-                        ContentBlock::Text {
-                            text: "读一下".into(),
-                        },
-                        ContentBlock::ToolUse {
-                            id: "call-1".into(),
-                            name: "read_file".into(),
-                            input: json!({ "path": "a.rs" }),
-                        },
-                    ],
-                ),
+                AgentMessage::assistant_blocks(vec![
+                    ContentBlock::Thinking {
+                        text: "先读文件".into(),
+                        signature: Some("sig".into()),
+                    },
+                    ContentBlock::Text {
+                        text: "读一下".into(),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "call-1".into(),
+                        name: "read_file".into(),
+                        input: json!({ "path": "a.rs" }),
+                    },
+                ]),
                 json!({
-                    "sender": "assistant",
-                    "kind": "assistant",
+                    "role": "assistant",
+                    "kind": "conversation",
                     "content": [
                         { "type": "thinking", "text": "先读文件", "signature": "sig" },
                         { "type": "text", "text": "读一下" },
@@ -208,22 +170,24 @@ mod tests {
                 }),
             ),
             (
-                AgentMessage::tool_results(
-                    MessageSender::tool("shell"),
-                    vec![ContentBlock::ToolResult {
-                        tool_use_id: "call-1".into(),
-                        content: vec![ContentBlock::Text { text: "ok".into() }],
-                        is_error: false,
-                        artifact: Some(ToolArtifactRef {
-                            path: "out.log".into(),
-                            original_bytes: 9,
-                        }),
-                        task_id: Some("task-9".into()),
-                    }],
-                ),
+                AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+                    tool_use_id: "call-1".into(),
+                    content: vec![ContentBlock::Text { text: "ok".into() }],
+                    is_error: false,
+                    artifact: Some(ToolArtifactRef {
+                        path: "out.log".into(),
+                        original_bytes: 9,
+                    }),
+                    task_id: Some("task-9".into()),
+                    tags: vec![Tag::new(
+                        "file.seen",
+                        "l:/work/a.rs",
+                        json!({ "version": "v1" }),
+                    )],
+                }]),
                 json!({
-                    "sender": "tool:shell",
-                    "kind": "tool_result",
+                    "role": "user",
+                    "kind": "conversation",
                     "content": [{
                         "type": "tool_result",
                         "tool_use_id": "call-1",
@@ -235,39 +199,43 @@ mod tests {
                 }),
             ),
             (
-                AgentMessage::environment("cwd 变了"),
+                AgentMessage::compact("摘要"),
                 json!({
-                    "sender": "environment",
-                    "kind": "environment",
-                    "content": [{ "type": "text", "text": "cwd 变了" }],
-                }),
-            ),
-            (
-                AgentMessage::compact(MessageSender::new(MessageSender::SYSTEM), "摘要"),
-                json!({
-                    "sender": "system",
+                    "role": "user",
                     "kind": "compact",
                     "content": [{ "type": "text", "text": "摘要" }],
                 }),
             ),
             (
-                AgentMessage::custom(
-                    MessageSender::agent("sub-1"),
-                    wem_agent::agent::message_label::SUB_AGENT_REPORT,
-                    "干完了",
-                ),
+                AgentMessage::custom(wem_agent::agent::message_label::SUB_AGENT_REPORT, "干完了"),
                 json!({
-                    "sender": "agent:sub-1",
+                    "role": "user",
                     "kind": "sub_agent",
                     "content": [{ "type": "text", "text": "干完了" }],
                 }),
             ),
             (
-                AgentMessage::notice(MessageSender::source("shell"), "命令结束"),
+                AgentMessage::notice("命令结束"),
                 json!({
-                    "sender": "source:shell",
+                    "role": "user",
                     "kind": "notice",
                     "content": [{ "type": "text", "text": "命令结束" }],
+                }),
+            ),
+            (
+                AgentMessage::tool_change(
+                    vec![ToolDef {
+                        name: "grep".into(),
+                        description: "搜".into(),
+                        input_schema: json!({ "type": "object" }),
+                    }],
+                    Vec::new(),
+                    "工具变化",
+                ),
+                json!({
+                    "role": "user",
+                    "kind": "notice",
+                    "content": [{ "type": "text", "text": "工具变化" }],
                 }),
             ),
         ];

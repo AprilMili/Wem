@@ -15,7 +15,7 @@ use tokio_util::task::TaskTracker;
 use wem_agent_core::agent::background::{BackgroundNotice, BackgroundNotify, BackgroundTask};
 use wem_agent_core::agent::message::AgentMessage;
 
-use crate::agent::prompt::AssemblyPrompt;
+use crate::agent::runtime::{Prompt, PromptText, TaskLine};
 use crate::agent::tools::tool_capabilities::WakeupSink;
 
 use super::MAIN_AGENT_ID;
@@ -135,7 +135,7 @@ impl Notice {
         self.wakes
     }
 
-    /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份（种类 + 发送者）
+    /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息的角色与类别
     /// 由来源定。主 agent（inject_and_start）与子 agent（deliver_to_sub_agent）两条
     /// 投递路径共用——标签拼写与消息形态只此一份
     pub fn to_message(&self) -> AgentMessage {
@@ -153,7 +153,7 @@ impl Notice {
 pub struct NoticeBus {
     owner_session_id: String,
     /// 模型可见文案出口：作业进度/提醒/超时的正文从这里取
-    prompt: Arc<dyn AssemblyPrompt>,
+    prompt: Arc<dyn Prompt>,
     notify_tx: mpsc::UnboundedSender<Notice>,
     receiver: tokio::sync::Mutex<Option<NoticeReceiver>>,
     /// 已投递、通知循环还没取走的条数。通道自己不暴露队列长度，而卸载门检
@@ -165,7 +165,7 @@ pub struct NoticeBus {
 }
 
 impl NoticeBus {
-    pub fn new(owner_session_id: String, prompt: Arc<dyn AssemblyPrompt>) -> Self {
+    pub fn new(owner_session_id: String, prompt: Arc<dyn Prompt>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let undelivered = Arc::new(AtomicUsize::new(0));
         Self {
@@ -243,9 +243,14 @@ impl BackgroundNotify for NoticeBus {
                 task_id,
                 elapsed,
                 tail,
-            } => {
-                Notice::task_progress(&owner, &task_id, self.prompt.task_progress(&elapsed, &tail))
-            }
+            } => Notice::task_progress(
+                &owner,
+                &task_id,
+                self.prompt.text(PromptText::TaskProgress {
+                    elapsed: &elapsed,
+                    tail: &tail,
+                }),
+            ),
             BackgroundNotice::Attention {
                 owner,
                 task_id,
@@ -254,13 +259,21 @@ impl BackgroundNotify for NoticeBus {
             } => Notice::task_attention(
                 &owner,
                 &task_id,
-                self.prompt.task_attention(&elapsed, &tail),
+                self.prompt.text(PromptText::TaskAttention {
+                    elapsed: &elapsed,
+                    tail: &tail,
+                }),
             ),
             BackgroundNotice::TimedOut {
                 owner,
                 task_id,
                 summary,
-            } => Notice::task(&owner, &task_id, self.prompt.task_timed_out(&summary)),
+            } => Notice::task(
+                &owner,
+                &task_id,
+                self.prompt
+                    .text(PromptText::TaskTimedOut { summary: &summary }),
+            ),
         };
         NoticeBus::notify(self, notice);
     }
@@ -334,25 +347,26 @@ fn dispatch(
 }
 
 /// 退休中断说明：把即将被中断的作业列成一条消息。措辞经 prompt，
-/// 列举与消息形态在这里；返回 None = 没有在跑的作业，不需要交代。
+/// 列举与消息形态在这里；返回 None = 没有在跑的作业，不需要交代（空清单在这里判，
+/// 不问文案）
 pub fn interruption_notice(
     running: &[Arc<BackgroundTask>],
-    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
+    prompt: &dyn Prompt,
 ) -> Option<AgentMessage> {
-    let lines: Vec<crate::agent::prompt::TaskLine<'_>> = running
+    if running.is_empty() {
+        return None;
+    }
+    let lines: Vec<TaskLine<'_>> = running
         .iter()
         // 每条都带 id：重跑与 task_output 靠它认任务，光有摘要认不出来
-        .map(|task| crate::agent::prompt::TaskLine {
+        .map(|task| TaskLine {
             summary: &task.summary,
             id: &task.id,
         })
         .collect();
-    prompt.task_interruption(&lines).map(|text| {
-        AgentMessage::notice(
-            wem_agent_core::agent::message::MessageSender::new("system"),
-            text,
-        )
-    })
+    Some(AgentMessage::notice(
+        prompt.text(PromptText::TaskInterruption { running: &lines }),
+    ))
 }
 
 #[cfg(test)]
@@ -473,7 +487,8 @@ mod tests {
     /// 来源都是 SubAgent（带它的 id 与名字），目标都是主 agent
     #[test]
     fn sub_agent_states_map_to_sources_and_wake_rules() {
-        use crate::agent::prompt::{AssemblyPrompt as _, DefaultPrompt, SubAgentState};
+        use crate::agent::prompt::DefaultPrompt;
+        use crate::agent::runtime::SubAgentState;
 
         for state in [
             SubAgentState::Standby,
@@ -481,7 +496,7 @@ mod tests {
             SubAgentState::Interrupted,
             SubAgentState::Released,
         ] {
-            let text = DefaultPrompt.sub_agent_state(state);
+            let text = DefaultPrompt.text(PromptText::SubAgentState { state });
             let notice = Notice::sub_agent_state("sub-1", "worker".into(), text.clone());
             assert_eq!(
                 notice.target_agent_id.as_deref(),

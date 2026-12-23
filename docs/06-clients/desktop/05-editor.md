@@ -55,7 +55,7 @@ fs.write  { folder, path, content, expected_version }
 
 几条现状：
 
-- **版本是内容指纹**：`content_version`（`wem-rs/crates/wem-agent/src/agent/storage/file_tracker.rs`）返回 blake3 全摘要的十六进制串；`fs.read` 边读边算，截断的文件版本也对应完整字节，不会因为截断而变。`fs.write` 用同一个函数算磁盘当前版本再比对。
+- **版本是内容指纹**：`content_version`（`wem-rs/crates/wem-agent/src/agent/tools/shared/file_facts.rs`）返回 blake3 全摘要的十六进制串；`fs.read` 边读边算，截断的文件版本也对应完整字节，不会因为截断而变。`fs.write` 用同一个函数算磁盘当前版本再比对。
 - **冲突不是错误码**：-32002（`VERSION_CONFLICT`）留给知识库的版本冲突（`AppError::VersionConflict`，`api/knowledge.ts` 的 `isStale` 认它）。文件编辑器只看 `FileWriteOutcome.conflict` 是否非空；`api/fs.ts` 把 daemon 省略的可选字段补成显式 `null`。
 - **读取上限**：`fs.read` 一次最多 256 KB、4000 行（`READ_MAX_BYTES = 256 * 1024`、`READ_MAX_LINES = 4000`）；`fs.list` 一页最多 500 条（`LIST_MAX_ENTRIES = 500`）。二进制嗅探看开头 8 KB 有没有 NUL，或 UTF-8 解码有没有真非法字节；二进制只给标记，不给正文。
 - **路径与权限**：三条方法都先 `resolve_within`（词法判 `..` 与越界 → `canonicalize` → 符号链接展开后再判一次）再 `authorize`，走 `read_file` / `write_file` 工具那同一个权限引擎、同一套规则。没有审批窗口：`Ask` 与 `Deny` 一样按拒绝处理（`wem-rs/crates/wem-agent/src/agent/sessions/session/files.rs` 的 `authorize`）。写一个还不存在的文件时只展开父目录，父目录必须真实存在且在根内。
@@ -67,9 +67,9 @@ fs.write  { folder, path, content, expected_version }
 
 **两边各记各的，磁盘是唯一裁判；冲突不自动合并，给人三个出口。**
 
-- **agent 侧**：`FileReadTracker`（`wem-rs/crates/wem-agent/src/agent/storage/file_tracker.rs`）按（`agent_id`、归一化路径）记下最后一次读 / 写时的内容指纹 `content_hash`（blake3 前 8 字节的 u64）与字节数，并写穿持久化存储（`FingerprintStore`）。`write_file` 前 `verify_before_edit`（`wem-rs/crates/wem-agent/src/agent/tools/shared/edit_guard.rs`）对已存在文件的当前内容算指纹比对：没读过、或读后被外部改过，一律拒绝并要求先 `read_file`。`apply_patch` 的守卫松一档：只有从没读过才拒；内容变了只刷新指纹后放行，由补丁自己的上下文匹配决定成败（`refresh_for_patch`）。
+- **agent 侧**：读 / 写的事实贴在工具结果块上（`file.seen` 标签，版本是 blake3 全摘要 `content_version`，与 `fs.read` 的 `version` 同一个函数）。`write_file` / `apply_patch` 前的守卫（`wem-rs/crates/wem-agent/src/agent/tools/shared/edit_guard.rs`）查有效上下文：没读过、读后被外部改过、要改的行没读过，一律拒绝并说明该读什么。判据的细节在 `docs/03-agent-core/05-agent-tools/04-编辑信任.md` 第八节。
 - **人这一侧**：编辑器读到文件时记下 `baseVersion`（就是 `fs.read` 的 `version`），保存时作为 `expected_version` 交回。成功后 `baseVersion` 换成新 version；不符就收到 `conflict`（磁盘当前版本与正文）。
-- **人存了盘，agent 下一次 `write_file`**：内容变了，agent 记得的指纹对不上，守卫拒绝。这是现有行为。
+- **人存了盘，agent 下一次 `write_file`**：内容变了，agent 读时记的版本对不上，守卫拒绝。这是现有行为。
 - **agent 写了盘，编辑器**：没有文件监听，编辑器不会自动知道；下一次保存带着旧的 `baseVersion` 会撞上冲突（没有改动时保存按钮是禁用的，不会悄悄覆盖）。
 
 冲突时编辑器顶部一条横幅（不弹窗），三个出口：

@@ -38,6 +38,9 @@ fn apply_locked(
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
     let model = super::translate::model_settings(&cfg.agent);
     let settings = super::translate::session_settings(&cfg.agent);
+    // 上下文管理器配置的范围与 harness 配置的合法性都在换运行时之前判：越界的值
+    // 不让它进任何会话（写盘路径与热重载共用这里，一次校验两条入口都覆盖）
+    super::validate::validate_context_config(&cfg.agent.context)?;
     // harness 配置的合法性在换运行时之前判：越界/未知名不让它进任何新会话
     //（写盘路径与热重载共用这里，一次校验两条入口都覆盖）
     super::validate::validate_harness_configs(

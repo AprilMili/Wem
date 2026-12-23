@@ -12,14 +12,13 @@
 //! 让模型知道「这些不在上下文里，要细节就去检索」。原文不动消息记录、也不动
 //! 历史：需要时用 history_search 检索。
 
-use crate::agent::message::MessageKind;
-use wem_agent_core::model::vocabulary::ContentBlock;
+use wem_agent_core::model::vocabulary::{ContentBlock, Role};
 
 use crate::agent::message::AgentMessage;
 
-use crate::agent::context::fold::MessageFold;
-use crate::agent::context::metering::usage::estimate_tokens;
+use wem_agent_core::agent::context::{MessageFold, estimate_tokens};
 use wem_agent_core::agent::estimate::estimate_text_tokens;
+use wem_agent_core::agent::runtime::{FoldDigest, Prompt, PromptText};
 
 pub(crate) struct FoldPlan {
     /// 压缩消息的正文：保留的对话正文（带来源标签）+ 丢弃统计
@@ -55,7 +54,7 @@ impl FoldPlan {
 pub(crate) fn plan(
     messages: &[AgentMessage],
     cutoff: usize,
-    prompt: &dyn crate::agent::prompt::AssemblyPrompt,
+    prompt: &dyn Prompt,
 ) -> Option<FoldPlan> {
     if cutoff == 0 || cutoff >= messages.len() {
         return None;
@@ -94,20 +93,22 @@ pub(crate) fn plan(
     // （它们占窗口的大头），不来自对正文做取舍——正文就是「谈了什么、
     // 得出了什么」，按预算截断等于压缩时替用户挑重点，挑错了没法补救。
     // 留不下的情形由下一道闸门处理：尾部 + 摘要仍超过压缩线，就转 LLM 摘要
-    let mut kept: Vec<(MessageKind, String)> = Vec::new();
+    let mut kept: Vec<(Role, String)> = Vec::new();
     for message in &messages[..cutoff] {
         let Some(text) = prose(message) else {
             continue;
         };
-        kept.push((message.kind().clone(), text.trim().to_string()));
+        kept.push((message.role(), text.trim().to_string()));
     }
-    // 尾部交代丢了什么、留了什么——措辞归 AssemblyPrompt，这里只给数
-    let digest = prompt.fold_digest(&crate::agent::prompt::FoldDigest {
-        dropped_results,
-        dropped_bytes,
-        dropped_errors,
-        dropped_reasoning,
-        kept,
+    // 尾部交代丢了什么、留了什么——措辞归 Prompt，这里只给数
+    let digest = prompt.text(PromptText::FoldDigest {
+        digest: &FoldDigest {
+            dropped_results,
+            dropped_bytes,
+            dropped_errors,
+            dropped_reasoning,
+            kept,
+        },
     });
 
     if dropped_results == 0 && dropped_reasoning == 0 {
@@ -141,33 +142,27 @@ fn prose(message: &AgentMessage) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::message::MessageSender;
     use serde_json::json;
 
     fn tool_result(id: &str, text: &str, is_error: bool) -> AgentMessage {
-        AgentMessage::tool_results(
-            MessageSender::new(MessageSender::TOOL),
-            vec![ContentBlock::ToolResult {
-                tool_use_id: id.into(),
-                content: vec![ContentBlock::Text {
-                    text: text.to_string(),
-                }],
-                is_error,
-                artifact: None,
-                task_id: None,
+        AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+            tool_use_id: id.into(),
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
             }],
-        )
+            is_error,
+            artifact: None,
+            task_id: None,
+            tags: Vec::new(),
+        }])
     }
 
     fn read_call(id: &str, path: &str) -> AgentMessage {
-        AgentMessage::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            vec![ContentBlock::ToolUse {
-                id: id.into(),
-                name: "read_file".into(),
-                input: json!({"path": path}),
-            }],
-        )
+        AgentMessage::assistant_blocks(vec![ContentBlock::ToolUse {
+            id: id.into(),
+            name: "read_file".into(),
+            input: json!({"path": path}),
+        }])
     }
 
     /// 交给文案的正文按来源种类保序：用户说的与自己说的都在，过程不进来
@@ -240,13 +235,10 @@ mod tests {
     /// 推理草稿只计数交给文案、不留正文
     #[test]
     fn fold_counts_reasoning_for_the_prompt() {
-        let thinking = AgentMessage::assistant_blocks(
-            MessageSender::new(MessageSender::ASSISTANT),
-            vec![ContentBlock::Thinking {
-                text: "我应该先读一下".into(),
-                signature: None,
-            }],
-        );
+        let thinking = AgentMessage::assistant_blocks(vec![ContentBlock::Thinking {
+            text: "我应该先读一下".into(),
+            signature: None,
+        }]);
         let messages = vec![thinking, AgentMessage::user("继续")];
         let prompt = crate::agent::prompt::DefaultPrompt;
         let plan = plan(&messages, 1, &prompt).expect("应产出摘要");
@@ -265,8 +257,7 @@ mod tests {
     /// 整段前缀换一遍（缓存全废、消息记录多一条记录）。这种历史只有摘要压得下去
     #[test]
     fn plan_returns_none_when_nothing_can_be_dropped() {
-        let digest =
-            AgentMessage::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
+        let digest = AgentMessage::compact("字".repeat(60_000));
         let messages = vec![digest, AgentMessage::user("字".repeat(10_000))];
 
         assert!(

@@ -185,7 +185,7 @@ pub mod notifications {
     pub const AGENT_EVENT: &str = "agent.event";
     /// 会话级错误（chat 启动失败等；不消费会让客户端永久等下去）
     pub const AGENT_ERROR: &str = "agent.error";
-    /// Session 元数据推送（roster、队列、工具面代际）
+    /// Session 元数据推送（roster、队列）
     pub const SESSION_METADATA: &str = "session.metadata";
     /// 知识库变更。一篇文档变了（新建、改标题、换文件夹、改内容），或者被删了。
     ///

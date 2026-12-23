@@ -150,6 +150,7 @@ pub(crate) async fn session_subscribe(
         events,
         watermark,
         replay,
+        state.daemon.session_manager.clone(),
         session_id.to_string(),
         wem_agent::agent::sessions::MAIN_AGENT_ID.to_string(),
         conn.sink.clone(),
@@ -244,6 +245,7 @@ pub(crate) async fn agent_subscribe(
         events,
         watermark,
         replay,
+        state.daemon.session_manager.clone(),
         session_id.to_string(),
         agent_id.to_string(),
         conn.sink.clone(),
@@ -293,7 +295,7 @@ mod tests {
         let data_root = tempfile::tempdir().expect("系统临时目录不可用");
         let sessions = hub_with_db(data_root.path());
         let id = sessions
-            .create_session(wem_agent::agent::config::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentRecord::default())
             .expect("建会话");
         let events = sessions
             .subscribe_agent_events(&id, "main")
@@ -309,6 +311,7 @@ mod tests {
             events,
             SnapshotWatermark::new(stream.epoch().to_string(), stream.last_seq()),
             Vec::new(),
+            sessions.clone(),
             id.clone(),
             "main".into(),
             sink,

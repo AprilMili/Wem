@@ -7,6 +7,7 @@ use tokio::sync::Mutex;
 use super::judge::Scheduled;
 use super::outcome::{ToolCallOutcome, fill_cancelled, refusal_outcomes};
 use crate::agent::runtime::component_set::ComponentSet;
+use crate::agent::runtime::prompt_text::PromptText;
 use crate::agent::runtime::tool_batch::PendingToolCall;
 use crate::agent::tools::AgentToolSet;
 
@@ -77,7 +78,7 @@ impl ToolGate {
         fill_cancelled(
             tool_calls,
             &mut results,
-            &self.components.prompt.cancelled_tool_result(),
+            &self.components.prompt.text(PromptText::CancelledToolResult),
         );
         self.record_audits(&results, scope_id, agent);
         results
@@ -117,23 +118,24 @@ impl ToolGate {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::super::judge::Refusal;
-    use super::super::outcome::ToolFootprint;
     use super::*;
     use crate::agent::events::AgentUpdate;
     use crate::agent::events::event_stream::AgentEventStream;
     use crate::agent::events::event_stream::SequencedUpdate;
+    use crate::agent::message::AgentMessage;
     use crate::agent::permission::engine::{PermissionConfigError, RuleSet};
     use crate::agent::permission::{
         ApprovalDecision, Behavior, DecisionReason, PermissionEngine, PermissionRule, RuleSource,
         RuleValue, ToolVerdict,
     };
+    use crate::agent::runtime::AgentRuntime;
     use crate::agent::runtime::component_set::load;
-    use crate::agent::runtime::{AgentRuntime, PendingInteraction};
     use crate::agent::tools::tool_registry::ToolHandler;
+    use crate::agent::tools::tool_source::ToolSource;
     use crate::agent::tools::{
         FsTool, Outcome, ShellTool, Tool, ToolContext, ToolRegistry, ToolResult,
     };
+    use crate::model::vocabulary::{ContentBlock, Tag};
 
     // ─── 不变量：执行必须先过权限门 ───────────────────────────
 
@@ -244,6 +246,28 @@ mod tests {
         }
     }
 
+    /// 事实探针：报自己在快照里看到几条这一类的标签
+    struct FactProbe(&'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for FactProbe {
+        fn name(&self) -> &str {
+            "fact_probe"
+        }
+        fn description(&self) -> &str {
+            "账上标签探针"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn summary(&self, _: &serde_json::Value, result: &ToolResult) -> String {
+            result.content.clone()
+        }
+        async fn execute(&self, _: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            ToolResult::ok(ctx.context.find(self.0, None).count().to_string())
+        }
+    }
+
     /// 在窗口内等一条权限请求，交回它的 approval_id 与调用参数；等不到返回 None
     ///（负向断言「此刻还不该问」用）
     async fn permission_required_within(
@@ -265,17 +289,13 @@ mod tests {
         }
     }
 
-    /// 替用户点「本次允许」：与业务侧的 resolve_permission 同一动作——先清槽
-    /// （槽里挂着的那条），再把决定送进回执通道
+    /// 替用户点「本次允许」：走内核的审批回执——命中的槽取走、决定送进回执通道
     async fn allow_once(runtime: &Arc<Mutex<AgentRuntime>>, approval_id: &str) {
-        let mut rt = runtime.lock().await;
-        let Some(PendingInteraction::Approval { request, reply }) =
-            rt.pending_interaction.release()
-        else {
-            panic!("审批应挂在槽里");
-        };
-        assert_eq!(request.approval_id, approval_id);
-        reply.send(ApprovalDecision::AllowOnce).expect("等待方还在");
+        runtime
+            .lock()
+            .await
+            .resolve_approval(approval_id, ApprovalDecision::AllowOnce)
+            .expect("审批挂在槽里、等待方还在");
     }
 
     /// 最小执行门夹具：组件集全用空实现，只有工具箱与权限引擎由用例给。
@@ -310,8 +330,55 @@ mod tests {
             )
         };
         let gate = ToolGate::new(components, runtime, context_manager, cancel);
-        let tool_set = AgentToolSet::resolve(&registry, &registry.all_names(), "", 0);
+        let tool_set =
+            AgentToolSet::resolve(&registry, Some(&registry.all_names()), &[], &session, "", 0);
         (gate, tool_set, session)
+    }
+
+    /// 工具拿到的是执行前从账取的一次快照：账上有的标签它看得见；那条消息不在
+    /// 有效上下文里了（这里用整表替换模拟折叠与清空），标签随之消失——
+    /// 「模型看过什么」只来自有效上下文
+    #[tokio::test]
+    async fn tools_see_a_snapshot_of_the_accounts_tags() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(crate::tests::probe_registry());
+        registry.register_in(
+            ToolSource::builtin("probe"),
+            Arc::new(FactProbe("file.seen")),
+        );
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(RuleSet::default(), false),
+            dir.path(),
+        )
+        .await;
+        let read = AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+            tool_use_id: "t1".into(),
+            content: vec![ContentBlock::Text { text: "ok".into() }],
+            is_error: false,
+            artifact: None,
+            task_id: None,
+            tags: vec![Tag::new(
+                "file.seen",
+                "a.rs",
+                serde_json::json!({ "version": "v1" }),
+            )],
+        }]);
+        gate.context_manager.append(vec![read]).await;
+
+        let outcomes = gate
+            .run(&[pending("c1", "fact_probe")], &session, &tool_set)
+            .await;
+        assert_eq!(outcomes[0].result.content, "1", "账上的标签进快照");
+
+        gate.context_manager.replace_all(Vec::new()).await;
+        let outcomes = gate
+            .run(&[pending("c2", "fact_probe")], &session, &tool_set)
+            .await;
+        assert_eq!(
+            outcomes[0].result.content, "0",
+            "消息不在有效上下文里，标签随之消失"
+        );
     }
 
     /// 会改文件或起进程的工具，执行必须先过权限门。
@@ -603,30 +670,36 @@ mod tests {
         );
     }
 
-    /// 未知工具的说明由业务给：给了就用它的措辞，没给才落回「没有名为 X 的工具」
+    /// 未知工具的说明只有一处来源：判定点把模型写的名字与本步可用清单交给业务的
+    /// 文案出口（PromptText::UnknownTool），拒绝结果原样带那句话，摘要取其前 80 字；
+    /// 不是权限拒绝，审计里没有拒绝原因
     #[tokio::test]
-    async fn unknown_tool_uses_the_business_hint_when_provided() {
-        let call = pending("call-miss", "read_fil");
-        let with_hint = [Scheduled::Refused {
-            call: &call,
-            refusal: Refusal::Unknown(Some(
-                "不认识工具 'read_fil'。你是不是想用 'read_file'？".to_string(),
-            )),
-            footprint: ToolFootprint::default(),
-        }];
-        let outcomes = refusal_outcomes(&with_hint);
-        assert_eq!(
-            outcomes[0].result.content,
-            "不认识工具 'read_fil'。你是不是想用 'read_file'？"
-        );
+    async fn an_unknown_tool_is_refused_with_the_prompt_wording() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(crate::tests::probe_registry());
+        let (gate, tool_set, session) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(RuleSet::default(), false),
+            dir.path(),
+        )
+        .await;
+        let outcomes = gate
+            .run(&[pending("call-miss", "read_fil")], &session, &tool_set)
+            .await;
 
-        let without_hint = [Scheduled::Refused {
-            call: &call,
-            refusal: Refusal::Unknown(None),
-            footprint: ToolFootprint::default(),
-        }];
-        let outcomes = refusal_outcomes(&without_hint);
-        assert_eq!(outcomes[0].result.content, "没有名为 'read_fil' 的工具");
+        let available = tool_set
+            .defs()
+            .iter()
+            .map(|def| def.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let expected = format!("<unknown-tool:read_fil:{available}>");
+        assert_eq!(
+            outcomes[0].result.content, expected,
+            "文案出口给的那句原样回给模型"
+        );
+        assert_eq!(outcomes[0].summary, expected);
+        assert_eq!(outcomes[0].audit.denial, None, "未知工具不是权限拒绝");
     }
 
     /// 顶层不是 JSON 对象的参数到不了工具本体：解析器只把字符串读成值，

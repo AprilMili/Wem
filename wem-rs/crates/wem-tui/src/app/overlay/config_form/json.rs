@@ -62,6 +62,11 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                                         .and_then(|v| v.as_f64())
                                         .map(|v| v.to_string())
                                         .unwrap_or_default();
+                                    f.tool_updates = c
+                                        .get("tool_updates")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("none")
+                                        .to_string();
                                 } else {
                                     // 旧形状（vision / ctx）：读回能读的，其余留空由校验点名
                                     f.image = obj
@@ -138,6 +143,7 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
                     // 整块不写则装配时报「缺能力声明」——两种都是保存不下去
                     let (cost_in, cost_out) = m.cost()?;
                     let thinking_levels = m.levels()?;
+                    let tool_updates = m.tool_update()?;
                     Ok(json!({
                         "id": m.id,
                         "capabilities": {
@@ -149,6 +155,7 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
                                 "input_per_million": cost_in,
                                 "output_per_million": cost_out,
                             },
+                            "tool_updates": tool_updates,
                         },
                     }))
                 })
@@ -261,7 +268,8 @@ mod tests {
                 "context_window": 128000, "max_output": 16384,
                 "input": { "text": true, "image": true },
                 "thinking_levels": ["low", "high"],
-                "cost": { "input_per_million": 1.5, "output_per_million": 2.0 }
+                "cost": { "input_per_million": 1.5, "output_per_million": 2.0 },
+                "tool_updates": "none"
             } })
         );
         // 回转后再读回来，能力一项不丢
@@ -319,5 +327,27 @@ mod tests {
             ]
         );
         assert_eq!(out["model"], json!("glm/glm-4"));
+    }
+
+    #[test]
+    fn tool_updates_roundtrips_and_saves_explicitly() {
+        let mut agent = agent_config_json();
+        agent["endpoints"][0]["models"][0]["capabilities"]["tool_updates"] = json!("addition_only");
+        let form = from_json(&agent);
+        assert_eq!(form.endpoints[0].models[0].tool_updates, "addition_only");
+        assert_eq!(form.endpoints[0].models[1].tool_updates, "none");
+        let out = to_json(&form).expect("合法档位能保存");
+        assert_eq!(
+            out["endpoints"][0]["models"][0]["capabilities"]["tool_updates"],
+            json!("addition_only"),
+            "读回的档位保存时不能丢"
+        );
+        assert_eq!(
+            out["endpoints"][0]["models"][1]["capabilities"]["tool_updates"],
+            json!("none"),
+            "默认档位显式写回"
+        );
+        let again = from_json(&out);
+        assert_eq!(again.endpoints[0].models, form.endpoints[0].models);
     }
 }

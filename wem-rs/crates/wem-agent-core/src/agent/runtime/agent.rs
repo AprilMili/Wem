@@ -1,17 +1,18 @@
 //! AgentRuntime — 执行实体（「agent」在代码里的对应物）
 //!
 //! 每个活跃 agent 一个实例：身份（id）、出生档案里不算组件的数（工作目录、预算、
-//! 工具名单、身份段覆盖）、运行状态（state/pending_interaction/cancel）都住这里；
+//! 允许与拒绝两份工具名单、身份段覆盖）、运行状态（state/pending_interaction/cancel）都住这里；
 //! 差异只在出生时填不同字段，执行（run）完全复用。
 //!
 //! 组件经 ComponentSet 注入（模型路由 / 上下文工厂 / 文案 / 工具箱 / 执行资源 / 钩子 /
 //! 统计 / 事件流 / 记录器），运行时持它的共享句柄：每个 Turn 开始拍一张快照，Turn 内
 //! 稳定，Turn 间可换（换的规则在 Agent 句柄上）。crate 外只经 Agent::assemble 出生。
 //!
-//! 数据侧的消息记录在上层（历史可重放重建）；作用域关联键不挂这里——归属由上层
-//! 持有本对象表达，落盘键（流 id）是 AgentLoop 的字段；user_context 归
-//! ContextManager（环境层），这里不重复持有。成员组织（谁跟谁同一个作用域）
-//! 也归上层——AgentRuntime 是纯执行实体，不管组织。
+//! 数据侧的消息记录在上层（历史可重放重建）；作用域键随出生档案进来，内核不
+//! 解释——工具上下文、钩子载荷与收尾接力起的新一轮都按它寻址，产品给会话 id，
+//! 独立使用给 standalone。user_context 归运行时，每步随组装请求交给管理器
+//!（管理器不保管它）。成员组织（谁跟谁同一个作用域）归上层——AgentRuntime 是
+//! 纯执行实体，不管组织。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,8 +33,9 @@ use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::run_ended::RunOutcome;
 use crate::agent::runtime::run_settlement::settle_run;
 
-use super::{ContextHandle, ContextManagerInit, ContextPolicy, UserContext};
+use super::{ContextHandle, ContextManagerInit, ContextShared, UserContext};
 use crate::agent::tools::question::{Question, QuestionReply};
+use crate::model::ToolDef;
 
 // ─── 运行状态与待处理交互 ─────────────────────────────────────
 
@@ -199,7 +201,6 @@ impl RunHandle {
 pub struct PreparedRun {
     runtime: Arc<Mutex<AgentRuntime>>,
     loop_runner: AgentLoop,
-    scope_id: String,
     generation: u64,
     work_lease: Option<WorkLease>,
     /// 这一轮的取消令牌：监督者据它决定协作等待还是强制中止
@@ -245,7 +246,6 @@ impl PreparedRun {
         let Self {
             runtime,
             loop_runner,
-            scope_id,
             generation,
             work_lease,
             cancel,
@@ -287,15 +287,7 @@ impl PreparedRun {
                 Err(join) if join.is_panic() => Err(AgentError::Internal("执行任务 panic".into())),
                 Err(_) => Ok(RunOutcome::Cancelled),
             };
-            settle_run(
-                &runtime,
-                &scope_id,
-                generation,
-                &components,
-                work_lease,
-                end,
-            )
-            .await;
+            settle_run(&runtime, generation, &components, work_lease, end).await;
             let _ = done_tx.send(true);
         });
         RunHandle { done: done_rx }
@@ -309,31 +301,42 @@ pub(crate) const CANCEL_GRACE: std::time::Duration = std::time::Duration::from_s
 
 /// 执行实体（每个活跃 agent 一个实例）
 ///
-/// 权限差异不靠新标识：工具面走组件集的 surface，不写主历史（记录出口在
+/// 工具范围不靠新标识：出生档案里的允许与拒绝名单说话，不写主历史（记录出口在
 /// 组件集的 recorder，只交事实）。
 pub struct AgentRuntime {
     /// 会话内唯一身份（装配方分配；日志、审计与工具上下文按它认人）
     pub id: String,
     /// 会话里的关联键（None = 会话的主 agent）：路由、日志、审计按它认人
     pub agent_id: Option<String>,
+    /// 出生档案里的作用域键：这一轮的工具上下文、钩子载荷与收尾接力都按它寻址
+    pub scope_id: String,
     /// 工作目录（文件夹事实、AGENTS.md 查找、工具的工作根）
     pub working_dir: PathBuf,
     /// 单轮预算（input+output 累计硬上限；None = 不限）
     pub budget_tokens: Option<u64>,
     /// 上下文窗口上限（None = 跟随模型声明的窗口）；每个 Turn 与解析出的模型窗口取小
     pub context_max_tokens: Option<u32>,
-    /// 工具白名单：每步与工具箱解析成这一步的工具集
-    pub allowed_tools: Vec<String>,
+    /// 出生名单：None = 全部，Some = 只给这些。每步与工具箱解析成这一步的工具集
+    pub allowed_tools: Option<Vec<String>>,
+    /// 拒绝名单：允许名单之内的也拿不到（主 agent 用它排除回传通道）
+    pub denied_tools: Vec<String>,
     /// 角色定义的客户端覆盖（None = 用默认身份段）
     pub system_prompt_override: Option<String>,
-    /// 生效的上下文策略（出生时由装配方合流好）。策略是内核对外的唯一一面，
-    /// 模型路由、采样这些产品配置在组件集或业务侧
-    pub context_policy: ContextPolicy,
-    /// 用户上下文（打开的文档 / IDE 集成）：会话经 update_context 改，每步随组装请求
+    /// Tool schema 的软预算（出生档案里的那一个）：每步解析工具表按它裁可选来源，
+    /// 算好的表带着它交出去，组装请求不再另送一遍。压缩配置不在这里——它是上下文
+    /// 管理器自己的，经口推
+    pub tool_schema_budget_tokens: u32,
+    /// 用户上下文（打开的文档 / IDE 集成）：经 set_user_context 改，每步随组装请求
     /// 交给管理器——管理器不保管它
     pub user_context: UserContext,
     /// 子 agent 占用摘要：会话在成员变化时写，每步随组装请求交给管理器（空串 = 不显示）
     pub roster_summary: String,
+    /// 上下文代数：每次 Step 组装、以及 step 之外的每次上下文变化（换模型、手动
+    /// 压缩、清空、回退）加一。ContextChanged 事件带它，订阅方据此丢弃迟到的旧报告
+    pub context_generation: u64,
+    /// 上一步报告里的警告：只在变化时才广播（压不动一旦出现就每步都在报告里，
+    /// 重复广播等于刷屏）
+    last_context_warnings: Vec<String>,
     /// 上下文管理器（per-agent；trait 对象，锁在实现内部——assemble 含
     /// provider 长 await，组装期间审批/去重等运行时操作不被阻塞）
     pub context_manager: ContextHandle,
@@ -355,31 +358,41 @@ pub struct AgentRuntime {
     /// 回调）只清自己那代的状态——不加区分会盖掉新一轮刚置的 Running，
     /// busy 门失效、两轮执行并发写同一份消息历史
     pub run_generation: u64,
-    /// 上一 Turn 的工具名单（有序）：下一 Turn 开始时与它比较出增减，决定要不要通知模型
-    last_tool_names: Option<Vec<String>>,
+    /// 上一 Turn 的工具表（含名字、描述、schema 与顺序）：下一 Turn 开始时整表
+    /// 比较，决定要不要通知模型
+    last_tool_defs: Option<Vec<ToolDef>>,
 }
 
 impl AgentRuntime {
-    /// 出生：所有 agent 共用这一份输入。fork 也是一次出生，只是上下文 / 策略 /
-    /// 用户上下文在档案里从被克隆方带来。上下文管理器按组件集的当前快照造
+    /// 出生：所有 agent 共用这一份输入。fork 也是一次出生，只是上下文 / 用户上下文
+    /// 在档案里从被克隆方带来。上下文管理器按组件集的当前快照造，记录器也从
+    /// 那份快照里取——与循环写消息记录的是同一个实例
     pub(crate) fn new(profile: AgentProfile, components: ComponentHandle) -> Self {
         let AgentProfile {
             id,
             agent_id,
+            scope_id,
             working_dir,
             budget_tokens,
             context_max_tokens,
             allowed_tools,
+            denied_tools,
             system_prompt_override,
-            context_policy,
+            tool_schema_budget_tokens,
             user_context,
             initial_context,
             scope_cancel,
         } = profile;
-        let context_manager = load(&components).context.create(ContextManagerInit {
-            initial_context,
-            scope_cancel: scope_cancel.clone(),
-        });
+        let snapshot = load(&components);
+        let context_manager = snapshot.context.create(
+            ContextManagerInit {
+                initial_context,
+                scope_cancel: scope_cancel.clone(),
+            },
+            ContextShared {
+                recorder: snapshot.recorder.clone(),
+            },
+        );
         // 轮级令牌是作用域令牌的子令牌：销毁作用域取消 scope_cancel 时，
         // 即使关闭竞态里刚好又起了一轮，新 Run 也会立即被同一信号取消。
         // 子令牌仍可被 abort 单独取消，不影响兄弟轮次或后续轮次。
@@ -387,14 +400,18 @@ impl AgentRuntime {
         Self {
             id,
             agent_id,
+            scope_id,
             working_dir,
             budget_tokens,
             context_max_tokens,
             allowed_tools,
+            denied_tools,
             system_prompt_override,
-            context_policy,
+            tool_schema_budget_tokens,
             user_context,
             roster_summary: String::new(),
+            context_generation: 0,
+            last_context_warnings: Vec::new(),
             context_manager,
             state: AgentRunState::Idle,
             pending_interaction: InteractionSlot::default(),
@@ -404,7 +421,7 @@ impl AgentRuntime {
             components,
 
             run_generation: 0,
-            last_tool_names: None,
+            last_tool_defs: None,
         }
     }
 
@@ -413,11 +430,16 @@ impl AgentRuntime {
         self.context_manager.clone()
     }
 
-    /// 模型换了：按当前路由解析一次预算，广播一条占用快照——已用不变、上限跟着
-    /// 新窗口走。空闲时没有 Usage 事件，界面的 ctx% 否则要等下一轮才换分母。
-    /// 路由不上就没有新分母可报：不广播，原因由下一轮开头那条失败给出
-    /// 调用方持有运行时锁（读关联键与上限只要一瞬间）
-    pub async fn announce_context_budget(&self) {
+    /// 用户上下文整份换掉：下一个 Step 的组装请求就带上新的
+    pub fn set_user_context(&mut self, ctx: UserContext) {
+        self.user_context = ctx;
+    }
+
+    /// 模型换了：按当前路由解析一次新额度推进上下文管理器，再广播一条
+    /// ContextChanged——已用不变、分母跟着新窗口走。空闲时没有别的事件，界面的
+    /// ctx% 否则要等下一轮才换分母。路由不上就没有新额度可报：不广播，原因由
+    /// 下一轮开头那条失败给出。调用方持有运行时锁
+    pub async fn announce_context_budget(&mut self) {
         let components = load(&self.components);
         // 主 agent 没有 id（只是关联键）：空串就是「主」
         let Ok(resolved) = components.resolve_model(
@@ -426,16 +448,22 @@ impl AgentRuntime {
         ) else {
             return;
         };
-        let snap = self.context_manager.usage().await;
-        components.sink.send(AgentUpdate::Usage {
-            model: resolved.model,
-            endpoint: None,
-            context_used: snap.used,
-            context_max: resolved.context_budget_tokens,
-            compact: snap.compact,
-            by_kind: snap.by_kind,
-            report: None,
-        });
+        self.context_manager
+            .set_budget(resolved.context_budget_tokens)
+            .await;
+        self.announce_context_changed();
+    }
+
+    /// 上下文在 step 之外变了（换模型改了额度、手动压缩、清空、回退）：推进代数并
+    /// 广播一条 ContextChanged。只发信号不带数字：占用由订阅方经 ContextManager::report
+    /// 查。调用方持有运行时锁
+    pub fn announce_context_changed(&mut self) {
+        self.context_generation += 1;
+        load(&self.components)
+            .sink
+            .send(AgentUpdate::ContextChanged {
+                generation: self.context_generation,
+            });
     }
 
     /// 会话内共享的权限引擎：子 agent 出生时从主 agent 这里取同一份
@@ -448,47 +476,63 @@ impl AgentRuntime {
         self.id.clone()
     }
 
-    /// 记下这一 Turn 的工具名单，交回与上一 Turn 相比的（新增, 移除）。
-    /// 第一个 Turn 没有上一轮可比，只记不报；没变化也只记
-    pub(crate) fn tool_surface_change(
+    /// 记下这一 Turn 的工具表，交回与上一 Turn 相比的（新增, 移除）完整定义。
+    /// 同名改定义记为移除旧定义 + 新增新定义；第一个 Turn 只记不报；没变化只记
+    pub(crate) fn tool_set_change(
         &mut self,
-        names: Vec<String>,
-    ) -> Option<(Vec<String>, Vec<String>)> {
-        let mut current = names;
-        current.sort();
-        let previous = self.last_tool_names.replace(current.clone())?;
-        let added: Vec<String> = current
+        current: Vec<ToolDef>,
+    ) -> Option<(Vec<ToolDef>, Vec<ToolDef>)> {
+        let previous = self.last_tool_defs.replace(current.clone())?;
+        if previous == current {
+            return None;
+        }
+        let added: Vec<ToolDef> = current
             .iter()
-            .filter(|name| !previous.contains(name))
+            .filter(|def| !previous.contains(*def))
             .cloned()
             .collect();
-        let removed: Vec<String> = previous
+        let removed: Vec<ToolDef> = previous
             .iter()
-            .filter(|name| !current.contains(name))
+            .filter(|def| !current.contains(*def))
             .cloned()
             .collect();
-        (!added.is_empty() || !removed.is_empty()).then_some((added, removed))
+        if added.is_empty() && removed.is_empty() {
+            // 定义与名字集合都没变，只剩顺序变化：整表换一遍来表达这次变化
+            return Some((current, previous));
+        }
+        Some((added, removed))
+    }
+
+    /// 记下这一步报告里的警告，交回要广播的那几条：上一步已经报过的不再报
+    pub(crate) fn context_warnings_to_announce(&mut self, warnings: &[String]) -> Vec<String> {
+        let fresh: Vec<String> = warnings
+            .iter()
+            .filter(|warning| !self.last_context_warnings.contains(warning))
+            .cloned()
+            .collect();
+        self.last_context_warnings = warnings.to_vec();
+        fresh
     }
 
     /// 准备一轮执行所需数据。准备阶段不修改状态、不创建任务；调用方完成
     /// 成员与持久登记后再同步 spawn，让提交状态和任务存在之间没有取消点。
+    /// 作用域键从运行时取：投递起轮与收尾接力两条路都经这里，不会一个带会话 id、
+    /// 一个带别的
     pub async fn prepare_run(
         runtime: Arc<Mutex<Self>>,
-        scope_id: String,
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
         let rt = runtime.lock().await;
-        Self::prepare_run_locked(&rt, runtime.clone(), scope_id, work_lease)
+        Self::prepare_run_locked(&rt, runtime.clone(), work_lease)
     }
 
     pub(super) fn prepare_run_locked(
         rt: &AgentRuntime,
         runtime: Arc<Mutex<Self>>,
-        scope_id: String,
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
         let loop_runner = AgentLoop::new(
-            scope_id.clone(),
+            rt.scope_id.clone(),
             rt.components.clone(),
             rt.cancel.clone(),
             rt.context_manager.clone(),
@@ -497,7 +541,6 @@ impl AgentRuntime {
         PreparedRun {
             runtime,
             loop_runner,
-            scope_id,
             generation: rt.run_generation,
             work_lease,
             cancel: rt.cancel.clone(),
@@ -565,7 +608,6 @@ impl AgentRuntime {
     /// 消息入队两遍（上下文里两份，收尾后还能再起一轮）。
     pub async fn deliver(
         runtime: &Arc<Mutex<Self>>,
-        scope_id: &str,
         delivery: Delivery,
     ) -> Result<Delivered, String> {
         let Delivery {
@@ -615,8 +657,7 @@ impl AgentRuntime {
                 // 幂等对账键（只用户消息有）：忙时入队不碰它，
                 // 起轮才记——「正在处理的请求」是轮一级的事实
                 Self::begin_turn_locked(&mut rt, request_id);
-                let prepared =
-                    Self::prepare_run_locked(&rt, runtime.clone(), scope_id.to_string(), run_lease);
+                let prepared = Self::prepare_run_locked(&rt, runtime.clone(), run_lease);
                 Some(prepared.spawn())
             } else {
                 None
@@ -642,7 +683,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_commit_leaves_the_run_unstarted_and_the_slot_idle() {
         let runtime = Arc::new(Mutex::new(test_runtime()));
-        let prepared = AgentRuntime::prepare_run(runtime.clone(), "scope".to_string(), None).await;
+        let prepared = AgentRuntime::prepare_run(runtime.clone(), None).await;
         let refused = prepared
             .commit(|| Err::<(), _>("成员表登记失败".to_string()))
             .await;
@@ -690,10 +731,9 @@ mod tests {
             rt.inbox.begin_request(Some("req-1".to_string()));
         }
 
-        let in_flight =
-            AgentRuntime::deliver(&runtime, "test-session", delivery("dup", Some("req-1")))
-                .await
-                .expect("重复投递不算传输错误");
+        let in_flight = AgentRuntime::deliver(&runtime, delivery("dup", Some("req-1")))
+            .await
+            .expect("重复投递不算传输错误");
         assert!(
             matches!(in_flight, Delivered::InFlight),
             "同一 request_id 正在跑：拒绝再入队"
@@ -704,10 +744,9 @@ mod tests {
             rt.inbox.finish_request();
             rt.set_state(AgentRunState::Running);
         }
-        let processed =
-            AgentRuntime::deliver(&runtime, "test-session", delivery("dup", Some("req-1")))
-                .await
-                .expect("重复投递不算传输错误");
+        let processed = AgentRuntime::deliver(&runtime, delivery("dup", Some("req-1")))
+            .await
+            .expect("重复投递不算传输错误");
         assert!(
             matches!(processed, Delivered::AlreadyProcessed),
             "同一 request_id 已处理完：拒绝再入队"
@@ -718,10 +757,9 @@ mod tests {
         );
 
         // 别的 request_id 不受影响：正常入队（幂等只认自己的键，不封整个队列）
-        let other =
-            AgentRuntime::deliver(&runtime, "test-session", delivery("next", Some("req-2")))
-                .await
-                .expect("不同 request_id 正常入队");
+        let other = AgentRuntime::deliver(&runtime, delivery("next", Some("req-2")))
+            .await
+            .expect("不同 request_id 正常入队");
         assert!(matches!(other, Delivered::Queued(1)), "忙时入队，位次 1");
         assert_eq!(
             runtime.lock().await.inbox.len(),
@@ -757,5 +795,53 @@ mod tests {
         rt.set_state(Idle);
         rt.set_state(Settled);
         assert_eq!(rt.state(), Settled, "非法迁移也按原语义执行");
+    }
+
+    fn def(name: &str, description: &str, schema: serde_json::Value) -> ToolDef {
+        ToolDef {
+            name: name.into(),
+            description: description.into(),
+            input_schema: schema,
+        }
+    }
+
+    /// 整表比较：名字、描述、schema、顺序任一变化都报；同名改定义 = removed 旧 + added 新
+    #[test]
+    fn tool_set_change_compares_the_whole_table() {
+        let mut rt = test_runtime();
+        let a = def("a", "旧说明", serde_json::json!({ "type": "object" }));
+        let b = def("b", "b", serde_json::json!({ "type": "object" }));
+        assert!(
+            rt.tool_set_change(vec![a.clone(), b.clone()]).is_none(),
+            "第一个 Turn 只记不报"
+        );
+        assert!(
+            rt.tool_set_change(vec![a.clone(), b.clone()]).is_none(),
+            "整表不变不报"
+        );
+
+        let a_desc = def("a", "新说明", serde_json::json!({ "type": "object" }));
+        let (added, removed) = rt
+            .tool_set_change(vec![a_desc.clone(), b.clone()])
+            .expect("描述变化要报");
+        assert_eq!(added, vec![a_desc.clone()]);
+        assert_eq!(removed, vec![a.clone()]);
+
+        let a_schema = def(
+            "a",
+            "新说明",
+            serde_json::json!({ "type": "object", "properties": { "x": {} } }),
+        );
+        let (added, removed) = rt
+            .tool_set_change(vec![a_schema.clone(), b.clone()])
+            .expect("schema 变化要报");
+        assert_eq!(added, vec![a_schema.clone()]);
+        assert_eq!(removed, vec![a_desc.clone()]);
+
+        let (added, removed) = rt
+            .tool_set_change(vec![b.clone(), a_schema.clone()])
+            .expect("顺序变化也要报");
+        assert_eq!(added, vec![b.clone(), a_schema.clone()]);
+        assert_eq!(removed, vec![a_schema.clone(), b]);
     }
 }

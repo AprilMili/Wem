@@ -1,6 +1,9 @@
 //! ComponentSet — 一个 agent 的组件集：core 向外面要的全部东西。
-//! 八个字段是协议的实现（core 问、业务答）；四个是 core 自己的机器（工具箱、权限引擎、
+//! 七个字段是协议的实现（core 问、业务答）；四个是 core 自己的机器（工具箱、权限引擎、
 //! 执行资源、事件流），业务只提供实例——比如让主 agent 与子 agent 共享同一个权限引擎。
+//!
+//! 快照只冻协议的实现与机器的句柄，不冻它们背后的活状态：工具箱内部可变（MCP 连上、
+//! 来源开关），权限引擎的规则可热替换，钩子句柄里的引擎可换内容——这些都不必换组件集。
 //!
 //! 装配的方法由 core 提供（只有它认识自己的骨架与协议），组件由应用层按协议写出来
 //!（wem-agent 的 catalog / context / prompt / storage / tools 与产品的 sessions）。
@@ -17,20 +20,19 @@ use tokio::sync::Mutex;
 
 use crate::agent::events::event_stream::AgentEventStream;
 use crate::agent::hook::{HookEngine, SharedHooks};
-use crate::agent::loop_prompt::LoopPrompt;
 use crate::agent::permission::{PermissionEngine, RuleSet};
-use crate::agent::tools::{
-    AllTools, ArtifactStore, MemoryArtifactStore, ToolRegistry, ToolSurface,
-};
+use crate::agent::tools::{ArtifactStore, MemoryArtifactStore, ToolRegistry};
 
+use super::context_budget::effective_context_budget_tokens;
 use super::context_manager::ContextManagerFactory;
-use super::context_policy::effective_context_budget_tokens;
 use super::model_selector::ModelSelector;
+use super::profile::STANDALONE_SCOPE_ID;
+use super::prompt_text::Prompt;
 use super::recorder::{InMemoryRecorder, RunRecorder};
 use super::resources::ExecutionResources;
 use super::stats_sink::{MemoryStats, StatsSink};
 
-/// 一个 agent 的组件集：十二个字段，八个协议的实现加四个 core 机器的实例。
+/// 一个 agent 的组件集：十一个字段，七个协议的实现加四个 core 机器的实例。
 /// 字段全部公开：装配方按协议造好组件填进来，运行中经 Agent::replace_components_with 整套换
 #[derive(Clone)]
 pub struct ComponentSet {
@@ -39,16 +41,16 @@ pub struct ComponentSet {
     /// 上下文管理器的出生工厂：出生与换组件集都经它造新的，内核不认识实现类型
     pub context: Arc<dyn ContextManagerFactory>,
     /// 模型可见文案的出口——内核里唯一的家：换文案只改这一处，一个 agent 只有一套文案。
-    pub prompt: Arc<dyn LoopPrompt>,
+    pub prompt: Arc<dyn Prompt>,
     /// 记录出口：循环只交事实（模型输出 / 工具结果 / 取走的排队输入 / 终态 / 通知），
     /// 业务落记录并交回要进上下文的消息
     pub recorder: Arc<dyn RunRecorder>,
     /// 运行统计的记账口
     pub stats: Arc<dyn StatsSink>,
-    /// 工具箱：进程级、内部可变（MCP 连上、来源启停不需要换组件集）
+    /// 会话级共享的活服务：产品管内容（内置工具、MCP、来源启停），不参与 Turn 快照；
+    /// 内核每个 step 边界按出生名单与来源状态拉一份 AgentToolSet——本步的声明与执行
+    /// 同一份，撤回或换名的工具在本步以明确错误失败（声明即契约）
     pub tools: Arc<ToolRegistry>,
-    /// 每步的工具名单（哪些工具给哪个 agent 由实现决定）
-    pub surface: Arc<dyn ToolSurface>,
     /// 工具产物的存储出口（落盘不在内核：存哪、存不存由业务实现决定）
     pub artifacts: Arc<dyn ArtifactStore>,
     /// 钩子集合（Stop / PostToolUse 这些闸门）的共享句柄：用时读当前那一份，
@@ -68,7 +70,7 @@ impl ComponentSet {
     pub fn new(
         model: Arc<dyn ModelSelector>,
         context: Arc<dyn ContextManagerFactory>,
-        prompt: Arc<dyn LoopPrompt>,
+        prompt: Arc<dyn Prompt>,
     ) -> Self {
         Self {
             model,
@@ -77,7 +79,6 @@ impl ComponentSet {
             recorder: Arc::new(InMemoryRecorder::default()),
             stats: Arc::new(MemoryStats::default()),
             tools: Arc::new(ToolRegistry::new()),
-            surface: Arc::new(AllTools),
             artifacts: Arc::new(MemoryArtifactStore::default()),
             hooks: SharedHooks::new(Arc::new(HookEngine::new(Vec::new()))),
             // 空规则集：没有 deny / ask，一切按默认放行
@@ -89,7 +90,7 @@ impl ComponentSet {
             ))),
             execution: Arc::new(ExecutionResources::without_capabilities()),
             // 身份占位：产品按 scope / agent 换成会话的事件流
-            sink: Arc::new(AgentEventStream::new("standalone", "main")),
+            sink: Arc::new(AgentEventStream::new(STANDALONE_SCOPE_ID, "main")),
         }
     }
 }

@@ -1,8 +1,8 @@
-//! 上下文占用的读模型：快照（snapshot）的返回形状与后台压缩状态。
+//! 上下文占用的内部读模型：计量快照（snapshot）的返回形状与后台压缩状态。
 //!
-//! 占用怎么估、怎么校准是实现的事（wem-agent 的 agent::context::metering）；
-//! 这里只有循环、事件与快照消费的形状。同一个量只有这一个出口——占用不在这里
-//! 之外出现第二个数字。
+//! 占用怎么估、怎么校准在 agent::context::usage_metering；
+//! 这里只有管理器自己消费的形状。对外它经 ContextReport（context_report）查询，
+//! 不随事件广播；同一个量只有这一个来源——占用不在这里之外出现第二个数字。
 
 use crate::agent::message::MessageKind;
 
@@ -38,9 +38,8 @@ pub struct UsageSample {
     pub messages_tokens: u32,
 }
 
-/// 用量采样（TUI ctx% 与 AgentUpdate::Usage 的单一来源）：当前占用与分账，
-/// 加上最近几次 provider 单次上报的采样历史。出线的 ContextSnapshot、
-/// Usage 事件与 AgentSnapshot.usage 都从这里取数——同一个量只有这一个出口。
+/// 用量采样：占用的唯一形状（报告 ContextReport 的原料，经报告查询、不广播）。
+/// 当前占用与分账，加上最近几次 provider 单次上报的采样历史
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageSamples {
     /// 上下文已用（估算 + 校准后的值）
@@ -55,7 +54,6 @@ pub struct UsageSamples {
     pub messages_tokens: u32,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
     pub by_kind: Vec<(MessageKind, u32)>,
-    pub tools_over_budget: bool,
     /// 最近一次真实上报的用量（None = 还没收到过任何样本——不拿 0 冒充测量）
     pub last_usage: Option<UsageSample>,
     pub recent_usage: Vec<UsageSample>,

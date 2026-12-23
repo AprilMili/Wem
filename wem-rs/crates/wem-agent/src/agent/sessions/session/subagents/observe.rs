@@ -10,7 +10,7 @@ use wem_agent_core::agent::events::AgentUpdate;
 use wem_agent_core::agent::events::event_stream::{AgentEventStream, SequencedUpdate};
 
 use super::*;
-use crate::agent::prompt::SubAgentState;
+use crate::agent::runtime::SubAgentState;
 use crate::agent::runtime::{ContextHandle, RunOutcome};
 
 // ─── 一轮的事实 ────────────────────────────────────────────────────
@@ -96,7 +96,7 @@ async fn last_assistant_text(context: &ContextHandle) -> String {
     messages
         .iter()
         .rev()
-        .find(|message| message.kind() == &MessageKind::Assistant)
+        .find(|message| message.role() == wem_agent_core::model::vocabulary::Role::Assistant)
         .and_then(|message| message.text_content().map(str::to_string))
         .map(|text| crate::text::truncate_chars(text.trim(), 400))
         .unwrap_or_else(|| "(无文本输出)".into())
@@ -377,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn a_member_whose_settlement_signal_was_lost_returns_to_standby() {
         use crate::agent::catalog::snapshot::CatalogSnapshot;
-        use crate::agent::config::AgentConfig;
+        use crate::agent::config::AgentRecord;
         use crate::agent::sessions::registry::SessionRegistry;
         use crate::agent::sessions::settings::SessionSettings;
 
@@ -392,7 +392,7 @@ mod tests {
             &data_root.path().join("assistant"),
         );
         let id = mgr
-            .create_session(AgentConfig::default())
+            .create_session(AgentRecord::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         // 借主 agent 的运行时当一名成员：自愈只看运行时的忙闲与终态
@@ -416,7 +416,7 @@ mod tests {
                 origin_session: &id,
                 name: "worker",
                 summary: "调研",
-                config: &AgentConfig::default(),
+                record: &AgentRecord::default(),
                 initial_messages: &[],
                 started_at: "2026-01-01T00:00:00Z",
             },

@@ -11,13 +11,8 @@ test-support = []
 # 内核不认识接口层（wem-protocol）：两端共用的形状各留一份，由 daemon 投影。
 # 依赖清单里出现 wem-protocol，说明接口对象住进了内核（tests/dependencies.rs 钉着）
 # 内核也不许依赖会话与应用层（wem-agent）：依赖只有一个方向，wem-agent → 本 crate
-
-# HTTP 客户端与 SSE 拆帧（provider 与外面说话的唯一出口）
-reqwest = { version = "0.12", features = ["stream", "json"] }
-eventsource-stream = "0.2.3"
-# 图片物化：base64 编码 + 超限缩放重编码（只带编解码器，不带 GUI 等默认特性）
-base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# 内核也不带 HTTP 客户端与 SSE 拆帧：跟外面说话的实现在 wem-provider，方向是
+# wem-provider → 本 crate（tests/dependencies.rs 钉着）
 
 # 异步运行时
 tokio = { version = "1", features = ["full"] }
