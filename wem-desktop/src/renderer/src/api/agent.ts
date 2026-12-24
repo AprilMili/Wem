@@ -6,7 +6,7 @@
  * 协议类型一律取 api/generated 的生成物。
  */
 
-import { wsClient } from './wsClient'
+import { RpcError, wsClient } from './wsClient'
 import type { AgentSnapshotView } from './generated/AgentSnapshotView'
 import type { CreatedSession } from './generated/CreatedSession'
 import type { McpServerConfig } from './generated/McpServerConfig'
@@ -26,6 +26,14 @@ import { adoptSnapshot, cursorOf } from './resume'
 
 /** 协议里主 agent 固定叫 main */
 const MAIN_AGENT = 'main'
+
+/** session.subscribe / agent.subscribe 回的 -32001：这条会话已经不存在 */
+const SESSION_NOT_FOUND = -32001
+
+/** 会话已经不在了（被删/销毁）：调用方忘掉订阅，不再等下次重连重试；别的错误可以留着再试 */
+export function isSessionGone(error: unknown): boolean {
+  return error instanceof RpcError && error.code === SESSION_NOT_FOUND
+}
 
 // ─── 模型配置读写（设置界面表单） ───────────────────────────────
 

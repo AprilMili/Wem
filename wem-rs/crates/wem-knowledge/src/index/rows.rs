@@ -1,16 +1,17 @@
 //! 索引行：从一个文档包算出索引库要存的行。
 //!
 //! 这是一个纯函数，不碰数据库：输入一个包，输出这篇文档的全部行。行类型与写库在
-//! wem-db（KnowledgeIndex 契约），这里只管算。
+//! wem-db，这里只管算。
 //!
 //! 索引只回答「查得快」，不存任何删掉之后算不回来的东西。块的正文只在包里，
-//! 这里只有定位和结构。链接从 ref 字段和行内链接里抽出来，全文条目从文本块里来。
+//! 这里只有定位和结构。链接从 ref 字段和行内链接里抽出来，全文条目从文本块和代码块里来。
 //! 位置就是一个整数：df 是阅读顺序，一棵子树是一段连续的区间。
 
 use std::collections::BTreeSet;
 
 use wem_db::{BlockRow, DocRows, RefKind, RefRow, SearchRow};
 
+use super::tokens;
 use crate::transform::markdown_options;
 use crate::tree::{BlockNode, BlockType, DocTree, LinkKind};
 use crate::wemd::{AssetId, BodyError, Package, canonical};
@@ -44,6 +45,12 @@ pub fn content_hash(tree: &DocTree) -> Result<String, BodyError> {
     Ok(AssetId::of(canonical(tree)?.as_bytes()).hex())
 }
 
+/// 一棵树里全部块 ID。收集前的冲突预检用它：只看 ID，不切词、不抽链接、不算哈希。
+/// 预检只看块 ID；树规则由编辑层的 check 查
+pub fn block_ids(tree: &DocTree) -> Vec<&str> {
+    tree.blocks().map(|node| node.id.as_str()).collect()
+}
+
 struct Rows {
     next_df: u32,
     blocks: Vec<BlockRow>,
@@ -67,12 +74,16 @@ fn walk(node: &BlockNode, parent_id: Option<&str>, depth: u16, out: &mut Rows) {
     // 目标只记一条，不管它在正文里出现几次
     let mut found: BTreeSet<(RefKind, String)> = BTreeSet::new();
     found.extend(reference_of(node, block_type));
-    if block_type.is_some_and(BlockType::is_text) {
-        let body = node.content.as_deref().unwrap_or("");
+    let body = node.content.as_deref().unwrap_or("");
+    if block_type.is_some_and(BlockType::is_searchable) {
         out.search.push(SearchRow {
             block_id: node.id.clone(),
+            tokens: tokens::joined(body),
             body: body.to_string(),
         });
+    }
+    // 代码块的正文进全文索引，但不抽行内链接：里面看着像链接的是源码
+    if block_type.is_some_and(BlockType::is_text) {
         found.extend(links(body));
     }
     out.refs
@@ -216,15 +227,24 @@ mod tests {
     }
 
     #[test]
-    fn full_text_entries_hold_text_blocks_only() {
+    fn full_text_entries_hold_text_blocks_and_code_blocks() {
         let rows = of(&package()).unwrap();
         let ids: Vec<&str> = rows
             .search
             .iter()
             .map(|row| row.block_id.as_str())
             .collect();
-        assert_eq!(ids, vec!["h1", "p1", "i1", "i2"]);
+        assert_eq!(ids, vec!["h1", "p1", "c1", "i1", "i2"]);
         assert_eq!(rows.search[0].body, "标题");
+        assert_eq!(rows.search[0].tokens, "标题", "正文先切成词元，词元进索引");
+        assert_eq!(
+            rows.search[2].body, "[假的链接](wem://doc/nope)",
+            "代码块的正文整个进全文条目，只是不抽链接"
+        );
+        assert!(
+            !rows.search[2].tokens.is_empty(),
+            "源代码也切成词元，标识符和注释才搜得到"
+        );
     }
 
     /// 一个块里提到同一个目标几次都只记一条：反链里一个块就是一条引用方

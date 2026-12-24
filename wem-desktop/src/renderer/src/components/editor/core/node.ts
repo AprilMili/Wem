@@ -95,6 +95,15 @@ export function canHold(parent: BlockNodeView | null, childType: BlockType): boo
   return rule === 'any' || rule === childType
 }
 
+/**
+ * 一个块能不能挪到这个父块下面。先看父块装不装这种类型；列表项还只能待在列表里：
+ * 拖到根下就是个没有列表的孤儿项，拖进别的容器也一样不像话。
+ */
+export function canAccept(parent: BlockNodeView | null, node: BlockNodeView): boolean {
+  if (!canHold(parent, node.type)) return false
+  return node.type !== 'list_item' || parent?.type === 'list'
+}
+
 // ─── 找路 ────────────────────────────────────────────────────────
 
 /** 一棵树里按 ID 找块、找父块的索引。建一次，查多少次都是常数。 */

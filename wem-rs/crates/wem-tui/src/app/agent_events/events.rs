@@ -8,11 +8,8 @@ use tokio::sync::broadcast;
 
 use wem_protocol::wire::agent::event::{AgentEvent, PhaseView};
 
-use wem_protocol::wire::agent::run::RunOutcome;
+use wem_protocol::wire::agent::run::{InboundSourceView, RunOutcome};
 use wem_protocol::wire::agent::session::SessionRosterView;
-
-#[cfg(test)]
-use wem_protocol::wire::agent::run::InboundSourceView;
 
 use crate::app::root::agent_comm::{PendingQuestion, QueuedInput};
 use crate::app::{App, AppPhase, ChatEntry, RetryWait};
@@ -368,19 +365,24 @@ impl App {
             // 单 loop 结束：UI 无动作；事件为 hook/扩展提供 loop 边界信号
             AgentEvent::LoopEnd => {}
             // 排队可见性：维护排队列表（Alt+↑ 撤回编辑的数据源）。
-            // 来源与档位随事件到达——排队区据此写清「这是什么、何时生效」
+            // 只有用户输入进队列：机器来源（任务完成 / 定时唤醒 / 子 agent
+            // 状态）既不显示也不可撤回，记下来只会让「有排队」的判据把
+            // /clear 等操作误拦、把空闲的 Esc 变成空操作；它们的正文由
+            // InputClaimed 自带，不依赖本地副本
             AgentEvent::InputQueued {
                 id,
                 text,
                 source,
                 delivery,
             } => {
-                self.agent.queued_inputs.push(QueuedInput {
-                    id,
-                    text,
-                    source,
-                    delivery,
-                });
+                if matches!(&source, InboundSourceView::User) {
+                    self.agent.queued_inputs.push(QueuedInput {
+                        id,
+                        text,
+                        source,
+                        delivery,
+                    });
+                }
             }
             AgentEvent::InputClaimed { id, text, source } => {
                 // 被服务端消费（真正开跑）。正文取自事件本身：排队区里没有这一条
@@ -967,5 +969,49 @@ mod tests {
         );
         assert_eq!(app.env.total_input_tokens, 8_000, "上下文信号不记 token");
         assert_eq!(app.env.context_percent(), Some(95), "占用照常更新");
+    }
+
+    /// 机器来源的 InputQueued（子 agent 待机通知、任务完成、定时唤醒）不进
+    /// 用户排队区：它们既不显示也不可撤回，留下来会让 /clear 被「还有排队」
+    /// 误拦、让空闲的 Esc 去取空队列（死键）
+    #[tokio::test]
+    async fn machine_queue_notices_do_not_count_as_user_queue() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::InputQueued {
+            id: "n1".into(),
+            text: "[sub agent 检索员] 已回待机".into(),
+            source: InboundSourceView::SubAgent {
+                id: "sub-1".into(),
+                name: "检索员".into(),
+            },
+            delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
+        });
+        assert!(
+            app.agent.queued_inputs.is_empty(),
+            "机器通知不占用户排队区: {:?}",
+            app.agent.queued_inputs
+        );
+        assert!(
+            !app.session_has_unsettled_work(),
+            "只有一条机器通知不算还有未落定工作"
+        );
+
+        app.drain_backend_commands();
+        app.handle_slash_command("/clear");
+        assert!(
+            app.toast.is_none(),
+            "/clear 不该被机器通知拦住: {:?}",
+            app.toast
+        );
+        assert!(
+            !app.drain_backend_commands().is_empty(),
+            "/clear 照常发出清空会话命令"
+        );
+
+        app.handle_key(crate::tests::key(crossterm::event::KeyCode::Esc));
+        assert!(
+            app.landing,
+            "空闲且没有用户排队时 Esc 应退回启动页，不是空取队列的死键"
+        );
     }
 }

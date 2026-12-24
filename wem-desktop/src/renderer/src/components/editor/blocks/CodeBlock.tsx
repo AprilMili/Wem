@@ -20,10 +20,9 @@ import { ChevronRight } from 'lucide-react'
 import { EditorState, Compartment } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
 import { EditorView, keymap, placeholder as cmPlaceholder, lineNumbers } from '@codemirror/view'
-import { indentWithTab, history } from '@codemirror/commands'
+import { indentWithTab } from '@codemirror/commands'
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { searchKeymap } from '@codemirror/search'
 
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -82,6 +81,12 @@ export function CodeBlock({
 
   const language = codeLanguage(block)
   const content = block.content ?? ''
+  const placeholderText = placeholder || '输入代码…'
+
+  // 建实例时 state 里已经带着当下的 language / readonly / wrap / placeholder：
+  // 下面四个「切换」effect 挂载那一下也会跑，值没变就别 dispatch —— 一次 dispatch 就是一次完整
+  // update + 重新量高，全篇的代码块都这么白来一遍会把打开文档的时间拖长
+  const appliedRef = useRef({ language, readonly, wrap: codeBlockWrap, placeholderText })
 
   // 统计行数（用于折叠提示）
   const lineCount = content ? content.split('\n').length : 0
@@ -103,7 +108,7 @@ export function CodeBlock({
         doc: content,
         language,
         readonly,
-        placeholderText: placeholder || '输入代码…',
+        placeholderText,
         wrap: codeBlockWrap,
         onContentChangeRef,
         onActionRef,
@@ -113,6 +118,7 @@ export function CodeBlock({
       parent: container,
     })
 
+    appliedRef.current = { language, readonly, wrap: codeBlockWrap, placeholderText }
     viewRef.current = view
 
     return () => {
@@ -147,6 +153,8 @@ export function CodeBlock({
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
+    if (appliedRef.current.language === language) return
+    appliedRef.current.language = language
     view.dispatch({
       effects: languageCompartment.reconfigure(getLanguageExtension(language)),
     })
@@ -156,6 +164,8 @@ export function CodeBlock({
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
+    if (appliedRef.current.readonly === readonly) return
+    appliedRef.current.readonly = readonly
     view.dispatch({
       effects: readonlyCompartment.reconfigure(EditorState.readOnly.of(readonly)),
     })
@@ -165,6 +175,8 @@ export function CodeBlock({
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
+    if (appliedRef.current.wrap === codeBlockWrap) return
+    appliedRef.current.wrap = codeBlockWrap
     view.dispatch({
       effects: wrapCompartment.reconfigure(
         codeBlockWrap ? EditorView.lineWrapping : [],
@@ -176,10 +188,12 @@ export function CodeBlock({
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
+    if (appliedRef.current.placeholderText === placeholderText) return
+    appliedRef.current.placeholderText = placeholderText
     view.dispatch({
-      effects: placeholderCompartment.reconfigure(cmPlaceholder(placeholder || '输入代码…')),
+      effects: placeholderCompartment.reconfigure(cmPlaceholder(placeholderText)),
     })
-  }, [placeholder])
+  }, [placeholderText])
 
   // ── 语言切换：更新 props.language 并同步到后端 ──
   const handleLanguageChange = useCallback(
@@ -265,9 +279,6 @@ function buildState({
   lastReportedRef,
 }: BuildStateOptions): EditorState {
   const extensions: Extension[] = [
-    // ── 编辑历史 ──
-    history(),
-
     // ── 语言感知 ──
     bracketMatching(),
     closeBrackets(),
@@ -287,9 +298,10 @@ function buildState({
     wrapCompartment.of(wrap ? EditorView.lineWrapping : []),
 
     // ── 键映射 ──
+    // 只放用得上的：撤销 / 查找走的是编辑器自己的撤销栈和搜索面板（根节点上统一拦键），
+    // CodeMirror 自己的 history 和 search 没有配进来，对应的键映射也就没有可做的事
     keymap.of([
       ...closeBracketsKeymap,
-      ...searchKeymap,
       indentWithTab,
       // ── 块边界导航 ──
       {

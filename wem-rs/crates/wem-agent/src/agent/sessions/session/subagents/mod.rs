@@ -86,6 +86,7 @@ impl Session {
                     last_active: std::time::Instant::now(),
                     observer_cancel: Some(tokio_util::sync::CancellationToken::new()),
                     transition: None,
+                    pending_standby: false,
                 },
             );
         }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { Bold, Italic, Underline, Code, Highlighter, Eraser, Sigma, Link } from 'lucide-react'
 import { toggleInlineWrap, wrapLink, domToMarkdown, normalizeInline, removeAllFormats, renderMathInElement, findScrollParent } from '../core/InlineParser'
+import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 interface InlineToolbarProps {
   onContentChange: (blockId: string, content: string) => void
@@ -67,6 +69,11 @@ export function InlineToolbar({ onContentChange }: InlineToolbarProps) {
   const [pos, setPos] = useState({ top: 0, left: 0 })
   const rootRef = useRef<HTMLElement | null>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [linkHref, setLinkHref] = useState('https://')
+  // 输入框拿到焦点时正文选区会没：打开前留一份，确定时放回去再包链接
+  const linkRangeRef = useRef<Range | null>(null)
+  const linkEditableRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     rootRef.current = document.querySelector('.wem-editor-root')
@@ -129,6 +136,49 @@ export function InlineToolbar({ onContentChange }: InlineToolbarProps) {
     return true
   }, [])
 
+  /** 点链接按钮时记下正文里的选区和可编辑块 */
+  const rememberLinkSelection = useCallback(() => {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return
+    const range = sel.getRangeAt(0)
+    const anchorEl = range.commonAncestorContainer instanceof HTMLElement
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement
+    const editable = anchorEl?.closest('[contenteditable="true"]') as HTMLElement | null
+    if (!editable) return
+    linkRangeRef.current = range.cloneRange()
+    linkEditableRef.current = editable
+  }, [])
+
+  const handleLinkOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      rememberLinkSelection()
+      setLinkHref('https://')
+      setLinkOpen(true)
+      return
+    }
+    setLinkOpen(false)
+    linkRangeRef.current = null
+    linkEditableRef.current = null
+  }, [rememberLinkSelection])
+
+  const applyLink = useCallback(() => {
+    const href = linkHref.trim()
+    const editable = linkEditableRef.current
+    const range = linkRangeRef.current
+    handleLinkOpenChange(false)
+    if (!href || !editable || !range) return
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.removeAllRanges()
+    sel.addRange(range)
+    wrapLink(editable, href)
+    normalizeInline(editable)
+    const blockId = editable.closest('[data-block-id]')?.getAttribute('data-block-id')
+    if (blockId) onContentChange(blockId, domToMarkdown(editable))
+    show()
+  }, [linkHref, handleLinkOpenChange, onContentChange, show])
+
   useEffect(() => {
     const handleSelectionEnd = () => requestAnimationFrame(() => show())
     const handleSelectionChange = () => {
@@ -173,18 +223,8 @@ export function InlineToolbar({ onContentChange }: InlineToolbarProps) {
       const editable = anchorEl?.closest('[contenteditable="true"]') as HTMLElement | null
       if (!editable) return
 
-      // 标记跳过 handleInput 的重复 onContentChange
-      editable.dataset.skipInput = '1'
-
       if ('action' in fmt && fmt.action === 'clear') {
         removeAllFormats(editable)
-      } else if ('action' in fmt && fmt.action === 'link') {
-        const href = window.prompt('链接地址', 'https://')
-        if (href === null || !href.trim()) {
-          delete editable.dataset.skipInput
-          return
-        }
-        wrapLink(editable, href.trim())
       } else if ('command' in fmt && fmt.command) {
         document.execCommand(fmt.command)
       } else if ('tag' in fmt) {
@@ -219,6 +259,48 @@ export function InlineToolbar({ onContentChange }: InlineToolbarProps) {
           {group.map((fmt) => {
             const Icon = ICON_MAP[fmt.key] ?? ('icon' in fmt ? fmt.icon : undefined)
             const isActive = activeFormats.has(fmt.key)
+            if ('action' in fmt && fmt.action === 'link') {
+              return (
+                <Popover key={fmt.key} open={linkOpen} onOpenChange={handleLinkOpenChange}>
+                  <PopoverTrigger
+                    render={
+                      <button
+                        className={`wem-inline-toolbar-btn${isActive ? ' active' : ''}`}
+                        title="链接"
+                        onMouseDown={rememberLinkSelection}
+                      />
+                    }
+                  >
+                    <Icon size={15} />
+                  </PopoverTrigger>
+                  <PopoverContent align="center" side="top" className="w-64 gap-0 p-2">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        autoFocus
+                        value={linkHref}
+                        placeholder="https://"
+                        aria-label="链接地址"
+                        onChange={(e) => setLinkHref(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            applyLink()
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="shrink-0 rounded-sm px-2 py-1 text-xs font-medium hover:bg-foreground/[0.06] disabled:opacity-50 cursor-pointer"
+                        disabled={!linkHref.trim()}
+                        onClick={applyLink}
+                      >
+                        确定
+                      </button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              )
+            }
             return (
               <button
                 key={fmt.key}

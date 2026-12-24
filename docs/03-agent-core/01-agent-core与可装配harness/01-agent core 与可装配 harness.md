@@ -326,24 +326,35 @@ pub struct ModelContext {
 | 独立使用      | 没有 session 的 agent | 自己造最小的一套：内存记录器或 jsonl、文件产物库、空权限规则    |
 | 链式构造      | 同上                  | 同上，另一种写法                                                |
 
-出生时做一次出生检查（`sessions/birth_check.rs`）：三类一起查、一起报，不是碰到第一条就停。名单里的工具都在工具箱里、子 agent 点名的工具它拿得到——不过就不出生；预设没有超出主 agent 的范围——不过就不出生；运行环境——模型解得出、凭据在、工作目录在、工具来源状态——是警告，名册上打 ⚠，不拦。唯一例外是模型：子 agent 的出生解不出模型就当场拒（错回到派发方手上，什么都不丢）；主 agent 是随会话出生的，解不出只留痕——拒了就把用户锁在修复路径（名册的 ⚠ 和 `/model`）外面。
+出生时做一次出生检查（`sessions/birth_check.rs`）：三类一起查、一起报，不是碰到第一条就停。名单里的工具都在工具箱里、子 agent 点名的工具它拿得到——不过就不出生；harness 配置（具名预设或内联 config，见第六章）没有超出主 agent 的范围——不过就不出生；运行环境——模型解得出、凭据在、工作目录在、工具来源状态——是警告，名册上打 ⚠，不拦。唯一例外是模型：子 agent 的出生解不出模型就当场拒（错回到派发方手上，什么都不丢）；主 agent 是随会话出生的，解不出只留痕——拒了就把用户锁在修复路径（名册的 ⚠ 和 `/model`）外面。
 
-实物：`wem-rs/crates/wem-agent/src/agent/sessions/registry/birth.rs`、`session/subagents/{spawn,fork,delivery}.rs`、`assembly/{standalone,builder}.rs`；检查在 `sessions/birth_check.rs`（编排）、`tool_allowlist.rs`（拿得到）、`sessions/harness.rs`（预设）、`assembly/{birth_lists,readiness}.rs`（在册、运行环境五项）。独立使用的出生点没有角色和预设，拿在册校验加装配自检拼自己那一份。
+实物：`wem-rs/crates/wem-agent/src/agent/sessions/registry/birth.rs`、`session/subagents/{spawn,fork,delivery}.rs`、`assembly/{standalone,builder}.rs`；检查在 `sessions/birth_check.rs`（编排）、`tool_allowlist.rs`（拿得到）、`sessions/harness.rs`（harness 配置：具名预设与内联）、`assembly/{birth_lists,readiness}.rs`（在册、运行环境五项）。独立使用的出生点没有角色和 harness 配置，拿在册校验加装配自检拼自己那一份。
 
 ## 六、一份 harness 配置怎么变成一个子 agent
 
-harness 配置是 `wem.json` 里按名字存的一份「怎么装」：用哪个模型、给哪些工具、角色说明、预算、思考档位。配置本身不生效，要有人读它，照着把东西装好；装好的那一套叫 harness。
+harness 配置是「怎么装」的一份说明：用哪个模型、给哪些工具、角色说明、预算、思考档位。它有两个来处，形状相同：
 
-主 agent 干到一半，要把一次只读评审派出去。它调用：
+- **具名预设**：存在 `wem.json` 的 `agent.harness` 段，按名字取用，改一次处处生效。
+- **内联配置**：`spawn_agent` 的 `config` 参数当场给一份，适合没有合适的预设、或只想改其中一两样的场合。
 
-`spawn_agent(task: "review 这个 diff", name: "reviewer", harness: "reviewer")`
+两个参数互斥，同时给报参数错。配置本身不生效，要有人读它，照着把东西装好；装好的那一套叫 harness。
+
+主 agent 干到一半，要把一次只读评审派出去。它调用（二选一）：
+
+```text
+spawn_agent(task: "review 这个 diff", name: "reviewer", harness: "reviewer")
+spawn_agent(task: "review 这个 diff", name: "reviewer",
+            config: { model: "cheap", tools: ["read_file", "grep"] })
+```
 
 接下来四步：
 
-1. **按名字找配置**。找不到就报错，并列出可用的名字。
-2. **装**。把配置里的模型、工具名单、角色说明、预算、思考档位装到子 agent 的出生说明书上；没写的沿用主 agent 的。思考档位不参与「只能更紧」：它不是宽窄，模型不支持时照常夹取并进自检。
-3. **查有没有超出范围**。工具不能超出主 agent 能用的，也得在这个子 agent 拿得到的里面；预算不能超过主 agent；模型要已经登记过。任一条不满足，当场拒绝，一条都不改。
+1. **拿到配置**。`harness` 按名字找，找不到就报错，并列出可用的名字；`config` 原样拿下。
+2. **查有没有超出范围**。工具不能超出主 agent 能用的，也得在这个子 agent 拿得到的里面；预算不能超过主 agent，也不写 0；角色说明不写空串；模型要已经登记过。任一条不满足，当场拒绝，一条都不改，错误点名是哪份配置的哪一项（内联配置按参数名 `config` 点名）。
+3. **装**。把配置里的模型、工具名单、角色说明、预算、思考档位装到子 agent 的出生说明书上；没写的沿用主 agent 的。思考档位不参与「只能更紧」：它不是宽窄，模型不支持时照常夹取并进自检。
 4. **记住**。出生事实跟着会话一起存，下次唤醒还是这一份。
+
+两个来处走的是同一条校验与落配置的路（`sessions/harness.rs` 的 check / apply），没有第二条装配路径。
 
 有一项不归这份配置管：对话能装多长、什么时候压缩。它们是上下文管理器自己的配置，在 `[agent].context` 里配，热重载推给正在跑的 agent；harness 里不写压缩数字。
 
@@ -358,7 +369,7 @@ harness 配置是 `wem.json` 里按名字存的一份「怎么装」：用哪个
 
 能换的，按什么时候生效分：
 
-- 下一步：换模型（`/model`）；MCP 连上或断开、来源开关、工具注册表的变化。
+- 下一步：换模型与思考档（`/model`；主 agent 给自己的子 agent 换用 `agent_configure`）；MCP 连上或断开、来源开关、工具注册表的变化。
 - 下一次判定：权限规则改了配置，热重载推进每个会话的权限引擎，挂着的审批按新规则重判。
 - 下一个时机：钩子配置整份替换。
 - 推下去就生效：上下文配置热重载进每个成员的上下文管理器。

@@ -220,7 +220,7 @@ impl App {
 
     pub async fn new(
         client: Arc<dyn crate::daemon_api::DaemonApi>,
-        model: String,
+        model: Option<String>,
         working_dir: std::path::PathBuf,
         start_in_session_picker: bool,
     ) -> Self {
@@ -275,7 +275,7 @@ impl App {
                 let resumed_model = snapshot
                     .as_ref()
                     .map(|snapshot| snapshot.main_agent.config.model.clone())
-                    .unwrap_or_default();
+                    .filter(|model| !model.is_empty());
                 let resumed_roster = snapshot.as_ref().map(|snapshot| snapshot.roster.clone());
                 session::save_tui_state(
                     &id,
@@ -289,7 +289,7 @@ impl App {
             None if start_in_session_picker => (
                 String::new(),
                 wem_protocol::wire::agent::snapshot::AgentHistoryPageView::default(),
-                model.clone(),
+                None,
                 None,
             ),
             // 没有供应商就建不了会话：不自动建（建了也只会失败空转），
@@ -297,7 +297,7 @@ impl App {
             None if models_missing => (
                 String::new(),
                 wem_protocol::wire::agent::snapshot::AgentHistoryPageView::default(),
-                model.clone(),
+                None,
                 None,
             ),
             None => {
@@ -306,17 +306,13 @@ impl App {
                 (
                     String::new(),
                     wem_protocol::wire::agent::snapshot::AgentHistoryPageView::default(),
-                    model.clone(),
+                    None,
                     None,
                 )
             }
         };
-        // 会话模型为空（旧数据无 Meta）时退回全局默认，别让芯片空着
-        let resumed_model = if resumed_model.is_empty() {
-            model.clone()
-        } else {
-            resumed_model
-        };
+        // 会话模型为空（旧数据无 Meta）时退回全局默认；两边都没有就是 None，界面显示「默认模型」
+        let resumed_model = resumed_model.or(model);
         let history_window = session::HistoryWindow::from_page(&resumed_history);
         let resumed_entries = history_window.entries();
         let restored_truncated =

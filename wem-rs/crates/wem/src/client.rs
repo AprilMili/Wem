@@ -48,13 +48,20 @@ pub async fn run_tui(
         Ok(None) => {}
     }
 
-    // 默认模型：从 daemon 配置读（header / 欢迎卡 / /model 的显示源）
-    let model = client
-        .read_agent_settings()
-        .await
-        .ok()
-        .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
-        .unwrap_or_default();
+    // 默认模型：从 daemon 配置读（header / 欢迎卡 / /model 的显示源）。没写或读失败就是
+    // None：界面显示「默认模型」，不拿空串冒充一个模型名
+    let model = match client.read_agent_settings().await {
+        Ok(settings) => settings
+            .get("model")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string),
+        Err(error) => {
+            eprintln!("读 agent 配置失败，默认模型先按「默认模型」显示: {error}");
+            None
+        }
+    };
 
     // 进入终端 UI 主循环（阻塞直到用户退出）
     wem_tui::run(client, model, working_dir, trace_input).await?;

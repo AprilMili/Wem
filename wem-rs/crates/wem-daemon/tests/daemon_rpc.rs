@@ -175,8 +175,19 @@ async fn a_client_drives_the_rpc_entry_to_disk_and_is_notified_back() {
     );
 
     // ─── 工作空间与文档：落盘 + 变更通知回同一条连接 ─────────
-    let opened = client
+    // 还没初始化的文件夹：打开只读，回 -32004，不往里面写东西
+    let refused = client
         .rpc(m::WORKSPACES_OPEN, json!({ "path": project }))
+        .await;
+    assert_eq!(
+        refused["error"]["code"],
+        json!(wem_protocol::wire::jsonrpc::NOT_INITIALIZED),
+        "没初始化过的工作空间回 -32004: {refused}"
+    );
+    assert!(!project.join(".wem").exists(), "打开不往文件夹里写东西");
+
+    let opened = client
+        .rpc(m::WORKSPACES_INIT, json!({ "path": project }))
         .await;
     let workspace = opened["result"]["workspace"]["id"]
         .as_str()
@@ -221,6 +232,87 @@ async fn a_client_drives_the_rpc_entry_to_disk_and_is_notified_back() {
         read_back["result"], snapshot,
         "经同一条连接读回的就是刚落盘那一版"
     );
+
+    // 另一篇文档里用一个别的文档已经占着的块 ID：edit 的预检（与 collect 同一道检查）
+    // 拦下，回 -32602（参数问题，换个块 ID 就好），报错点名两篇文档和块 ID，不是 SQLite
+    // 的原始报错
+    let second = client
+        .rpc(
+            m::DOCUMENTS_CREATE,
+            json!({ "workspace": workspace, "title": "第二篇" }),
+        )
+        .await;
+    let second_id = second["result"]["document"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("应发回文档 id: {second}"))
+        .to_string();
+    let first_block = client
+        .rpc(
+            m::BLOCKS_INSERT,
+            json!({
+                "workspace": workspace,
+                "doc_id": doc_id,
+                "block": { "id": "p-shared", "type": "paragraph", "content": "甲的段落" },
+            }),
+        )
+        .await;
+    assert!(
+        first_block.get("error").is_none(),
+        "第一篇插块应成功: {first_block}"
+    );
+    let conflict = client
+        .rpc(
+            m::BLOCKS_INSERT,
+            json!({
+                "workspace": workspace,
+                "doc_id": second_id,
+                "block": { "id": "p-shared", "type": "paragraph", "content": "乙的段落" },
+            }),
+        )
+        .await;
+    assert_eq!(
+        conflict["error"]["code"],
+        json!(wem_protocol::wire::jsonrpc::INVALID_PARAMS),
+        "跨文档的块 ID 冲突在落盘前被预检拦下，回参数错误: {conflict}"
+    );
+    let message = conflict["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("第二篇.wemd")
+            && message.contains("第一篇.wemd")
+            && message.contains("p-shared"),
+        "报错应点名两篇文档和块 ID: {message}"
+    );
+    assert!(
+        !message.contains("UNIQUE") && !message.contains("index_blocks"),
+        "不能把 SQLite 的原始报错漏给调用方: {message}"
+    );
+
+    // 一批块一次插入：同一版落盘，顺序就是数组顺序
+    let batch = client
+        .rpc(
+            m::BLOCKS_INSERT_MANY,
+            json!({
+                "workspace": workspace,
+                "doc_id": doc_id,
+                "blocks": [
+                    { "id": "p-a", "type": "paragraph", "content": "一" },
+                    { "id": "p-b", "type": "paragraph", "content": "二" },
+                ],
+            }),
+        )
+        .await;
+    let top: Vec<&str> = batch["result"]["document"]["children"]
+        .as_array()
+        .unwrap_or_else(|| panic!("应发回新的树: {batch}"))
+        .iter()
+        .map(|block| block["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        top,
+        ["p-shared", "p-a", "p-b"],
+        "一批排在同一个位置: {batch}"
+    );
+    assert!(batch["result"]["version"].as_str().is_some());
 
     client.close().await;
     tokio::time::timeout(Duration::from_secs(10), daemon.stop())

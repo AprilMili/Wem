@@ -74,6 +74,19 @@ pub enum WorkspaceError {
     NotAFolder { path: PathBuf },
     #[error("{path} 还没有初始化成工作空间")]
     NotInitialized { path: PathBuf },
+    #[error(transparent)]
+    Missing(#[from] MissingDocument),
+    #[error("文档 {doc_id} 已经在知识库里（{path}），不用再收")]
+    AlreadyCollected { doc_id: String, path: String },
+    #[error(transparent)]
+    BlockConflict(#[from] crate::index::BlockConflict),
+    #[error("把 {from} 移进 {to} 失败: {source}")]
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("建不了 {path}: {source}")]
     CreateMeta {
         path: PathBuf,
@@ -96,4 +109,11 @@ pub enum WorkspaceError {
     Stale { doc_id: String },
     #[error(transparent)]
     Index(#[from] IndexError),
+}
+
+/// 路径上没有一篇文档（不是一个文件）。知识库里的文档和单文件文档共用这一条
+#[derive(Debug, thiserror::Error)]
+#[error("找不到 {path} 这篇文档")]
+pub struct MissingDocument {
+    pub path: PathBuf,
 }

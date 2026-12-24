@@ -113,6 +113,16 @@ fn build_hub_with_two_providers(
     harness: wem_agent::agent::sessions::harness::HarnessConfigTable,
     data_root: &Path,
 ) -> Arc<SessionRegistry> {
+    build_hub_with_two_providers_and_db(main_provider, sub_provider, harness, data_root).0
+}
+
+/// 同上，连内存库一起交回：用例要直接查登记行，或往库里埋一处写故障
+fn build_hub_with_two_providers_and_db(
+    main_provider: Arc<MockProtocol>,
+    sub_provider: Arc<MockProtocol>,
+    harness: wem_agent::agent::sessions::harness::HarnessConfigTable,
+    data_root: &Path,
+) -> (Arc<SessionRegistry>, wem_db::Db) {
     let models = |id: &str| {
         vec![wem_agent::agent::catalog::ModelInfo {
             id: id.to_string(),
@@ -159,8 +169,8 @@ fn build_hub_with_two_providers(
     .expect("装配测试用的模型登记表");
     let db = wem_agent::repo::init_memory_db();
     let tools = wem_agent::agent::tools::ToolRegistry::new();
-    Arc::new(SessionRegistry::with_db(
-        db,
+    let hub = Arc::new(SessionRegistry::with_db(
+        db.clone(),
         CatalogSnapshot {
             catalog: registry,
             ..Default::default()
@@ -172,7 +182,8 @@ fn build_hub_with_two_providers(
         tools,
         data_root,
         &data_root.join("assistant"),
-    ))
+    ));
+    (hub, db)
 }
 
 /// 一套测试用的 harness 配置：换模型、设思考档、只读两个工具、加一句角色说明
@@ -195,6 +206,33 @@ fn harness_table(
 ) -> wem_agent::agent::sessions::harness::HarnessConfigTable {
     wem_agent::agent::sessions::harness::HarnessConfigTable::new(std::collections::BTreeMap::from(
         [(name.to_string(), config)],
+    ))
+}
+
+/// 一套 harness 配置的底子：五个字段都没写（= 全部沿用主 agent），用例按需改
+fn blank_harness_config() -> wem_agent::agent::sessions::harness::HarnessConfig {
+    wem_agent::agent::sessions::harness::HarnessConfig {
+        model: None,
+        thinking: None,
+        tools: None,
+        prompt: None,
+        budget_tokens: None,
+    }
+}
+
+/// 按名字选一份具名 harness 预设（spawn_agent 的 harness 参数那条路）
+fn preset(name: &str) -> Option<wem_agent::agent::sessions::harness::HarnessSource> {
+    Some(wem_agent::agent::sessions::harness::HarnessSource::Preset(
+        name.to_string(),
+    ))
+}
+
+/// 当场给一份内联 harness 配置（spawn_agent 的 config 参数那条路），没写的字段全沿用
+fn inline(
+    config: wem_agent::agent::sessions::harness::HarnessConfig,
+) -> Option<wem_agent::agent::sessions::harness::HarnessSource> {
+    Some(wem_agent::agent::sessions::harness::HarnessSource::Inline(
+        config,
     ))
 }
 
@@ -247,7 +285,7 @@ async fn spawn_with_a_harness_config_installs_that_config_on_the_sub_agent() {
             "review the diff",
             None,
             Some("reviewer".into()),
-            Some("reviewer".into()),
+            preset("reviewer"),
         )
         .await
         .expect("按 harness 配置派发");
@@ -309,7 +347,7 @@ async fn spawn_with_an_unknown_harness_name_lists_the_available_ones() {
     let session = hub.get_session(&id).expect("session");
 
     let error = session
-        .spawn_sub_agent("check one file", None, None, Some("reviewr".into()))
+        .spawn_sub_agent("check one file", None, None, preset("reviewr"))
         .await
         .expect_err("不存在的 harness 配置必须拒");
     assert!(error.contains("reviewr"), "{error}");
@@ -348,7 +386,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     let error = session
-        .spawn_sub_agent("t", None, None, Some("wide".into()))
+        .spawn_sub_agent("t", None, None, preset("wide"))
         .await
         .expect_err("超出主 agent 可用范围必须拒");
     assert!(error.contains("send_to_main"), "{error}");
@@ -364,7 +402,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     let error = session
-        .spawn_sub_agent("t", None, None, Some("wide".into()))
+        .spawn_sub_agent("t", None, None, preset("wide"))
         .await
         .expect_err("子 agent 拿不到的工具必须拒");
     assert!(error.contains("spawn_agent"), "{error}");
@@ -392,7 +430,7 @@ async fn spawn_rejects_a_harness_config_that_widens_the_main_agents_range() {
         .expect("create session");
     let session = hub.get_session(&id).expect("session");
     let error = session
-        .spawn_sub_agent("t", None, None, Some("wide".into()))
+        .spawn_sub_agent("t", None, None, preset("wide"))
         .await
         .expect_err("预算超过主 agent 必须拒");
     assert!(error.contains("40000"), "{error}");
@@ -414,7 +452,7 @@ async fn a_harness_dispatch_leaves_its_birth_facts_on_the_sub_agent() {
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
-        .spawn_sub_agent("review the diff", None, None, Some("reviewer".into()))
+        .spawn_sub_agent("review the diff", None, None, preset("reviewer"))
         .await
         .expect("按 harness 配置派发");
 
@@ -438,6 +476,269 @@ async fn a_harness_dispatch_leaves_its_birth_facts_on_the_sub_agent() {
     assert!(
         view.context.system.contains("只读评审：只看，不改。"),
         "角色说明接在身份段后面进了 system"
+    );
+}
+
+/// 内联 config：spawn_agent 当场给一份与具名预设同形状的配置，子 agent 真按它跑——
+/// 模型落进它的设置，它的下一步解析就走在那个模型的端点上；思考档、工具名单与
+/// 角色说明和具名预设落在同一处
+#[tokio::test(flavor = "multi_thread")]
+async fn spawn_with_an_inline_config_installs_it_on_the_sub_agent() {
+    use wem_agent::agent::config::ThinkingLayer;
+
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        main_provider: _main_provider,
+        sub_provider,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::ToolCall {
+                name: "spawn_agent".into(),
+                args: serde_json::json!({
+                    "task": "review the diff",
+                    "name": "reviewer",
+                    "config": {
+                        "model": "mock-sub",
+                        "thinking": "high",
+                        "tools": ["read_file", "grep"],
+                        "prompt": "只读评审：只看，不改。",
+                        "budget_tokens": 40_000
+                    }
+                }),
+            },
+            Step::Text("派出去了".into()),
+        ],
+        vec![Step::Text("看完了".into())],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    hub.start_chat_stream(&id, "派个评审".into(), None, None, Vec::new())
+        .await
+        .expect("主 agent 起轮");
+    let results = collect_until_settled(&mut events, |update| match update {
+        AgentUpdate::ToolCallEnd { is_error, .. } => Some(is_error),
+        _ => None,
+    })
+    .await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(!results[0], "按内联 config 派发应成功");
+
+    let sub_id = first_sub_agent_id(&session).await;
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+    // 子 agent 只跑了一步，那一步落在 config 点名的模型的端点上（主 agent 在另一个端点）
+    assert_eq!(
+        sub_provider.call_count(),
+        1,
+        "子 agent 的下一步解析用的是 config 给的模型"
+    );
+
+    let roster = session.roster().await;
+    assert_eq!(
+        roster.sub_agents[0].model, "mock-sub",
+        "模型来自内联 config"
+    );
+    assert_eq!(roster.main_agent.model, "mock-main", "主 agent 不受影响");
+    assert_eq!(
+        hub.agent_snapshot(&id, &sub_id, None, 1)
+            .await
+            .expect("子 agent 快照")
+            .settings
+            .thinking,
+        Some(wem_agent_core::model::ThinkingLevel::High),
+        "thinking 落到子 agent 的设置"
+    );
+    assert_eq!(
+        roster.sub_agents[0].thinking.layer,
+        ThinkingLayer::Session,
+        "名册的思考档来自子 agent 自己的设置"
+    );
+
+    let view = session
+        .context_view(&sub_id)
+        .await
+        .expect("子 agent 上下文");
+    let mut declared: Vec<&str> = view
+        .context
+        .tool_set
+        .defs()
+        .iter()
+        .map(|def| def.name.as_str())
+        .collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        vec!["grep", "read_file", "send_to_main"],
+        "工具面就是 config 点名的那两个（回传通道照旧不受白名单裁剪）"
+    );
+    assert!(
+        view.context.system.contains("只读评审：只看，不改。"),
+        "config 的角色说明应进 system"
+    );
+}
+
+/// 内联 config 走具名预设同一套校验：模型没注册、工具越出主 agent 的可用范围、子 agent
+/// 拿不到的工具、预算写 0、预算比主 agent 宽，各自当场拒，点名是哪一项、出在 config
+/// 这一份；拒了就不造出成员
+#[tokio::test]
+async fn spawn_rejects_an_inline_config_that_widens_the_main_agents_range() {
+    use wem_agent::agent::sessions::harness::HarnessConfig;
+
+    let provider = Arc::new(MockProtocol::new(Vec::new()));
+    let data_root = data_root();
+    let hub = build_hub_with_models(
+        provider.clone(),
+        &["mock-1", "mock-2"],
+        None,
+        Default::default(),
+        Default::default(),
+        data_root.path(),
+    );
+    let (_dir, dir) = work_dir();
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+
+    for (config, expected) in [
+        (
+            HarnessConfig {
+                model: Some("ghost-model".into()),
+                ..blank_harness_config()
+            },
+            vec!["ghost-model", "mock-1"],
+        ),
+        (
+            HarnessConfig {
+                tools: Some(vec!["send_to_main".into()]),
+                ..blank_harness_config()
+            },
+            vec!["send_to_main", "超出主 agent 的可用范围"],
+        ),
+        (
+            HarnessConfig {
+                tools: Some(vec!["spawn_agent".into()]),
+                ..blank_harness_config()
+            },
+            vec!["spawn_agent", "子 agent 拿不到"],
+        ),
+        (
+            HarnessConfig {
+                budget_tokens: Some(0),
+                ..blank_harness_config()
+            },
+            vec!["budget_tokens=0"],
+        ),
+    ] {
+        let error = session
+            .spawn_sub_agent("t", None, None, inline(config))
+            .await
+            .expect_err("越界的内联 config 必须拒");
+        for expected in expected {
+            assert!(error.contains(expected), "要点名「{expected}」：{error}");
+        }
+        assert!(
+            error.contains("「config」"),
+            "报错要说清出在内联 config 这一份：{error}"
+        );
+    }
+    assert!(
+        session.roster().await.sub_agents.is_empty(),
+        "四次拒都没造出成员"
+    );
+
+    // 预算：主 agent 一万，config 写四万——只能更紧，不能更宽
+    let id = hub
+        .create_session(wem_agent::agent::config::AgentRecord {
+            settings: wem_agent::agent::config::SessionAgentSettings {
+                model: "mock-1".to_string(),
+                ..Default::default()
+            },
+            birth: wem_agent::agent::config::BirthRecord {
+                working_dir: dir.clone(),
+                budget_tokens: Some(10_000),
+                ..Default::default()
+            },
+        })
+        .expect("create session");
+    let session = hub.get_session(&id).expect("session");
+    let error = session
+        .spawn_sub_agent(
+            "t",
+            None,
+            None,
+            inline(HarnessConfig {
+                budget_tokens: Some(40_000),
+                ..blank_harness_config()
+            }),
+        )
+        .await
+        .expect_err("预算超过主 agent 必须拒");
+    assert!(
+        error.contains("40000") && error.contains("10000"),
+        "两边的预算都要点名：{error}"
+    );
+    assert!(
+        session.roster().await.sub_agents.is_empty(),
+        "五次拒都没造出成员"
+    );
+    assert_eq!(provider.call_count(), 0, "没有成员出生，模型一次都不该被调");
+}
+
+/// harness 与 config 同时给：参数错当场退回，不造出成员——两处同形状的配置说不清
+/// 哪一份该赢
+#[tokio::test(flavor = "multi_thread")]
+async fn spawn_with_both_a_harness_name_and_an_inline_config_is_refused() {
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        main_provider: _main_provider,
+        sub_provider,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::ToolCall {
+                name: "spawn_agent".into(),
+                args: serde_json::json!({
+                    "task": "review the diff",
+                    "harness": "worker-harness",
+                    "config": { "model": "mock-sub" }
+                }),
+            },
+            Step::Text("换一个再来".into()),
+        ],
+        Vec::new(),
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    hub.start_chat_stream(&id, "派个评审".into(), None, None, Vec::new())
+        .await
+        .expect("主 agent 起轮");
+    let results = tool_results_until_settled(&mut events).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    let (is_error, result) = results
+        .into_iter()
+        .next()
+        .expect("主 agent 应调过 spawn_agent");
+    assert!(is_error, "两个参数同时给是参数错：{result}");
+    assert!(
+        result.contains("harness") && result.contains("config") && result.contains("只能给一个"),
+        "错误要点名两个参数：{result}"
+    );
+    assert!(
+        session.roster().await.sub_agents.is_empty(),
+        "拒了就不该造出成员"
+    );
+    assert_eq!(
+        sub_provider.call_count(),
+        0,
+        "子 agent 没出生，它的模型一次都不该被调"
     );
 }
 
@@ -549,6 +850,492 @@ async fn switching_to_a_smaller_model_announces_the_new_context_budget_at_once()
     assert_eq!(report.budget_tokens, 32_000, "报告里的预算按新窗口算");
 }
 
+/// agent_configure 改一个正在跑的子 agent 的模型与思考档：正在跑的那一步照旧按旧模型
+/// 跑完，下一步的模型调用才落在新的模型上（当前步跑完才切）；名册的模型与思考档两栏
+/// 在改完的这一刻就跟着变
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_configure_switches_a_running_sub_agent_from_its_next_step() {
+    use wem_agent::agent::config::ThinkingLayer;
+    use wem_agent_core::model::ThinkingLevel;
+
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        main_provider: _main_provider,
+        sub_provider,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::ToolCall {
+                name: "agent_configure".into(),
+                args: serde_json::json!({
+                    "target": "worker",
+                    "model": "mock-main",
+                    "thinking": "high"
+                }),
+            },
+            Step::Text("换好了".into()),
+        ],
+        vec![
+            // 第一步卡在闸门上：它正跑着的时候主 agent 来改设置
+            Step::HeldToolCall {
+                name: "source_list".into(),
+                args: serde_json::json!({}),
+            },
+            Step::Text("换过模型之后的这一步".into()),
+        ],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            preset("worker-harness"),
+        )
+        .await
+        .expect("spawn sub agent");
+    let mut sub_events = hub
+        .subscribe_agent_events(&id, &sub_id)
+        .await
+        .expect("sub agent event stream");
+    // 第一步的模型调用已经发出、卡在闸门上：这一步正在跑
+    wait_for_calls(&sub_provider, 1, "子 agent 的第一步没发出去").await;
+
+    hub.start_chat_stream(&id, "给 worker 换个模型".into(), None, None, Vec::new())
+        .await
+        .expect("主 agent 起轮");
+    let results = tool_results_until_settled(&mut events).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        !results[0].0,
+        "agent_configure 应执行成功：{}",
+        results[0].1
+    );
+
+    // 名册在改完的这一刻就跟着变，不等下一轮
+    let roster = session.roster().await;
+    let row = &roster.sub_agents[0];
+    assert_eq!(row.model, "mock-main", "名册的模型栏跟随");
+    assert_eq!(row.thinking.requested, ThinkingLevel::High);
+    assert_eq!(row.thinking.layer, ThinkingLayer::Session);
+
+    // 放行第一步：它照旧按旧模型跑完；下一步的模型调用才落在新的模型上
+    sub_provider.release_held_step();
+    let models = collect_until_settled(&mut sub_events, |update| match update {
+        AgentUpdate::UsageReported { model, .. } => Some(model),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        models,
+        ["mock-sub", "mock-main"],
+        "正在跑的那一步用旧模型，下一步用新模型"
+    );
+    assert_eq!(
+        sub_provider.call_count(),
+        1,
+        "旧模型的端点在换过之后一次都没再被调"
+    );
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+}
+
+/// agent_configure 的四种拒绝，错误都点名：什么都不给、目标不存在、目标写的是主 agent、
+/// 模型没注册；谁的设置都没被改
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_configure_refuses_calls_that_change_nothing_or_name_the_wrong_target() {
+    let configure = |args: serde_json::Value| Step::ToolCall {
+        name: "agent_configure".into(),
+        args,
+    };
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        main_provider: _main_provider,
+        sub_provider,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            configure(serde_json::json!({ "target": "worker" })),
+            configure(serde_json::json!({ "target": "nobody", "model": "mock-main" })),
+            configure(serde_json::json!({ "target": "main", "model": "mock-main" })),
+            Step::Text("都没改成".into()),
+            // 连续失败保护数到 4 就停轮：第四种拒放到下一轮
+            configure(serde_json::json!({ "target": "worker", "model": "ghost-model" })),
+            Step::Text("这个也没改成".into()),
+        ],
+        // 子 agent 的第一步卡在闸门上：主 agent 跑完这些调用之前它不会回待机，
+        // 回待机的通知也就不会抢在前面把主 agent 叫起来
+        vec![Step::HeldToolCall {
+            name: "source_list".into(),
+            args: serde_json::json!({}),
+        }],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            preset("worker-harness"),
+        )
+        .await
+        .expect("spawn sub agent");
+    wait_for_calls(&sub_provider, 1, "子 agent 的第一步没发出去").await;
+
+    hub.start_chat_stream(&id, "改几个设置".into(), None, None, Vec::new())
+        .await
+        .expect("主 agent 起轮");
+    let mut results = tool_results_until_settled(&mut events).await;
+    hub.start_chat_stream(&id, "再改一个".into(), None, None, Vec::new())
+        .await
+        .expect("主 agent 第二次起轮");
+    results.extend(tool_results_until_settled(&mut events).await);
+    sub_provider.release_held_step();
+
+    assert_eq!(results.len(), 4, "{results:?}");
+    for (index, expected) in ["至少给", "nobody", "只能改子 agent", "ghost-model"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            results[index].0,
+            "第 {index} 次应被拒：{:?}",
+            results[index]
+        );
+        assert!(
+            results[index].1.contains(expected),
+            "第 {index} 次要点名「{expected}」：{:?}",
+            results[index]
+        );
+    }
+
+    let roster = session.roster().await;
+    assert_eq!(
+        roster.sub_agents[0].model, "mock-sub",
+        "子 agent 的设置没被改"
+    );
+    assert_eq!(
+        roster.main_agent.model, "mock-main",
+        "主 agent 的设置没被改"
+    );
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle,
+        "放行后它照旧收尾"
+    );
+}
+
+/// agent_configure 只属于主 agent：子 agent 的出生名单里没有它，子 agent 调它拿到的是
+/// 「没有这个工具」的拒绝结果，自己的模型没被改
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sub_agent_cannot_call_agent_configure() {
+    let TwoModelRig {
+        hub,
+        id,
+        events: _events,
+        main_provider: _main_provider,
+        sub_provider,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        Vec::new(),
+        vec![
+            Step::ToolCall {
+                name: "agent_configure".into(),
+                args: serde_json::json!({ "target": "worker", "model": "mock-main" }),
+            },
+            Step::Text("没改成".into()),
+        ],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            preset("worker-harness"),
+        )
+        .await
+        .expect("spawn sub agent");
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+
+    let results = recorded_tool_results(&session, &sub_id).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        results[0].0,
+        "子 agent 调 agent_configure 应被拒：{}",
+        results[0].1
+    );
+    assert!(
+        results[0].1.contains("agent_configure"),
+        "拒绝要点名它想调的工具：{}",
+        results[0].1
+    );
+    assert_eq!(
+        session.roster().await.sub_agents[0].model,
+        "mock-sub",
+        "子 agent 的模型没被改"
+    );
+    assert_eq!(
+        sub_provider.call_count(),
+        2,
+        "子 agent 照旧在自己的模型上跑完两步"
+    );
+}
+
+/// 休眠的子 agent 照样改得了：设置写进它的登记行，唤醒重建运行时读的就是这一份——
+/// 接着干的那一轮已经在新模型上
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_configure_reaches_a_hibernated_sub_agent_through_its_registration_row() {
+    use wem_agent::agent::config::ThinkingLayer;
+    use wem_agent_core::model::ThinkingLevel;
+
+    let TwoModelRig {
+        hub,
+        id,
+        events: _events,
+        main_provider: _main_provider,
+        sub_provider,
+        _data_root,
+        _work_dir,
+    } = two_model_session(Vec::new(), vec![Step::Text("第一轮干完了".into())]).await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            preset("worker-harness"),
+        )
+        .await
+        .expect("spawn sub agent");
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+    // 空闲超时设成 0：它立刻符合休眠条件，运行时被换出内存
+    session.hibernate_idle_sub_agents(Duration::ZERO).await;
+    assert_eq!(
+        session.roster().await.sub_agents[0].status,
+        RosterStatus::Hibernated
+    );
+    let mut sub_events = hub
+        .subscribe_agent_events(&id, &sub_id)
+        .await
+        .expect("休眠成员的事件流仍在");
+
+    session
+        .configure_sub_agent(
+            "worker",
+            Some("mock-main".into()),
+            Some(ThinkingLevel::High),
+        )
+        .await
+        .expect("改休眠成员的设置");
+    let row = &session.roster().await.sub_agents[0];
+    assert_eq!(row.model, "mock-main", "名册的模型栏跟随");
+    assert_eq!(row.thinking.layer, ThinkingLayer::Session);
+
+    // 唤醒重建运行时读的是登记行：接着干的这一轮已经在新模型上
+    session
+        .send_to_sub_agent(&sub_id, "接着干")
+        .await
+        .expect("唤醒休眠成员");
+    let models = collect_until_settled(&mut sub_events, |update| match update {
+        AgentUpdate::UsageReported { model, .. } => Some(model),
+        _ => None,
+    })
+    .await;
+    assert_eq!(models, ["mock-main"], "唤醒后的第一步按登记行里的设置解析");
+    assert_eq!(
+        sub_provider.call_count(),
+        1,
+        "旧模型的端点只有休眠前那一轮那一次"
+    );
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+}
+
+/// 模型与思考档一次写下：设置表、登记行、名册三处是同一份，换模型的额度广播只有一次
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_configure_writes_model_and_thinking_in_one_step() {
+    use wem_agent::agent::config::ThinkingLayer;
+    use wem_agent_core::model::ThinkingLevel;
+
+    let (
+        TwoModelRig {
+            hub,
+            id,
+            events: _events,
+            main_provider: _main_provider,
+            sub_provider,
+            _data_root,
+            _work_dir,
+        },
+        db,
+    ) = two_model_session_with_db(Vec::new(), vec![Step::Text("好".into())]).await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            preset("worker-harness"),
+        )
+        .await
+        .expect("spawn sub agent");
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+    let mut sub_events = hub
+        .subscribe_agent_events(&id, &sub_id)
+        .await
+        .expect("成员的事件流");
+
+    session
+        .configure_sub_agent(
+            "worker",
+            Some("mock-main".into()),
+            Some(ThinkingLevel::High),
+        )
+        .await
+        .expect("一步改两项");
+
+    let row = &session.roster().await.sub_agents[0];
+    assert_eq!(row.model, "mock-main", "名册读的是活设置表");
+    assert_eq!(
+        (row.thinking.requested, row.thinking.layer),
+        (ThinkingLevel::High, ThinkingLayer::Session)
+    );
+    let record = registered_record(&db, &sub_id);
+    assert_eq!(record.settings.model, "mock-main", "登记行与设置表同一份");
+    assert_eq!(record.settings.thinking, Some(ThinkingLevel::High));
+    assert_eq!(
+        context_changes_until(&mut sub_events, Duration::from_millis(300)).await,
+        1,
+        "换了模型推进一次额度，两项合一次写也只广播一次"
+    );
+    assert_eq!(sub_provider.call_count(), 1, "改设置不起轮");
+}
+
+/// 第二项写不进库时第一项也不能生效：登记行、设置表、名册都停在改前，额度不广播。
+/// 故障埋在库里——带 high 思考档的登记行一律拒写；分两步写时第一步能过、第二步被拒，
+/// 模型就单独生效了
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_thinking_write_leaves_the_model_untouched_and_broadcasts_nothing() {
+    use wem_agent_core::model::ThinkingLevel;
+
+    let (
+        TwoModelRig {
+            hub,
+            id,
+            events: _events,
+            main_provider: _main_provider,
+            sub_provider: _sub_provider,
+            _data_root,
+            _work_dir,
+        },
+        db,
+    ) = two_model_session_with_db(Vec::new(), vec![Step::Text("好".into())]).await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "干一件小事",
+            None,
+            Some("worker".into()),
+            preset("worker-harness"),
+        )
+        .await
+        .expect("spawn sub agent");
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle
+    );
+    let mut sub_events = hub
+        .subscribe_agent_events(&id, &sub_id)
+        .await
+        .expect("成员的事件流");
+    db.with_connection(|conn| {
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_high_thinking BEFORE UPDATE OF config ON agents
+             WHEN NEW.config LIKE '%\"thinking\":\"high\"%'
+             BEGIN SELECT RAISE(ABORT, 'thinking refused'); END",
+        )
+        .expect("埋一处写故障");
+    });
+
+    let error = session
+        .configure_sub_agent(
+            "worker",
+            Some("mock-main".into()),
+            Some(ThinkingLevel::High),
+        )
+        .await
+        .expect_err("思考档写不进库，整次都要报错");
+    assert!(error.contains("thinking refused"), "{error}");
+
+    let row = &session.roster().await.sub_agents[0];
+    assert_eq!(
+        row.model, "mock-sub",
+        "思考档没写成，模型也不能单独生效（设置表）"
+    );
+    let record = registered_record(&db, &sub_id);
+    assert_eq!(record.settings.model, "mock-sub", "登记行同样没动");
+    assert_eq!(record.settings.thinking, None);
+    assert_eq!(
+        context_changes_until(&mut sub_events, Duration::from_millis(300)).await,
+        0,
+        "整次失败就没有新额度可广播"
+    );
+}
+
+/// 一个成员的登记行（agents.config 那段 JSON 解回 AgentRecord）
+fn registered_record(db: &wem_db::Db, agent_id: &str) -> wem_agent::agent::config::AgentRecord {
+    let config = db.with_connection(|conn| {
+        conn.query_row(
+            "SELECT config FROM agents WHERE id = ?1",
+            [agent_id],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("登记行在")
+    });
+    serde_json::from_str(&config).expect("登记行是 AgentRecord 的 JSON")
+}
+
+/// 在上限内数成员流上的 ContextChanged 条数（等满上限：没有第二条也是结论）
+async fn context_changes_until(
+    events: &mut tokio::sync::broadcast::Receiver<
+        wem_agent::agent::events::event_stream::SequencedUpdate,
+    >,
+    limit: Duration,
+) -> usize {
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut changes = 0;
+    while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv()).await {
+        if matches!(event.update, AgentUpdate::ContextChanged { .. }) {
+            changes += 1;
+        }
+    }
+    changes
+}
+
 #[tokio::test]
 async fn sub_agent_sends_complete_report_through_send_to_main() {
     let report = format!(
@@ -584,7 +1371,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
             "inspect and report",
             None,
             Some("reporter".into()),
-            Some("worker-harness".into()),
+            preset("worker-harness"),
         )
         .await
         .expect("spawn sub agent");
@@ -667,7 +1454,7 @@ async fn a_finished_sub_agent_reports_standby_and_wakes_main() {
             "干一件小事",
             None,
             Some("worker".into()),
-            Some("worker-harness".into()),
+            preset("worker-harness"),
         )
         .await
         .expect("spawn sub agent");
@@ -735,7 +1522,7 @@ async fn releasing_a_sub_agent_reports_released_without_a_payload() {
             "干一件小事",
             None,
             Some("worker".into()),
-            Some("worker-harness".into()),
+            preset("worker-harness"),
         )
         .await
         .expect("spawn sub agent");
@@ -903,7 +1690,7 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
         // 主 agent 调 stop_sub_agent 打断它（按名字寻址）
         Step::ToolCall {
             name: "stop_sub_agent".into(),
-            args: serde_json::json!({ "agent_id": "worker" }),
+            args: serde_json::json!({ "target": "worker" }),
         },
         Step::Text("已打断".into()),
         // 通知把主 agent 再叫起来时的收尾（多给两步，别让脚本见底）
@@ -958,7 +1745,7 @@ async fn parent_stops_a_running_sub_agent_and_it_stays_usable() {
             "干一件很久的活",
             None,
             Some("worker".into()),
-            Some("slow-worker".into()),
+            preset("slow-worker"),
         )
         .await
         .expect("spawn sub agent");
@@ -1160,10 +1947,18 @@ struct TwoModelRig {
 }
 
 async fn two_model_session(main_steps: Vec<Step>, sub_steps: Vec<Step>) -> TwoModelRig {
+    two_model_session_with_db(main_steps, sub_steps).await.0
+}
+
+/// 同上，连内存库一起交回（见 build_hub_with_two_providers_and_db）
+async fn two_model_session_with_db(
+    main_steps: Vec<Step>,
+    sub_steps: Vec<Step>,
+) -> (TwoModelRig, wem_db::Db) {
     let data_root = data_root();
     let main_provider = Arc::new(MockProtocol::new(main_steps));
     let sub_provider = Arc::new(MockProtocol::new(sub_steps));
-    let hub = build_hub_with_two_providers(
+    let (hub, db) = build_hub_with_two_providers_and_db(
         main_provider.clone(),
         sub_provider.clone(),
         harness_table(
@@ -1192,15 +1987,18 @@ async fn two_model_session(main_steps: Vec<Step>, sub_steps: Vec<Step>) -> TwoMo
         })
         .expect("create session");
     let events = session_events(&hub, &id);
-    TwoModelRig {
-        hub,
-        id,
-        events,
-        main_provider,
-        sub_provider,
-        _data_root: data_root,
-        _work_dir: _dir,
-    }
+    (
+        TwoModelRig {
+            hub,
+            id,
+            events,
+            main_provider,
+            sub_provider,
+            _data_root: data_root,
+            _work_dir: _dir,
+        },
+        db,
+    )
 }
 
 /// 等成员在名册上落回待机；到期限还没到就带着当前状态返回，由调用方断言
@@ -1273,7 +2071,7 @@ async fn a_run_continued_by_the_queue_still_settles_the_member_back_to_standby()
             "干一件很久的活",
             None,
             Some("worker".into()),
-            Some("worker-harness".into()),
+            preset("worker-harness"),
         )
         .await
         .expect("spawn sub agent");
@@ -1357,7 +2155,7 @@ async fn interrupting_waits_for_the_continued_run_instead_of_a_stale_handle() {
             "干一件很久的活",
             None,
             Some("worker".into()),
-            Some("worker-harness".into()),
+            preset("worker-harness"),
         )
         .await
         .expect("spawn sub agent");
@@ -1505,6 +2303,97 @@ fn session_events(
     hub.get_event_sender(id)
         .expect("session events")
         .subscribe()
+}
+
+/// 收一个成员事件流上直到 RunSettled 的更新，留下调用方要的那几样（其余丢弃）
+async fn collect_until_settled<T>(
+    events: &mut tokio::sync::broadcast::Receiver<
+        wem_agent::agent::events::event_stream::SequencedUpdate,
+    >,
+    mut keep: impl FnMut(AgentUpdate) -> Option<T>,
+) -> Vec<T> {
+    let mut kept = Vec::new();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(15), events.recv())
+            .await
+            .expect("事件通道超时（应为 RunSettled 收口）")
+            .expect("广播通道关闭");
+        match event.update {
+            AgentUpdate::RunSettled { .. } => return kept,
+            update => kept.extend(keep(update)),
+        }
+    }
+}
+
+/// 一个成员这一轮的工具调用结果，按先后：(是否出错, 结果正文)
+async fn tool_results_until_settled(
+    events: &mut tokio::sync::broadcast::Receiver<
+        wem_agent::agent::events::event_stream::SequencedUpdate,
+    >,
+) -> Vec<(bool, String)> {
+    collect_until_settled(events, |update| match update {
+        AgentUpdate::ToolCallEnd {
+            result_summary,
+            is_error,
+            ..
+        } => Some((is_error, result_summary)),
+        _ => None,
+    })
+    .await
+}
+
+/// 一个成员的消息记录里全部工具结果，按先后：(是否出错, 正文)。成员一出生就在跑，
+/// 事后才订阅它的事件流会漏掉前几步——消息记录是确定的那一份
+async fn recorded_tool_results(
+    session: &wem_agent::agent::sessions::session::Session,
+    agent_id: &str,
+) -> Vec<(bool, String)> {
+    use wem_agent::repo::session_repo::HistoryEntry;
+    use wem_agent_core::model::vocabulary::ContentBlock;
+
+    let text_of = |blocks: &[ContentBlock]| {
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    session
+        .agent_history(agent_id, None, 100)
+        .await
+        .expect("读成员的消息记录")
+        .entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            HistoryEntry::Message { message, .. } => Some(message),
+            _ => None,
+        })
+        .flat_map(|message| message.content().to_vec())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                content, is_error, ..
+            } => Some((is_error, text_of(&content))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 等名册上出现第一个子 agent，交回它的 id（主 agent 经工具派发的用例拿不到返回值）
+async fn first_sub_agent_id(session: &wem_agent::agent::sessions::session::Session) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(row) = session.roster().await.sub_agents.into_iter().next() {
+            return row.id;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "主 agent 没派出子 agent"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// 等手动压缩的结果事件：成功是 SystemNotice，失败是 Error（带原因）。
@@ -2284,15 +3173,17 @@ async fn duplicate_request_id_is_delivered_once() {
 }
 
 /// 子 agent 在等后台任务时可以结束本轮并回 Idle：完成通知随后会把它唤醒继续，
-/// 不用轮询 task_output 或反复设 timer
+/// 不用轮询 task_output 或反复设 timer。
+/// 等任务的待机不是结束：这一轮收尾不报「已回待机」（报了的话，之后每次任务
+/// 唤醒 → 收尾都再报一条）；任务完成叫醒它的那一轮收尾时任务已清空，才报那一条
 #[tokio::test(flavor = "multi_thread")]
 async fn sub_agent_may_end_run_while_waiting_on_background_task() {
     let TwoModelRig {
         hub,
         id,
+        mut events,
         sub_provider,
         main_provider,
-        events: _,
         _data_root,
         _work_dir,
     } = two_model_session(
@@ -2307,16 +3198,19 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
                 args: serde_json::json!({
                     "command": if cfg!(windows) {
                         // 纯 Start-Sleep 会被工具层的「纯等待检查」拒掉（那是反面用法），
-                        // 用循环表达「真在跑的长任务」
-                        "1..5 | ForEach-Object { Start-Sleep -Seconds 1 }"
+                        // 用循环表达「真在跑的长任务」。跑得够久，让第一轮收尾与下面的
+                        // 标记栏杆先落地，任务完成不会撞进负断言
+                        "1..6 | ForEach-Object { Start-Sleep -Seconds 1 }"
                     } else {
-                        "for i in $(seq 1 5); do sleep 1; done"
+                        "for i in $(seq 1 6); do sleep 1; done"
                     },
                     "description": "长时间构建",
                     "run_in_background": true
                 }),
             },
             Step::Text("后台任务已启动，等它跑完".into()),
+            // 续跑那一轮先睡再回：它的收尾被挡在下面的负断言之后，不与第一轮的通知混淆
+            Step::Sleep(Duration::from_secs(2), "后台任务跑完了".into()),
         ],
     )
     .await;
@@ -2326,7 +3220,7 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
             "跑一次构建并汇报",
             None,
             Some("builder".into()),
-            Some("worker-harness".into()),
+            preset("worker-harness"),
         )
         .await
         .expect("spawn sub agent");
@@ -2362,8 +3256,259 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
         2,
         "脚本两步跑完就收尾，不多起一轮"
     );
-    wait_for_calls(&main_provider, 1, "回待机通知应叫醒主 agent").await;
+
+    // 名册照旧：idle，但名下还有 1 个任务在跑
+    let row = session
+        .roster()
+        .await
+        .sub_agents
+        .into_iter()
+        .find(|e| e.id == sub_id)
+        .expect("子 agent 应留在成员表");
+    assert_eq!(row.running_tasks, 1, "等任务的 idle 在名册上带任务数");
+
+    // 明确栏杆：让子 agent 给主 agent 发一条走同一通知泵的标记，等它到主 agent 事件流上。
+    // 通知泵先到先出：第一轮收尾若误发了「已回待机」，它必排在标记之前
+    let premature = standby_before_marker(&session, &sub_id, &mut events, "第一轮收尾的标记").await;
+    assert!(
+        premature.is_empty(),
+        "等后台任务的待机不是结束，主 agent 不该收到「已回待机」：{premature:?}"
+    );
+    wait_for_calls(&main_provider, 1, "标记通知应叫醒主 agent").await;
+
+    // 任务完成叫醒它续跑（第三次模型调用是凭据）。续跑那一轮的模型还在睡，它自己的
+    // 收尾没有发生：此刻主 agent 流上若有第二条「已回待机」，只能是第一轮收尾发的
+    wait_for_calls(&sub_provider, 3, "任务完成应叫醒子 agent 续跑").await;
+    assert_eq!(
+        main_provider.call_count(),
+        1,
+        "到这里只有标记叫醒过主 agent，续跑还没收尾，不该有第二条待机通知"
+    );
+
+    // 续跑那一轮结束：任务已清空，这一回才报待机
+    let mut standby_text = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline && standby_text.is_none() {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        if let wem_agent::agent::events::AgentUpdate::InputQueued { text, origin, .. } =
+            event.expect("event channel open").update
+            && origin.kind == "sub_agent"
+            && text.contains("已回待机")
+        {
+            standby_text = Some(text);
+        }
+    }
+    assert!(
+        standby_text.is_some(),
+        "续跑那一轮结束、任务已清空：主 agent 应收到「已回待机」"
+    );
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle,
+        "续跑那一轮结束后成员应回待机"
+    );
+    assert_eq!(sub_provider.call_count(), 3, "续跑一轮跑完就收尾，不再起轮");
+    let row = session
+        .roster()
+        .await
+        .sub_agents
+        .into_iter()
+        .find(|e| e.id == sub_id)
+        .expect("子 agent 应留在成员表");
+    assert_eq!(row.running_tasks, 0, "任务清空后的 idle 才是真空闲");
+    wait_for_calls(&main_provider, 2, "真正的回待机通知应叫醒主 agent").await;
 
     // 收尾：销毁会话才能真正取消子 agent 的后台命令（abort 只取消主 agent 当前轮，碰不到它）
     assert!(hub.destroy_session(&id).await, "会话应可销毁");
+}
+
+/// 等任务的待机押在「任务完成会叫醒它」上；用户在面板上终止那个任务时这条假设不成立：
+/// 取消不产生完成通知（executor 与 pty 的取消分支都只落 Cancelled），没人叫醒成员，
+/// 它上一轮收尾时压下的那条「已回待机」就永远不发。终止的一方是唯一知道「这个任务
+/// 正在被拿走」的地方：成员已回待机、名下没有别的任务时，由它补发
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_whose_last_task_was_terminated_still_reports_standby() {
+    let TwoModelRig {
+        hub,
+        id,
+        mut events,
+        sub_provider,
+        main_provider,
+        _data_root,
+        _work_dir,
+    } = two_model_session(
+        vec![
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+            Step::Text("知道了".into()),
+        ],
+        vec![
+            Step::ToolCall {
+                name: "shell_exec".into(),
+                args: serde_json::json!({
+                    "command": if cfg!(windows) {
+                        "1..60 | ForEach-Object { Start-Sleep -Seconds 1 }"
+                    } else {
+                        "for i in $(seq 1 60); do sleep 1; done"
+                    },
+                    "description": "长时间构建",
+                    "run_in_background": true
+                }),
+            },
+            Step::Text("后台任务已启动，等它跑完".into()),
+        ],
+    )
+    .await;
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent(
+            "跑一次构建并汇报",
+            None,
+            Some("builder".into()),
+            preset("worker-harness"),
+        )
+        .await
+        .expect("spawn sub agent");
+
+    // 起点同上一条用例：脚本两步跑完、成员 idle、名下一个任务在跑、没有待机通知
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (status, running) = loop {
+        let roster = session.roster().await;
+        let entry = roster
+            .sub_agents
+            .iter()
+            .find(|e| e.id == sub_id)
+            .expect("子 agent 应留在成员表");
+        let ran = sub_provider.call_count() >= 2;
+        if (ran && entry.status == RosterStatus::Idle) || tokio::time::Instant::now() >= deadline {
+            break (entry.status, (ran, entry.running_tasks));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        (status, running),
+        (RosterStatus::Idle, (true, 1)),
+        "脚本两步跑完、成员 idle、名下一个任务在跑"
+    );
+    // 明确栏杆：标记通知走同一条通知泵，等它到主 agent 事件流上；第一轮收尾若误发了
+    // 「已回待机」，必已排在标记之前送到
+    let premature = standby_before_marker(&session, &sub_id, &mut events, "终止前的标记").await;
+    assert!(
+        premature.is_empty(),
+        "任务还在跑：这一轮收尾不报待机：{premature:?}"
+    );
+    wait_for_calls(&main_provider, 1, "标记通知应叫醒主 agent").await;
+    assert_eq!(
+        main_provider.call_count(),
+        1,
+        "终止前只有标记叫醒过主 agent"
+    );
+
+    // 用户在面板上终止成员的那个任务：停止入口生效，任务落 Cancelled、名下清空
+    let task_id = session
+        .roster()
+        .await
+        .tasks
+        .into_iter()
+        .find(|task| task.agent_id.as_deref() == Some(sub_id.as_str()))
+        .expect("成员的任务行")
+        .id;
+    assert!(
+        session
+            .terminate_task(&task_id)
+            .await
+            .expect("终止成员的任务"),
+        "任务还在跑，停止入口应生效"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let running = session
+            .roster()
+            .await
+            .sub_agents
+            .iter()
+            .find(|e| e.id == sub_id)
+            .expect("子 agent 应留在成员表")
+            .running_tasks;
+        if running == 0 || tokio::time::Instant::now() >= deadline {
+            assert_eq!(running, 0, "终止后成员名下应清空");
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        standby_notice_within(&mut events, Duration::from_secs(10))
+            .await
+            .is_some(),
+        "任务被终止、没有完成通知叫醒它：待机通知要补上，否则主 agent 永远等不到"
+    );
+    assert_eq!(
+        wait_for_standby(&session, &sub_id).await,
+        RosterStatus::Idle,
+        "成员仍在待机"
+    );
+    assert_eq!(
+        sub_provider.call_count(),
+        2,
+        "补的是通知，不叫醒成员再跑一轮"
+    );
+    wait_for_calls(&main_provider, 2, "补发的待机通知应叫醒主 agent").await;
+
+    assert!(hub.destroy_session(&id).await, "会话应可销毁");
+}
+
+/// 主 agent 事件流上等到下一条「已回待机」（其余更新丢弃）；上限内没等到交回 None
+async fn standby_notice_within(
+    events: &mut tokio::sync::broadcast::Receiver<
+        wem_agent::agent::events::event_stream::SequencedUpdate,
+    >,
+    limit: Duration,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv()).await {
+        if let AgentUpdate::InputQueued { text, origin, .. } = event.update
+            && origin.kind == "sub_agent"
+            && text.contains("已回待机")
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// 让子 agent 给主 agent 发一条走同一通知泵的标记，等它出现在主 agent 事件流上。
+/// 通知泵先到先出：交回标记之前收到的「已回待机」文本（空 = 标记之前没有误发）
+async fn standby_before_marker(
+    session: &std::sync::Arc<wem_agent::agent::sessions::session::Session>,
+    sub_id: &str,
+    events: &mut tokio::sync::broadcast::Receiver<
+        wem_agent::agent::events::event_stream::SequencedUpdate,
+    >,
+    marker: &str,
+) -> Vec<String> {
+    session
+        .sub_send_to_main(sub_id, marker)
+        .await
+        .expect("子 agent 应能给主 agent 发标记");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut standby = Vec::new();
+    loop {
+        let event = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("标记通知应在时限内到达主 agent 事件流")
+            .expect("事件通道开着");
+        if let AgentUpdate::InputQueued { text, origin, .. } = event.update
+            && origin.kind == "sub_agent"
+        {
+            if text.contains(marker) {
+                return standby;
+            }
+            if text.contains("已回待机") {
+                standby.push(text);
+            }
+        }
+    }
 }

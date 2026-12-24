@@ -6,21 +6,24 @@ use wem_agent_core::agent::runtime::{AgentProfile, PromptText};
 use crate::agent::assembly::{birth_refusal, warn_findings};
 use crate::agent::catalog::snapshot::CatalogSnapshot;
 use crate::agent::config::{AgentRecord, BirthRecord, SessionAgentSettings};
-use crate::agent::sessions::birth_check::{BirthCheckInput, BirthKind, HarnessPreset, birth_check};
-use crate::agent::sessions::harness::{self, MainScope};
+use crate::agent::sessions::birth_check::{BirthCheckInput, BirthKind, HarnessScope, birth_check};
+use crate::agent::sessions::harness::{
+    self, HarnessConfig, HarnessSource, INLINE_CONFIG_NAME, MainScope, NamedHarness,
+};
 
 impl Session {
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
     /// 任务指令作为初始上下文注入（一条用户消息）。
     /// name：主 agent 给的可读标签（展示 + 寻址）；空 = 无名。本会话内唯一
-    /// harness：按名读一份 harness 配置来装这个子 agent；None = 从主 agent 的配置派生
+    /// harness：这次用哪一份 harness 配置装这个子 agent（具名预设或内联配置）；
+    /// None = 从主 agent 的配置派生
     pub async fn spawn_sub_agent(
         self: &Arc<Self>,
         task: &str,
         tools_override: Option<Vec<String>>,
         name: Option<String>,
-        harness: Option<String>,
+        harness: Option<HarnessSource>,
     ) -> Result<String, String> {
         self.spawn_sub_agent_with(
             crate::agent::sessions::agent_tools::SpawnOrigin::Fresh,
@@ -38,7 +41,7 @@ impl Session {
         task: &str,
         tools_override: Option<Vec<String>>,
         name: Option<String>,
-        harness: Option<String>,
+        harness: Option<HarnessSource>,
     ) -> Result<String, String> {
         self.spawn_sub_agent_with(
             crate::agent::sessions::agent_tools::SpawnOrigin::Copy,
@@ -57,7 +60,7 @@ impl Session {
         task: &str,
         tools_override: Option<Vec<String>>,
         name: Option<String>,
-        harness: Option<String>,
+        harness: Option<HarnessSource>,
     ) -> Result<String, String> {
         use crate::agent::sessions::agent_tools::SpawnOrigin;
         let work_lease = self
@@ -85,8 +88,8 @@ impl Session {
         // 再查一次 agent_list 才知道能释放谁
         self.ensure_sub_pool_slot("新建", true).await?;
         // 设置与出生事实一律从主 agent 那份派生：设置在活设置表里，出生事实在它的
-        // 运行时上（出生档案只有内核那一份）。给了 harness 就按那份装（模型、思考档、
-        // 工具、提示词、预算都从它来），没给就照旧
+        // 运行时上（出生档案只有内核那一份）。给了 harness 配置（具名预设或内联）就按
+        // 那份装（模型、思考档、工具、提示词、预算都从它来），没给就照旧
         let main_key = crate::repo::agent_repo::main_agent_key(&self.id);
         let mut settings = self
             .settings_of(&main_key)
@@ -115,17 +118,17 @@ impl Session {
                 task_summary: task,
             }),
         });
-        // 出生检查在落预设之前一次查完：名单（此刻还没有允许名单，点名的那份在下面算）、
-        // 预设（越出主 agent 范围的在这里拒，一条都不落）、运行环境。模型按 harness 之前
-        // 的那份查——预设的模型由预设那一层查解不解得出，凭据与档位以名册为准
+        // 出生检查在落 harness 配置之前一次查完：名单（此刻还没有允许名单，点名的那份在
+        // 下面算）、harness 配置（越出主 agent 范围的在这里拒，一条都不落）、运行环境。
+        // 模型按 harness 之前的那份查——配置里的模型由 harness::check 查解不解得出，
+        // 凭据与档位以名册为准
         let catalog = crate::agent::catalog::snapshot::load(&self.deps.catalog);
         self.check_sub_agent_birth(
             &agent_id,
             &settings,
             &birth,
-            harness.as_ref().map(|(name, config)| HarnessPreset {
-                name,
-                config,
+            harness.as_ref().map(|(name, config)| HarnessScope {
+                harness: NamedHarness { name, config },
                 main: MainScope {
                     allowed_tools: main_birth.allowed_tools.as_deref(),
                     denied_tools: &main_birth.denied_tools,
@@ -215,6 +218,7 @@ impl Session {
                         last_active: std::time::Instant::now(),
                         observer_cancel: Some(tokio_util::sync::CancellationToken::new()),
                         transition: None,
+                        pending_standby: false,
                     },
                 );
                 self.signal_metadata();
@@ -224,18 +228,23 @@ impl Session {
         Ok(agent_id)
     }
 
-    /// 按名读一份 harness 配置。读不到就把可用的名字列出来——不静默退回默认：
-    /// 派发的人得能一眼看出是名字写错了，还是配置里根本没这一份
+    /// 这次派发用哪一份 harness 配置，连同它在报错里的名字。具名的按名读，读不到就把
+    /// 可用的名字列出来——不静默退回默认：派发的人得能一眼看出是名字写错了，还是
+    /// 配置里根本没这一份。内联的原样交回，报错按它的参数名点名
     fn harness_config_of(
         &self,
-        name: Option<String>,
-    ) -> Result<Option<(String, crate::agent::sessions::harness::HarnessConfig)>, String> {
-        let Some(name) = name
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
-        else {
-            return Ok(None);
+        source: Option<HarnessSource>,
+    ) -> Result<Option<(String, HarnessConfig)>, String> {
+        let name = match source {
+            None => return Ok(None),
+            Some(HarnessSource::Inline(config)) => {
+                return Ok(Some((INLINE_CONFIG_NAME.to_string(), config)));
+            }
+            Some(HarnessSource::Preset(name)) => name.trim().to_string(),
         };
+        if name.is_empty() {
+            return Ok(None);
+        }
         let settings = crate::agent::sessions::settings::load(&self.deps.settings);
         match settings.harness.get(&name) {
             Some(shape) => Ok(Some((name, shape.clone()))),
@@ -269,7 +278,7 @@ impl Session {
         agent_id: &str,
         settings: &SessionAgentSettings,
         birth: &BirthRecord,
-        harness: Option<HarnessPreset<'_>>,
+        harness: Option<HarnessScope<'_>>,
         catalog: &CatalogSnapshot,
     ) -> Result<(), String> {
         let findings = birth_check(&BirthCheckInput {

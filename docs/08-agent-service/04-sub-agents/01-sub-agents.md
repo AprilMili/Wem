@@ -72,12 +72,12 @@ idle_timeout_secs = 300
 ### spawn_agent：另起一个任务
 
 ```text
-spawn_agent(task, tools?, name?, harness?)
+spawn_agent(task, tools?, name?, harness? | config?)
   → 分配 agent id
   → 从主 agent 派生：设置取活设置表那份，出生事实从它的运行时投影
-  → 出生检查（birth_check，落预设之前一次查完）：名单在册、harness 预设不越主 agent
-    的范围、模型解得出；有 Error 当场拒（全部一次报出），Warning 留痕
-  → 给了 harness 就经 harness::apply 一处落（模型与思考档进设置，
+  → 出生检查（birth_check，落 harness 配置之前一次查完）：名单在册、harness 配置不越
+    主 agent 的范围、模型解得出；有 Error 当场拒（全部一次报出），Warning 留痕
+  → 给了 harness 或 config 就经 harness::apply 一处落（模型与思考档进设置，
     工具名单 / 预算 / 角色说明进出生事实）
   → 派发方点名的工具收窄名单，经 tool_allowlist 算成定稿的允许名单，登记行落库
   → 创建 Sub AgentRuntime
@@ -88,6 +88,8 @@ spawn_agent(task, tools?, name?, harness?)
 ```
 
 `harness` 是 `wem.json` 的 `agent.harness` 段里某个配置的名字：读不到就把可用的名字列出来，不静默退回默认。字段有五个，全可缺省：`model`（必须是已注册的模型）、`thinking`（思考档，不参与「只能更紧」，模型不支持照常夹取并进自检）、`tools`（规范名或别名，`harness::check` 归一后判，`apply` 落规范名）、`prompt`（接在子 agent 的身份段之后）、`budget_tokens`。收窄不许破：工具得是主 agent 此刻可用范围的子集、预算不能比主 agent 宽，越出去当场拒，不静默夹。设计与为什么这么切见 [可装配 harness](../../03-agent-core/01-agent-core与可装配harness/01-agent%20core%20与可装配%20harness.md)。装出来的结果落在 `agents.config`（`AgentRecord`），休眠唤醒照它重建（名单是出生时定稿的那一份，重建只校验在册）。
+
+`config` 是同一形状的内联配置，派发时当场给一份（字段同上，五个全可缺省），适合没有合适的预设、或只想改其中一两样的场合。两个参数互斥，同时给报参数错。两个来处走同一条校验与落配置的路（`agent/sessions/harness.rs` 的 check / apply），没有第二条装配路径；内联配置越界时，报错按参数名 `config` 点名。
 
 任务描述是子 Agent 的唯一初始输入。它必须写清目标、边界和期望产出，否则子 Agent 只能猜。
 
@@ -116,6 +118,7 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
   spawn_agent
   fork_current
   send_to_sub_agent
+  agent_configure
   stop_sub_agent
   release_agent
   agent_list
@@ -133,7 +136,8 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 子 Agent：允许名单 = 清单 ∩ 注册表，按派发方点名的收窄，并上 send_to_main；拒绝名单为空
   清单 = 读 / 写 / 改 / 搜 / 跑命令 / 时间与定时 / 任务出口 / 来源自省 / 历史检索 / send_to_main
   不在清单里：spawn_agent / fork_current / release_agent / agent_list / send_to_sub_agent /
-              stop_sub_agent（派发与管理）/ ask_user（用户通道）
+              stop_sub_agent（派发与管理）/ agent_configure（改子 agent 的设置）/
+              ask_user（用户通道）
 ```
 
 这几条是会话域的规矩，住在业务侧，不是内核的：内核只按出生名单做集合运算，不认识任何工具名，也不知道角色。派发方（harness 的 tools、spawn 的 tools 参数）点名能收窄子 Agent 的能力工具，但裁不掉 `send_to_main`，否则子 Agent 被收窄后就没法主动给主 Agent 发消息。出生检查（`sessions/birth_check.rs`）查名单两层：在册（`assembly::check_registered`，两份名单里每个名字都得在册，别名也认）与子 agent 的名单还得是它拿得到的（`tool_allowlist::sub_agent_can_have`）；产品的每个出生点——主 agent（`registry/birth.rs`）、派发（`subagents/spawn.rs`）、fork（`subagents/fork.rs`）、休眠唤醒（`subagents/delivery.rs`）——都调它，派发方点名的工具不在册、或在册但子 Agent 拿不到，spawn 当场报错点名，不让 agent 带着有空缺的名单出生。
@@ -141,6 +145,8 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 子 Agent 需要用户决策时，通过 `send_to_main` 问主 Agent，由主 Agent 决定是否提问。
 
 `stop_sub_agent(agent_id)` 打断一个正在跑的子 Agent：取消它当前这一轮、等这一轮退出、把它落回待机。它不是 `release_agent`——人还在池子里、上下文保留，之后照旧能用 `send_to_sub_agent` 派活；`release_agent` 才删除成员、腾出池位。打断后会话回一条状态通知给主 Agent（「已被主 agent 打断」）；通知只报状态，不带内容。它没在跑（待机 / 休眠）时调用是明确的错误，不静默成功。
+
+`agent_configure(target_id, model?, thinking?)` 改一个子 Agent 的模型与思考档：`model` 与 `thinking` 至少给一项，没给的保持原样；目标按 id 或派发名寻址，与 `send_to_sub_agent` 同一套。它改的是子 Agent 的会话级设置（`SessionAgentSettings`）。模型与思考档每个 step 边界重新解析，所以正在跑的那一步照旧，下一步才用新设置，不打断；名册的模型与思考档两栏随之更新。校验与派发同一套：模型必须已注册，没注册的模型、不存在的目标当场拒并点名；思考档不参与校验，模型不支持时照常夹取并进名册。它和派发、管理一样只属于主 Agent：子 Agent 用什么模型归派发它的主 Agent 定，子 Agent 自己的出生名单里没有这个工具。单次 Run 的预算（`budget_tokens`）是出生事实，不在这里改。
 
 ## 五、通信
 
@@ -181,7 +187,7 @@ Released    被主 Agent 释放                 叫醒
 
 通知只报状态与事实，不带摘要、失败原因，也不写用哪个工具（工具用法在工具提示词里，同一事实只写一份）。状态一变主 Agent 就知道它此刻能干什么，所以四种都叫醒。
 
-一轮结束由谁收尾，按结局分。取消的那一轮归取消方：打断、释放、销毁各自落状态。完成和失败归成员的观察任务（`agent/sessions/session/subagents/observe.rs`）。观察任务订阅成员自己的事件流，收到 `RunSettled` 就把运行时置回待机、把状态和摘要写进 `agents` 表；这一轮没续跑才发上表里的通知（失败 → Failed，否则 → Standby），续跑时归下一轮收尾。内核在这里不回调业务，它只发事件。队列续跑的那一轮也发 `RunSettled`，所以观察任务同样盖住它。
+一轮结束由谁收尾，按结局分。取消的那一轮归取消方：打断、释放、销毁各自落状态。完成和失败归成员的观察任务（`agent/sessions/session/subagents/observe.rs`）。观察任务订阅成员自己的事件流，收到 `RunSettled` 就把运行时置回待机、把状态和摘要写进 `agents` 表；这一轮没续跑才发上表里的通知（失败 → Failed，否则 → Standby），续跑时归下一轮收尾。名下还有后台任务在跑时也不发 Standby：等任务的待机不是结束，任务完成会叫醒它接着跑，通知归那一轮的收尾（否则每次任务唤醒 → 收尾都再报一条待机）；失败不受此限。内核在这里不回调业务，它只发事件。队列续跑的那一轮也发 `RunSettled`，所以观察任务同样盖住它。休眠抢在收尾前（观察任务收到 `RunSettled` 时成员运行时已释放）只补发通知、不再推名册：通知说待机，名册行是 `Hibernated`（TUI 的单元条不为休眠成员占位）——这是预期，休眠就是待机加释放现场。
 
 需要「子 agent 结束前提醒」这类事时挂在应用层的 Stop hook 上，内核不为具体提醒开分支。
 
@@ -215,6 +221,7 @@ Released    被主 Agent 释放                 叫醒
 ```text
 spawn_agent      派发新子 Agent（返回 id 与名字）
 send_to_sub_agent 续聊：给运行中/待机的子 Agent 发新指令
+agent_configure  改子 Agent 的模型与思考档：下一步生效
 stop_sub_agent   打断正在跑的那一轮：回待机、上下文保留
 release_agent    释放池位并移出活跃成员表
 ```
@@ -242,7 +249,7 @@ running 子 Agent → interrupted
 runtime → 不重建
 ```
 
-下次派发时读取子 Agent 事件流，重建上下文和运行时。恢复的是身份与事实，不假装原执行现场仍在内存。
+下次派发时读取子 Agent 事件流，重建上下文和运行时；设置与出生事实读的是 `agents.config` 那一行（`agent_configure` 改过的设置随它持久化，休眠成员直接写库）。恢复的是身份与事实，不假装原执行现场仍在内存。
 
 Session 销毁时取消子 Agent、清理成员登记和任务登记，并删除会话数据目录。
 
@@ -253,8 +260,9 @@ Session 销毁时取消子 Agent、清理成员登记和任务登记，并删除
 ```text
 主/子同型 AgentRuntime（内核里同一个类型，差别全在装配时给的参数）
 一层子 Agent 池
-spawn（含按 harness 配置装）/ fork / release
+spawn（含按 harness 配置装：具名预设或内联 config）/ fork / release
 stop_sub_agent 打断当前一轮
+agent_configure 运行中改子 agent 的模型与思考档
 单向通信
 Idle / Hibernated / 唤醒
 独立事件流

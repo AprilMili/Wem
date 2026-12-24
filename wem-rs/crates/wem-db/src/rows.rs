@@ -141,10 +141,13 @@ impl RefKind {
     }
 }
 
-/// 一条全文检索的条目：哪个块，正文是什么。
+/// 一条全文检索的条目：哪个块，切好的词元串，正文是什么。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchRow {
     pub block_id: String,
+    /// 词元用空格隔开，进全文索引：索引的分词器按空白切，一个词元占一个词位
+    pub tokens: String,
+    /// 正文原样存一份：命中的块把它交回界面，索引没命中时也在它上面按子串找
     pub body: String,
 }
 

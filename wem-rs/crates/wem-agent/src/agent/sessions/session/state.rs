@@ -45,6 +45,9 @@ pub(crate) struct AgentEntry {
     pub observer_cancel: Option<tokio_util::sync::CancellationToken>,
     /// 正在执行的关闭动作。存在时拒绝新的投递。
     pub transition: Option<AgentTransition>,
+    /// 欠主 agent 一条「已回待机」：一轮收尾时名下有任务在跑（或续跑已在走），
+    /// 那条待机通知被压下；任务终止不叫醒成员时由终态回调补发并清账
+    pub pending_standby: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +91,9 @@ pub struct Session {
     pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
     /// 池级命名与容量约束必须在一个临界区里检查和提交。
     pub(super) sub_pool_lock: Arc<Mutex<()>>,
+    /// 会话级设置的读改写串行：模型 / 思考档 / 来源开关共用这张表，读旧值到
+    /// 落库、写回内存必须是同一段，否则两个并发改动能互相覆盖
+    pub(super) settings_write: Mutex<()>,
     /// Session 元数据变化信号（roster / 队列 / 工具集代际）。
     /// 每个 Session 自己拥有，不经过 daemon 全局广播。
     pub(super) metadata_tx: broadcast::Sender<String>,
@@ -144,6 +150,7 @@ impl Session {
             last_active: std::time::Instant::now(),
             observer_cancel: None,
             transition: None,
+            pending_standby: false,
         };
         Self {
             id,
@@ -161,6 +168,7 @@ impl Session {
             main_agent,
             sub_agents: Arc::new(DashMap::new()),
             sub_pool_lock: Arc::new(Mutex::new(())),
+            settings_write: Mutex::new(()),
             metadata_tx,
             deps,
             lifecycle: Arc::new(RwLock::new(())),

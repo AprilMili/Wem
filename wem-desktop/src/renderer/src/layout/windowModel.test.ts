@@ -12,6 +12,7 @@ import {
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_VIEWS,
   WORKBENCH_VIEWS,
+  activeTab,
   bindTab,
   canSplit,
   chatTabFor,
@@ -385,4 +386,32 @@ test('对话标签：一条会话一个标签 id；空白对话每次一个新 i
   assert.equal(layout.tabs[blank.id].title, '第一条')
   assert.deepEqual(pane(layout, 'pane-1').tabs, [blank.id], '标签 id 不动：窗格里的位置与焦点都不变')
   assert.equal(bindTab(layout, 'nope', 's9', 'x'), layout)
+})
+
+test('焦点窗格里激活的那个标签：空窗格是 null；开一个就是它；换个窗格激活看那个窗格的', () => {
+  assert.equal(activeTab(defaultPaneLayout()), null)
+  const note: LayoutTab = {
+    id: 'd1',
+    kind: 'note',
+    title: '笔记',
+    documentId: 'd1',
+    workspaceRoot: 'L:\\proj\\WemNotes',
+  }
+  const opened = openTab(defaultPaneLayout(), note)
+  assert.deepEqual(activeTab(opened), note)
+  const split = splitPane(opened, 'pane-1', 'row', 'd1', 'before')
+  assert.deepEqual(activeTab(split), note, '搬到新窗格的标签是焦点窗格激活的那个')
+})
+
+test('笔记标签记着它属于哪个知识库（根的路径）：跟着布局一起存、一起读回来', () => {
+  const note: LayoutTab = {
+    id: 'd1',
+    kind: 'note',
+    title: '笔记',
+    documentId: 'd1',
+    workspaceRoot: 'L:\\proj\\WemNotes',
+  }
+  const doc = defaultLayout()
+  const withNote = withPaneLayout(doc, openTab(doc.pane, note))
+  assert.deepEqual(deserializeLayout(serializeLayout(withNote)).pane.tabs['d1'], note)
 })

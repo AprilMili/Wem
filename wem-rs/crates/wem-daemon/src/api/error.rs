@@ -18,9 +18,9 @@ pub(crate) enum AppError {
     #[error("Not found: {0}")]
     NotFound(String),
 
-    /// 调用方读到的版本已经旧了，它要改的东西在它读过之后被别人改过。
-    /// 客户端凭这个错误码决定重读，不是当成失败放弃
-    #[error("{0} 在你读过之后被别人改过了")]
+    /// 调用方读到的版本已经旧了：要改的文档或要存的单文件在它读过之后被别人改过。
+    /// 客户端凭这个错误码决定重读，不是当成失败放弃。文案在用例层已点名（文档 ID 或文件路径）
+    #[error("{0}")]
     VersionConflict(String),
 
     /// 这个文件夹还没有初始化成工作空间。客户端凭这个错误码提示「在这里初始化」
@@ -43,12 +43,16 @@ pub(crate) enum AppError {
 /// 这里不写兜底分支：用例层多出一种错误时，编译器会逼着在这里给它归类。
 impl From<crate::knowledge::UseCaseError> for AppError {
     fn from(error: crate::knowledge::UseCaseError) -> Self {
+        use crate::knowledge::UseCaseError as U;
+        let text = error.to_string();
         match error {
-            crate::knowledge::UseCaseError::BadRequest(m) => AppError::BadRequest(m),
-            crate::knowledge::UseCaseError::NotFound(m) => AppError::NotFound(m),
-            crate::knowledge::UseCaseError::VersionConflict(m) => AppError::VersionConflict(m),
-            crate::knowledge::UseCaseError::NotInitialized(m) => AppError::NotInitialized(m),
-            crate::knowledge::UseCaseError::Internal(m) => AppError::Internal(m),
+            U::BadRequest(m) => AppError::BadRequest(m),
+            U::NotFound(m) => AppError::NotFound(m),
+            U::VersionConflict { .. } | U::FileVersionConflict { .. } => {
+                AppError::VersionConflict(text)
+            }
+            U::NotInitialized(m) => AppError::NotInitialized(m),
+            U::Internal(m) => AppError::Internal(m),
         }
     }
 }
@@ -77,10 +81,7 @@ pub(crate) fn to_response(id: Id, e: AppError) -> Response {
             wem_protocol::wire::jsonrpc::NOT_FOUND,
             format!("未找到: {m}"),
         ),
-        AppError::VersionConflict(m) => (
-            wem_protocol::wire::jsonrpc::VERSION_CONFLICT,
-            format!("{m} 在你读过之后被别人改过了，重读之后再改"),
-        ),
+        AppError::VersionConflict(m) => (wem_protocol::wire::jsonrpc::VERSION_CONFLICT, m.clone()),
         AppError::NotInitialized(m) => (wem_protocol::wire::jsonrpc::NOT_INITIALIZED, m.clone()),
         AppError::MethodNotFound(m) => (wem_protocol::wire::jsonrpc::METHOD_NOT_FOUND, m.clone()),
         AppError::Internal(m) => (wem_protocol::wire::jsonrpc::INTERNAL_ERROR, m.clone()),

@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 
 /// 协议语义版本（不兼容的协议变更时 +1；git 哈希标识构建，这个标识语义）。
 /// server.info 返回、客户端连接时对比——语义版本不一致说明两端协议对不上。
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// 2：`workspaces.open` 改成只打开已初始化的文件夹（没初始化回 -32004），初始化归
+/// `workspaces.init`；同时新增 workspaces.discover、documents.open_file/save_file/collect、
+/// blocks.insert_many。按 1 连上来的旧客户端会把没初始化的文件夹当成已打开，新客户端也
+/// 调不到新方法
+pub const PROTOCOL_VERSION: u32 = 2;
 
 // ─── 错误码（JSON-RPC 2.0 标准码 + 业务扩展段 -32xxx）──────────
 

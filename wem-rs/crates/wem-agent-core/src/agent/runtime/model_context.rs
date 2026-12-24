@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use crate::agent::runtime::context_entry::ContextEntry;
 use crate::agent::runtime::context_report::ContextReport;
-use crate::agent::runtime::context_usage::UsageSamples;
 use crate::agent::runtime::user_context::UserContext;
 use crate::agent::tools::AgentToolSet;
 use crate::model::ModelApi;
@@ -70,11 +69,4 @@ pub struct AssembleRequest {
     /// 免打扰开关的当前值（权限引擎的 bypass）：环境块按它告诉模型「ask 规则
     /// 会不会打断」。每步随请求进来——开关随时可切，装配时定死就成了假事实
     pub permission_bypass: bool,
-}
-
-/// 一次预览的产物：下一步要发的上下文与它的占用读数。
-/// ContextView（业务侧的读模型）由此拼装
-pub struct ContextPreview {
-    pub context: ModelContext,
-    pub usage: UsageSamples,
 }

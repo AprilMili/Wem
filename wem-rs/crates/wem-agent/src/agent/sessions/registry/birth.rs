@@ -141,6 +141,7 @@ impl SessionRegistry {
             deps: self.deps.clone(),
         }));
         session.start_task_notifications();
+        session.watch_task_terminals();
         session.watch_tool_changes();
         self.catalog.insert(id, session);
         Ok(channels)

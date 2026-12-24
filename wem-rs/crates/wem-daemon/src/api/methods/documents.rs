@@ -1,4 +1,5 @@
-//! documents.*：一个工作空间里的文档——列出、打开、新建、改标题、换文件夹、删除。
+//! documents.*：文档——工作空间里的列出、打开、新建、改标题；不在任何知识库里的单文件
+//! 文档按路径打开和保存；把单文件收进工作空间。
 //!
 //! 一篇文档是一棵块树。打开它拿整棵树；每个改动做完，把新的树和新的版本号一起
 //! 交回来，调用方不用自己算改动落在了哪里。
@@ -6,15 +7,18 @@
 //! 改动的请求都可以带 version，是调用方读到的版本。带了，而文档此后被别人改过，
 //! 请求就被拒绝。人的操作按锚点生效，不带它；AI 的操作应该带。
 
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use wem_protocol::wire::knowledge::DocumentList;
+use wem_protocol::wire::knowledge::{
+    DocumentList, DocumentsCollectParams, DocumentsOpenFileParams, DocumentsSaveFileParams,
+};
 
 use crate::api::error::AppError;
-use crate::api::wire::projection::outbound;
+use crate::api::wire::projection::{inbound, outbound};
 use crate::api::wire::reply::{decode, to_value};
 use crate::knowledge::Knowledge;
 
@@ -78,6 +82,55 @@ pub(crate) async fn get(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Va
     to_value(outbound::document_snapshot_view(snapshot))
 }
 
+/// documents.open_file：打开一篇不在知识库里的文档（按路径，不查索引）
+pub(crate) async fn open_file(
+    params: &Value,
+    knowledge: &Arc<Knowledge>,
+) -> Result<Value, AppError> {
+    let p: DocumentsOpenFileParams = decode(params)?;
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .open_file(Path::new(&p.path))
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
+}
+
+/// documents.save_file：把一篇不在知识库里的文档写回原文件。version 必带：文件此后
+/// 被别人改过就拒绝，文件不动
+pub(crate) async fn save_file(
+    params: &Value,
+    knowledge: &Arc<Knowledge>,
+) -> Result<Value, AppError> {
+    let p: DocumentsSaveFileParams = decode(params)?;
+    let document =
+        inbound::doc_tree(p.document).map_err(|error| AppError::BadRequest(error.to_string()))?;
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .save_file(Path::new(&p.path), document, &p.version)
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
+}
+
+/// documents.collect：把一篇不在知识库里的文档移进工作空间的一个文件夹，扫一遍收进索引，
+/// 交回收录之后的这一篇
+pub(crate) async fn collect(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
+    let p: DocumentsCollectParams = decode(params)?;
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .collect_document(&p.workspace, &p.folder, Path::new(&p.path))
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
+}
+
 /// documents.create：新建一篇文档，文件名用标题
 pub(crate) async fn create(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: CreateDocumentParams = decode(params)?;
@@ -109,7 +162,7 @@ mod tests {
     use std::time::Duration;
 
     use serde_json::json;
-    use wem_knowledge::wemd::Package;
+    use wem_knowledge::wemd::{Package, parse};
 
     use super::*;
     use crate::api::methods::blocks;
@@ -284,9 +337,7 @@ mod tests {
         let fixture = Fixture::new(root.path());
         let doc = new_document(&fixture, "原来的标题").await;
         let mut events = fixture.knowledge.subscribe();
-        // 等监听把刚才自己建文件的事件消化掉
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        while events.try_recv().is_ok() {}
+        // 订阅在新建之后：只收得到之后发生的事
 
         let path = root.path().join("原来的标题.wemd");
         let mut package = Package::open(&path).unwrap();
@@ -295,11 +346,524 @@ mod tests {
 
         let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
             .await
-            .expect("五秒内应该收到变更通知");
+            .expect("五秒内应该收到变更通知")
+            .unwrap();
+        match &event {
+            KnowledgeEvent::Changed { workspace, doc_id } => {
+                assert_eq!(workspace, &fixture.workspace);
+                assert_eq!(doc_id, doc["document"]["id"].as_str().unwrap());
+            }
+            other => panic!("应该是一条变更通知: {other:?}"),
+        }
+    }
+
+    /// 一个不在任何知识库里的 .wemd：写进它自己那个文件夹，不碰任何工作空间
+    fn loose_package(dir: &std::path::Path, name: &str, content: &str) -> std::path::PathBuf {
+        let text = format!(
+            "{{\"id\":\"d9\",\"type\":\"doc\",\"title\":\"草稿\",\"children\":[\n  {{\"id\":\"p1\",\"type\":\"paragraph\",\"content\":{}}}\n]}}",
+            serde_json::to_string(content).unwrap()
+        );
+        let path = dir.join(name);
+        Package::new(parse(&text).unwrap()).save(&path).unwrap();
+        path
+    }
+
+    /// 一个给定文档 ID 与块 ID 的散装包：造冲突和重名用
+    fn loose_package_with(
+        dir: &std::path::Path,
+        name: &str,
+        doc_id: &str,
+        block_id: &str,
+        content: &str,
+    ) -> std::path::PathBuf {
+        let text = format!(
+            "{{\"id\":\"{doc_id}\",\"type\":\"doc\",\"title\":\"草稿\",\"children\":[\n  {{\"id\":\"{block_id}\",\"type\":\"paragraph\",\"content\":{}}}\n]}}",
+            serde_json::to_string(content).unwrap()
+        );
+        let path = dir.join(name);
+        Package::new(parse(&text).unwrap()).save(&path).unwrap();
+        path
+    }
+
+    /// 按路径打开一篇不在知识库里的文档，改完存回原文件；版本旧了拒绝，别处改过撞冲突
+    #[tokio::test]
+    async fn a_file_outside_any_workspace_can_be_opened_and_saved_back() {
+        let home = tempfile::tempdir().unwrap();
+        let loose = tempfile::tempdir().unwrap();
+        let path = loose_package(loose.path(), "随便叫什么.wemd", "原来的一段");
+        let knowledge = Knowledge::load(&home.path().join("workspaces.json"));
+
+        let opened = open_file(&json!({ "path": path }), &knowledge)
+            .await
+            .unwrap();
+        assert_eq!(opened["document"]["id"], "d9");
+        assert_eq!(opened["document"]["children"][0]["content"], "原来的一段");
+        let first = opened["version"].as_str().unwrap().to_string();
+
+        let mut tree = opened["document"].clone();
+        tree["title"] = json!("定稿");
+        tree["children"][0]["content"] = json!("改过的一段");
+        let saved = save_file(
+            &json!({ "path": path, "document": tree, "version": first }),
+            &knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["document"]["title"], "定稿");
+        assert_ne!(saved["version"], opened["version"], "内容变了版本跟着变");
+        assert_eq!(
+            open_file(&json!({ "path": path }), &knowledge)
+                .await
+                .unwrap(),
+            saved,
+            "重开拿到的就是存下的那一版"
+        );
+
+        // 还拿着第一版的版本号来存：拒绝，文件停在第二次存下的样子
+        let mut stale = saved["document"].clone();
+        stale["children"][0]["content"] = json!("过期的改动");
+        let error = save_file(
+            &json!({ "path": path, "document": stale, "version": first }),
+            &knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::VersionConflict(_)), "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!("文件 {} 在你读过之后被改过", path.display()),
+            "单文件的冲突文案点名文件路径"
+        );
+        assert_eq!(
+            open_file(&json!({ "path": path }), &knowledge)
+                .await
+                .unwrap(),
+            saved
+        );
+
+        // 别的工具直接改了文件，再拿读到的版本号来存：撞冲突，文件不动
+        let mut outside = Package::open(&path).unwrap();
+        outside.doc.title = "别处改的".to_string();
+        outside.save(&path).unwrap();
+        let on_disk = open_file(&json!({ "path": path }), &knowledge)
+            .await
+            .unwrap();
+        let mut mine = saved["document"].clone();
+        mine["children"][0]["content"] = json!("我改的");
+        let error = save_file(
+            &json!({
+                "path": path,
+                "document": mine,
+                "version": saved["version"],
+            }),
+            &knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::VersionConflict(_)), "{error}");
+        assert_eq!(
+            open_file(&json!({ "path": path }), &knowledge)
+                .await
+                .unwrap(),
+            on_disk
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_single_file_requests_say_what_is_wrong() {
+        let home = tempfile::tempdir().unwrap();
+        let loose = tempfile::tempdir().unwrap();
+        let path = loose_package(loose.path(), "草稿.wemd", "一段");
+        let knowledge = Knowledge::load(&home.path().join("workspaces.json"));
+        let opened = open_file(&json!({ "path": path }), &knowledge)
+            .await
+            .unwrap();
+
+        let missing = open_file(
+            &json!({ "path": loose.path().join("没有.wemd") }),
+            &knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing, AppError::NotFound(_)), "{missing}");
+
+        // 段落里塞子块：规则不答应，回参数不对，文件不动
+        let mut nested = opened["document"].clone();
+        nested["children"][0]["children"] =
+            json!([{ "id": "p2", "type": "paragraph", "content": "塞进来的" }]);
+        let error = save_file(
+            &json!({ "path": path, "document": nested, "version": opened["version"] }),
+            &knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::BadRequest(_)), "{error}");
+
+        // 根的类型不是文档
+        let mut wrong_root = opened["document"].clone();
+        wrong_root["type"] = json!("paragraph");
+        let error = save_file(
+            &json!({ "path": path, "document": wrong_root, "version": opened["version"] }),
+            &knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::BadRequest(_)), "{error}");
+
+        assert_eq!(
+            open_file(&json!({ "path": path }), &knowledge)
+                .await
+                .unwrap(),
+            opened,
+            "被拒绝的保存没碰文件"
+        );
+    }
+
+    /// 收录：把单文件移进工作空间的文件夹，返回时索引已经收进来，清单和搜索立刻能用
+    #[tokio::test]
+    async fn collecting_a_file_puts_it_into_the_workspace_and_the_index() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let mut events = fixture.knowledge.subscribe();
+        let loose = tempfile::tempdir().unwrap();
+        let source = loose_package(loose.path(), "随便叫什么.wemd", "收录进来的这一段话");
+
+        let collected = collect(
+            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": source }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(collected["document"]["id"], "d9");
+        assert!(!source.exists(), "源文件移走了");
         assert!(
-            matches!(event, Ok(KnowledgeEvent::Changed { .. })),
+            root.path().join("资料").join("草稿.wemd").is_file(),
+            "放进目标文件夹，文件名按标题"
+        );
+
+        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["documents"],
+            json!([{ "doc_id": "d9", "title": "草稿", "folder": "资料", "path": "资料/草稿.wemd" }]),
+            "收录返回时清单里已经有它"
+        );
+        let hits = blocks::search(
+            &fixture.with_workspace(json!({ "query": "收录" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits["hits"][0]["doc_id"], "d9", "搜索立刻搜得到: {hits}");
+        let opened = get(
+            &fixture.with_workspace(json!({ "doc_id": "d9" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened, collected, "打开拿到的和收录交回的是同一版");
+
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("收录进索引要发变更通知")
+            .unwrap();
+        assert!(
+            matches!(event, KnowledgeEvent::Changed { ref workspace, ref doc_id } if workspace == &fixture.workspace && doc_id == "d9"),
             "{event:?}"
         );
-        let _ = doc;
+    }
+
+    /// 收录失败时源文件留在原处：句柄不对、目标文件夹不合法、源文件不在
+    #[tokio::test]
+    async fn collecting_refuses_bad_inputs_and_leaves_the_source_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let loose = tempfile::tempdir().unwrap();
+        let source = loose_package(loose.path(), "草稿.wemd", "一段");
+
+        let bad_handle = collect(
+            &json!({ "workspace": "s99", "folder": "资料", "path": source }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(bad_handle, AppError::NotFound(_)), "{bad_handle}");
+        assert!(source.is_file(), "句柄不对，源文件不动");
+
+        let bad_folder = collect(
+            &json!({ "workspace": fixture.workspace, "folder": "..", "path": source }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(bad_folder, AppError::BadRequest(_)),
+            "{bad_folder}"
+        );
+        assert!(source.is_file(), "目标文件夹不合法，源文件不动");
+
+        let missing = collect(
+            &json!({ "workspace": fixture.workspace, "path": loose.path().join("没有.wemd") }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing, AppError::NotFound(_)), "{missing}");
+        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+            .await
+            .unwrap();
+        assert_eq!(listed["documents"], json!([]), "失败的收录什么都没留下");
+    }
+
+    /// 在 Wem 外面把一个文档文件挪进工作空间：监听扫到，进索引，清单里能看到
+    #[tokio::test]
+    async fn a_file_moved_into_the_workspace_is_picked_up_by_the_watcher() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let mut events = fixture.knowledge.subscribe();
+        // 打开时的扫描不为空索引发事件
+
+        let outside = tempfile::tempdir().unwrap();
+        let source = loose_package(outside.path(), "外面写的.wemd", "挪进来的这一段");
+        std::fs::rename(&source, root.path().join("外面写的.wemd")).unwrap();
+
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("五秒内应该收到变更通知")
+            .unwrap();
+        match &event {
+            KnowledgeEvent::Changed { workspace, doc_id } => {
+                assert_eq!(workspace, &fixture.workspace);
+                assert_eq!(doc_id, "d9");
+            }
+            other => panic!("应该是一条变更通知: {other:?}"),
+        }
+        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+            .await
+            .unwrap();
+        assert_eq!(listed["documents"][0]["doc_id"], "d9", "{listed}");
+        let opened = get(
+            &fixture.with_workspace(json!({ "doc_id": "d9" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            opened["document"]["children"][0]["content"],
+            "挪进来的这一段"
+        );
+    }
+
+    /// 知识库里的文档不归单文件接口管：打开和保存都在原位拒，走文档接口（documents.get）照常
+    #[tokio::test]
+    async fn single_file_interfaces_refuse_documents_inside_an_open_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let doc = new_document(&fixture, "笔记").await;
+        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
+        let path = root.path().join("笔记.wemd");
+        assert!(path.is_file(), "新文档落在工作空间里");
+
+        let opened = open_file(&json!({ "path": path }), &fixture.knowledge)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(opened, AppError::BadRequest(ref message) if message.contains("知识库")),
+            "{opened}"
+        );
+
+        let through_api = get(
+            &fixture.with_workspace(json!({ "doc_id": doc_id })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        let saved = save_file(
+            &json!({
+                "path": path,
+                "document": through_api["document"],
+                "version": through_api["version"],
+            }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(saved, AppError::BadRequest(_)), "{saved}");
+        assert_eq!(
+            get(
+                &fixture.with_workspace(json!({ "doc_id": doc_id })),
+                &fixture.knowledge
+            )
+            .await
+            .unwrap(),
+            doc,
+            "被拒的单文件保存没碰库里的文档"
+        );
+    }
+
+    /// 单文件保存必须带版本号；同一版本的两次并发保存只成一次，另一次撞 -32002
+    #[tokio::test]
+    async fn saving_a_single_file_needs_the_version_and_a_stale_one_conflicts() {
+        let home = tempfile::tempdir().unwrap();
+        let loose = tempfile::tempdir().unwrap();
+        let path = loose_package(loose.path(), "草稿.wemd", "原来的一段");
+        let knowledge = Knowledge::load(&home.path().join("workspaces.json"));
+        let opened = open_file(&json!({ "path": path }), &knowledge)
+            .await
+            .unwrap();
+        let version = opened["version"].as_str().unwrap().to_string();
+
+        // 不带版本号：参数不对（版本必填），文件不动
+        let mut without_version = opened["document"].clone();
+        without_version["children"][0]["content"] = json!("不带版本改的");
+        let missing = save_file(
+            &json!({ "path": path, "document": without_version }),
+            &knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(missing, AppError::BadRequest(ref message) if message.contains("version")),
+            "{missing}"
+        );
+        assert_eq!(
+            open_file(&json!({ "path": path }), &knowledge)
+                .await
+                .unwrap(),
+            opened,
+            "被拒的保存没碰文件"
+        );
+
+        // 手里都拿着同一个版本号的两次并发保存：一次成，一次撞冲突
+        let mut first = opened["document"].clone();
+        first["children"][0]["content"] = json!("甲改的");
+        let mut second = opened["document"].clone();
+        second["children"][0]["content"] = json!("乙改的");
+        let params_one = json!({ "path": path, "document": first, "version": version });
+        let params_two = json!({ "path": path, "document": second, "version": version });
+        let (one, two) = tokio::join!(
+            save_file(&params_one, &knowledge),
+            save_file(&params_two, &knowledge),
+        );
+        let results = [one, two];
+        assert_eq!(
+            results.iter().filter(|result| result.is_ok()).count(),
+            1,
+            "同一版本的两次并发保存只能成一次"
+        );
+        let stale = results
+            .into_iter()
+            .find_map(|result| result.err())
+            .expect("另一次撞版本冲突");
+        assert!(
+            matches!(stale, AppError::VersionConflict(_)),
+            "输的那次报版本冲突: {stale}"
+        );
+        assert_eq!(
+            stale.to_string(),
+            format!("文件 {} 在你读过之后被改过", path.display()),
+            "单文件的冲突文案点名文件路径"
+        );
+        let on_disk = open_file(&json!({ "path": path }), &knowledge)
+            .await
+            .unwrap();
+        let content = on_disk["document"]["children"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            content == "甲改的" || content == "乙改的",
+            "盘上是赢了那一份: {content}"
+        );
+    }
+
+    /// 收录的单文件已经落在某个打开着的知识库根里：拒，文件留在原处
+    #[tokio::test]
+    async fn collecting_refuses_a_file_that_is_already_inside_a_knowledge_base() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let doc = new_document(&fixture, "笔记").await;
+        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
+        let path = root.path().join("笔记.wemd");
+
+        let error = collect(
+            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": path }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, AppError::BadRequest(ref message) if message.contains("已经在知识库")),
+            "{error}"
+        );
+        assert!(path.is_file(), "源文件留在原处");
+        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["documents"],
+            json!([{ "doc_id": doc_id, "title": "笔记", "folder": "", "path": "笔记.wemd" }]),
+            "库里那一篇原样留着"
+        );
+    }
+
+    /// 收录在搬之前就查完：块 ID 撞了索引、同一篇已经收过，源文件都不动
+    #[tokio::test]
+    async fn collecting_refuses_conflicts_and_repeats_before_moving_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let doc = new_document(&fixture, "笔记").await;
+        // 库里这篇占着块 ID p1
+        insert_block(&fixture, &doc, paragraph("p1", "占着的段落"), json!({})).await;
+
+        let loose = tempfile::tempdir().unwrap();
+        let conflicting = loose_package_with(loose.path(), "撞了.wemd", "d9", "p1", "撞 ID 的一段");
+        let error = collect(
+            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": conflicting }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, AppError::BadRequest(ref message)
+                if message.contains("p1") && message.contains("笔记.wemd")),
+            "拒的时候点名撞的块和占着它的那篇: {error}"
+        );
+        assert!(conflicting.is_file(), "被拒的收录不动源文件");
+        assert!(!root.path().join("资料").exists(), "目标文件夹都没建");
+
+        // 收一篇不撞的：进索引
+        let good = loose_package_with(
+            loose.path(),
+            "好的一篇.wemd",
+            "d8",
+            "d8-p",
+            "收进来的这一段",
+        );
+        let collected = collect(
+            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": good }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(collected["document"]["id"], "d8");
+
+        // 同一篇再从别处收一次：已经在库里了，不搬
+        let again_dir = tempfile::tempdir().unwrap();
+        let copy = again_dir.path().join("草稿.wemd");
+        std::fs::copy(root.path().join("资料").join("草稿.wemd"), &copy).unwrap();
+        let repeat = collect(
+            &json!({ "workspace": fixture.workspace, "folder": "资料2", "path": copy }),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(repeat, AppError::BadRequest(ref message)
+                if message.contains("已经在知识库") && message.contains("d8")),
+            "{repeat}"
+        );
+        assert!(copy.is_file(), "被拒的重复收录不动源文件");
+        assert!(!root.path().join("资料2").exists(), "目标文件夹都没建");
     }
 }

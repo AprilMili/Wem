@@ -59,6 +59,9 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
     );
     if added_above > 0 {
         scroll.offset = scroll.offset.saturating_add(added_above);
+        // 补建的行插在已建区前面：数据源里所有已建行的绝对行号整体后移，
+        // 按绝对行锚定的选区跟着平移，否则高亮和复制都指到更早的内容
+        scroll.selection.shift_rows(added_above);
     }
 
     // ── ② streaming 部分 ──
@@ -466,18 +469,6 @@ fn ensure_visible_blocks(
     added
 }
 
-/// 把所有块建齐（复制整段对话这类整量操作走它：懒建只覆盖可见窗口）
-fn build_all_blocks(chat: &mut ChatState, tick: u32, width: usize) {
-    let layout = Layout {
-        width,
-        theme: theme::current_name_static(),
-    };
-    let now = secs_now();
-    for i in 0..chat.render.regions.len() {
-        refresh_block(chat, i, tick, layout, now);
-    }
-}
-
 /// 重建第 i 块（仅当它的键变了），并把它的「逐秒重建」身份同步进 animating 名单。
 /// 键就地算进复用缓冲：键没变的块一次分配都不做
 fn refresh_block(chat: &mut ChatState, i: usize, tick: u32, layout: Layout, now: u64) {
@@ -676,13 +667,16 @@ pub(super) fn build_entries_lines(chat: &ChatState, tick: u32, width: usize) -> 
     out
 }
 
-/// 完整视觉行（任意对话视图的选区文本提取源；跨窗口选中也能完整复制）。
-/// 复制是低频操作，现场重建一次全量——段序与渲染时一致：
+/// 完整视觉行（任意对话视图的选区文本提取源）。行索引空间与 render_view 是
+/// 同一个：没建的块在这里同样占 0 行——选区的绝对行就是在那个空间里量的，
+/// 能选到的行都上过屏，上过屏的块都建过。
+/// 复制沿用渲染时的懒建索引空间，不补建没上过屏的块：补建会让索引空间整体
+/// 下移，提取读到的是更早的行，下一帧视口也停不到原处（实拍「复制时内容跳页」）。
+/// 段序与渲染时一致：
 /// entries → 思考段 → 正文稳定前缀 → 正文尾部
 pub fn full_visual_of(chat: &mut ChatState, tick: u32, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     ensure_blocks(chat, tick, width);
-    build_all_blocks(chat, tick, width);
     let mut visual: Vec<Line<'static>> = Vec::new();
     for b in &chat.render.blocks {
         visual.extend(b.visual.iter().cloned());
@@ -717,6 +711,22 @@ pub fn full_visual_of(chat: &mut ChatState, tick: u32, width: usize) -> Vec<Line
     visual.extend(committed);
     visual.extend(tail);
     visual
+}
+
+/// 测试用：把每个块都建出来。生产渲染只建可见窗口（懒建），
+/// 「全部条目都要查」的断言走生产路径会一个条目都查不到
+#[cfg(test)]
+fn build_all_blocks(chat: &mut ChatState, tick: u32, width: usize) {
+    let width = width.max(1);
+    ensure_blocks(chat, tick, width);
+    let layout = Layout {
+        width,
+        theme: theme::current_name_static(),
+    };
+    let now = secs_now();
+    for i in 0..chat.render.regions.len() {
+        refresh_block(chat, i, tick, layout, now);
+    }
 }
 
 /// 条目与流式内容之间是否需要一行空行分隔（render_view 与 full_visual_of
@@ -803,11 +813,50 @@ test result: ok. 328 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\
             .into();
 
         for chat_width in [20usize, 24, 30, 40, 60, 80, 100] {
-            // 宽度变了缓存必须作废（StreamingRender 自己按 width 重置）
-            for (i, line) in full_visual_of(&mut app.main.chat, 0, chat_width)
+            // 生产是懒建：full_visual_of 只读已建块，这里要查全部条目先把块铺满
+            build_all_blocks(&mut app.main.chat, 0, chat_width);
+            let lines = full_visual_of(&mut app.main.chat, 0, chat_width);
+            // 六个条目各建出一块且都有视觉行（用户 / 助手 / 工具卡 / 系统 /
+            // 错误 / 子 agent 卡），提取结果在这份条目行之后还接着流式行
+            let built_blocks = app
+                .main
+                .chat
+                .render
+                .blocks
                 .iter()
-                .enumerate()
-            {
+                .filter(|block| !block.visual.is_empty())
+                .count();
+            assert_eq!(
+                built_blocks, 6,
+                "聊天区 {chat_width} 列：六个条目都必须建出视觉行，不能只剩流式尾部"
+            );
+            let entries_rows: usize = app
+                .main
+                .chat
+                .render
+                .blocks
+                .iter()
+                .map(|block| block.visual.len())
+                .sum();
+            assert!(
+                lines.len() > entries_rows,
+                "聊天区 {chat_width} 列：条目行 {} 之后还应接着流式行（总计 {}）",
+                entries_rows,
+                lines.len()
+            );
+            let joined: String = lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            for marker in ["系统提示", "错误", "流式正文"] {
+                assert!(
+                    joined.contains(marker),
+                    "聊天区 {chat_width} 列：提取结果必须含 {marker:?}"
+                );
+            }
+            // 宽度变了缓存必须作废（StreamingRender 自己按 width 重置）
+            for (i, line) in lines.iter().enumerate() {
                 assert!(
                     line.width() <= chat_width,
                     "聊天区 {chat_width} 列：第 {i} 行 {} 列越界: {:?}",

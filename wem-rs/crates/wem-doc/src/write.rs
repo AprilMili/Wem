@@ -2,7 +2,7 @@
 //!
 //! 写是严格的：同一篇文档永远写出同一串字节。正文的规范形式由 body 打印。
 
-use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::archive::{self, ArchiveEntry, ArchiveError};
@@ -48,34 +48,31 @@ impl Document {
         Ok(archive::write(&entries)?)
     }
 
-    /// 存成文件。先写同目录下的临时文件，写完再改名替换原文件；中途失败时原文件完好。
+    /// 存成文件。先写同目录下的临时文件（唯一名），写完再改名替换原文件；中途失败时
+    /// 原文件完好，临时文件随句柄删掉。
     pub fn save(&self, path: &Path) -> Result<(), WriteError> {
-        let name = path
-            .file_name()
-            .ok_or_else(|| WriteError::NotAFile(path.to_path_buf()))?;
-        let mut temp_name = OsString::from(".");
-        temp_name.push(name);
-        temp_name.push(".tmp");
-        let temp = path.with_file_name(temp_name);
-        let bytes = self.to_bytes()?;
-        let saved = std::fs::write(&temp, &bytes).and_then(|()| std::fs::rename(&temp, path));
-        if let Err(error) = &saved {
-            // 删不掉临时文件没有别的补救办法；原文件没被碰过，报出去的是保存失败本身
-            if let Err(cleanup) = std::fs::remove_file(&temp) {
-                tracing::warn!(
-                    path = %temp.display(),
-                    %error,
-                    %cleanup,
-                    "保存失败，临时文件也没能删掉"
-                );
-            }
+        if path.file_name().is_none() {
+            return Err(WriteError::NotAFile(path.to_path_buf()));
         }
-        saved.map_err(WriteError::Io)
+        // 相对路径没有父目录：临时文件落在当前目录，和原文件同一处
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let bytes = self.to_bytes()?;
+        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+        temp.write_all(&bytes)?;
+        // 落盘之后再改名：断电时不能出现「文件换名了、内容还在页缓存里」
+        temp.as_file().sync_all()?;
+        temp.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
     use super::*;
     use crate::tests::{NESTED, document};
 

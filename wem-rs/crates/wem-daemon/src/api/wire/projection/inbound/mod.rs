@@ -10,7 +10,7 @@
 mod knowledge;
 mod session;
 
-pub(crate) use knowledge::{block_change, block_node, position};
+pub(crate) use knowledge::{block_change, block_node, doc_tree, position};
 pub(crate) use session::{
     agent_record, approval_decision, delivery_timing, question_reply, thinking_level, user_context,
 };

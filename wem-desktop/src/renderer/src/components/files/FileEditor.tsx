@@ -7,16 +7,17 @@
  * 版本号——这些情况只给看，不给存。打不开的就明说打不开，不把用户交给别的程序。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Editor, { DiffEditor, type OnMount } from '@monaco-editor/react'
 import { FolderOpen } from 'lucide-react'
-import { readFile, writeFile } from '@/api/fs'
+import { readFile } from '@/api/fs'
 import type { FileContentView } from '@/api/fs'
 import { fetchServerInfo } from '@/api/serverInfo'
 import { fileBaseName, fileExtension } from '@/lib/paths'
 import { Button } from '@/components/ui/button'
 import { isWithin, parentDir } from '@/lib/paths'
 import { useWindowStore } from '@/layout/windowStore'
+import { saveFile } from './fileSave'
 import { editLimit } from './fileEditPolicy'
 import { applyMonacoTheme, languageForPath } from './monaco'
 import { isDirty, useFileEditorStore } from '@/stores/fileEditorStore'
@@ -47,6 +48,8 @@ export function FileEditor({ filePath }: { filePath: string }) {
   const [version, setVersion] = useState<string | null>(null)
   const [cursor, setCursor] = useState({ line: 1, column: 1 })
   const [comparing, setComparing] = useState(false)
+  /** Ctrl+S 的 onMount 只挂一次，命令里读这个 ref 拿最新这一版的保存（锁随视图变） */
+  const saveRef = useRef<(expected?: string | null) => Promise<void>>(async () => {})
   const resolved = useTheme().resolved
   const themeName = `wem-${resolved}`
 
@@ -85,33 +88,6 @@ export function FileEditor({ filePath }: { filePath: string }) {
     return () => cancelAnimationFrame(frame)
   }, [resolved])
 
-  /** 保存：交回读到时的 version；传了 expected 就是「保留我的」（以冲突时的磁盘版本再写一次） */
-  const save = async (expected?: string | null): Promise<void> => {
-    const current = useFileEditorStore.getState().sessions[filePath]
-    const folderNow = useFolderStore.getState().dir
-    if (current === undefined || current.saving || folderNow === null) return
-    const store = useFileEditorStore.getState()
-    store.saving(filePath)
-    try {
-      const outcome = await writeFile(folderNow, filePath, current.draft, expected === undefined ? current.baseVersion : expected)
-      if (outcome.conflict !== null) {
-        store.conflicted(filePath, {
-          currentVersion: outcome.conflict.current_version,
-          disk: outcome.conflict.content,
-        })
-        return
-      }
-      store.saved(filePath, outcome.version)
-      setLoaded((previous) =>
-        previous !== null && 'file' in previous
-          ? { ...previous, file: { ...previous.file, content: current.draft } }
-          : previous,
-      )
-    } catch (error) {
-      store.failed(filePath, error instanceof Error ? error.message : String(error))
-    }
-  }
-
   /** 用它的：丢掉我的改动，按磁盘现状重读 */
   const takeTheirs = async (): Promise<void> => {
     const current = useFileEditorStore.getState().sessions[filePath]
@@ -124,13 +100,6 @@ export function FileEditor({ filePath }: { filePath: string }) {
       version: fresh?.version ?? current.conflict.currentVersion,
     })
     if (fresh !== null) setLoaded({ path: filePath, file: fresh })
-  }
-
-  const onMount: OnMount = (editor, monacoApi) => {
-    editor.addCommand(monacoApi.KeyMod.CtrlCmd | monacoApi.KeyCode.KeyS, () => void save())
-    editor.onDidChangeCursorPosition((event) =>
-      setCursor({ line: event.position.lineNumber, column: event.position.column }),
-    )
   }
 
   if (folder === null || failure !== null) {
@@ -154,6 +123,33 @@ export function FileEditor({ filePath }: { filePath: string }) {
   const limit = editLimit(file)
   const locked = viewingReadOnly || !limit.editable
   const lockedReason = viewingReadOnly ? `只读查看：按文件自己的文件夹读取（${readOnly.folder}）` : limit.reason
+  /** 保存：交回读到时的 version；传了 expected 就是「保留我的」（以冲突时的磁盘版本再写一次） */
+  saveRef.current = async (expected?: string | null): Promise<void> => {
+    const result = await saveFile({
+      folder: useFolderStore.getState().dir,
+      path: filePath,
+      locked,
+      expected,
+    })
+    if (result.kind !== 'saved') return
+    const content = result.content
+    setLoaded((previous) =>
+      previous !== null && 'file' in previous
+        ? { ...previous, file: { ...previous.file, content } }
+        : previous,
+    )
+  }
+  const onMount: OnMount = (editor, monacoApi) => {
+    // 只读态 Monaco 自己不派发这条命令（锁的变化走 saveRef，命令只挂一次）
+    editor.addCommand(
+      monacoApi.KeyMod.CtrlCmd | monacoApi.KeyCode.KeyS,
+      () => void saveRef.current(),
+      '!editorReadonly',
+    )
+    editor.onDidChangeCursorPosition((event) =>
+      setCursor({ line: event.position.lineNumber, column: event.position.column }),
+    )
+  }
   const dirty = isDirty(session)
   // 回调里拿不到 session.conflict 的收窄，先取出来
   const conflict = session?.conflict ?? null
@@ -205,7 +201,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
           <Button variant="outline" size="xs" onClick={() => setComparing(true)}>
             对比
           </Button>
-          <Button variant="outline" size="xs" onClick={() => void save(conflict.currentVersion)}>
+          <Button variant="outline" size="xs" onClick={() => void saveRef.current(conflict.currentVersion)}>
             保留我的
           </Button>
           <Button variant="outline" size="xs" onClick={() => void takeTheirs()}>
@@ -234,7 +230,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
         <>
           {file.truncated && (
             <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs text-amber-700">
-              文件超过预览上限：共 {formatBytes(file.size_bytes)}，这里只给出前 {formatBytes(file.returned_bytes)}（{lines} 行），只读。
+              文件超过预览上限：共 {formatBytes(file.size_bytes)}，这里只给出前 {formatBytes(file.returned_bytes)}（{lines} 行），只读、不能保存（Ctrl+S 也不会写盘）。
             </div>
           )}
           <div className="min-h-0 flex-1">
@@ -269,7 +265,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
         <span>UTF-8</span>
         {dirty && <span className="text-primary">● 未保存</span>}
         {!locked && (
-          <Button variant="ghost" size="xs" disabled={!dirty || session?.saving === true} onClick={() => void save()}>
+          <Button variant="ghost" size="xs" disabled={!dirty || session?.saving === true} onClick={() => void saveRef.current()}>
             {session?.saving === true ? '保存中…' : '保存'}
           </Button>
         )}

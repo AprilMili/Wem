@@ -2,12 +2,17 @@
 //! 它出生时定下，运行中不动
 //!
 //! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
-//! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
+//! 同一张设置表的读改写由 `settings_write` 串行，持久层 IO 在这把锁下一次做成；
+//! 运行时锁只包住取上下文句柄与预算的瞬间，上下文管理器的 set_budget 在锁外等。
 
+use std::sync::Arc;
+
+use tokio::sync::Mutex;
 use wem_agent_core::agent::tools::AgentToolSet;
 use wem_agent_core::model::ThinkingLevel;
 
 use crate::agent::config::{AgentRecord, SessionAgentSettings};
+use crate::agent::runtime::AgentRuntime;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
@@ -46,6 +51,55 @@ impl Session {
         Ok(())
     }
 
+    /// 改一个子 agent 的会话级设置：模型与思考档，下一步生效（每个 step 边界重新解析，
+    /// 正在跑的那一步照旧）。目标按 id 或名字寻址；model 与 thinking 至少给一项，
+    /// 两项都不给当场拒。
+    /// 模型走 set_agent_model 同一条校验（必须已注册）；思考档不校验——要的档模型不支持
+    /// 时照常夹取，夹过的事实进名册。主 agent 不归这里改：它的模型与思考档由用户切
+    ///
+    /// 两项合一次写：分两步时第二步落库失败，第一步已在内存与库里生效、额度也已广播，
+    /// 回给调用方的那个错就是假的
+    pub async fn configure_sub_agent(
+        &self,
+        target: &str,
+        model: Option<String>,
+        thinking: Option<ThinkingLevel>,
+    ) -> Result<(), String> {
+        if model.is_none() && thinking.is_none() {
+            return Err("至少给 model 与 thinking 之一：两样都不改就不要调用".to_string());
+        }
+        let _lease = self
+            .work_lease()
+            .await
+            .ok_or_else(|| "会话正在关闭，不能改子 agent 的设置".to_string())?;
+        let target_id = self
+            .resolve_agent(target)
+            .await
+            .ok_or_else(|| format!("子 agent {target} 不存在（传 id 或名字）"))?;
+        if target_id == MAIN_AGENT_ID {
+            return Err("只能改子 agent 的设置；主 agent 的模型与思考档由用户切换".to_string());
+        }
+        let model = model
+            .map(|model| self.registered_model(model))
+            .transpose()?;
+        let model_changed = model.is_some();
+        let runtime = self
+            .update_sub_settings(&target_id, |settings| {
+                if let Some(model) = model {
+                    settings.model = model;
+                }
+                if let Some(thinking) = thinking {
+                    settings.thinking = Some(thinking);
+                }
+            })
+            .await?;
+        self.signal_metadata();
+        if model_changed && let Some(runtime) = runtime {
+            Self::publish_context_budget(&runtime).await;
+        }
+        Ok(())
+    }
+
     /// 模型名的唯一入口校验：空串落全局默认，未注册、裸模型名多端点歧义当场拒绝
     /// （设置里留一个解析不了的名字，之后每轮都只是「模型未注册」的失败轮）。
     /// `<端点>/<模型>` 与唯一的裸模型名都认，落回设置的是能唯一指到那个模型的最短
@@ -58,6 +112,7 @@ impl Session {
     }
 
     async fn set_main_model(&self, model: String) -> Result<(), String> {
+        let _settings = self.settings_write.lock().await;
         let key = main_agent_key(&self.id);
         let old_settings = self
             .settings_of(&key)
@@ -69,13 +124,34 @@ impl Session {
             return Err(error);
         }
         self.remember_settings(&main_agent_key(&self.id), &new_settings);
-        self.runtime().lock().await.announce_context_budget().await;
+        drop(_settings);
+        Self::publish_context_budget(&self.runtime()).await;
         Ok(())
     }
 
-    /// 子 agent 的模型切换：有运行时改内存设置并落库（失败回滚）；休眠成员
-    ///（runtime 已销毁）直接写库，唤醒时按库里那份设置重建运行时
+    /// 子 agent 的模型切换：换了模型窗口可能跟着换，有运行时就立刻把新额度推进上下文
+    /// 管理器并广播——空闲时没有别的事件，界面的 ctx% 否则要等下一轮才换分母
     async fn set_sub_model(&self, agent_id: &str, model: String) -> Result<(), String> {
+        let runtime = self
+            .update_sub_settings(agent_id, |settings| settings.model = model)
+            .await?;
+        if let Some(runtime) = runtime {
+            Self::publish_context_budget(&runtime).await;
+        }
+        Ok(())
+    }
+
+    /// 子 agent 的会话级设置改写（模型、思考档共用）：有运行时改内存设置并落库（失败
+    /// 回滚）；休眠成员（runtime 已销毁）直接写库，唤醒时按库里那份设置重建运行时。
+    /// 交回它的运行时句柄（休眠 = None）：换了模型的调用方要按新窗口推进额度
+    async fn update_sub_settings(
+        &self,
+        agent_id: &str,
+        update: impl FnOnce(&mut SessionAgentSettings),
+    ) -> Result<Option<Arc<Mutex<AgentRuntime>>>, String> {
+        // 读旧值、落库、写回内存是一整段：两个并发设置写（或与来源开关交错）
+        // 各自读到同一份旧值再互相覆盖，会丢一项、库与内存分叉
+        let _settings = self.settings_write.lock().await;
         let entry = self
             .sub_agents
             .get(agent_id)
@@ -83,38 +159,53 @@ impl Session {
             .ok_or_else(|| format!("agent {agent_id} 不存在"))?;
         let runtime = entry.lock().await.runtime.clone();
         match runtime {
-            // 锁纪律（同 set_source_enabled）：rt 锁只包住「读旧值 + 写新值」，
-            // 落库在锁外——持久层 IO 不占运行时锁，失败再取锁回滚
+            // 落库与写回内存都在 settings_write 下：持久层失败时内存表仍是旧值
             Some(runtime) => {
                 let old_settings = self
                     .settings_of(agent_id)
                     .ok_or_else(|| format!("agent {agent_id} 缺少登记设置"))?;
                 let mut new_settings = old_settings.clone();
-                new_settings.model = model;
+                update(&mut new_settings);
                 if let Err(error) = self.persist_agent_settings(agent_id, &new_settings) {
                     self.remember_settings(agent_id, &old_settings);
                     return Err(error);
                 }
                 self.remember_settings(agent_id, &new_settings);
-                runtime.lock().await.announce_context_budget().await;
-                Ok(())
+                Ok(Some(runtime))
             }
-            // 休眠：库里那份设置就是它的全部状态，写进去即等于换了模型。
-            // 没有运行时就没有事件流，新预算由唤醒那一轮的 Usage 广播
+            // 休眠：库里那份设置就是它的全部状态，写进去即等于改了设置。
+            // 没有运行时就没有事件流，换模型后的新额度由唤醒那一轮的 Usage 广播
             None => {
                 let Some(db) = self.deps.db.as_ref() else {
-                    return Err(format!("agent {agent_id} 已休眠，且无持久层可写入模型"));
+                    return Err(format!("agent {agent_id} 已休眠，且无持久层可写入设置"));
                 };
                 let mut settings = crate::repo::agent_repo::get_record(db, agent_id)
                     .map(|record| record.settings)
                     .ok_or_else(|| format!("agent {agent_id} 缺少登记设置"))?;
-                settings.model = model;
+                update(&mut settings);
                 crate::repo::agent_repo::set_settings(db, agent_id, &settings)?;
                 // 休眠成员也要进表：唤醒前路由与投影按 id 读它
                 self.remember_settings(agent_id, &settings);
-                Ok(())
+                Ok(None)
             }
         }
+    }
+
+    /// 换模型后的额度推进与广播：运行时锁内只取「额度 + 上下文句柄」即放锁，
+    /// 锁外 set_budget，最后短暂持运行时锁推进代数并同步广播。上下文管理器可能
+    /// 正被组装持锁等模型，运行时锁绝不在那次 await 里被占着，否则 deliver /
+    /// abort / 通知注入全被堵住
+    async fn publish_context_budget(runtime: &Arc<Mutex<AgentRuntime>>) {
+        let target = {
+            let rt = runtime.lock().await;
+            rt.pending_context_budget()
+        };
+        let Some((budget, context)) = target else {
+            tracing::debug!("换模型后路由不到新窗口：额度不推进，原因由下一轮开头那条失败给出");
+            return;
+        };
+        context.set_budget(budget).await;
+        runtime.lock().await.announce_context_changed();
     }
 
     // ─── 会话级档位 ─────────────────────────────
@@ -126,6 +217,7 @@ impl Session {
             .work_lease()
             .await
             .ok_or_else(|| "会话正在关闭，不能切换思考档位".to_string())?;
+        let _settings = self.settings_write.lock().await;
         let key = main_agent_key(&self.id);
         let old_settings = self
             .settings_of(&key)
@@ -159,6 +251,7 @@ impl Session {
             .work_lease()
             .await
             .ok_or_else(|| "会话正在关闭，不能调整来源".to_string())?;
+        let _settings = self.settings_write.lock().await;
         let runtime = if agent_id == MAIN_AGENT_ID {
             self.runtime()
         } else {
@@ -256,14 +349,6 @@ impl Session {
         if enabled {
             new_settings.enabled_sources.push(source_id.to_string());
         }
-        // 提交前复核：期间设置被并发改动（set_model / set_thinking 等）
-        // 就放弃本次而不是覆盖，调用方带新状态重算
-        if self.settings_of(agent_id).unwrap_or_default() != old_settings {
-            self.deps
-                .tools
-                .set_source_enabled(&self.id, source_id, !enabled);
-            return Err("设置已并发变更，请重试".to_string());
-        }
         if let Err(error) = self.persist_agent_settings(agent_id, &new_settings) {
             self.deps
                 .tools
@@ -323,13 +408,121 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use crate::agent::config::{AgentRecord, SessionAgentSettings};
     use crate::agent::sessions::registry::SessionRegistry;
     use crate::agent::sessions::settings::SessionSettings;
     use crate::repo::agent_repo::main_agent_key;
+    use tokio::sync::{Mutex, Semaphore};
+    use wem_agent_core::agent::message::AgentMessage;
+    use wem_agent_core::agent::runtime::{
+        Agent, AgentProfile, AssembleRequest, Assembled, AssemblyMode, CompactMode, ComponentSet,
+        ContextHandle, ContextManager, ContextManagerConfig, ContextManagerFactory,
+        ContextManagerInit, ContextReport, ContextShared, TaggedMessage,
+    };
+    use wem_agent_core::model::ModelApi;
     use wem_agent_core::model::ThinkingLevel::High;
+    use wem_agent_core::model::vocabulary::Usage;
 
+    use crate::agent::catalog::Catalog;
+    use crate::agent::catalog::declaration::{EndpointInfo, test_model};
     use crate::agent::catalog::snapshot::CatalogSnapshot;
+    use wem_provider::EndpointConfig;
+
+    /// 上下文管理器替身：set_budget 进闸门等放行，其余面不被这组用例调用
+    struct GatedBudgetContext {
+        entered: Arc<Semaphore>,
+        release: Arc<Semaphore>,
+    }
+
+    struct GatedBudgetFactory {
+        entered: Arc<Semaphore>,
+        release: Arc<Semaphore>,
+    }
+
+    impl ContextManagerFactory for GatedBudgetFactory {
+        fn create(&self, _init: ContextManagerInit, _shared: ContextShared) -> ContextHandle {
+            Arc::new(GatedBudgetContext {
+                entered: self.entered.clone(),
+                release: self.release.clone(),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ContextManager for GatedBudgetContext {
+        async fn append(&self, _messages: Vec<AgentMessage>) {}
+        async fn replace_all(&self, _messages: Vec<AgentMessage>) {}
+        async fn messages(&self) -> Vec<AgentMessage> {
+            Vec::new()
+        }
+        async fn tagged(&self, _kind: Option<&str>, _key: Option<&str>) -> Vec<TaggedMessage> {
+            Vec::new()
+        }
+        async fn clear(&self) {}
+        async fn assemble(
+            &self,
+            _req: AssembleRequest,
+            _mode: AssemblyMode,
+        ) -> Result<Assembled, String> {
+            Err("测试替身不组装".to_string())
+        }
+        async fn compact(
+            &self,
+            _mode: CompactMode,
+            _run_api: Arc<dyn ModelApi>,
+        ) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn reconfigure(&self, _config: ContextManagerConfig) {}
+        async fn set_budget(&self, _context_budget_tokens: u32) {
+            self.entered.add_permits(1);
+            self.release
+                .acquire()
+                .await
+                .expect("测试闸门不会关闭")
+                .forget();
+        }
+        async fn record_usage(&self, _usage: Usage) {}
+        async fn report(&self) -> ContextReport {
+            unimplemented!("测试替身不读报告")
+        }
+    }
+
+    /// 两个注册模型（mock-main / mock-sub）的会话表与内存库
+    fn two_model_registry() -> (
+        Arc<SessionRegistry>,
+        crate::repo::Db,
+        tempfile::TempDir,
+        String,
+    ) {
+        let registry = Catalog::from_endpoints(vec![(
+            EndpointConfig::default(),
+            EndpointInfo {
+                models: vec![test_model("mock-main", None), test_model("mock-sub", None)],
+                ..EndpointInfo::blank("GLM")
+            },
+        )])
+        .expect("测试注册表");
+        let db = crate::repo::init_memory_db();
+        let data_root = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SessionRegistry::with_db(
+            db.clone(),
+            CatalogSnapshot {
+                catalog: registry,
+                ..Default::default()
+            },
+            SessionSettings::default(),
+            crate::agent::tools::ToolRegistry::new(),
+            data_root.path(),
+            &data_root.path().join("assistant"),
+        ));
+        let id = mgr
+            .create_session(AgentRecord::default())
+            .expect("create session");
+        (mgr, db, data_root, id)
+    }
 
     #[tokio::test]
     async fn source_set_enabled_updates_the_next_tool_surface() {
@@ -562,5 +755,205 @@ mod tests {
 
         assert!(error.contains("ghost"), "要点名请求的模型：{error}");
         assert!(error.contains("glm-5.3"), "要列出可用的模型：{error}");
+    }
+
+    /// 两个并发 configure 各改一项：读改写串行后两项都在，活设置表与登记行是同一份。
+    /// 休眠成员走登记行那条路（没有运行时，不起轮，直接压 DB 的读改写窗口）
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_configures_keep_both_settings_in_memory_and_db() {
+        let (mgr, db, _data_root, id) = two_model_registry();
+        let session = mgr.get_session(&id).unwrap();
+        crate::repo::agent_repo::start_sub_agent(
+            &db,
+            crate::repo::agent_repo::SubAgentStart {
+                id: "sub-x",
+                origin_session: &id,
+                name: "worker",
+                summary: "调研",
+                record: &AgentRecord::default(),
+                initial_messages: &[],
+                started_at: "2026-01-01T00:00:00Z",
+            },
+        )
+        .expect("登记成员行");
+        session.sub_agents.insert(
+            "sub-x".into(),
+            Arc::new(Mutex::new(
+                crate::agent::sessions::session::state::AgentEntry {
+                    runtime: None,
+                    name: "worker".into(),
+                    summary: "调研".into(),
+                    event_tx: session.new_member_stream("sub-x"),
+                    last_active: std::time::Instant::now(),
+                    observer_cancel: None,
+                    transition: None,
+                    pending_standby: false,
+                },
+            )),
+        );
+        let initial = SessionAgentSettings {
+            model: "mock-sub".into(),
+            ..Default::default()
+        };
+        session.remember_settings("sub-x", &initial);
+        crate::repo::agent_repo::set_settings(&db, "sub-x", &initial).unwrap();
+
+        for round in 0..40 {
+            let model = if round % 2 == 0 {
+                "mock-main"
+            } else {
+                "mock-sub"
+            };
+            let thinking = if round % 2 == 0 {
+                wem_agent_core::model::ThinkingLevel::High
+            } else {
+                wem_agent_core::model::ThinkingLevel::Low
+            };
+            let model_session = session.clone();
+            let thinking_session = session.clone();
+            let model_task = tokio::spawn(async move {
+                model_session
+                    .configure_sub_agent("worker", Some(model.to_string()), None)
+                    .await
+            });
+            let thinking_task = tokio::spawn(async move {
+                thinking_session
+                    .configure_sub_agent("worker", None, Some(thinking))
+                    .await
+            });
+            let (model_result, thinking_result) = tokio::join!(model_task, thinking_task);
+            model_result.expect("改模型任务没 panic").expect("改模型");
+            thinking_result
+                .expect("改思考档任务没 panic")
+                .expect("改思考档");
+            let memory = session.settings_of("sub-x").expect("活设置表有成员");
+            let stored = crate::repo::agent_repo::get_record(&db, "sub-x")
+                .expect("登记行在")
+                .settings;
+            assert_eq!(memory, stored, "第 {round} 轮：活设置表与登记行分叉");
+            assert_eq!(memory.model, model, "第 {round} 轮的模型丢了");
+            assert_eq!(memory.thinking, Some(thinking), "第 {round} 轮的思考档丢了");
+        }
+    }
+
+    /// configure 目标成员的上下文管理器正卡在 set_budget 闸门上时，运行时锁已经放开：
+    /// 成员的投递能照常拿到运行时入队；放行闸门后 configure 才完成并广播
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn configure_waiting_on_context_manager_does_not_block_member_delivery() {
+        let (mgr, db, data_root, id) = two_model_registry();
+        let session = mgr.get_session(&id).unwrap();
+        let initial = SessionAgentSettings {
+            model: "mock-sub".into(),
+            ..Default::default()
+        };
+        let record = AgentRecord {
+            settings: initial.clone(),
+            ..Default::default()
+        };
+        crate::repo::agent_repo::start_sub_agent(
+            &db,
+            crate::repo::agent_repo::SubAgentStart {
+                id: "sub-x",
+                origin_session: &id,
+                name: "worker",
+                summary: "调研",
+                record: &record,
+                initial_messages: &[],
+                started_at: "2026-01-01T00:00:00Z",
+            },
+        )
+        .expect("登记成员行");
+        session.remember_settings("sub-x", &initial);
+
+        let entered = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let member_stream = session.new_member_stream("sub-x");
+        let mut components = ComponentSet::new(
+            Arc::new(crate::agent::sessions::model_selector::ConfigSelector::new(
+                session.deps.catalog.clone(),
+                session.agent_settings.clone(),
+                main_agent_key(&id),
+            )),
+            Arc::new(GatedBudgetFactory {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+            session.deps.prompt.clone(),
+        );
+        components.sink = Arc::new(member_stream.clone());
+        let agent = Agent::assemble(
+            components,
+            AgentProfile {
+                id: "sub-x".into(),
+                agent_id: Some("sub-x".into()),
+                scope_id: id.clone(),
+                working_dir: data_root.path().to_path_buf(),
+                budget_tokens: None,
+                context_max_tokens: None,
+                allowed_tools: None,
+                denied_tools: Vec::new(),
+                system_prompt_override: None,
+                tool_schema_budget_tokens: 0,
+                user_context: Default::default(),
+                initial_context: Vec::new(),
+                scope_cancel: session.session_cancel.clone(),
+            },
+        );
+        let runtime = agent.runtime().clone();
+        runtime
+            .lock()
+            .await
+            .set_state(wem_agent_core::agent::runtime::AgentRunState::Running);
+        let context_runtime = runtime.clone();
+        session.sub_agents.insert(
+            "sub-x".into(),
+            Arc::new(Mutex::new(
+                crate::agent::sessions::session::state::AgentEntry {
+                    runtime: Some(runtime),
+                    name: "worker".into(),
+                    summary: "调研".into(),
+                    event_tx: member_stream,
+                    last_active: std::time::Instant::now(),
+                    observer_cancel: None,
+                    transition: None,
+                    pending_standby: false,
+                },
+            )),
+        );
+
+        let configure_session = session.clone();
+        let configure_task = tokio::spawn(async move {
+            configure_session
+                .configure_sub_agent("worker", Some("mock-main".into()), None)
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.acquire())
+            .await
+            .expect("configure 应在时限内走到 set_budget 的闸门")
+            .expect("闸门不会关闭")
+            .forget();
+
+        let delivery = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            session.send_to_sub_agent("sub-x", "接着说"),
+        )
+        .await;
+        assert!(
+            !configure_task.is_finished(),
+            "闸门没放行，configure 应还卡在 set_budget"
+        );
+        release.add_permits(1);
+        let configured = configure_task.await.expect("configure 任务没 panic");
+        assert!(
+            delivery.is_ok(),
+            "configure 等上下文管理器时不能堵住成员投递"
+        );
+        delivery.unwrap().expect("投递应成功");
+        configured.expect("改模型应成功");
+        assert_eq!(
+            context_runtime.lock().await.context_generation,
+            1,
+            "放行后 configure 应推进一次上下文代数并广播"
+        );
     }
 }

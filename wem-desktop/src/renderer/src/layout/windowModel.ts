@@ -34,6 +34,11 @@ export interface LayoutTab {
   title: string
   documentId?: string
   filePath?: string
+  /**
+   * 笔记标签属于哪个知识库：知识库根目录的规范路径。句柄只在一回 daemon 里有效，不能进布局；
+   * 根路径跨重启不变，读的时候按它在打开着的知识库里找句柄
+   */
+  workspaceRoot?: string
   /** 对话标签开的是哪条会话（还没建会话的空白对话没有这个字段，id 是 chat:new:…） */
   sessionId?: string
 }
@@ -235,6 +240,13 @@ export function paneOfTab(layout: PaneLayout, tabId: TabId): PaneId | null {
     if (paneNode(layout, paneId)?.tabs.includes(tabId)) return paneId
   }
   return null
+}
+
+/** 焦点窗格里激活的那个标签；焦点窗格没有激活标签（空窗格、或 id 对不上表）是 null */
+export function activeTab(layout: PaneLayout): LayoutTab | null {
+  const pane = paneNode(layout, layout.activePaneId)
+  if (pane === null || pane.activeTabId === null) return null
+  return layout.tabs[pane.activeTabId] ?? null
 }
 
 

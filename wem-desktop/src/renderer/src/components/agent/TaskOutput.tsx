@@ -51,6 +51,9 @@ export function TaskOutput({
   /** 状态在轮询里要读最新值，但它的变化不该重启轮询（会清掉已读输出） */
   const phaseRef = useRef(task.status)
   phaseRef.current = task.status
+  // 轮询跑起来后不因回调换引用重新开始（会清掉已读输出）
+  const onGrewRef = useRef(onGrew)
+  onGrewRef.current = onGrew
 
   useEffect(() => {
     if (sessionId === null) return
@@ -79,7 +82,7 @@ export function TaskOutput({
           setOutput(merged.text)
           if (merged.trimmed) setTrimmed(true)
           setFailure(null)
-          onGrew?.()
+          onGrewRef.current?.()
         }
       } catch (error) {
         if (cancelled) return

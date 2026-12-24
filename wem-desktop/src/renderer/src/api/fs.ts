@@ -57,11 +57,11 @@ export function isElectron(): boolean {
   return wemBridge() !== null
 }
 
-/** 系统对话框选目录：只拿路径，不拿内容（契约通道 dialog.openPath） */
-export function showOpenDialog(): Promise<string | null> {
+/** 系统对话框选路径：file 选文件，directory 选目录；只拿路径，不拿内容（契约通道 dialog.openPath 的 kind） */
+export function showOpenDialog(kind: 'file' | 'directory'): Promise<string | null> {
   const bridge = wemBridge()
   if (bridge === null) throw new Error('只在桌面端可用')
-  return bridge.dialog.openPath({ kind: 'directory' })
+  return bridge.dialog.openPath({ kind })
 }
 
 

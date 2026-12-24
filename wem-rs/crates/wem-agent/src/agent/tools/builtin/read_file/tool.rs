@@ -47,6 +47,10 @@ struct FileReadEntry {
     /// (default 8000, never more than one tool result may carry)
     #[serde(default)]
     limit: Option<usize>,
+    /// 带行号前缀（默认 true）。行号是给编辑定位用的；只读文档、日志这类
+    /// 不按行改的内容时关掉，省每行的行号 token
+    #[serde(default)]
+    line_numbers: Option<bool>,
 }
 
 #[async_trait]
@@ -66,7 +70,7 @@ impl Tool for FileRead {
         "read_file"
     }
 
-    /// 规范形状是 files 数组；模型常给单数 path / file_path（offset/limit 一并搬进首项）
+    /// 规范形状是 files 数组；模型常给单数 path / file_path（offset/limit/line_numbers 一并搬进首项）
     fn normalize_input(&self, args: &mut serde_json::Value) -> Option<String> {
         let object = args.as_object_mut()?;
         if object.contains_key("files") {
@@ -77,7 +81,7 @@ impl Tool for FileRead {
             .or_else(|| object.remove("file_path"))?;
         let mut entry = serde_json::Map::new();
         entry.insert("path".into(), path);
-        for key in ["offset", "limit"] {
+        for key in ["offset", "limit", "line_numbers"] {
             if let Some(value) = object.remove(key) {
                 entry.insert(key.into(), value);
             }
@@ -89,23 +93,25 @@ impl Tool for FileRead {
         Some("单数 path 已按 files[0] 处理".to_string())
     }
     fn description(&self) -> &str {
-        "Read file content with line numbers"
+        "Read file content (line numbers by default)"
     }
     fn input_schema(&self) -> serde_json::Value {
         schema_for::<FileReadArgs>()
     }
     fn prompt(&self) -> &str {
-        "Read file content from disk, returned with line numbers.\n\
+        "Read file content from disk, with line numbers by default.\n\
          **When to use**: Inspect file content before editing, or answer questions about files.\n\
          **Tips**:\n\
          - `files` is an array (1..=10 entries): read several files in ONE call, not one call \
-         per file. Each entry: `path` plus optional `offset` / `limit`.\n\
+           per file. Each entry: `path` plus optional `offset` / `limit` / `line_numbers`.\n\
          - Paths are relative to the working dir, or absolute.\n\
          - Use `offset` and `limit` to read specific line ranges for large files.\n\
          - Output format: `<line_no>\\t<content>` (1-based). Reference line numbers when using apply_patch.\n\
+         - Set `line_numbers: false` on an entry for the raw content without the prefix — \
+           for docs and logs you only read, never edit by line; there the prefix is pure token overhead.\n\
          - A path under this session's tool-artifact dir (spilled tool output) is read by \
-         character range instead of lines: `offset`/`limit` count characters, and the result \
-         says which range you got plus the offset to continue from.\n\
+           character range instead of lines: `offset`/`limit` count characters, and the result \
+           says which range you got plus the offset to continue from.\n\
          - Image files (png/jpg/jpeg/gif/webp) are returned as images (oversized ones\n\
            are auto-downscaled at projection; hard gate 50 MB), viewable by multimodal\n\
            models; offset/limit do not apply to them.\n\
@@ -174,7 +180,15 @@ impl Tool for FileRead {
             if batch {
                 out.push_str(&format!("=== {} ===\n", entry.path));
             }
-            match read_one(ctx, &path, entry.offset, entry.limit).await {
+            match read_one(
+                ctx,
+                &path,
+                entry.offset,
+                entry.limit,
+                entry.line_numbers.unwrap_or(true),
+            )
+            .await
+            {
                 Ok(mut section) => {
                     out.push_str(&section.text);
                     images.append(&mut section.images);
@@ -228,11 +242,12 @@ mod tests {
     #[test]
     fn single_path_is_normalized_into_files() {
         let tool = tool();
-        let mut args = serde_json::json!({"path": "a.rs", "offset": 5});
+        let mut args = serde_json::json!({"path": "a.rs", "offset": 5, "line_numbers": false});
         let note = tool.normalize_input(&mut args).expect("应搬移");
         assert!(note.contains("files[0]"));
         assert_eq!(args["files"][0]["path"], "a.rs");
         assert_eq!(args["files"][0]["offset"], 5);
+        assert_eq!(args["files"][0]["line_numbers"], false);
         assert!(args.get("path").is_none(), "旧键应被搬走");
 
         let mut already = serde_json::json!({"files": [{"path": "a.rs"}]});
@@ -310,6 +325,28 @@ mod tests {
             result.content
         );
         assert_eq!(result.content.lines().count(), DEFAULT_MAX_LINES + 1);
+    }
+
+    /// line_numbers 两态：缺省带行号前缀（编辑定位用），关掉后是纯正文
+    #[tokio::test]
+    async fn line_numbers_off_returns_raw_content_and_default_keeps_the_prefix() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        std::fs::write(dir.path().join("a.txt"), "l1\nl2\n").unwrap();
+        let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
+        let ctx = tests::test_ctx(dir.path(), sessions_root.path());
+
+        let numbered = tool()
+            .execute(serde_json::json!({"files": [{"path": "a.txt"}]}), &ctx)
+            .await;
+        assert_eq!(numbered.content, "   1\tl1\n   2\tl2\n");
+
+        let raw = tool()
+            .execute(
+                serde_json::json!({"files": [{"path": "a.txt", "line_numbers": false}]}),
+                &ctx,
+            )
+            .await;
+        assert_eq!(raw.content, "l1\nl2\n");
     }
 
     /// 二进制落盘产物（save_binary 的图片）与文本产物同住一个目录：图片仍走图片

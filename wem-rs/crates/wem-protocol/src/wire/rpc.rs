@@ -63,15 +63,22 @@ pub mod methods {
     // 一篇文档是一棵块树。打开它拿整棵树；改它用四个块操作，做完把新的树交回来。
     // 反链和取块只读索引和包，资源放进文档的包里。
 
+    pub const WORKSPACES_INIT: &str = "workspaces.init";
     pub const WORKSPACES_OPEN: &str = "workspaces.open";
     pub const WORKSPACES_LIST: &str = "workspaces.list";
+    pub const WORKSPACES_DISCOVER: &str = "workspaces.discover";
 
     pub const DOCUMENTS_LIST: &str = "documents.list";
     pub const DOCUMENTS_GET: &str = "documents.get";
     pub const DOCUMENTS_CREATE: &str = "documents.create";
     pub const DOCUMENTS_RENAME: &str = "documents.rename";
+    pub const DOCUMENTS_OPEN_FILE: &str = "documents.open_file";
+    pub const DOCUMENTS_SAVE_FILE: &str = "documents.save_file";
+    pub const DOCUMENTS_COLLECT: &str = "documents.collect";
 
     pub const BLOCKS_INSERT: &str = "blocks.insert";
+    /// 一次插一批块：整批排在同一个位置，一次存盘、一次进索引
+    pub const BLOCKS_INSERT_MANY: &str = "blocks.insert_many";
     pub const BLOCKS_UPDATE: &str = "blocks.update";
     pub const BLOCKS_MOVE: &str = "blocks.move";
     pub const BLOCKS_DELETE: &str = "blocks.delete";
@@ -149,13 +156,19 @@ pub mod methods {
         AGENT_CONFIG_WRITE,
         AGENT_ENDPOINT_MODELS,
         AGENT_MCP_STATUS,
+        WORKSPACES_INIT,
         WORKSPACES_OPEN,
         WORKSPACES_LIST,
+        WORKSPACES_DISCOVER,
         DOCUMENTS_LIST,
         DOCUMENTS_GET,
         DOCUMENTS_CREATE,
         DOCUMENTS_RENAME,
+        DOCUMENTS_OPEN_FILE,
+        DOCUMENTS_SAVE_FILE,
+        DOCUMENTS_COLLECT,
         BLOCKS_INSERT,
+        BLOCKS_INSERT_MANY,
         BLOCKS_UPDATE,
         BLOCKS_MOVE,
         BLOCKS_DELETE,
@@ -255,6 +268,50 @@ mod tests {
             assert!(
                 !m[SESSIONS_PREFIX.len()..].contains('.'),
                 "sessions.* 组内不应再分组: {m}"
+            );
+        }
+    }
+
+    /// 方法名常量表 `ALL` 必须收全：路由完备性测试和前端 rpcMethods 都只遍历 `ALL`，
+    /// 漏记一个常量没有别的地方会发现。扫源码里的 `pub mod methods` 段逐条核对，
+    /// 并反向确认 `ALL` 里每个名字都有对应常量，不手抄一份清单。
+    #[test]
+    fn every_method_constant_is_listed_in_all() {
+        let source = include_str!("rpc.rs");
+        let mut in_methods = false;
+        let mut constants: Vec<&str> = Vec::new();
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("pub mod ") {
+                in_methods = rest.starts_with("methods {");
+                continue;
+            }
+            if !in_methods {
+                continue;
+            }
+            let Some(rest) = trimmed.strip_prefix("pub const ") else {
+                continue;
+            };
+            let Some((name, value)) = rest.split_once(": &str = \"") else {
+                continue;
+            };
+            let Some(value) = value.strip_suffix("\";") else {
+                continue;
+            };
+            assert!(
+                ALL.contains(&value),
+                "方法名常量 {name} = {value:?} 没有列进 ALL：路由测试和 rpcMethods 都看不到它"
+            );
+            constants.push(value);
+        }
+        assert!(
+            !constants.is_empty(),
+            "没扫到任何方法名常量：rpc.rs 的写法变了，这条测试失去意义"
+        );
+        for method in ALL {
+            assert!(
+                constants.contains(method),
+                "ALL 里的 {method:?} 没有对应的 pub const 方法名常量"
             );
         }
     }

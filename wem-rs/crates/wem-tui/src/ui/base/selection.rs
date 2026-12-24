@@ -46,6 +46,16 @@ impl SelectionState {
         self.is_dragging = false;
     }
 
+    /// 选区锚定的是绝对视觉行：数据源在已建区上方补进 rows 行后，原来那一行
+    /// 整体后移 rows 行，选区一起平移才还指着同一内容、复制到同一段字
+    pub fn shift_rows(&mut self, rows: usize) {
+        for end in [&mut self.anchor, &mut self.focus] {
+            if let Some((row, col)) = *end {
+                *end = Some((row + rows, col));
+            }
+        }
+    }
+
     /// 清空选区（单击展开折叠时调用，避免残留选区干扰后续判定）
     pub fn clear(&mut self) {
         self.anchor = None;
@@ -115,8 +125,8 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
 
 /// 提取选区文本（从完整视觉行数据源提取，不受滚动窗口限制）。
 ///
-/// 选区锚定绝对视觉行 + 相对聊天区列，视觉行缓存里全量存在；
-/// 窗口外的选中行同样能提取（buffer 只含可见行，故改用数据源）。
+/// 选区锚定绝对视觉行 + 相对聊天区列；能选到的行都上过屏，上过屏的块在
+/// 数据源里都建过，窗口外的选中行同样能提取（buffer 只含可见行，故改用数据源）。
 pub fn extract_text(lines: &[Line], sel: &SelectionState) -> String {
     let Some(((sr, sc), (er, ec))) = sel.bounds() else {
         return String::new();
@@ -345,6 +355,16 @@ mod tests {
         s.start(5, 5);
         s.update(5, 5); // 同位，视为未拖
         assert!(!s.has_selection()); // focus 未设
+    }
+
+    /// 数据源前插了新行（懒建在上方补了一块）：绝对行锚定的选区两端一起后移
+    #[test]
+    fn shift_rows_moves_both_ends_together() {
+        let mut s = SelectionState::default();
+        s.start(3, 2);
+        s.update(5, 4);
+        s.shift_rows(7);
+        assert_eq!(s.bounds(), Some(((10, 2), (12, 4))));
     }
 
     fn draw_page(

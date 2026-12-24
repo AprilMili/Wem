@@ -9,8 +9,10 @@ use std::sync::Mutex;
 
 use wem_agent_core::agent::runtime::{MemoryStats, StatsSink};
 
-/// 单个工具的调用统计（累计器与快照共用这一份，不拆成两组）
-#[derive(Debug, Clone, Default)]
+/// 单个工具的调用统计（累计器与快照共用这一份，不拆成两组）。
+/// 只记失败率的两笔原料：调用数与失败数。不记「结果利用率」（返回了但下一轮
+/// 没用上）——那要拿后续轨迹对账，运行期测不出来，不在这里造一个测不准的指标
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolStat {
     pub calls: u64,
     pub errors: u64,
@@ -127,9 +129,58 @@ mod tests {
         assert_eq!(snap.errors, 1);
         assert_eq!(snap.tools.len(), 3);
         let read_file = snap.tools.iter().find(|(n, _)| n == "read_file").unwrap();
-        assert_eq!(read_file.1.errors, 0);
+        assert_eq!(
+            read_file.1,
+            ToolStat {
+                calls: 1,
+                errors: 0
+            }
+        );
+        let grep = snap.tools.iter().find(|(n, _)| n == "grep").unwrap();
+        assert_eq!(
+            grep.1,
+            ToolStat {
+                calls: 1,
+                errors: 0
+            }
+        );
         let shell = snap.tools.iter().find(|(n, _)| n == "shell_exec").unwrap();
-        assert_eq!(shell.1.errors, 1);
+        assert_eq!(
+            shell.1,
+            ToolStat {
+                calls: 1,
+                errors: 1
+            }
+        );
+    }
+
+    /// 同一个工具的成功与失败各记一笔，且按工具分账：谁失败记在谁头上
+    #[test]
+    fn success_and_failure_are_counted_per_tool() {
+        let s = AgentStats::new();
+        s.record_tools(&[("grep", true), ("grep", false), ("read_file", false)]);
+        let snap = s.snapshot();
+        let stat = |name: &str| {
+            snap.tools
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, stat)| stat.clone())
+                .expect("记过账的工具都在快照里")
+        };
+        assert_eq!(
+            stat("grep"),
+            ToolStat {
+                calls: 2,
+                errors: 1
+            }
+        );
+        assert_eq!(
+            stat("read_file"),
+            ToolStat {
+                calls: 1,
+                errors: 0
+            }
+        );
     }
 
     #[test]

@@ -17,24 +17,13 @@ import {
   updateBlockInTree,
 } from './BlockOperations'
 import { canHold, indexTree } from './node'
+import { equalValue } from './equal'
 
 export type ReplayStep =
   | { kind: 'delete'; blockId: string }
   | { kind: 'update'; blockId: string; change: BlockChange }
   | { kind: 'insert'; at: Position; block: BlockNodeView }
   | { kind: 'move'; blockId: string; to: Position }
-
-/** 值是不是一样。键的先后不算，数组的先后算。 */
-function equal(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  const left = a as Record<string, unknown>
-  const right = b as Record<string, unknown>
-  const keys = Object.keys(left)
-  if (keys.length !== Object.keys(right).length) return false
-  return keys.every((key) => key in right && equal(left[key], right[key]))
-}
 
 export function planReplay(current: BlockNodeView[], target: BlockNodeView[]): ReplayStep[] | null {
   const steps: ReplayStep[] = []
@@ -69,7 +58,7 @@ export function planReplay(current: BlockNodeView[], target: BlockNodeView[]): R
     if ((have.content ?? null) !== (block.content ?? null)) change.content = block.content ?? null
     if ((have.ref ?? null) !== (block.ref ?? null)) change.reference = block.ref ?? null
     for (const [key, value] of Object.entries(block.props)) {
-      if (!equal(have.props[key], value)) setProps[key] = value
+      if (!equalValue(have.props[key], value)) setProps[key] = value
     }
     for (const key of Object.keys(have.props)) {
       if (!(key in block.props)) removeProps.push(key)
@@ -120,8 +109,9 @@ export function planReplay(current: BlockNodeView[], target: BlockNodeView[]): R
     if (block.children.length > 0) groups.push({ parent: block, children: block.children })
   }
   for (const { parent, children } of groups) {
+    // 索引树要翻整棵树：只在真挪了一步之后重建；没挪的块按着上一份查就行
+    let now = indexTree(sim)
     for (let index = 0; index < children.length; index++) {
-      const now = indexTree(sim)
       if (!now.node(children[index].id)) return null
       const siblingsNow = parent ? (now.node(parent.id)?.children ?? []) : sim
       const position = siblingsNow.findIndex((sibling) => sibling.id === children[index].id)
@@ -150,10 +140,11 @@ export function planReplay(current: BlockNodeView[], target: BlockNodeView[]): R
       const moved = moveSubtree(sim, children[index].id, to)
       if (!moved) return null
       sim = moved
+      now = indexTree(sim)
       steps.push({ kind: 'move', blockId: children[index].id, to })
     }
   }
 
   // 算完必须和目标一模一样，不然是这里的错，不能发给后端
-  return equal(sim, target) ? steps : null
+  return equalValue(sim, target) ? steps : null
 }

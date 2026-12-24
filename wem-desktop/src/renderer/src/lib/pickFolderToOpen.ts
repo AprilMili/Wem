@@ -12,7 +12,7 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export async function pickFolderToOpen(): Promise<void> {
   await pickAndOpenFolder({
-    pickPath: () => showOpenDialog(),
+    pickPath: () => showOpenDialog('directory'),
     open: async (dir) => {
       useFolderStore.getState().setDir(dir)
       useWindowStore.getState().setSidebarView('files')

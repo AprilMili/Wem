@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use notify::Watcher;
 use tokio::sync::broadcast;
-use wem_knowledge::workspace::Workspace;
+use wem_knowledge::workspace::{Scan, Workspace};
 
 use super::knowledge_event::KnowledgeEvent;
 use super::workspaces::{Knowledge, OpenError, OpenWorkspace};
@@ -88,11 +88,25 @@ fn scan_and_announce(
             return;
         }
     };
+    announce_scan(scan, events, handle);
+}
+
+/// 一次扫描的结果发出去：新进索引和换了路径的算变了，消失的算删了。
+pub(super) fn announce_scan(scan: Scan, events: &broadcast::Sender<KnowledgeEvent>, handle: &str) {
     for path in &scan.duplicates {
         tracing::warn!(path, "同一篇文档出现在两个文件里，这一个没有进索引",);
     }
     for broken in &scan.broken {
         tracing::warn!(path = %broken.path, %broken.error, "这个包打不开，跳过了");
+    }
+    for conflict in &scan.conflicts {
+        tracing::warn!(
+            doc = %conflict.doc,
+            doc_id = %conflict.doc.doc_id,
+            block_id = %conflict.block_id,
+            owner = %conflict.owner,
+            "这篇文档里的块 ID 和别的文档里已有的块撞了，没有进索引"
+        );
     }
     for doc_id in scan.indexed.into_iter().chain(scan.relocated) {
         // 没有人订阅时发送会报错，那不是需要处理的事

@@ -1,4 +1,4 @@
-//! workspaces.open / workspaces.list 的形状：打开着的工作空间与它的句柄。
+//! workspaces.* 的形状：初始化、打开、列出打开着的工作空间，和在一个文件夹里发现它们。
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -16,6 +16,18 @@ pub struct WorkspaceInfoView {
     pub name: String,
 }
 
+/// workspaces.init 的参数：一个已经存在的文件夹。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkspacesInitParams {
+    pub path: String,
+}
+
+/// workspaces.init 的返回。这个文件夹已经初始化过时，交回的是它原来的句柄。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkspacesInitResult {
+    pub workspace: WorkspaceInfoView,
+}
+
 /// workspaces.open 的参数：一个已经存在的文件夹。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspacesOpenParams {
@@ -31,4 +43,23 @@ pub struct WorkspacesOpenResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspacesListResult {
     pub workspaces: Vec<WorkspaceInfoView>,
+}
+
+/// workspaces.discover 的参数：要翻的一个文件夹（工作台）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkspacesDiscoverParams {
+    pub path: String,
+}
+
+/// 在一个文件夹的树里找到的一个知识库：文件夹的路径和名字。它已经有 `.wem`，还没打开。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DiscoveredWorkspaceView {
+    pub path: String,
+    pub name: String,
+}
+
+/// workspaces.discover 的返回。找到几个算几个，按路径排；一个都没有就是空的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkspacesDiscoverResult {
+    pub workspaces: Vec<DiscoveredWorkspaceView>,
 }

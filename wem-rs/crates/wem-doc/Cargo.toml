@@ -10,10 +10,9 @@ edition = "2024"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tracing = "0.1"
 # 文档包的外壳是标准 zip。只开 deflate，其余压缩后端用不上
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# 存盘先写同目录下一个唯一名的临时文件再改名：固定名两个写者会互相踩
+tempfile = "3"
 
 [dev-dependencies]
-# 测试里落盘用独占的临时目录
-tempfile = "3"

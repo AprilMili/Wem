@@ -5,9 +5,10 @@
  * 还没建会话的空白对话是 `chat:new:…`）——窗口区能同时开多个会话标签，每块分片是它自己的
  * ctx / 模型 / 成员 / 任务 / 未读，互不干扰（stores/chat 的 shard 纯函数定规则）。
  *
- * 订阅按标签来：标签挂上（attach）就订它的会话，卸下（detach）退订；同一条会话被几个标签
- * 挂着有计数，0→1 才订、1→0 才退。事件只投给订阅过的连接，按事件自带的 session_id 写进
- * 装着那条会话的分片（applyShardEvent），不认「此刻看着谁」。
+ * 订阅按标签记（stores/chat/subscriptions 的订阅簿）：标签挂上（attach）登记，卸下（detach）
+ * 按登记退；同一条会话被几个标签挂着有计数，0→1 才订、1→0 才退。快照回来时回填给此刻还挂着
+ * 这条会话的所有主视图标签，第二块起不再另发订阅，直接镜像已有分片的现状。事件只投给订阅过
+ * 的连接，按事件自带的 session_id 写进装着那条会话的分片（applyShardEvent），不认「此刻看着谁」。
  *
  * 与全局助手（assistantStore）完全解耦：本店只管绑定文件夹的会话；助手会话（folder NULL）
  * 不在本店视野内（列表过滤掉）。共享的纯领域内核与两店一样的动作都在 stores/chat。
@@ -28,6 +29,7 @@ import {
   sendSubAgentMessage,
   abortSession,
   cancelAgent,
+  isSessionGone,
 } from '@/api/agent'
 import type { AgentErrorNotification } from '@/api/generated/AgentErrorNotification'
 import type { SessionSummary } from '@/api/generated/SessionSummary'
@@ -48,18 +50,21 @@ import {
   applyEvent,
   applyShardEvent,
   chatControls,
+  createTabSubscriptions,
   emptyContext,
   emptyShard,
   entriesOf,
   errorToEvent,
   fillEmptyModel,
-  findShardKey,
+  isRunActive,
   localEntryId,
+  markSessionGone,
   patchShard,
   patchShardsOfSession,
   removeShardsOfSession,
   shardFromSnapshot,
   thinkingToRpc,
+  createSessionSubscriptions,
 } from '@/stores/chat'
 
 interface AgentStore extends ChatControls {
@@ -80,7 +85,7 @@ interface AgentStore extends ChatControls {
   attach(tabKey: string, sessionId: string | null): Promise<void>
   /** 标签卸下：最后一个挂这条会话的标签走了就退订（分片留着，切回来重新订阅拿快照） */
   detach(tabKey: string): void
-  /** 断线重连后把每块有会话的分片重新订一遍 */
+  /** 断线重连后把还挂着会话的标签重新订一遍 */
   resubscribe(): Promise<void>
   destroySession(id: string): Promise<void>
   selectAgent(key: string, agentId: string): Promise<void>
@@ -92,29 +97,29 @@ interface AgentStore extends ChatControls {
 let initialized = false
 
 /**
- * 每条会话被几个标签挂着：0→1 订阅，1→0 退订。
- * 模块级的表，跟 store 一样长：标签挂/卸是 UI 生命周期，不进状态。
+ * 按会话快照重建挂着它的那些主视图分片（订阅回来 / 断线补不上时）：回到主 agent，
+ * 空白对话的归属清掉，别的分片引用原样不动。
  */
-const attached = new Map<string, number>()
-/** 正在订的会话：两个标签同时挂同一条只发一次 subscribe */
-const subscribing = new Map<string, Promise<void>>()
-
-/** 按会话快照重建一块分片（订阅回来 / 断线补不上时）：回到主 agent，空白对话的归属清掉 */
 function withSessionSnapshot(
   chats: Record<string, ChatShard>,
-  key: string,
-  id: string,
+  tabs: string[],
+  sessionId: string,
   snapshot: SessionSnapshot,
 ): Record<string, ChatShard> {
-  return patchShard(chats, key, (shard) => ({
-    ...shardFromSnapshot(shard, id, snapshot),
-    selectedAgent: 'main',
-    blankRequested: false,
-    pendingFolder: null,
-  }))
+  let next = chats
+  for (const key of tabs) {
+    if (next[key] === undefined) continue
+    next = patchShard(next, key, (shard) => ({
+      ...shardFromSnapshot(shard, sessionId, snapshot),
+      selectedAgent: 'main',
+      blankRequested: false,
+      pendingFolder: null,
+    }))
+  }
+  return next
 }
 
-/** 按一个成员的快照重建一块分片（选中成员时） */
+/** 按一个成员的快照重建一块分片（选中成员 / 成员流重订时）；streaming 同样从运行态推出来 */
 function withAgentSnapshot(
   chats: Record<string, ChatShard>,
   key: string,
@@ -122,27 +127,32 @@ function withAgentSnapshot(
   agentId: string,
   snapshot: AgentSnapshotView,
 ): Record<string, ChatShard> {
-  return patchShard(chats, key, () => ({
-    ctx: {
-      ...emptyContext(),
-      sessionId,
-      entries: entriesOf(snapshot.history),
-      pendingApproval: snapshot.pending_approval
-        ? {
-            approvalId: snapshot.pending_approval.approval_id,
-            toolName: snapshot.pending_approval.tool_name,
-            message: snapshot.pending_approval.message,
-            suggestions: snapshot.pending_approval.suggestions,
-          }
-        : null,
-      pendingQuestions: snapshot.pending_question?.questions ?? [],
-    },
-    selectedAgent: agentId,
-  }))
+  return patchShard(chats, key, (shard) => {
+    const running = isRunActive(snapshot.run_state)
+    return {
+      ctx: {
+        ...emptyContext(),
+        sessionId,
+        entries: entriesOf(snapshot.history),
+        streaming: running,
+        activity: running ? shard.ctx.activity : null,
+        pendingApproval: snapshot.pending_approval
+          ? {
+              approvalId: snapshot.pending_approval.approval_id,
+              toolName: snapshot.pending_approval.tool_name,
+              message: snapshot.pending_approval.message,
+              suggestions: snapshot.pending_approval.suggestions,
+            }
+          : null,
+        pendingQuestions: snapshot.pending_question?.questions ?? [],
+      },
+      selectedAgent: agentId,
+    }
+  })
 }
 
 /** 离开一条会话：停掉 daemon 侧为这条连接转发的它的流。选中成员不是主 agent 时它另有一条，一并退 */
-async function releaseSession(sessionId: string, selectedAgent: string): Promise<void> {
+async function unsubscribeForSession(sessionId: string, selectedAgent: string): Promise<void> {
   if (selectedAgent !== 'main') await unsubscribeAgent(sessionId, selectedAgent).catch(() => {})
   await unsubscribeSession(sessionId).catch(() => {})
 }
@@ -154,30 +164,47 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       set({ chats: patchShard(get().chats, key, () => next) }),
   }
 
-  /** 订一条会话并把快照写进它的分片；同一条会话同时只发一次 */
-  const subscribeInto = async (key: string, sessionId: string): Promise<void> => {
-    const pending = subscribing.get(sessionId)
-    if (pending !== undefined) {
-      await pending
-      return
+  /** 快照回填适配：只回填主视图且分片还在的标签；会话已删时记一句并解开流式发送锁 */
+  const applyMain = (tabs: string[], sessionId: string, snapshot: SessionSnapshot | null): boolean => {
+    if (snapshot === null) {
+      set({ chats: markSessionGone(get().chats, sessionId) })
+      return false
     }
-    const run = (async () => {
-      try {
-        const snapshot = await subscribeSession(sessionId, { resume: false })
-        // 分片可能已经被删/换了键：按此刻的表找装着这条会话的那块
-        const chats = get().chats
-        const target = chats[key] !== undefined ? key : findShardKey(chats, sessionId)
-        if (target !== null) set({ chats: withSessionSnapshot(chats, target, sessionId, snapshot) })
-      } catch (e) {
-        console.error('[agent] subscribe', e)
-      }
-    })()
-    subscribing.set(sessionId, run)
-    try {
-      await run
-    } finally {
-      if (subscribing.get(sessionId) === run) subscribing.delete(sessionId)
-    }
+    const mainTabs = tabs.filter(
+      (key) => get().chats[key] !== undefined && (get().chats[key]?.selectedAgent ?? 'main') === 'main',
+    )
+    if (mainTabs.length === 0) return false
+    set({ chats: withSessionSnapshot(get().chats, mainTabs, sessionId, snapshot) })
+    return true
+  }
+
+  /** 1→0（退订微任务里）：退 daemon 侧的成员流与会话订阅（在途 token 由会话簿先作废） */
+  const releaseSubscription = (sessionId: string): void => {
+    // 标签都卸下了，分片还在：成员流按最后选中的那位退（旧行为，选主 agent 时没有成员流）
+    const shard = Object.values(get().chats).find((candidate) => candidate.ctx.sessionId === sessionId)
+    void unsubscribeForSession(sessionId, shard?.selectedAgent ?? 'main')
+  }
+
+  const book = createTabSubscriptions({
+    subscribe: (sessionId) => startSessionSubscription(sessionId),
+    unsubscribe: (sessionId) => stopSessionSubscription(sessionId),
+  })
+  const subscriptions = createSessionSubscriptions(
+    {
+      subscribe: (sessionId, resume) =>
+        resume === false ? subscribeSession(sessionId, { resume: false }) : subscribeSession(sessionId),
+      unsubscribe: releaseSubscription,
+      isGone: isSessionGone,
+    },
+    book,
+  )
+
+  function startSessionSubscription(sessionId: string): void {
+    void subscriptions.subscribeInto(sessionId, applyMain)
+  }
+
+  function stopSessionSubscription(sessionId: string): void {
+    subscriptions.unsubscribe(sessionId)
   }
 
   return {
@@ -224,11 +251,8 @@ export const useAgentStore = create<AgentStore>((set, get) => {
           })),
         })
       })
-      // 事件订阅跟着旧连接销毁，连接层重连上了要重新订阅
-      wsClient.onReconnect(() => {
-        void get().resubscribe()
-      })
-      // 第一次连上之前 attach 的订阅会被「WS 未连接」拒掉：连上时把挂着的会话再订一遍
+      // 每次连上（含第一次与断线重连）都把挂着的会话补订一遍：旧的订阅跟着旧连接销毁，
+      // 第一次连上之前 attach 的订阅也会被「WS 未连接」拒掉——只有 onOpen 这一个入口
       wsClient.onOpen(() => {
         void get().resubscribe()
       })
@@ -279,39 +303,72 @@ export const useAgentStore = create<AgentStore>((set, get) => {
         })
       }
       if (sessionId === null) return
-      const count = (attached.get(sessionId) ?? 0) + 1
-      attached.set(sessionId, count)
-      if (count > 1) return
-      await subscribeInto(tabKey, sessionId)
+      // 已经挂着这条会话（重复挂、或 send() 建会话后由它挂上）：不重订、不记账
+      if (book.sessionOf(tabKey) === sessionId) return
+      const peers = book.tabsOf(sessionId).filter((key) => key !== tabKey && get().chats[key] !== undefined)
+      book.attach(tabKey, sessionId)
+      if (peers.length > 0) {
+        // 第二块起不再发订阅：把已挂着同一会话的那块现状镜像过来，不再空白；
+        // 之后的事件与快照按 session_id 写给每块
+        const source = get().chats[peers[0]]
+        if (source !== undefined) {
+          set({
+            chats: patchShard(get().chats, tabKey, (shard) => ({
+              ...source,
+              blankRequested: false,
+              pendingFolder: null,
+              // 每块自己的界面态跟本块
+              thinking: shard.thinking,
+              unread: shard.unread,
+              selectedAgent: shard.selectedAgent,
+            })),
+          })
+        }
+        return
+      }
+      // 订阅簿在 0→1 时会同步起订阅；同拍撤回退订沿用上一轮，这里 await 同一趟
+      await subscriptions.subscribeInto(sessionId, applyMain)
     },
 
     detach(tabKey) {
-      const shard = get().chats[tabKey]
-      const sessionId = shard?.ctx.sessionId
-      if (shard === undefined || sessionId === undefined || sessionId === null) return
-      const count = (attached.get(sessionId) ?? 1) - 1
-      if (count > 0) {
-        attached.set(sessionId, count)
-        return
-      }
-      attached.delete(sessionId)
-      void releaseSession(sessionId, shard.selectedAgent)
+      // 按登记退，不从分片 ctx 反读：快照还没回来时 ctx.sessionId 是 null，按它会漏账
+      book.detach(tabKey)
     },
 
     async resubscribe() {
-      // 每块挂着会话的分片各订各的：续传上了等补发，没续传上按快照重建
-      for (const [key, shard] of Object.entries(get().chats)) {
-        const sessionId = shard.ctx.sessionId
-        if (sessionId === null) continue
-        if (shard.selectedAgent === 'main') {
-          const snapshot = await subscribeSession(sessionId).catch(() => null)
-          if (snapshot !== null && snapshot.main_agent.resumed_from == null) {
-            set({ chats: withSessionSnapshot(get().chats, key, sessionId, snapshot) })
-          }
-        } else {
-          const snapshot = await subscribeAgent(sessionId, shard.selectedAgent).catch(() => null)
-          if (snapshot !== null && snapshot.resumed_from == null) {
-            set({ chats: withAgentSnapshot(get().chats, key, sessionId, shard.selectedAgent, snapshot) })
+      // 主会话订阅交给会话簿：按会话分组补订，gone 判定、忘订阅与记一句都在簿里
+      const mainEntries = book
+        .entries()
+        .filter(([key]) => (get().chats[key]?.selectedAgent ?? 'main') === 'main')
+      await subscriptions.resubscribe(mainEntries)
+
+      // 不是主 agent 的选中标签另有一条成员流：按会话+成员分组补订，续不上快照时重建
+      const bySessionAgent = new Map<string, Map<string, string[]>>()
+      for (const [key, sessionId] of book.entries()) {
+        const agentId = get().chats[key]?.selectedAgent ?? 'main'
+        if (agentId === 'main') continue
+        const byAgent = bySessionAgent.get(sessionId) ?? new Map<string, string[]>()
+        const keys = byAgent.get(agentId) ?? []
+        keys.push(key)
+        byAgent.set(agentId, keys)
+        bySessionAgent.set(sessionId, byAgent)
+      }
+      for (const [sessionId, byAgent] of bySessionAgent) {
+        for (const [agentId, agentKeys] of byAgent) {
+          try {
+            const snapshot = await subscribeAgent(sessionId, agentId)
+            if (snapshot.resumed_from != null) continue
+            for (const key of agentKeys) {
+              if (!book.tabsOf(sessionId).includes(key)) continue
+              if ((get().chats[key]?.selectedAgent ?? 'main') !== agentId) continue
+              set({ chats: withAgentSnapshot(get().chats, key, sessionId, agentId, snapshot) })
+            }
+          } catch (e) {
+            if (isSessionGone(e)) {
+              subscriptions.dropGone(sessionId)
+              break
+            }
+            console.error('[agent] resubscribe', e)
           }
         }
       }
@@ -320,7 +377,7 @@ export const useAgentStore = create<AgentStore>((set, get) => {
     async destroySession(id) {
       await destroySession(id).catch(() => {})
       set({ sessions: get().sessions.filter((s) => s.id !== id) })
-      attached.delete(id)
+      subscriptions.dropGone(id)
       // 装着这条会话的分片与标签一起收掉
       set({ chats: removeShardsOfSession(get().chats, id) })
       const windowStore = useWindowStore.getState()
@@ -350,33 +407,28 @@ export const useAgentStore = create<AgentStore>((set, get) => {
         const folder = shard.pendingFolder
         // 没点过「新建对话」的空白地（比如会话都删光了）没有归属：不替用户猜一个文件夹
         if (folder === null) return
+        let sessionId: string
         try {
-          const { sessionId } = await createSession({
+          const created = await createSession({
             folder,
             model: shard.model || undefined,
             thinking: thinkingToRpc(shard.thinking) ?? undefined,
           })
-          // 先订阅再发：daemon 的事件只投给订阅过的连接。这个标签此刻正挂着它，记账
-          await subscribeSession(sessionId, { resume: false })
-          attached.set(sessionId, Math.max(1, attached.get(sessionId) ?? 0))
-          set({
-            chats: patchShard(get().chats, key, (s) => ({
-              ctx: { ...s.ctx, sessionId },
-              blankRequested: false,
-              pendingFolder: null,
-            })),
-          })
-          // 标签绑定会话：id 不动（分片按它存着），把 sessionId 与标题填上
-          const windowStore = useWindowStore.getState()
-          if (windowStore.panes.tabs[key] !== undefined) {
-            const title = windowStore.panes.tabs[key].title || '新对话'
-            windowStore.bindTab(key, sessionId, title)
-          }
-          void get().refreshSessions()
+          sessionId = created.sessionId
         } catch (e) {
           console.error('[agent] create session', e)
           return
         }
+        // 这个标签此刻起挂在这条新会话上（0→1 订阅）；等快照落进分片，再接乐观条目
+        book.attach(key, sessionId)
+        if (!(await subscriptions.subscribeInto(sessionId, applyMain))) return
+        // 标签绑定会话：id 不动（分片按它存着），把 sessionId 与标题填上
+        const windowStore = useWindowStore.getState()
+        if (windowStore.panes.tabs[key] !== undefined) {
+          const title = windowStore.panes.tabs[key].title || '新对话'
+          windowStore.bindTab(key, sessionId, title)
+        }
+        void get().refreshSessions()
       }
       const current = get().chats[key]
       const sessionId = current?.ctx.sessionId ?? null

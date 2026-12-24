@@ -16,15 +16,16 @@ mod sqlite;
 mod store;
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
 pub use db_init::{init_db, init_memory_db, open_knowledge_index, open_memory_knowledge_index};
 pub use rows::*;
-pub use sqlite::SqliteDb;
+pub use sqlite::{SEARCH_LIMIT, SqliteDb, SqliteTx};
 pub use store::{
-    AgentStore, InputWrite, KnowledgeIndex, NewAgent, NewMessage, SessionStore, Store, TaskStore,
+    AgentRemoval, AgentStore, InputWrite, NewAgent, NewMessage, SessionRemoval, SessionStore,
+    TaskStore,
 };
 
 /// 连接类型只在测试与迁移直连时用到（SqliteDb::with_connection）；业务代码经 store
@@ -51,9 +52,10 @@ PRAGMA synchronous = NORMAL;
 
 // ─── 连接 ────────────────────────────────────────────────────────
 
-/// 一条数据库连接的句柄：会话库与每个工作空间的知识索引库各一条。
-/// 上层拿它当 store 契约用（`&db` 直接 coerce 成 `&dyn SessionStore`），不接触连接
-pub type Db = Arc<SqliteDb>;
+/// 一条数据库连接的句柄：会话库与每个工作空间的知识索引库各一条。克隆得到的是同一个
+/// 连接（库里拿 Arc 共享锁）。上层拿它当 store 契约用（`&db` 直接 coerce 成
+/// `&dyn SessionStore`），不接触连接
+pub type Db = SqliteDb;
 
 /// 打开或建库失败，带上是哪一步。
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +88,20 @@ pub enum RepoError {
     /// 调用方的假设、要写进去的正文序列化失败
     #[error("{0}")]
     Corrupt(String),
+    /// 写知识索引时，同一个块 ID 出现在两篇文档里。块 ID 在工作空间里唯一（反查
+    /// 「这个块在哪篇文档里」靠它）。`doc_id`/`doc_path` 是这次要写进去的那篇，
+    /// `owner_id`/`owner_path` 是索引里已经占着这个块 ID 的那篇——它没登记路径时
+    /// `owner_path` 是 None。文案在这里只打 ID；知识库那层的 BlockConflict 有路径就打路径
+    #[error(
+        "文档 {doc_path} 里的块 {block_id} 和文档 {owner_id} 里已有的块撞了 ID，同一个工作空间里块 ID 不能重复"
+    )]
+    DuplicateBlock {
+        block_id: String,
+        doc_id: String,
+        doc_path: String,
+        owner_id: String,
+        owner_path: Option<String>,
+    },
 }
 
 // ─── 打开、建表与加锁 ──────────────────────────────────────────────

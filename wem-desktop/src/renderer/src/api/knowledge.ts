@@ -6,9 +6,12 @@
  *
  * 打开一篇文档拿到整棵树和版本号。每一次改动都可以带上版本号，交回改完的树和新的
  * 版本号。文档在调用方读过之后被别人改过，带上旧版本号的改动会被拒绝，见 isStale。
+ *
+ * 不在知识库里的单文件文档没有句柄：按路径打开、按路径整棵树存回去，收录之后才进工作空间。
  */
 import type { BlockLookupView } from './generated/BlockLookupView'
 import type { BlockSearchView } from './generated/BlockSearchView'
+import type { DiscoveredWorkspaceView } from './generated/DiscoveredWorkspaceView'
 import type { DocumentChangeNotification } from './generated/DocumentChangeNotification'
 import type { DocumentList } from './generated/DocumentList'
 import type { BlocksFromMarkdownResult } from './generated/BlocksFromMarkdownResult'
@@ -17,6 +20,7 @@ import { rpcMethods, rpcNotifications } from './generated/rpcMethods'
 import { RpcError, wsClient } from './wsClient'
 import type { BlockChange } from './generated/BlockChange'
 import type { BlockNodeView } from './generated/BlockNodeView'
+import type { DocTreeView } from './generated/DocTreeView'
 import type { DocumentSnapshot } from './generated/DocumentSnapshot'
 import type { DocumentSummary } from './generated/DocumentSummary'
 import type { Position } from './generated/Position'
@@ -25,11 +29,38 @@ import type { WorkspaceInfoView } from './generated/WorkspaceInfoView'
 
 // ─── 工作空间 ────────────────────────────────────────────────────────
 
+/** 打开着的知识库，按文件夹路径排。 */
+export function listWorkspaces(): Promise<WorkspaceInfoView[]> {
+  return wsClient
+    .rpc<{ workspaces: WorkspaceInfoView[] }>(rpcMethods.workspaces_list)
+    .then((result) => result.workspaces)
+}
+
 /** 打开一个文件夹成为工作空间。文件夹必须已经在；已经打开着的交回原来的句柄。 */
 export function openWorkspace(path: string): Promise<WorkspaceInfoView> {
   return wsClient
     .rpc<{ workspace: WorkspaceInfoView }>(rpcMethods.workspaces_open, { path })
     .then((result) => result.workspace)
+}
+
+/**
+ * 在一个已经存在的文件夹里建 .wem，把它初始化成知识库；已经初始化过的直接打开，重复调用安全。
+ * 文件夹不存在、或者不是一个文件夹回 -32602。
+ */
+export function initWorkspace(path: string): Promise<WorkspaceInfoView> {
+  return wsClient
+    .rpc<{ workspace: WorkspaceInfoView }>(rpcMethods.workspaces_init, { path })
+    .then((result) => result.workspace)
+}
+
+/**
+ * 在一个文件夹的树里找出全部带 .wem 的子文件夹，按路径排。只找，不打开它们；
+ * 交回的路径可以直接给 openWorkspace。文件夹不存在、或者不是一个文件夹回 -32602。
+ */
+export function discoverWorkspaces(path: string): Promise<DiscoveredWorkspaceView[]> {
+  return wsClient
+    .rpc<{ workspaces: DiscoveredWorkspaceView[] }>(rpcMethods.workspaces_discover, { path })
+    .then((result) => result.workspaces)
 }
 
 // ─── 文档 ────────────────────────────────────────────────────────
@@ -72,6 +103,36 @@ export function renameDocument(
   })
 }
 
+/**
+ * 打开一篇不在知识库里的单文件文档（按路径，不查索引）。路径上不是一篇文档回 -32001。
+ */
+export function openDocumentFile(path: string): Promise<DocumentSnapshot> {
+  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_open_file, { path })
+}
+
+/**
+ * 把一篇不在知识库里的单文件文档整棵树存回原文件。带上读到的 version，文件此后被别人改过就回 -32002。
+ */
+export function saveDocumentFile(
+  path: string,
+  document: DocTreeView,
+  version: string,
+): Promise<DocumentSnapshot> {
+  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_save_file, { path, document, version })
+}
+
+/**
+ * 把一篇不在知识库里的文档移进工作空间的一个文件夹，文件名按标题定；交回收录之后的这一篇。
+ * folder 是相对工作空间根的文件夹，空串就是根。
+ */
+export function collectDocument(
+  workspace: string,
+  folder: string,
+  path: string,
+): Promise<DocumentSnapshot> {
+  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_collect, { workspace, folder, path })
+}
+
 // ─── 块 ─────────────────────────────────────────────────────────
 
 /** 插入一个块，连同它的子块。block 的 id 由调用方生成。 */
@@ -88,6 +149,23 @@ export function insertBlock(
     at,
     block,
     version,
+  })
+}
+
+/** 一批块按数组顺序插在同一个位置（整批要么全进要么不进）；一次版本号、一条 Changed。 */
+export function insertManyBlocks(
+  workspace: string,
+  docId: string,
+  version: string | null,
+  at: Position,
+  blocks: BlockNodeView[],
+): Promise<DocumentSnapshot> {
+  return wsClient.rpc<DocumentSnapshot>(rpcMethods.blocks_insert_many, {
+    workspace,
+    doc_id: docId,
+    version,
+    at,
+    blocks,
   })
 }
 
@@ -211,6 +289,9 @@ export function lookupBlocks(workspace: string, blockIds: string[]): Promise<Blo
 // 后端 jsonrpc.rs 里定的错误码。句柄不对也是 -32001：那个工作空间没有打开
 const NOT_FOUND = -32001
 const STALE = -32002
+// 文件夹在，但还不是工作空间
+const NOT_INITIALIZED = -32004
+const INVALID_PARAMS = -32602
 
 /** 文档在调用方读过之后被别人改过，这一步没有保存。重新打开再 redo。 */
 export function isStale(error: unknown): boolean {
@@ -220,4 +301,14 @@ export function isStale(error: unknown): boolean {
 /** 要改的文档或块已经不在了，或者它所在的工作空间已经关掉了。 */
 export function isNotFound(error: unknown): boolean {
   return error instanceof RpcError && error.code === NOT_FOUND
+}
+
+/** 要打开的文件夹还没有初始化：它在，但还不是知识库。 */
+export function isNotInitialized(error: unknown): boolean {
+  return error instanceof RpcError && error.code === NOT_INITIALIZED
+}
+
+/** 请求参数不对：这里是文件夹不存在，或者它不是一个文件夹。 */
+export function isBadRequest(error: unknown): boolean {
+  return error instanceof RpcError && error.code === INVALID_PARAMS
 }

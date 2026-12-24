@@ -22,12 +22,14 @@ export function TabContent({ tab, active }: { tab: LayoutTab; active: boolean })
     case 'assistant':
       return <AssistantPanel />
     case 'note':
-      return tab.documentId !== undefined ? (
-        <EditorPage documentId={tab.documentId} active={active} />
-      ) : (
-        <Hint>这个笔记标签缺少文档信息</Hint>
-      )
+      // 知识库里的文档有 documentId；不在知识库里的单文件笔记只有磁盘路径
+      if (tab.documentId !== undefined) {
+        return <EditorPage documentId={tab.documentId} workspaceRoot={tab.workspaceRoot} active={active} />
+      }
+      if (tab.filePath !== undefined) return <EditorPage filePath={tab.filePath} active={active} />
+      return <Hint>这个笔记标签缺少文档信息</Hint>
     case 'code':
-      return tab.filePath !== undefined ? <FileEditor filePath={tab.filePath} /> : <Hint>这个代码标签缺少文件路径</Hint>
+      // 一个文件一份组件状态（loaded/failure/comparing）：换文件要重挂，不能把上一个文件的状态带过去
+      return tab.filePath !== undefined ? <FileEditor key={tab.filePath} filePath={tab.filePath} /> : <Hint>这个代码标签缺少文件路径</Hint>
   }
 }

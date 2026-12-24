@@ -11,6 +11,7 @@
  *   ++underline++  → <u>
  *   ~~strike~~     → <del>
  *   [text](url)    → 编辑器里是 <span data-type="link" data-href="url">，别处是 <a>
+ *   换行           → <br>（正文里的软换行就是一个换行符）
  *
  * 编辑器的链接不用 <a>：在可编辑区域里，浏览器会给它自己的链接工具条，回车还会接着往下续链接。
  */
@@ -82,6 +83,13 @@ function parseInline(src: string): InlineNode[] {
       }
     }
 
+    // 软换行：正文里的换行符就是一个换行，成 break 节点
+    if (!matched && src[i] === '\n') {
+      nodes.push({ type: 'break' })
+      i++
+      continue
+    }
+
     if (!matched) {
       const last = nodes[nodes.length - 1]
       if (last?.type === 'text') {
@@ -98,8 +106,17 @@ function parseInline(src: string): InlineNode[] {
 
 // ─── AST → HTML ──────────────────────────────────────────────────
 
+/**
+ * 引号也要转义：这段文字会拼进属性的引号里（链接地址、图片地址），不转义就能把属性切断，
+ * 塞进别的东西。
+ */
 export function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 }
 
 /** 链接画成什么：编辑器里是带属性的 span，只读的地方是真正的 a */

@@ -12,6 +12,8 @@ import {
 } from '../core/InlineParser'
 import { inlineMarkdownToHtml } from '../core/inlineMarkdown'
 import { matchEvent } from '../core/shortcuts/registry'
+import { slashCommandContent } from '../core/slashCommand'
+import { beginComposition, endComposition, isComposing } from '../core/composition'
 import * as api from '@/api/knowledge'
 
 /** 空块按 Enter/Backspace 应转为 paragraph 而非删除的类型 */
@@ -75,31 +77,29 @@ function getCursorOffset(el: HTMLElement): number {
 export function useTextBlock({ block, onContentChange, onAction, selectedBlockIds }: TextBlockProps) {
   const ref = useRef<HTMLElement>(null)
 
-  // ── IME 组合输入守卫 ──
-  const isComposing = useRef(false)
-
-  // format 快捷键已主动调用 onContentChange，需跳过后续 input 事件触发的重复调用
-  const skipInput = useRef(false)
-
   const handleCompositionStart = useCallback(() => {
-    isComposing.current = true
-  }, [])
+    beginComposition(block.id)
+  }, [block.id])
 
   const handleCompositionEnd = useCallback(() => {
-    isComposing.current = false
+    endComposition(block.id)
     const el = ref.current
     if (!el) return
     onContentChange(block.id, domToMarkdown(el))
   }, [block.id, onContentChange])
 
-  // 仅在 block.id 变化时同步 DOM（将 markdown 解析为 HTML）
+  // 块卸载时只清自己那一份组合态（同一刻只有一块在拼）
+  useEffect(() => () => endComposition(block.id), [block.id])
+
+  // 仅在 block.id 变化时同步 DOM（将 markdown 解析为 HTML）。
+  // 不能改成 content 变了就重写：输入法合成进行到一半时排着的渲染会把合成中的文字冲掉，上屏就乱
   useEffect(() => {
     const el = ref.current
     if (!el) return
     const html = inlineMarkdownToHtml(block.content ?? '')
     el.innerHTML = html
     renderMathInElement(el)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block.id])
 
   // ── 斜杠命令 ──
@@ -117,15 +117,12 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       const el = ref.current
       if (!el) return
       const st = slashMenu.getState()
-      const offset = st.slashOffset
-      const filterLen = st.filter.length
-      // Remove "/filter" from DOM preserving inline formatting
-      removeTextRange(el, offset, offset + 1 + filterLen)
+      const content = slashCommandContent(el, st.slashOffset, st.filter.length)
       slashMenu.close()
       onActionRef.current({
         type: 'convert-block',
         blockId: block.id,
-        content: domToMarkdown(el),
+        content,
         blockType: item.blockType,
         ...(item.props ? { props: item.props } : {}),
       })
@@ -137,9 +134,9 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
 
   // ── 粘贴 → Markdown 由内核切成块 ──
 
-  /** 把一段文字写进当前块：有行内记号的按行内 Markdown 解析，其余照抄。 */
+  /** 把一段文字写进当前块：有行内记号或换行的按行内 Markdown 解析（换行成 br），其余照抄。 */
   const insertInline = useCallback((text: string) => {
-    if (/[*`$=+]/.test(text)) {
+    if (/[*`$=+\n]/.test(text)) {
       document.execCommand('insertHTML', false, inlineMarkdownToHtml(text))
       const el = ref.current
       if (el) renderMathInElement(el)
@@ -179,19 +176,9 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
   const handleInput = useCallback(
     (e: React.FormEvent<HTMLElement>) => {
       if ((e.nativeEvent as InputEvent).isComposing) return
-      if (isComposing.current) return
-      if (skipInput.current) {
-        skipInput.current = false
-        return
-      }
+      if (isComposing()) return
       const el = ref.current
       if (!el) return
-
-      // InlineToolbar 通过 DOM 属性标记跳过（跨组件，无法访问 ref）
-      if (el.dataset.skipInput) {
-        delete el.dataset.skipInput
-        return
-      }
 
       onContentChange(block.id, domToMarkdown(el))
 
@@ -262,7 +249,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       const el = ref.current
       if (!el) return
 
-      if (isComposing.current) return
+      if (isComposing()) return
 
       // Tab 缩进的单位：跨块选中了多项就一起缩，否则只有这一块
       const listTargetIds = selectedBlockIds.size > 1 && selectedBlockIds.has(block.id) ? [...selectedBlockIds] : [block.id]
@@ -270,7 +257,6 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       // ── 行内格式快捷键 ──
       if (matchEvent(e, 'inline.bold')) {
         e.preventDefault()
-        skipInput.current = true
         document.execCommand('bold')
         normalizeInline(el)
         onContentChange(block.id, domToMarkdown(el))
@@ -278,7 +264,6 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
       if (matchEvent(e, 'inline.italic')) {
         e.preventDefault()
-        skipInput.current = true
         document.execCommand('italic')
         normalizeInline(el)
         onContentChange(block.id, domToMarkdown(el))
@@ -286,7 +271,6 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
       if (matchEvent(e, 'inline.underline')) {
         e.preventDefault()
-        skipInput.current = true
         document.execCommand('underline')
         normalizeInline(el)
         onContentChange(block.id, domToMarkdown(el))
@@ -294,21 +278,18 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
       if (matchEvent(e, 'inline.code')) {
         e.preventDefault()
-        skipInput.current = true
         toggleInlineWrap(el, 'code')
         onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.highlight')) {
         e.preventDefault()
-        skipInput.current = true
         toggleInlineWrap(el, 'mark')
         onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.inlineMath')) {
         e.preventDefault()
-        skipInput.current = true
         toggleInlineWrap(el, 'span', 'inline-math')
         renderMathInElement(el)
         onContentChange(block.id, domToMarkdown(el))
@@ -316,7 +297,6 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
       if (matchEvent(e, 'inline.clearFormat')) {
         e.preventDefault()
-        skipInput.current = true
         removeAllFormats(el)
         normalizeInline(el)
         onContentChange(block.id, domToMarkdown(el))

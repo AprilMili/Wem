@@ -147,7 +147,7 @@ impl App {
                             // 主 agent：env.model 落成配置写法（同名模型多家声明时
                             // 是全名，退成裸名就分不清换的是哪一家）
                             None => {
-                                self.env.model = self.model_reference(&model);
+                                self.env.model = Some(self.model_reference(&model));
                                 format!("✓ 模型已切为 {model}")
                             }
                             // 子 agent：芯片读 roster 推送（内核改完即推），这里
@@ -459,8 +459,14 @@ impl App {
         if switched {
             self.finish_run(None);
         }
-        if !content.main_agent.config.model.is_empty() {
-            self.env.model = content.main_agent.config.model.clone();
+        // 切会话时模型以新快照为准：新会话没有模型记录就是 None（走默认模型），
+        // 不能留着上一个会话的（header 会显示旧模型，/model default 还会把它
+        // 写进全局配置）；同会话重订阅只在快照带了模型时覆盖本地已知值
+        if switched {
+            self.env.model = (!content.main_agent.config.model.is_empty())
+                .then(|| content.main_agent.config.model.clone());
+        } else if !content.main_agent.config.model.is_empty() {
+            self.env.model = Some(content.main_agent.config.model.clone());
         }
         self.agent.session_id = session_id.clone();
         self.agent.client.set_focus(&session_id);
@@ -705,6 +711,42 @@ mod tests {
         // 切会话：清空；快照也空 → 显示新会话的空状态
         app.restore_usage_after_load(true, Default::default());
         assert_eq!(app.env.used.total, 0);
+    }
+
+    /// 切到没有模型记录的旧会话：env.model 归 None（默认模型），不保留上一个
+    /// 会话的模型；同会话重订阅快照缺模型时保留本地已显示的值
+    #[tokio::test]
+    async fn switching_to_a_session_without_a_model_clears_the_old_model() {
+        let mut app = crate::tests::test_app().await;
+        assert!(app.env.model.is_some(), "前提：test_app 带着模型");
+
+        let switched = "old-session-without-model";
+        app.apply_loaded_session(
+            switched.to_string(),
+            Ok(Box::new(snapshot_fixture(
+                switched,
+                AgentRunStateView::Idle,
+            ))),
+        );
+        assert_eq!(
+            app.env.model, None,
+            "切到无模型旧会话不能留着上一个会话的模型"
+        );
+
+        // 同会话重订阅（断线 / 事件滞后）：快照里没写模型，本地已知值不该被抹掉
+        app.env.model = Some("known-model".into());
+        let same = app.agent.session_id.clone();
+        app.apply_loaded_session(
+            same.clone(),
+            Ok(Box::new(snapshot_fixture(&same, AgentRunStateView::Idle))),
+        );
+        assert_eq!(app.env.model.as_deref(), Some("known-model"));
+
+        // 切到带模型的会话：以快照为准
+        let mut with_model = snapshot_fixture("session-with-model", AgentRunStateView::Idle);
+        with_model.main_agent.config.model = "snap-model".into();
+        app.apply_loaded_session("session-with-model".into(), Ok(Box::new(with_model)));
+        assert_eq!(app.env.model.as_deref(), Some("snap-model"));
     }
 
     /// 同会话重建（断线恢复 / 事件滞后）保留排队区与执行单元：排队条目和

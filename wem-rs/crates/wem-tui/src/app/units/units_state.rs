@@ -367,7 +367,18 @@ impl App {
                 .observed_sub_entry()
                 .map(|entry| entry.model.clone())
                 .filter(|model| !model.is_empty()),
-            _ => Some(self.env.model.clone()),
+            _ => self.env.model.clone(),
+        }
+    }
+
+    /// 当前视角的模型显示文案（header 芯片、/model 回显、/status 共用）：
+    /// 主视图/任务视图没有已知模型显示「默认模型」；观察子 agent 时它自己的
+    /// 模型还没到用「…」占位——子 agent 的模型不是默认模型，不拿主 agent 的顶替
+    pub(crate) fn viewpoint_model_label(&self) -> String {
+        match self.viewpoint_model() {
+            Some(model) => model,
+            None if matches!(self.units.observe, ObserveTarget::Sub(_)) => "…".to_string(),
+            None => self.env.model_label().to_string(),
         }
     }
 

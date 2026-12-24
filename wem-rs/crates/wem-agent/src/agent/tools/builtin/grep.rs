@@ -36,6 +36,9 @@ struct GrepArgs {
     /// 结果上限（默认 250；files/count 模式按文件数、content 模式按行数）
     #[serde(default)]
     head_limit: Option<usize>,
+    /// 跳过前 N 条匹配，再从那里应用 head_limit（翻页：截断提示给的 offset）
+    #[serde(default)]
+    offset: Option<usize>,
 }
 
 #[async_trait]
@@ -63,8 +66,10 @@ impl Tool for Grep {
            (file list — cheapest way to answer \"which files use X\"), `count` (per-file counts).\n\
          - `glob` limits file types (e.g. `*.rs`); `path` limits to a subdir.\n\
          - `context` (N) shows N lines before/after each match.\n\
-         - `head_limit` caps results (default 250). When truncated it says so — narrow the \
-           pattern instead of raising the cap.\n\
+         - `head_limit` caps results (default 250). When truncated it says so — page with \
+           `offset` or narrow the pattern instead of raising the cap.\n\
+         - `offset` skips the first N matches before `head_limit` applies: page through a \
+           long hit list with the offset the truncation note gives.\n\
          - Respects .gitignore and skips hidden files/dirs."
     }
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
@@ -93,6 +98,8 @@ impl Tool for Grep {
             ));
         }
         let limit = args.head_limit.unwrap_or(DEFAULT_HEAD_LIMIT).max(1);
+        let offset = args.offset.unwrap_or(0);
+        let next_offset = offset + limit;
         let re = match regex::RegexBuilder::new(&args.pattern)
             .case_insensitive(args.case_insensitive.unwrap_or(false))
             .build()
@@ -129,6 +136,7 @@ impl Tool for Grep {
             let mut total = 0usize;
             let mut truncated = false;
             let mut cancelled = false;
+            let mut skip = offset;
 
             'outer: for entry in walker.flatten() {
                 if cancel.is_cancelled() {
@@ -166,8 +174,10 @@ impl Tool for Grep {
                     total += 1;
                     match mode.as_str() {
                         "files_with_matches" => {
-                            // 收满 limit 个文件之后又撞上命中，才是真截断
-                            if files.len() >= limit {
+                            // 跳过的不进清单；收满 limit 个之后又撞上命中，才是真截断
+                            if skip > 0 {
+                                skip -= 1;
+                            } else if files.len() >= limit {
                                 truncated = true;
                             } else {
                                 files.push(rel_s.clone());
@@ -176,7 +186,9 @@ impl Tool for Grep {
                         }
                         "count" => {}
                         _ => {
-                            if hits.len() < limit {
+                            if skip > 0 {
+                                skip -= 1;
+                            } else if hits.len() < limit {
                                 if ctx_lines == 0 {
                                     let snippet = if line.len() > 200 {
                                         format!("{}...", &line[..line.floor_char_boundary(200)])
@@ -206,8 +218,10 @@ impl Tool for Grep {
                     }
                 }
                 if mode == "count" && file_hits > 0 {
-                    // 同 files 模式：收满之后再撞上命中才算截断
-                    if counts.len() >= limit {
+                    // 同 files 模式：跳过的不进清单，收满之后再撞上命中才算截断
+                    if skip > 0 {
+                        skip -= 1;
+                    } else if counts.len() >= limit {
                         truncated = true;
                     } else {
                         counts.push((rel_s, file_hits));
@@ -237,9 +251,10 @@ impl Tool for Grep {
                     .collect::<Vec<_>>()
                     .join("\n");
                 if !s.is_empty() {
+                    // 汇总只算清单里的文件：offset 跳过的和截断时撞上的那个都不在清单里
+                    let listed: usize = counts.iter().map(|(_, n)| n).sum();
                     s.push_str(&format!(
-                        "\n({} matches across {} files)",
-                        total,
+                        "\n({listed} matches across {} files)",
                         counts.len()
                     ));
                 }
@@ -250,12 +265,15 @@ impl Tool for Grep {
         if out.is_empty() {
             out = if cancelled {
                 "已取消。".to_string()
+            } else if offset > 0 {
+                // 翻页翻过了头：说清这一页之后没有了，不冒充整个搜索没有命中
+                format!("No matches beyond offset {offset}.")
             } else {
                 "No matches.".to_string()
             };
         } else if truncated {
             out.push_str(&format!(
-                "\n... 还有更多命中，只列出前 {limit} 条——narrow the pattern"
+                "\n... 还有更多命中，只列出前 {limit} 条——用 offset={next_offset} 继续翻页，或 narrow the pattern 缩小范围"
             ));
         } else if total > 0 && mode == "content" {
             // count 模式自己的汇总在正文里（每条给的是命中数），files 模式的清单就是全部
@@ -328,8 +346,64 @@ mod tests {
 
         assert_eq!(
             out.content,
-            "a.txt:1: needle\n... 还有更多命中，只列出前 1 条——narrow the pattern"
+            "a.txt:1: needle\n... 还有更多命中，只列出前 1 条——用 offset=1 继续翻页，或 narrow the pattern 缩小范围"
         );
+    }
+
+    /// offset 跳过前 N 条匹配：列出的从第 N+1 条起，总数仍是整个搜索的命中数
+    #[tokio::test]
+    async fn offset_skips_the_first_matches() {
+        let (dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        let body: String = (1..=5).map(|i| format!("needle {i}\n")).collect();
+        std::fs::write(dir.path().join("a.txt"), body).unwrap();
+
+        let out = Grep
+            .execute(
+                serde_json::json!({ "pattern": "needle", "offset": 2 }),
+                &ctx,
+            )
+            .await;
+
+        assert_eq!(
+            out.content,
+            "a.txt:3: needle 3\na.txt:4: needle 4\na.txt:5: needle 5\n... 5 hits total"
+        );
+    }
+
+    /// offset + head_limit 是一页：先跳过、再取 limit 条，截断提示给下一页的 offset
+    #[tokio::test]
+    async fn offset_with_head_limit_pages_through_the_hits() {
+        let (dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        let body: String = (1..=5).map(|i| format!("needle {i}\n")).collect();
+        std::fs::write(dir.path().join("a.txt"), body).unwrap();
+
+        let out = Grep
+            .execute(
+                serde_json::json!({ "pattern": "needle", "offset": 1, "head_limit": 2 }),
+                &ctx,
+            )
+            .await;
+
+        assert_eq!(
+            out.content,
+            "a.txt:2: needle 2\na.txt:3: needle 3\n... 还有更多命中，只列出前 2 条——用 offset=3 继续翻页，或 narrow the pattern 缩小范围"
+        );
+    }
+
+    /// offset 翻过了头：说清这一页之后没有了，不冒充整个搜索没有命中
+    #[tokio::test]
+    async fn offset_past_the_end_does_not_read_as_no_matches() {
+        let (dir, _sessions_root, ctx) = tests::test_ctx_in_temp_dir();
+        std::fs::write(dir.path().join("a.txt"), "needle\n").unwrap();
+
+        let out = Grep
+            .execute(
+                serde_json::json!({ "pattern": "needle", "offset": 9 }),
+                &ctx,
+            )
+            .await;
+
+        assert_eq!(out.content, "No matches beyond offset 9.");
     }
 
     /// 写错的模式与正则各报各的错，且不启动遍历

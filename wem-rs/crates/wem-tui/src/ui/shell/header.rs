@@ -108,7 +108,11 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // model」，与环境信息的主次关系相反
     let (model_text, model_style) = match app.viewpoint_model() {
         Some(model) => (model, Style::default().fg(theme::accent())),
-        None => ("…".to_string(), Style::default().fg(theme::subtle())),
+        // 未知模型的文案只有一份（App::viewpoint_model_label）：默认模型或占位符
+        None => (
+            app.viewpoint_model_label(),
+            Style::default().fg(theme::subtle()),
+        ),
     };
     chips.push((1, model_text, model_style));
     if let Some(pct) = context_pct {
@@ -317,7 +321,7 @@ mod tests {
     #[tokio::test]
     async fn observing_a_sub_agent_shows_its_own_model_and_context() {
         let mut app = crate::tests::test_app().await;
-        app.env.model = "main-model".into();
+        app.env.model = Some("main-model".into());
         app.env.used.total = 90_000;
         app.env.budget_tokens = 100_000;
         app.env.total_input_tokens = 10_000;
@@ -381,7 +385,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_sub_agent_model_shows_a_placeholder() {
         let mut app = crate::tests::test_app().await;
-        app.env.model = "main-model".into();
+        app.env.model = Some("main-model".into());
         app.units.apply_roster(roster_with_sub(""));
         app.units
             .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
@@ -558,5 +562,30 @@ mod tests {
         );
         assert!(narrow.contains("ctx"), "ctx% 留着: {narrow:?}");
         assert!(narrow.contains("test"), "model 留着: {narrow:?}");
+    }
+
+    /// 模型未知时的文案：主视图/任务视图（None）写「默认模型」，不露空串；
+    /// 观察子 agent 而它自己的模型还没到是占位符「…」，不写成默认模型
+    #[tokio::test]
+    async fn unknown_model_chip_says_default_only_on_the_main_view() {
+        let mut app = crate::tests::test_app().await;
+        app.env.model = None;
+        let text = flat(&app);
+        assert!(
+            text.contains("默认模型"),
+            "主视图 None 应显示默认模型: {text:?}"
+        );
+        assert!(!text.contains('…'), "主视图不显示占位符: {text:?}");
+
+        app.env.model = Some("main-model".into());
+        app.units.apply_roster(roster_with_sub(""));
+        app.units
+            .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
+        let text = flat(&app);
+        assert!(text.contains('…'), "子 agent 未知模型是占位符: {text:?}");
+        assert!(
+            !text.contains("默认模型") && !text.contains("main-model"),
+            "子 agent 未知不写成默认模型、也不拿主 agent 的顶替: {text:?}"
+        );
     }
 }

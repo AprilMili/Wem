@@ -174,7 +174,7 @@ impl App {
         }
         match switched {
             Some((model, Ok(()))) => {
-                self.env.model = self.model_reference(&model);
+                self.env.model = Some(self.model_reference(&model));
                 self.config_form.message = Some(format!("✓ 已保存，模型已切换 → {model}"));
             }
             Some((_, Err(e))) => {

@@ -100,7 +100,9 @@ impl Session {
     // ─── 任务操作（终止 / 读输出）────────────────
 
     /// 终止长任务（/agents 面板的终止键；与模型侧 task_terminate 同一停止入口——
-    /// 登记行自带 stop，工具域与 UI 不按种类分派）
+    /// 登记行自带 stop，工具域与 UI 不按种类分派）。停止入口返回时任务行可能仍是
+    /// Running（取消令牌立即返回）；任务真正落成 Cancelled 时由登记表的终态回调
+    /// 补发被压下的待机通知，这里不在 stop 被接受时抢判
     pub async fn terminate_task(&self, task_id: &str) -> Result<bool, String> {
         let _lease = self
             .work_lease()
@@ -113,10 +115,10 @@ impl Session {
         if row.status.is_terminal() {
             return Ok(false); // 已结束：幂等空操作
         }
-        match &row.stop {
-            Some(stop) => Ok(stop.stop().await),
-            None => Err("该任务没有停止入口".to_string()),
-        }
+        let Some(stop) = &row.stop else {
+            return Err("该任务没有停止入口".to_string());
+        };
+        Ok(stop.stop().await)
     }
 
     /// 读长任务输出（观察视图的查看入口；与模型侧 task_output 同一读入口）。

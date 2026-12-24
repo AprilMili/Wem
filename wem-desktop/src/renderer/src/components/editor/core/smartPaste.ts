@@ -6,11 +6,11 @@
  * 这里只管落位。
  */
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
-import type { BlockType } from '@/types/blockType'
+import type { Position } from '@/api/generated/Position'
 import * as api from '@/api/knowledge'
 import type { CommandContext } from './Commands'
-import { findBlockById, insertAfter, parentOf, updateBlockInTree } from './BlockOperations'
-import { canHold, makeNode } from './node'
+import { findBlockById, hostFor, insertAfter, updateBlockInTree } from './BlockOperations'
+import { makeNode } from './node'
 import {
   focusBlock,
   findEditable,
@@ -31,24 +31,7 @@ function toNodes(parsed: BlockNodeView[]): BlockNodeView[] {
   }))
 }
 
-/**
- * 往上找到能装这种块的那一层。光标在列表项里粘贴段落时，列表装不下段落，
- * 段落要排在那个列表的后面。
- */
-function hostFor(
-  tree: BlockNodeView[],
-  blockId: string,
-  type: BlockType,
-): { anchor: string; parent: string | undefined } {
-  let anchor = blockId
-  for (let parent = parentOf(tree, anchor); parent && !canHold(parent, type); ) {
-    anchor = parent.id
-    parent = parentOf(tree, anchor)
-  }
-  return { anchor, parent: parentOf(tree, anchor)?.id }
-}
-
-// ─── 执行 ──────────────────────────────────────────────────────
+// ─── 执行 ────────────────────────────────────────────────────────
 
 export interface SmartPasteParams {
   blockId: string
@@ -74,7 +57,7 @@ export function executeSmartPaste(ctx: CommandContext, params: SmartPasteParams)
   const rest = params.blocks[0].type === 'paragraph' ? params.blocks.slice(1) : params.blocks
   const nodes = toNodes(rest)
   const tail = after.length > 0 ? makeNode('paragraph', { content: after }) : null
-  // 新块都是段落这一类的，找一个装得下它们的位置
+  // 新块都是段落这一类的：光标在列表项里时列表装不下段落，它们排在那个列表的后面
   const host = hostFor(ctx.getTree(), params.blockId, 'paragraph')
 
   ctx.setTreeSync((prev) => {
@@ -94,17 +77,19 @@ export function executeSmartPaste(ctx: CommandContext, params: SmartPasteParams)
       api.updateBlock(ctx.workspace, ctx.documentId, params.blockId, { content }, version),
     )
   }
-  // 顶层各块按先后串起来。嵌套的子块随它的父块一次插进去
-  let anchor = host.anchor
-  for (const node of nodes) {
+  // 顶层各块（连同光标后剩下的文字）排成一串：多块一次 blocks.insert_many，单块还是单插。
+  // 整批一个位置：位置要在排进队列之前算好，send 轮到才跑，那时本地树和锚点已经变了
+  const insertions = tail ? [...nodes, tail] : nodes
+  if (insertions.length === 1) {
+    const node = insertions[0]!
+    const at: Position = { parent: host.parent, after: host.anchor }
     ctx.commit(`insert:${node.id}`, (version) =>
-      api.insertBlock(ctx.workspace, ctx.documentId, { parent: host.parent, after: anchor }, node, version),
+      api.insertBlock(ctx.workspace, ctx.documentId, at, node, version),
     )
-    anchor = node.id
-  }
-  if (tail) {
-    ctx.commit(`insert:${tail.id}`, (version) =>
-      api.insertBlock(ctx.workspace, ctx.documentId, { parent: host.parent, after: anchor }, tail, version),
+  } else if (insertions.length > 1) {
+    const at: Position = { parent: host.parent, after: host.anchor }
+    ctx.commit(`insert-many:${insertions.length}`, (version) =>
+      api.insertManyBlocks(ctx.workspace, ctx.documentId, version, at, insertions),
     )
   }
 

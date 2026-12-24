@@ -34,6 +34,7 @@ function groupByDoc(hits: SearchHitView[], titles: ReadonlyMap<string, string>):
 
 export function SearchPanel() {
   const workspace = useEditorSession((s) => s.workspace)
+  const filePath = useEditorSession((s) => s.filePath)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [result, setResult] = useState<{ query: string; hits: SearchHitView[] } | null>(null)
@@ -83,7 +84,9 @@ export function SearchPanel() {
   }, [result, trimmed, titles])
 
   let body: ReactNode
-  if (!workspace) {
+  if (filePath !== null) {
+    body = <p className={HINT}>这篇文档不在知识库里：搜索只搜知识库里的文档，收录之后才能搜它</p>
+  } else if (!workspace) {
     body = <p className={HINT}>没有打开的文档</p>
   } else if (!trimmed) {
     body = <p className={HINT}>输入关键词，搜所有文档的正文</p>

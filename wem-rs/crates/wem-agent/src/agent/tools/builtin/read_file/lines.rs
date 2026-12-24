@@ -34,12 +34,14 @@ impl FileSection {
     }
 }
 
-/// 读一个文件：文本按行号视图分页，图片走多模态通道，落盘产物按字符范围续读
+/// 读一个文件：文本按行号视图分页（line_numbers 关掉就只给正文），图片走多模态
+/// 通道，落盘产物按字符范围续读——后两条路本来就没有行号，参数对它们不起作用
 pub(super) async fn read_one(
     ctx: &ToolContext,
     path: &Path,
     offset: Option<usize>,
     limit: Option<usize>,
+    line_numbers: bool,
 ) -> Result<FileSection, String> {
     // 图片文件走多模态通道：不读文本（会 invalid utf-8 报错），返回摘要 + 图片块，
     // 多模态模型直接看图、纯文本模型至少拿到文件信息
@@ -51,7 +53,7 @@ pub(super) async fn read_one(
     if ctx.artifacts.is_artifact(path) {
         return read_artifact(ctx, path, offset, limit).await;
     }
-    read_lines(ctx, path, offset, limit).await
+    read_lines(ctx, path, offset, limit, line_numbers).await
 }
 
 /// 行号视图读文本。边读边喂版本：version 是整份文件的哈希，不是只读到的那一页；
@@ -61,6 +63,7 @@ async fn read_lines(
     path: &Path,
     offset: Option<usize>,
     limit: Option<usize>,
+    line_numbers: bool,
 ) -> Result<FileSection, String> {
     let failed = |error: std::io::Error| format!("Failed to read {}: {}", path.display(), error);
     let file = tokio::fs::File::open(path).await.map_err(failed)?;
@@ -93,7 +96,12 @@ async fn read_lines(
         if index >= start && index < start + limit {
             // 行号格式：4 位右对齐 + tab + 内容（真实行号，从 start+1 起）；
             // 超长单行截断（压缩产物一行几 MB）
-            out.push_str(&format!("{:>4}\t{}\n", index + 1, shown_line(body)));
+            if line_numbers {
+                out.push_str(&format!("{:>4}\t{}\n", index + 1, shown_line(body)));
+            } else {
+                out.push_str(&shown_line(body));
+                out.push('\n');
+            }
         }
     }
     let version = hasher.finish();
@@ -154,9 +162,15 @@ mod tests {
         let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let ctx = tests::test_ctx(dir.path(), sessions_root.path());
 
-        let page = read_one(&ctx, &dir.path().join("a.txt"), Some(2), Some(1))
-            .await
-            .unwrap();
+        let page = read_one(
+            &ctx,
+            &dir.path().join("a.txt"),
+            Some(2),
+            Some(1),
+            /*line_numbers*/ true,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             page.text,
             "   2\tl2\n(showing lines 2-2 of 3; use offset=3 to continue)\n"
@@ -169,14 +183,26 @@ mod tests {
 
         // 空文件：整文件看过（它本来就是空的）；越界读什么都没看到，不贴
         std::fs::write(dir.path().join("empty.txt"), "").unwrap();
-        let empty = read_one(&ctx, &dir.path().join("empty.txt"), None, None)
-            .await
-            .unwrap();
+        let empty = read_one(
+            &ctx,
+            &dir.path().join("empty.txt"),
+            None,
+            None,
+            /*line_numbers*/ true,
+        )
+        .await
+        .unwrap();
         let seen: Seen = serde_json::from_value(empty.seen.expect("空文件贴整文件").data).unwrap();
         assert_eq!(seen, Seen::whole(content_version(b"")));
-        let beyond = read_one(&ctx, &dir.path().join("a.txt"), Some(9), None)
-            .await
-            .unwrap();
+        let beyond = read_one(
+            &ctx,
+            &dir.path().join("a.txt"),
+            Some(9),
+            None,
+            /*line_numbers*/ true,
+        )
+        .await
+        .unwrap();
         assert!(beyond.seen.is_none(), "越界的空范围什么都没看到");
         assert!(beyond.text.contains("file has 3 lines"));
     }
@@ -190,9 +216,15 @@ mod tests {
         std::fs::write(dir.path().join("crlf.txt"), format!("a\r\n{long}")).unwrap();
         let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
         let ctx = tests::test_ctx(dir.path(), sessions_root.path());
-        let page = read_one(&ctx, &dir.path().join("crlf.txt"), None, None)
-            .await
-            .unwrap();
+        let page = read_one(
+            &ctx,
+            &dir.path().join("crlf.txt"),
+            None,
+            None,
+            /*line_numbers*/ true,
+        )
+        .await
+        .unwrap();
         assert!(page.text.starts_with("   1\ta\n   2\t"), "{}", page.text);
         assert!(page.text.contains("[line truncated at"));
         assert_eq!(page.text.lines().count(), 2, "两行、没有续读提示");

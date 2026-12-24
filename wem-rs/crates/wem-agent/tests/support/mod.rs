@@ -33,6 +33,12 @@ pub enum Step {
     },
     /// 一次工具调用，参数给原始串（模拟模型吐出的非法 JSON：尾巴脏 / 双编码）
     ToolCallRaw { name: String, args_json: String },
+    /// 卡在闸门上的一次工具调用：测试放行（release_held_step）之后才吐。把「这一步
+    /// 还在跑」的窗口交到测试手里——窗口里改的东西，要到下一步才生效
+    HeldToolCall {
+        name: String,
+        args: serde_json::Value,
+    },
     /// 建立阶段失败
     Fail(ModelApiError),
     /// 流中途断（吐了一段文本后 Err）
@@ -49,6 +55,8 @@ pub struct MockProtocol {
     compact_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// 设了就让 complete_generation 直接失败，带这个原因
     compact_error: Option<String>,
+    /// HeldToolCall 的闸门：测试放行才吐那一步
+    step_gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl MockProtocol {
@@ -58,6 +66,7 @@ impl MockProtocol {
             call_log: Mutex::new(Vec::new()),
             compact_gate: None,
             compact_error: None,
+            step_gate: Arc::new(tokio::sync::Semaphore::new(0)),
         }
     }
 
@@ -79,9 +88,41 @@ impl MockProtocol {
         self
     }
 
+    /// 放行卡在闸门上的那一步
+    pub fn release_held_step(&self) {
+        self.step_gate.add_permits(1);
+    }
+
     pub fn call_count(&self) -> usize {
         self.call_log.lock().unwrap().len()
     }
+}
+
+/// 一次模型调用的收尾：回报一份用量（UsageReported 事件、统计与校准都从它取）
+fn done() -> Result<GenerationEvent, ModelApiError> {
+    Ok(GenerationEvent::Done {
+        usage: Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            ..Default::default()
+        },
+    })
+}
+
+/// 一次工具调用的完整事件：Begin / Delta / End，加收尾
+fn tool_call(name: String, args: serde_json::Value) -> Vec<Result<GenerationEvent, ModelApiError>> {
+    vec![
+        Ok(GenerationEvent::ToolCallBegin {
+            id: "call-1".into(),
+            name,
+        }),
+        Ok(GenerationEvent::ToolCallDelta {
+            id: "call-1".into(),
+            args_json: args.to_string(),
+        }),
+        Ok(GenerationEvent::ToolCallEnd { id: String::new() }),
+        done(),
+    ]
 }
 
 #[async_trait]
@@ -94,33 +135,23 @@ impl ModelApi for MockProtocol {
     ) -> Result<GenerationStream, ModelApiError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
-        let done = || {
-            Ok(GenerationEvent::Done {
-                usage: Usage {
-                    input_tokens: 10,
-                    output_tokens: 5,
-                    ..Default::default()
-                },
-            })
-        };
         let stream: GenerationEventStream = match step {
             Some(Step::Fail(e)) => return Err(e),
             Some(Step::Text(t)) => Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::TextDelta { text: t }),
                 done(),
             ])),
-            Some(Step::ToolCall { name, args }) => Box::pin(stream::iter(vec![
-                Ok(GenerationEvent::ToolCallBegin {
-                    id: "call-1".into(),
-                    name,
-                }),
-                Ok(GenerationEvent::ToolCallDelta {
-                    id: "call-1".into(),
-                    args_json: args.to_string(),
-                }),
-                Ok(GenerationEvent::ToolCallEnd { id: String::new() }),
-                done(),
-            ])),
+            Some(Step::ToolCall { name, args }) => Box::pin(stream::iter(tool_call(name, args))),
+            Some(Step::HeldToolCall { name, args }) => {
+                let gate = self.step_gate.clone();
+                Box::pin(
+                    stream::once(async move {
+                        gate.acquire().await.expect("测试闸门不会被关闭").forget();
+                        tool_call(name, args)
+                    })
+                    .flat_map(stream::iter),
+                )
+            }
             Some(Step::ToolCallRaw { name, args_json }) => Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::ToolCallBegin {
                     id: "call-1".into(),

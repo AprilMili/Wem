@@ -45,10 +45,15 @@ export function chatControls(host: ChatShardHost) {
     const ctx = host.shard(key)?.ctx
     if (ctx === undefined || !ctx.sessionId || !ctx.pendingApproval) return
     const approvalId = ctx.pendingApproval.approvalId
+    const pendingApproval = ctx.pendingApproval
     patchCtx(key, (current) => ({ ...current, pendingApproval: null }))
-    await resolvePermission(ctx.sessionId, approvalId, decision).catch((e) =>
-      console.error('[chat] resolvePermission', e),
-    )
+    try {
+      await resolvePermission(ctx.sessionId, approvalId, decision)
+    } catch (e) {
+      console.error('[chat] resolvePermission', e)
+      // 审批没送到 daemon：放回原处，别让这一轮永远等一个看不见的审批
+      patchCtx(key, (current) => ({ ...current, pendingApproval }))
+    }
   }
 
   async function setModel(key: string, selection: string): Promise<void> {

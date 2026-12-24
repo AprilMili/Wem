@@ -4,8 +4,7 @@
 //! 这里只回答「这条命令怎么起、怎么停」：解释器与命令拼装在 process_commands，
 //! 终端流清洗在 terminal，进程句柄与监视循环在 executor。
 //!
-//! 停一条后台命令杀的是解释器本身（child.start_kill），不是它派生的孙进程：
-//! 孙进程攥着管道写端时由落定后的限时排空收尾（见 executor 的 PIPE_DRAIN_TIMEOUT）。
+//! shortcut: 只杀解释器本身，孙进程由 PIPE_DRAIN_TIMEOUT 兜底；Windows 上要杀整棵树时上 Job Object
 
 mod executor;
 mod output_store;

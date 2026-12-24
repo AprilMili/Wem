@@ -31,6 +31,9 @@ pub struct BackgroundRegistry {
     /// 名册变化回调（登记 / 落定 / 淘汰 / 删除时调）。消费方重算 roster 推给
     /// 客户端——执行单元条的数据源。只管「集合与状态变了」，不携带内容
     on_change: Arc<dyn Fn() + Send + Sync>,
+    /// 首次落定到终态的回调（CAS 生效的那一次才调，tasks 锁已放开）。业务用它在
+    /// 任务真正进终态时做收尾（如补发因等任务被压下的待机通知）；不含措辞与路由
+    on_terminal: Mutex<Option<Arc<dyn Fn(&str, &BackgroundStatus) + Send + Sync>>>,
     notify: Arc<dyn BackgroundNotify>,
 }
 
@@ -54,8 +57,18 @@ impl BackgroundRegistry {
         Self {
             tasks: Mutex::new(Vec::new()),
             on_change,
+            on_terminal: Mutex::new(None),
             notify,
         }
+    }
+
+    /// 登记终态回调。只有一次生效设置（一个作用域一份登记表），在 tasks 锁外调；
+    /// 回调不阻塞、不 panic，async 工作自己排出去
+    pub fn set_on_terminal(&self, hook: Arc<dyn Fn(&str, &BackgroundStatus) + Send + Sync>) {
+        *self
+            .on_terminal
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(hook);
     }
 
     /// 名册变化（各变更方法内部调）
@@ -139,9 +152,19 @@ impl BackgroundRegistry {
             return false;
         }
         let row = replace_record(&tasks[idx], status, tasks[idx].summary.clone());
+        let agent_id = row.agent_id.clone();
+        let settled = row.status.clone();
         tasks[idx] = Arc::new(row);
         drop(tasks);
         self.announce();
+        let hook = self
+            .on_terminal
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook(&agent_id, &settled);
+        }
         true
     }
 

@@ -38,8 +38,12 @@ pub struct LastUsageReport {
     pub output: u32,
 }
 
+/// 默认模型没读到（配置里没写或读失败）时，界面显示的词
+const MODEL_FALLBACK_LABEL: &str = "默认模型";
+
 pub struct EnvInfo {
-    pub model: String,
+    /// 默认模型；None = 还不知道（没写或读失败），界面显示「默认模型」
+    pub model: Option<String>,
     pub working_dir: PathBuf,
     /// 文件夹名（工作目录的仓库根 basename）。由内核采集后回填（folder.info），
     /// 渲染只读它——不在渲染热路径上做文件系统遍历
@@ -63,10 +67,15 @@ pub struct EnvInfo {
 }
 
 impl EnvInfo {
+    /// 界面显示用的模型名：没有就显示「默认模型」，不留空
+    pub fn model_label(&self) -> &str {
+        self.model.as_deref().unwrap_or(MODEL_FALLBACK_LABEL)
+    }
+
     /// ws 由内核采集（folder.info RPC）——文件夹名与 git 状态的唯一来源，
     /// 客户端不自己跑 git、不自己遍历目录找仓库根
     pub fn new(
-        model: String,
+        model: Option<String>,
         working_dir: PathBuf,
         ws: wem_protocol::wire::folder_info::FolderInfo,
         theme_name: String,
@@ -154,7 +163,7 @@ mod tests {
 
     fn env() -> EnvInfo {
         EnvInfo {
-            model: String::new(),
+            model: None,
             working_dir: std::path::PathBuf::new(),
             folder_name: String::new(),
             git_branch: None,

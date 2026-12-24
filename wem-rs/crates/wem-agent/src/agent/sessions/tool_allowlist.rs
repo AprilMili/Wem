@@ -3,8 +3,8 @@
 //!
 //! 主 agent 不要清单：允许名单 None（全量，跟着注册表走），拒绝名单只有回传通道。
 //! 子 agent 拿不到派发与管理（spawn_agent / fork_current / release_agent / stop_sub_agent /
-//! send_to_sub_agent / agent_list）和用户通道（ask_user），不是内核按角色猜的——它的
-//! 出生名单里就没有这些。内核只做集合运算，不认识任何一个工具名
+//! send_to_sub_agent / agent_list / agent_configure）和用户通道（ask_user），不是内核按
+//! 角色猜的——它的出生名单里就没有这些。内核只做集合运算，不认识任何一个工具名
 
 use crate::agent::tools::ToolRegistry;
 
@@ -16,9 +16,9 @@ use crate::agent::tools::ToolRegistry;
 /// 哪些能力、某个来源为什么不可用）；send_to_main 是主动给主 agent 发消息的
 /// 通道；source_set_enabled 让它在需要时打开可选来源（渐进披露）。
 ///
-/// 为什么不含这些：派发、打断与池管理只属于主 agent（子 agent 不能再派活，否则
-/// 任务树失去边界）；ask_user 是用户通道，只属于主 agent（子 agent 要问用户，
-/// 就把问题带回主 agent）
+/// 为什么不含这些：派发、打断、改设置与池管理只属于主 agent（子 agent 不能再派活，
+/// 否则任务树失去边界；它用什么模型也由派发它的主 agent 定）；ask_user 是用户通道，
+/// 只属于主 agent（子 agent 要问用户，就把问题带回主 agent）
 const SUB_AGENT_TOOLS: &[&str] = &[
     "read_file",
     "write_file",
@@ -126,7 +126,7 @@ mod tests {
     }
 
     /// 不收窄：清单 ∩ 注册表（装配后注册表里的都有），恒含回传通道，
-    /// 永远没有派发、管理与用户通道
+    /// 永远没有派发、管理、改设置与用户通道
     #[test]
     fn the_default_sub_agent_list_is_the_catalog_minus_dispatch_and_user_channel() {
         let (mgr, _data_root) = crate::tests::registry_in_temp_dir();
@@ -142,6 +142,7 @@ mod tests {
             "stop_sub_agent",
             "send_to_sub_agent",
             "agent_list",
+            "agent_configure",
         ] {
             assert!(
                 mgr.tool_registry().get(name).is_some(),

@@ -14,7 +14,7 @@ use crate::agent::assembly::birth_lists::check_registered;
 use crate::agent::assembly::readiness::{Finding, Level, environment};
 use crate::agent::catalog::snapshot::CatalogSnapshot;
 use crate::agent::config::SessionAgentSettings;
-use crate::agent::sessions::harness::{self, HarnessConfig, MainScope};
+use crate::agent::sessions::harness::{self, MainScope, NamedHarness};
 use crate::agent::sessions::tool_allowlist::sub_agent_can_have;
 use crate::agent::tools::ToolRegistry;
 
@@ -38,11 +38,11 @@ impl BirthKind {
     }
 }
 
-/// 一份 harness 预设与它要对齐的主 agent 范围：预设只能落在主 agent 的范围之内
+/// 出生检查要查的 harness 配置与它要对齐的主 agent 范围：配置（具名预设或内联配置）
+/// 只能落在主 agent 的范围之内。名字跟着配置（NamedHarness）走
 #[derive(Debug, Clone, Copy)]
-pub struct HarnessPreset<'a> {
-    pub name: &'a str,
-    pub config: &'a HarnessConfig,
+pub struct HarnessScope<'a> {
+    pub harness: NamedHarness<'a>,
     pub main: MainScope<'a>,
 }
 
@@ -55,7 +55,7 @@ pub struct BirthCheckInput<'a> {
     pub catalog: &'a CatalogSnapshot,
     pub allowed_tools: Option<&'a [String]>,
     pub denied_tools: &'a [String],
-    pub harness: Option<HarnessPreset<'a>>,
+    pub harness: Option<HarnessScope<'a>>,
     pub settings: &'a SessionAgentSettings,
     pub working_dir: &'a Path,
 }
@@ -72,13 +72,12 @@ pub fn birth_check(input: &BirthCheckInput<'_>) -> Vec<Finding> {
     if input.kind == BirthKind::SubAgent {
         check_reachability(input.registry, input.allowed_tools, &mut findings);
     }
-    if let Some(preset) = &input.harness {
+    if let Some(scope) = &input.harness {
         findings.extend(harness::check(
-            preset.name,
-            preset.config,
+            &scope.harness,
             input.registry,
             &input.catalog.catalog,
-            &preset.main,
+            &scope.main,
         ));
     }
     environment(
@@ -126,6 +125,7 @@ mod tests {
     use crate::agent::assembly::readiness::{birth_refusal, readiness};
     use crate::agent::catalog::declaration::EndpointInfo;
     use crate::agent::catalog::model_settings::ModelSettings;
+    use crate::agent::sessions::harness::HarnessConfig;
     use wem_agent_core::model::ThinkingLevel::{High, Low, Medium};
     use wem_provider::ModelApiKind;
 
@@ -356,9 +356,11 @@ mod tests {
             (harness(None, None, Some(200_000)), "预算"),
         ] {
             let findings = birth_check(&BirthCheckInput {
-                harness: Some(HarnessPreset {
-                    name: "wide",
-                    config: &config,
+                harness: Some(HarnessScope {
+                    harness: NamedHarness {
+                        name: "wide",
+                        config: &config,
+                    },
                     main: MainScope {
                         allowed_tools: None,
                         denied_tools: &denied,
@@ -389,9 +391,11 @@ mod tests {
         let findings = birth_check(&BirthCheckInput {
             allowed_tools: Some(&allowed),
             denied_tools: &denied,
-            harness: Some(HarnessPreset {
-                name: "wide",
-                config: &wide,
+            harness: Some(HarnessScope {
+                harness: NamedHarness {
+                    name: "wide",
+                    config: &wide,
+                },
                 main: MainScope {
                     allowed_tools: None,
                     denied_tools: &denied,
@@ -437,9 +441,11 @@ mod tests {
         let wide = harness(Some("ghost-model"), None, None);
         let findings = birth_check(&BirthCheckInput {
             allowed_tools: Some(&names(&["ghost"])),
-            harness: Some(HarnessPreset {
-                name: "wide",
-                config: &wide,
+            harness: Some(HarnessScope {
+                harness: NamedHarness {
+                    name: "wide",
+                    config: &wide,
+                },
                 main: MainScope {
                     allowed_tools: None,
                     denied_tools: &[],
@@ -469,9 +475,11 @@ mod tests {
         let catalog = catalog_with(vec![endpoint_declaring("glm", "glm-5.3")], "glm/glm-5.3");
         let findings = birth_check(&BirthCheckInput {
             allowed_tools: Some(&names(&["read_file", "grep"])),
-            harness: Some(HarnessPreset {
-                name: "reviewer",
-                config: &harness(Some("glm-5.3"), Some(&["read_file"]), Some(40_000)),
+            harness: Some(HarnessScope {
+                harness: NamedHarness {
+                    name: "reviewer",
+                    config: &harness(Some("glm-5.3"), Some(&["read_file"]), Some(40_000)),
+                },
                 main: MainScope {
                     allowed_tools: None,
                     denied_tools: &[],

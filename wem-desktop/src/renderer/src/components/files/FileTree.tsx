@@ -29,6 +29,7 @@ import { useDelayed } from '@/hooks/useDelayed'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { SkeletonList } from '@/components/ui/skeleton'
+import { FILE_DRAG_TYPE } from '@/lib/dragTypes'
 import { openPathAsTab } from './openPathTab'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { useFolderStore } from '@/stores/folderStore'
@@ -143,6 +144,12 @@ function TreeNode({
         <Icon className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <button
           onClick={() => void toggle()}
+          draggable={!entry.is_directory}
+          onDragStart={(event) => {
+            // 拖到文档树的文件夹上就收录进知识库；值只带路径，拖拽规则由接的那头定
+            event.dataTransfer.setData(FILE_DRAG_TYPE, entry.path)
+            event.dataTransfer.effectAllowed = 'copy'
+          }}
           className={`flex-1 truncate py-2 text-left ${binary ? 'cursor-default' : 'cursor-pointer'}`}
           title={binary ? `二进制文件，暂不支持预览：${entry.path}` : `${entry.path}${size}`}
           aria-disabled={binary}

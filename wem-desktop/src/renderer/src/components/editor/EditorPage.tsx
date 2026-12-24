@@ -3,8 +3,9 @@
  *
  * 标题、正文都归 WemEditor：它打开文档、改标题、改正文，走同一条带版本号的提交队列。
  * 这里只做两件事：左右的停靠面板（读的是同一份 session），以及把编辑器报上来的标题
- * 同步到标签上。标签只记文档 id；工作空间句柄从 workspaceStore 取（句柄只在一回 daemon
- * 进程里有效，不随布局持久化）。
+ * 同步到标签上。标签记文档 id 和它属于哪个知识库（根路径）；句柄只在一回 daemon 进程里
+ * 有效，不随布局持久化，按根从 workspaceStore 找（旧的持久化标签没记根，用当前选中的那个）。
+ * 不在知识库里的单文件只有磁盘路径，不要句柄。
  */
 import { useEffect } from 'react'
 import { useWindowStore } from '@/layout/windowStore'
@@ -13,34 +14,68 @@ import { EditorDock, useEditorDock } from './dock'
 import { WemEditor } from './WemEditor'
 import { useEditorSession } from './core/session'
 
-interface Props {
-  documentId: string
-  /** 这个标签是不是当前活动标签：只有活动的那篇才把树写进编辑器 session */
-  active: boolean
-}
+type Props =
+  | {
+      /** 知识库里的文档 id */
+      documentId: string
+      /** 标签属于哪个知识库：根目录的规范路径；没记就用当前选中的那个 */
+      workspaceRoot?: string
+      filePath?: undefined
+      /** 这个标签是不是当前活动标签：只有活动的那篇才把树写进编辑器 session */
+      active: boolean
+    }
+  | {
+      /** 不在知识库里的单文件：磁盘上的路径 */
+      filePath: string
+      documentId?: undefined
+      workspaceRoot?: undefined
+      active: boolean
+    }
 
-export default function EditorPage({ documentId, active }: Props) {
-  const workspace = useWorkspaceStore((state) => state.current)
-  const title = useEditorSession((state) => (state.docId === documentId ? state.title : ''))
+export default function EditorPage(props: Props) {
+  const { active } = props
+  const tabId = props.filePath ?? props.documentId ?? ''
+  const workspaceRoot = props.workspaceRoot
+  // 知识库里的文档：按标签记的根找句柄（取不到就是那个知识库没开着）；单文件不用句柄
+  const workspace = useWorkspaceStore((state) => {
+    if (props.filePath !== undefined) return null
+    return workspaceRoot === undefined
+      ? state.current
+      : (state.list.find((base) => base.root === workspaceRoot)?.id ?? null)
+  })
+  const title = useEditorSession((state) =>
+    props.filePath !== undefined
+      ? state.filePath === props.filePath
+        ? state.title
+        : ''
+      : state.docId === props.documentId
+        ? state.title
+        : '',
+  )
   const retitle = useWindowStore((state) => state.retitle)
   const dock = useEditorDock()
 
   // 编辑器报上来的标题变了，标签上的名字跟着改
   useEffect(() => {
-    if (title) retitle(documentId, title)
-  }, [documentId, title, retitle])
+    if (title) retitle(tabId, title)
+  }, [tabId, title, retitle])
 
   return (
     <EditorDock items={dock.items} layout={dock.layout} onLayoutChange={dock.setLayout}>
       <main className="flex-1 min-h-0 overflow-y-auto min-w-0">
-        {workspace === null ? (
-          // 知识库还没打开（启动那一下，或打开失败）：编辑器没有句柄可用，先给一句话
+        {props.filePath !== undefined ? (
+          <div className="max-w-3xl mx-auto px-8 py-12">
+            <WemEditor key={`file:${props.filePath}`} filePath={props.filePath} active={active} placeholder="输入内容，或输入 / 插入块…" />
+          </div>
+        ) : workspace === null ? (
+          // 知识库还没打开（启动那一下、打开失败、或者它不在打开着的列表里）：编辑器没有句柄可用，先给一句话
           <p className="px-3 py-4 text-center text-xs text-muted-foreground">知识库还没打开，文档稍后才能显示</p>
         ) : (
           <div className="max-w-3xl mx-auto px-8 py-12">
             <WemEditor
+              key={`doc:${workspace}:${props.documentId}`}
               workspace={workspace}
-              documentId={documentId}
+              documentId={props.documentId}
               active={active}
               placeholder="输入内容，或输入 / 插入块…"
             />

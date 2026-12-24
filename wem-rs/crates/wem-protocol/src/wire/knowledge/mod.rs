@@ -25,8 +25,13 @@ pub use blocks::{
 };
 pub use change::{BlockChange, Position};
 pub use document_change::DocumentChangeNotification;
-pub use documents::{DocumentList, DocumentSnapshot, DocumentSummary};
+pub use documents::{
+    DocumentList, DocumentSnapshot, DocumentSummary, DocumentsCollectParams,
+    DocumentsOpenFileParams, DocumentsSaveFileParams,
+};
 pub use tree::{BlockNodeView, DocTreeView};
 pub use workspaces::{
-    WorkspaceInfoView, WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
+    DiscoveredWorkspaceView, WorkspaceInfoView, WorkspacesDiscoverParams, WorkspacesDiscoverResult,
+    WorkspacesInitParams, WorkspacesInitResult, WorkspacesListResult, WorkspacesOpenParams,
+    WorkspacesOpenResult,
 };

@@ -619,7 +619,7 @@ mod startup_tests {
             crate::tests::model_entry("gateway/deepseek-v4", ThinkingLevelConfig::Medium, &levels),
             crate::tests::model_entry("official/deepseek-v4", ThinkingLevelConfig::Medium, &levels),
         ];
-        app.env.model = "official/deepseek-v4".into();
+        app.env.model = Some("official/deepseek-v4".into());
         app.open_model_picker();
 
         let mut terminal =
@@ -764,7 +764,7 @@ mod startup_tests {
                 ThinkingLevelConfig::High,
             ],
         )];
-        app.env.model = "glm-5.3".into();
+        app.env.model = Some("glm-5.3".into());
         let mut main = crate::tests::roster_entry("main", RosterStatus::Idle);
         main.model = "glm-5.3".into();
         main.thinking = ThinkingLevelConfig::Medium;

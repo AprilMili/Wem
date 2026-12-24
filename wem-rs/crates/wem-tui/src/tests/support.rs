@@ -217,7 +217,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> (App, Arc<MemoryDaemon>
     let client = daemon.clone();
     let mut app = App::new(
         daemon,
-        "test".into(),
+        Some("test".into()),
         // 工作目录只是「当前文件夹」的标识（自定义命令的锚点、会话归属、状态栏
         // 显示），测试不往它里面落文件，所以借系统临时目录即可，不必为它管生命周期
         std::env::temp_dir(),
@@ -279,8 +279,23 @@ pub(crate) fn question_ctx() -> PendingQuestion {
     }
 }
 
+/// 后端收到的一次操作，按先后记进 CursorRecorder::ops
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BackendOp {
+    Cell(u16, u16),
+    MoveTo(u16, u16),
+    Show,
+    Hide,
+    /// 后端被要求出帧。生产里 FrameWriter 吞掉这一下，帧只从主循环末尾的 flush
+    /// 出去；记下来是为了断言「一帧的画面与光标落位之间不出帧」
+    Flush,
+    /// 经后端写出的原始字节（同步更新块的两端）
+    Bytes(Vec<u8>),
+}
+
 /// 记录后端：把 ratatui 对终端的光标指令记下来（TestBackend 不记录光标，
-/// 而「帧里有没有光标位置」正是输入框焦点唯一的可见证据）
+/// 而「帧里有没有光标位置」正是输入框焦点唯一的可见证据）；每格绘制、显隐、
+/// flush 与原始字节按先后记进 ops，run.rs 的帧测试据此看一帧里的出帧顺序
 pub(crate) struct CursorRecorder {
     size: ratatui::layout::Size,
     /// 本帧最后一次光标指令：Some(Some(pos)) = 位置，Some(None) = 隐藏
@@ -288,6 +303,12 @@ pub(crate) struct CursorRecorder {
     pub(crate) hide_count: usize,
     pub(crate) show_count: usize,
     shown: bool,
+    /// 是否处在同步更新块（BSU/ESU）里：由 write 写出的转义序列跟踪
+    in_sync_block: bool,
+    /// 模拟「块内光标指令不生效」的终端：块内的显隐与定位当没发过
+    ignore_cursor_in_sync: bool,
+    /// 上一帧开始以来后端收到的操作（begin_frame 清空）
+    pub(crate) ops: Vec<BackendOp>,
 }
 
 impl CursorRecorder {
@@ -298,35 +319,59 @@ impl CursorRecorder {
             hide_count: 0,
             show_count: 0,
             shown: false,
+            in_sync_block: false,
+            ignore_cursor_in_sync: false,
+            ops: Vec::new(),
         }
+    }
+
+    /// 模拟「同步更新块里的光标指令不生效」的终端：块内显隐与定位既不进 ops、
+    /// 也不改已知光标状态——块外那次落位是这类终端上唯一有效的
+    pub(crate) fn ignore_cursor_in_sync_block(&mut self) {
+        self.ignore_cursor_in_sync = true;
     }
 
     /// 上一帧结束后光标是否可见
     pub(crate) fn visible(&self) -> bool {
         self.shown
     }
+
+    /// 新的一帧开始：之前的操作记录不再属于本帧
+    pub(crate) fn begin_frame(&mut self) {
+        self.ops.clear();
+    }
 }
 
 impl ratatui::backend::Backend for CursorRecorder {
     type Error = std::io::Error;
 
-    fn draw<'a, I>(&mut self, _content: I) -> Result<(), Self::Error>
+    fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
     where
         I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
     {
+        self.ops
+            .extend(content.map(|(x, y, _)| BackendOp::Cell(x, y)));
         Ok(())
     }
 
     fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+        if self.ignore_cursor_in_sync && self.in_sync_block {
+            return Ok(());
+        }
         self.hide_count += 1;
         self.shown = false;
         self.show = None;
+        self.ops.push(BackendOp::Hide);
         Ok(())
     }
 
     fn show_cursor(&mut self) -> Result<(), Self::Error> {
+        if self.ignore_cursor_in_sync && self.in_sync_block {
+            return Ok(());
+        }
         self.show_count += 1;
         self.shown = true;
+        self.ops.push(BackendOp::Show);
         Ok(())
     }
 
@@ -340,7 +385,12 @@ impl ratatui::backend::Backend for CursorRecorder {
         &mut self,
         position: P,
     ) -> Result<(), Self::Error> {
-        self.show = Some(position.into());
+        if self.ignore_cursor_in_sync && self.in_sync_block {
+            return Ok(());
+        }
+        let position = position.into();
+        self.show = Some(position);
+        self.ops.push(BackendOp::MoveTo(position.x, position.y));
         Ok(())
     }
 
@@ -367,6 +417,31 @@ impl ratatui::backend::Backend for CursorRecorder {
     }
 
     fn flush(&mut self) -> Result<(), Self::Error> {
+        self.ops.push(BackendOp::Flush);
+        Ok(())
+    }
+}
+
+impl std::io::Write for CursorRecorder {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.ops.push(BackendOp::Bytes(buf.to_vec()));
+        // 同步更新块的两端经后端 Write 写出：按字节顺序跟踪块内外
+        let mut i = 0;
+        while i + 8 <= buf.len() {
+            if &buf[i..i + 8] == b"\x1b[?2026h" {
+                self.in_sync_block = true;
+                i += 8;
+            } else if &buf[i..i + 8] == b"\x1b[?2026l" {
+                self.in_sync_block = false;
+                i += 8;
+            } else {
+                i += 1;
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 }

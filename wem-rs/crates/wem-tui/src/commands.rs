@@ -254,7 +254,7 @@ impl App {
                         }
                         _ => "主 agent".to_string(),
                     };
-                    let current = self.viewpoint_model().unwrap_or_else(|| "…".to_string());
+                    let current = self.viewpoint_model_label();
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!(
                             "{target} 的模型: {current}\n可用: {}\n设为全局默认（新会话生效）：/model default",
@@ -425,7 +425,7 @@ entries  {}{}{}
 {readiness}",
                         self.env.folder_name.clone(),
                         self.agent.session_id,
-                        self.env.model,
+                        self.viewpoint_model_label(),
                         thinking,
                         ctx,
                         self.env.total_input_tokens,
@@ -964,6 +964,64 @@ mod tests {
         assert_eq!(
             system_text(&app),
             "✓ 模型已切为 test/test，思考档位：high（会话）"
+        );
+    }
+
+    /// 模型未知的文案只有一份（viewpoint_model_label）：/status 与 /model 回显
+    /// 跟观察目标走——主视图 None 写「默认模型」，观察子 agent 时它自己的模型
+    /// 还没到是「…」，不拿主 agent 的模型顶替
+    #[tokio::test]
+    async fn model_echo_and_status_follow_the_observed_agents_model() {
+        use crate::app::ObserveTarget;
+        use wem_protocol::wire::agent::session::RosterEntryView;
+
+        let mut app = crate::tests::test_app().await;
+        app.handle_slash_command("/status");
+        assert!(
+            system_text(&app).contains("model    test"),
+            "主视图显示已知模型: {}",
+            system_text(&app)
+        );
+
+        app.env.model = None;
+        app.handle_slash_command("/status");
+        assert!(
+            system_text(&app).contains("model    默认模型"),
+            "主视图 None 显示默认模型: {}",
+            system_text(&app)
+        );
+
+        let mut sub: RosterEntryView = crate::tests::roster_entry("sub-1", RosterStatus::Idle);
+        sub.model.clear();
+        let mut main: RosterEntryView = crate::tests::roster_entry("main", RosterStatus::Idle);
+        main.model = "main-model".into();
+        app.units.apply_roster(SessionRosterView {
+            main_agent: main,
+            sub_agents: vec![sub],
+            tasks: Vec::new(),
+        });
+        app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
+
+        app.handle_slash_command("/model ");
+        let echo = system_text(&app);
+        assert!(
+            echo.contains("的模型: …"),
+            "子 agent 未知模型回显占位符: {echo}"
+        );
+        assert!(
+            !echo.contains("默认模型") && !echo.contains("main-model"),
+            "子 agent 未知不写成默认模型、也不拿主 agent 的顶替: {echo}"
+        );
+
+        app.handle_slash_command("/status");
+        let status = system_text(&app);
+        assert!(
+            status.contains("model    …"),
+            "status 的 model 行跟观察目标: {status}"
+        );
+        assert!(
+            !status.contains("默认模型") && !status.contains("main-model"),
+            "status 不把子 agent 未知模型写成默认/主模型: {status}"
         );
     }
 }

@@ -21,10 +21,11 @@ import { ChevronRight, GripVertical, List, ListOrdered, Plus } from 'lucide-reac
 import { focusBlock } from './core/SelectionManager'
 import { EditorErrorBoundary } from './contexts/EditorErrorBoundary'
 import { matchEvent } from './core/shortcuts/registry'
+import { HeavyBlockSlot } from './HeavyBlockSlot'
 
 // ─── BlockNodeView Type → Component 路由 ───
 
-/** 代码块和表格走 BlockView：按能力选实现，这里要的是可编辑 */
+/** 代码块和表格走 BlockView：按能力选实现，这里要的是可编辑；两者是重块，经 HeavyBlockSlot 按需挂载 */
 const EDITING: BlockFeatures = { editing: true, streaming: false }
 
 interface ContentRouterProps extends BlockRendererProps {
@@ -40,7 +41,11 @@ function BlockContentRouter({ block, ...props }: ContentRouterProps) {
     case 'thematic_break':
       return <ThematicBreakBlock />
     case 'code_block':
-      return <BlockView block={block} features={EDITING} />
+      return (
+        <HeavyBlockSlot block={block}>
+          <BlockView block={block} features={EDITING} />
+        </HeavyBlockSlot>
+      )
     case 'list':
       // List 是纯结构容器，不需要渲染内容（子项通过 .wem-block-children 渲染）
       return null
@@ -51,7 +56,11 @@ function BlockContentRouter({ block, ...props }: ContentRouterProps) {
     case 'math_block':
       return <MathBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} />
     case 'table':
-      return <BlockView block={block} features={EDITING} />
+      return (
+        <HeavyBlockSlot block={block}>
+          <BlockView block={block} features={EDITING} />
+        </HeavyBlockSlot>
+      )
     case 'image':
       return <ImageBlock block={block} readonly={props.readonly} onAction={props.onAction} />
     case 'render':

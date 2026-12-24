@@ -276,7 +276,7 @@ mod tests {
                 ],
             ),
         ];
-        app.env.model = "a-model".into();
+        app.env.model = Some("a-model".into());
         let mut main = roster_entry("main", RosterStatus::Idle);
         main.model = "a-model".into();
         main.thinking = ThinkingLevelConfig::Low;
@@ -342,7 +342,7 @@ mod tests {
                 ],
             ),
         ];
-        app.env.model = "a-model".into();
+        app.env.model = Some("a-model".into());
         let mut main = roster_entry("main", RosterStatus::Idle);
         main.model = "a-model".into();
         main.thinking = ThinkingLevelConfig::Medium;

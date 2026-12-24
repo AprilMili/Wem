@@ -3,14 +3,16 @@
  *
  * 基于 HTML5 Drag and Drop API 实现块拖拽移动。
  * 所有块对外平铺为一行行，拖拽只有 before / after 两种放置位置。
- * 块的层级关系（heading 子块、listItem 归属 list）由后端自动处理。
+ * 落点只认装得下的位置（canAccept：列表项只能待在列表里、段落进不了列表、放不进自己的子树），
+ * 装不下的不亮指示器；松手时 executeMove 按同一把尺子拒收。
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { BlockNodeView } from "@/api/generated/BlockNodeView";
 import type { BlockAction } from "../core/actions";
 import type { DragHandlers, DragState, DropTarget } from "../core/drag";
-import { flattenTree } from "../core/BlockOperations";
+import { findBlockById, flattenTree, parentOf } from "../core/BlockOperations";
+import { canAccept, isWithin } from "../core/node";
 
 // ─── Hook 参数 ───
 
@@ -76,11 +78,25 @@ export function useBlockDrag(options: UseBlockDragOptions) {
 
   const onDragOver = useCallback(
     (e: React.DragEvent, targetBlockId: string) => {
+      // 不接的位置也拦着：不 preventDefault，松手时浏览器会把拖柄里那段文字（块 id）当文字贴进正文
       e.preventDefault();
       e.stopPropagation();
 
       const dragBlockId = dragBlockIdRef.current;
       if (!dragBlockId || dragBlockId === targetBlockId) return;
+
+      // 装不下的位置不亮指示器：列表项只能待在列表里、段落进不了列表，也不能放进自己的子树。
+      // 落点照常收下这次松手（dropEffect 设成 none 浏览器就不发 drop 了，也就没处给提示）：
+      // executeMove 拒收、树不动，编辑器说一句这里放不下
+      const tree = getTreeRef.current();
+      const moving = findBlockById(tree, dragBlockId);
+      const target = findBlockById(tree, targetBlockId);
+      const fits =
+        moving !== null && target !== null && !isWithin(dragBlockId, target) && canAccept(parentOf(tree, targetBlockId), moving);
+      if (!fits) {
+        setDragState((prev) => (prev.dropTarget === null ? prev : { ...prev, dropTarget: null }));
+        return;
+      }
 
       const position = computeDropPosition(e);
       e.dataTransfer.dropEffect = "move";

@@ -9,12 +9,14 @@
 //! 路径按工作空间根的相对路径记，索引跟着文件夹走，整个工作空间搬走也不会断。
 //! 只读索引的事不在这里，列文档、搜正文、查反链直接问索引。
 
+mod discover;
 mod documents;
 mod naming;
 mod scan;
 mod types;
 mod workspace;
 
+pub use discover::{DiscoveredWorkspace, discover};
 pub use scan::{BrokenPackage, Scan};
-pub use types::{AssetsPutResult, BlockLookup, DocumentSnapshot, WorkspaceError};
+pub use types::{AssetsPutResult, BlockLookup, DocumentSnapshot, MissingDocument, WorkspaceError};
 pub use workspace::Workspace;

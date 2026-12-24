@@ -25,8 +25,6 @@ export type BlockMovePlan =
       props: Record<string, unknown>
       /** 挪进兄弟项子列表的末尾（往上挪）还是开头（往下挪） */
       position: 'end' | 'start'
-      /** 挪的是整个子列表时，那个子列表自己的 id：项搬空后它要跟着删掉 */
-      sourceListId?: string
     }
 
 export function planBlockMove(
@@ -65,7 +63,6 @@ export function planBlockMove(
       existingListId: tail?.type === 'list' ? tail.id : null,
       props: { ...asListItems.list.props },
       position: direction === 'up' ? 'end' : 'start',
-      ...(block.type === 'list' ? { sourceListId: blockId } : {}),
     }
   }
 

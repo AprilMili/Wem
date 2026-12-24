@@ -17,13 +17,26 @@ interface Outline {
   activeId: string | undefined
 }
 
+// 每次按键树都是新数组，大纲跟着整篇重算：标题原文没变就不用再剥一遍记号。
+// 上限 256 条：一篇的标题数加逐字打标题留下的前缀也远到不了，写满丢最老的，内存不随打字变长。
+const headingTextCache = new Map<string, string>()
+const HEADING_TEXT_CACHE_LIMIT = 256
+
 /** 标题的正文存的是行内 Markdown，大纲里只要文字。剥记号的那份和对话渲染共用。 */
 function headingText(markdown: string): string {
-  return parseMarkdown(markdown)
+  const hit = headingTextCache.get(markdown)
+  if (hit !== undefined) return hit
+  const text = parseMarkdown(markdown)
     .children.map((node) => plainText(node))
     .join('')
     .replace(/\s+/g, ' ')
     .trim()
+  if (headingTextCache.size >= HEADING_TEXT_CACHE_LIMIT) {
+    const oldest = headingTextCache.keys().next().value
+    if (oldest !== undefined) headingTextCache.delete(oldest)
+  }
+  headingTextCache.set(markdown, text)
+  return text
 }
 
 /** 标题按出现顺序列成大纲；编号对整棵树算一次，子块接着上面的编号往下数。 */
@@ -50,6 +63,7 @@ function collectOutline(blocks: BlockNodeView[], focusBlockId: string | null, nu
 export function OutlinePanel() {
   const docId = useEditorSession((s) => s.docId)
   const workspace = useEditorSession((s) => s.workspace)
+  const filePath = useEditorSession((s) => s.filePath)
   const tree = useEditorSession((s) => s.tree)
   const focusBlockId = useEditorSession((s) => s.focusBlockId)
   const numbered = useSettingsStore((s) => s.settings.editor.headingNumbering)
@@ -59,7 +73,8 @@ export function OutlinePanel() {
     [tree, focusBlockId, numbered],
   )
 
-  if (!docId || !workspace) {
+  // 单文件没有句柄（workspace 是 null），但有文档 id 和路径：大纲照常
+  if (!docId || (!workspace && !filePath)) {
     return <p className="px-3 py-4 text-center text-xs text-muted-foreground">没有打开的文档</p>
   }
   return <EditorTocContent items={items} activeHeadingId={activeId} onHeadingClick={(id) => goTo(workspace, docId, id)} />

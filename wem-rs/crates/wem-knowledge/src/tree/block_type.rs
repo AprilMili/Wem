@@ -25,7 +25,7 @@ pub enum Family {
 
 /// 一个块类型的登记：名字、它在代码里的版本、属于哪一族、能装什么子块、正文是不是给人读的文字。
 ///
-/// 表在 BlockType::spec，一类一行。名字、族、版本、谁能装谁、正文进不进全文索引都只从它来：
+/// 表在 BlockType::spec，一类一行。名字、族、版本、谁能装谁、正文是不是文字都只从它来：
 /// 编辑规则问它，索引抽取问它，拖拽和粘贴的落点也问它。版本不写进块实例，一块是第几版由它
 /// 所在文档的格式版本定（见 migration）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,7 @@ pub struct BlockSpec {
     pub family: Family,
     /// 能装什么子块。
     pub children: ChildRule,
-    /// 正文是给人读的文字：全文检索收它，链接也从它里面抽。代码、公式、展示块的正文是源码，不进。
+    /// 正文是行内 Markdown 的文字：链接从它里面抽。代码、公式、展示块的正文是源码，不抽链接。
     pub text: bool,
 }
 
@@ -164,11 +164,16 @@ impl BlockType {
         self.spec().family == Family::Reference
     }
 
-    /// 正文是行内 Markdown 的类型。链接从这些正文里抽出来建反向索引，
-    /// 全文检索也只收这些。代码块和公式块的正文是源码，不进。
-    /// 列表项和提示块是容器，但自己带一段文本，所以在这里。
+    /// 正文是行内 Markdown 的类型。链接从这些正文里抽出来建反向索引。
+    /// 代码块和公式块的正文是源码，不抽链接。列表项和提示块是容器，但自己带一段文本，所以在这里。
     pub fn is_text(self) -> bool {
         self.spec().text
+    }
+
+    /// 正文进全文索引的类型：文字块加代码块。代码是源码，不抽链接，但里面的函数名、
+    /// 标识符和注释要搜得到。公式块和展示块不进。
+    pub fn is_searchable(self) -> bool {
+        self.is_text() || self == Self::CodeBlock
     }
 
     /// 写进文件、在线上传的都是这个名字。
@@ -264,7 +269,7 @@ mod tests {
         }
     }
 
-    /// 全文索引和链接抽取只收文字块的正文
+    /// 链接抽取只收文字块的正文
     #[test]
     fn only_the_text_blocks_carry_prose() {
         for t in ALL {
@@ -277,6 +282,23 @@ mod tests {
                     | BlockType::Callout
             );
             assert_eq!(t.is_text(), expected, "{t:?} 是不是文字块");
+        }
+    }
+
+    /// 全文索引收文字块和代码块的正文：代码块进得去，公式块和展示块不进
+    #[test]
+    fn code_blocks_are_searchable_but_math_and_render_blocks_are_not() {
+        for t in ALL {
+            let expected = matches!(
+                t,
+                BlockType::Heading
+                    | BlockType::Table
+                    | BlockType::Paragraph
+                    | BlockType::ListItem
+                    | BlockType::Callout
+                    | BlockType::CodeBlock
+            );
+            assert_eq!(t.is_searchable(), expected, "{t:?} 正文进不进全文索引");
         }
     }
 

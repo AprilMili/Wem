@@ -1,14 +1,17 @@
-//! harness 配置：一套具名的装配预设（业务侧形状）。
+//! harness 配置：装一个子 agent 要什么（业务侧形状）。
 //!
-//! 形状住在 wem-protocol 的 settings（wem.json 的 agent.harness 段，前端照它渲染
-//! 表单），daemon 在 config/translate 里翻成这一份。装配时 spawn_agent 的 harness
-//! 参数按名字读到它：check 纯查（出生检查 birth_check 调它，越界的全部点名），apply
-//! 只落——有 Error 就不会走到 apply。装下来的是子 agent 的会话级设置（模型、思考档）
-//! 与出生事实（工具名单、预算、身份段）。harness 配置是组件集的命名预设，组件集
-//! 才是装配结果
+//! 同一个形状有两个来处。具名预设存在 wem.json 的 agent.harness 段：形状住在
+//! wem-protocol 的 settings（前端照它渲染表单），daemon 在 config/translate 里翻成这一份，
+//! spawn_agent 的 harness 参数按名字读它。内联配置由 spawn_agent 的 config 参数当场给，
+//! 这一份类型自己就是工具 schema 里的那个形状。两个来处走同一条 check / apply：check
+//! 纯查（出生检查 birth_check 调它，越界的全部点名），apply 只落——有 Error 就不会
+//! 走到 apply。装下来的是子 agent 的会话级设置（模型、思考档）与出生事实（工具名单、
+//! 预算、身份段）。harness 配置说的是这次要装什么，组件集才是装配结果
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
+use serde::Deserialize;
 use wem_agent_core::model::ThinkingLevel;
 
 use crate::agent::assembly::{Finding, Level};
@@ -17,21 +20,76 @@ use crate::agent::config::{BirthRecord, SessionAgentSettings};
 use crate::agent::sessions::tool_allowlist::sub_agent_can_have;
 use crate::agent::tools::ToolRegistry;
 
-/// 一套具名的 harness 配置：这次装配要什么。字段全可缺省，缺省 = 沿用主 agent 那份
-#[derive(Debug, Clone, PartialEq)]
+/// 一套 harness 配置：这次装配要什么。字段全可缺省，缺省 = 沿用主 agent 那份。
+/// 具名预设与内联配置共用这一个形状：反序列化与 schema 给 spawn_agent 的 config 参数用
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct HarnessConfig {
     /// 模型名；None = 跟主 agent 用同一个
+    #[serde(default)]
     pub model: Option<String>,
     /// 思考档位；None = 跟主 agent 一样。不参与「只能更紧」：要的档模型不支持时
     /// 照常夹取并进自检
+    #[serde(default)]
     pub thinking: Option<ThinkingLevel>,
     /// 工具白名单（规范名或别名）；None = 继承主 agent 的可用范围
+    #[serde(default)]
     pub tools: Option<Vec<String>>,
     /// 角色说明：接在子 agent 的身份段之后进 system
+    #[serde(default)]
     pub prompt: Option<String>,
     /// 单次 Run 的 token 预算；None = 跟主 agent 一样
+    #[serde(default)]
     pub budget_tokens: Option<u64>,
 }
+
+impl HarnessConfig {
+    /// 与主 agent 范围无关的形状检查：写了字段却没填，或者把「不限」写成了 0。
+    /// name 是这份配置在报错里的名字（具名预设的名字，或内联配置的参数名）。
+    /// 读配置（daemon 的 validate）与出生检查（check）都调这一份。
+    /// 返回全部问题，报几条由调用方定：读配置只报第一条（一条错文案就够占一屏），
+    /// 出生检查全报（一次改齐）
+    pub fn field_problems(&self, name: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        // 「没有」不写成 0：预算写 0 是笔误，不是「不限」（不限就不写这个字段）
+        if self.budget_tokens == Some(0) {
+            problems.push(format!(
+                "harness 配置「{name}」的 budget_tokens=0 不成立：不限预算就别写这个字段，要限就给一个正数"
+            ));
+        }
+        // 写了字段却没填内容是笔误，与 model 那条同理：apply 会跳过空的角色说明，不拒就等于
+        // 静默夹掉
+        if self
+            .prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.trim().is_empty())
+        {
+            problems.push(format!(
+                "harness 配置「{name}」的 prompt 是空的：不要角色说明就别写这个字段"
+            ));
+        }
+        problems
+    }
+}
+
+/// 派发时 harness 配置的来处。两处互斥由类型保证：一个值只能是其中一处
+pub enum HarnessSource {
+    /// wem.json 的 agent.harness 段里的一份具名预设
+    Preset(String),
+    /// spawn_agent 的 config 参数当场给的一份：形状同具名预设，只是没存进配置
+    Inline(HarnessConfig),
+}
+
+/// 一条 harness 配置和它在报错里的名字：具名预设是 wem.json 里那份的名字，内联配置是
+/// spawn_agent 的参数名 config。名字跟着配置走，校验与文案不用各收一个参数
+#[derive(Debug, Clone, Copy)]
+pub struct NamedHarness<'a> {
+    pub name: &'a str,
+    pub config: &'a HarnessConfig,
+}
+
+/// 内联配置在报错里的名字：就是它在 spawn_agent 里的参数名，模型对着自己那次调用
+/// 一眼对得上是哪一份越了界
+pub const INLINE_CONFIG_NAME: &str = "config";
 
 /// 配置名 → 一套配置。名字就是 spawn_agent 的 harness 参数写的那个词
 #[derive(Debug, Clone, Default)]
@@ -62,6 +120,7 @@ pub struct MainScope<'a> {
 }
 
 /// 纯查：一份 harness 配置能不能装到一个子 agent 上。全部越界项一起交回，都是 Error。
+/// 报错里的名字由 NamedHarness 带着：具名预设是它的名字，内联配置是它的参数名
 ///
 /// 收窄不许破：工具白名单与预算都必须落在主 agent 的范围之内——静默夹掉等于让人
 /// 以为配上了。工具还必须在子 agent 拿得到的那一集里：不在的话写下来也永远不会出现
@@ -70,12 +129,12 @@ pub struct MainScope<'a> {
 /// 主 agent 的可用范围按它此刻的两份名单算（允许名单 None = 全部注册的工具），
 /// 子 agent 拿得到的按 tool_allowlist 的清单算
 pub(crate) fn check(
-    name: &str,
-    harness: &HarnessConfig,
+    named: &NamedHarness<'_>,
     registry: &ToolRegistry,
     catalog: &Catalog,
     main: &MainScope<'_>,
 ) -> Vec<Finding> {
+    let (name, harness) = (named.name, named.config);
     let mut findings = Vec::new();
     let mut refuse = |message: String| {
         findings.push(Finding {
@@ -143,6 +202,11 @@ pub(crate) fn check(
             "harness 配置「{name}」的预算 {budget} 超过主 agent 的 {main_budget}：预算只能更紧，不能更宽"
         ));
     }
+    // 与主 agent 范围无关的形状规则只有 field_problems 一份：具名预设读配置时已按同一条
+    // 文案拒过，这里兜的是当场给的内联配置
+    for problem in harness.field_problems(name) {
+        refuse(problem);
+    }
     findings
 }
 
@@ -171,12 +235,7 @@ pub(crate) fn apply(
     if let Some(budget) = harness.budget_tokens {
         birth.budget_tokens = Some(budget);
     }
-    if let Some(role) = harness
-        .prompt
-        .as_deref()
-        .map(str::trim)
-        .filter(|role| !role.is_empty())
-    {
+    if let Some(role) = harness.prompt.as_deref().map(str::trim) {
         birth.system_prompt_override = Some(append_role(birth.system_prompt_override.take(), role));
     }
 }
@@ -309,6 +368,11 @@ mod tests {
         }
     }
 
+    /// check 的名字与配置一起传：具名预设是配置里的名字，内联配置是参数名
+    fn named<'a>(name: &'a str, config: &'a HarnessConfig) -> NamedHarness<'a> {
+        NamedHarness { name, config }
+    }
+
     /// check 没有发现，apply 把每个字段落到它该在的地方：模型与思考档进会话级设置，
     /// 工具、预算、角色说明进出生事实；角色说明接在身份段后面，身份段不丢
     #[test]
@@ -323,8 +387,7 @@ mod tests {
         };
         assert!(
             check(
-                "reviewer",
-                &reviewer(),
+                &named("reviewer", &reviewer()),
                 &registry,
                 &catalog,
                 &scope(&denied)
@@ -368,7 +431,15 @@ mod tests {
             prompt: None,
             budget_tokens: None,
         };
-        assert!(check("empty", &empty, &registry, &catalog, &scope(&denied)).is_empty());
+        assert!(
+            check(
+                &named("empty", &empty),
+                &registry,
+                &catalog,
+                &scope(&denied)
+            )
+            .is_empty()
+        );
         let before = (settings.clone(), birth.clone());
         apply(&mut settings, &mut birth, &empty, &registry, &catalog);
         assert_eq!((settings, birth), before);
@@ -380,11 +451,13 @@ mod tests {
         let registry = registry();
         let denied = names(&["send_to_main"]);
         let findings = check(
-            "reviewer",
-            &HarnessConfig {
-                model: Some("nope-model".to_string()),
-                ..reviewer()
-            },
+            &named(
+                "reviewer",
+                &HarnessConfig {
+                    model: Some("nope-model".to_string()),
+                    ..reviewer()
+                },
+            ),
             &registry,
             &models(),
             &scope(&denied),
@@ -410,8 +483,7 @@ mod tests {
         let mut birth = main_birth();
         assert!(
             check(
-                "reviewer",
-                &reviewer(),
+                &named("reviewer", &reviewer()),
                 &registry,
                 &catalog,
                 &scope(&denied)
@@ -426,7 +498,15 @@ mod tests {
             model: Some("GLM/cheap-model".to_string()),
             ..reviewer()
         };
-        assert!(check("reviewer", &full, &registry, &catalog, &scope(&denied)).is_empty());
+        assert!(
+            check(
+                &named("reviewer", &full),
+                &registry,
+                &catalog,
+                &scope(&denied)
+            )
+            .is_empty()
+        );
         apply(&mut settings, &mut birth, &full, &registry, &catalog);
         assert_eq!(settings.model, "cheap-model", "全目录唯一时落裸模型名");
     }
@@ -454,7 +534,12 @@ mod tests {
         ])
         .expect("同名模型两端点并存");
 
-        let findings = check("reviewer", &reviewer(), &registry, &shared, &scope(&denied));
+        let findings = check(
+            &named("reviewer", &reviewer()),
+            &registry,
+            &shared,
+            &scope(&denied),
+        );
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert!(findings[0].message.contains("reviewer"), "{findings:?}");
         assert!(findings[0].message.contains("official"), "{findings:?}");
@@ -466,7 +551,15 @@ mod tests {
             model: Some("gateway/cheap-model".to_string()),
             ..reviewer()
         };
-        assert!(check("reviewer", &pinned, &registry, &shared, &scope(&denied)).is_empty());
+        assert!(
+            check(
+                &named("reviewer", &pinned),
+                &registry,
+                &shared,
+                &scope(&denied)
+            )
+            .is_empty()
+        );
         apply(&mut settings, &mut birth, &pinned, &registry, &shared);
         assert_eq!(
             settings.model, "gateway/cheap-model",
@@ -485,8 +578,7 @@ mod tests {
         let mut birth = main_birth();
         assert!(
             check(
-                "reviewer",
-                &reviewer(),
+                &named("reviewer", &reviewer()),
                 &registry,
                 &catalog,
                 &scope(&denied)
@@ -504,11 +596,13 @@ mod tests {
         let registry = registry();
         let denied = names(&["send_to_main"]);
         let findings = check(
-            "reviewer",
-            &HarnessConfig {
-                model: Some("  ".to_string()),
-                ..reviewer()
-            },
+            &named(
+                "reviewer",
+                &HarnessConfig {
+                    model: Some("  ".to_string()),
+                    ..reviewer()
+                },
+            ),
             &registry,
             &models(),
             &scope(&denied),
@@ -529,7 +623,15 @@ mod tests {
             tools: Some(names(&["read"])),
             ..reviewer()
         };
-        assert!(check("reader", &reader, &registry, &catalog, &scope(&denied)).is_empty());
+        assert!(
+            check(
+                &named("reader", &reader),
+                &registry,
+                &catalog,
+                &scope(&denied)
+            )
+            .is_empty()
+        );
         let mut settings = main_settings();
         let mut birth = main_birth();
         apply(&mut settings, &mut birth, &reader, &registry, &catalog);
@@ -542,11 +644,13 @@ mod tests {
         let registry = registry();
         let denied = names(&["send_to_main"]);
         let findings = check(
-            "reviewer",
-            &HarnessConfig {
-                tools: Some(names(&["read_file", "nope"])),
-                ..reviewer()
-            },
+            &named(
+                "reviewer",
+                &HarnessConfig {
+                    tools: Some(names(&["read_file", "nope"])),
+                    ..reviewer()
+                },
+            ),
             &registry,
             &models(),
             &scope(&denied),
@@ -555,6 +659,74 @@ mod tests {
         assert!(
             findings[0].message.contains("nope") && findings[0].message.contains("read_file"),
             "{findings:?}"
+        );
+    }
+
+    /// 预算写 0、角色说明写空串都是笔误，整条发现照文案拒下来：不限、不要就不写这个字段。
+    /// 具名预设读配置时已拒过同一条，这里兜的是内联配置——报错按参数名 config 点名
+    #[test]
+    fn a_zero_budget_and_a_blank_prompt_are_refused_in_full() {
+        let registry = registry();
+        let denied = names(&["send_to_main"]);
+        let refused = |config: &HarnessConfig| {
+            check(
+                &named(INLINE_CONFIG_NAME, config),
+                &registry,
+                &models(),
+                &scope(&denied),
+            )
+        };
+        assert_eq!(
+            refused(&HarnessConfig {
+                budget_tokens: Some(0),
+                ..reviewer()
+            }),
+            vec![Finding {
+                level: Level::Error,
+                message: "harness 配置「config」的 budget_tokens=0 不成立：不限预算就别写这个字段，要限就给一个正数"
+                    .to_string(),
+            }]
+        );
+        assert_eq!(
+            refused(&HarnessConfig {
+                prompt: Some("  ".to_string()),
+                ..reviewer()
+            }),
+            vec![Finding {
+                level: Level::Error,
+                message: "harness 配置「config」的 prompt 是空的：不要角色说明就别写这个字段"
+                    .to_string(),
+            }]
+        );
+    }
+
+    /// 内联配置从模型给的 JSON 读进来：字段全可缺省，思考档写线上名；写错的档位读不进来
+    #[test]
+    fn an_inline_config_reads_from_json_with_every_field_optional() {
+        let empty: HarnessConfig = serde_json::from_str("{}").expect("空对象 = 全部沿用主 agent");
+        assert_eq!(
+            empty,
+            HarnessConfig {
+                model: None,
+                thinking: None,
+                tools: None,
+                prompt: None,
+                budget_tokens: None,
+            }
+        );
+        let cheap: HarnessConfig = serde_json::from_value(serde_json::json!({
+            "model": "cheap-model",
+            "thinking": "high",
+            "tools": ["read_file", "grep"],
+            "prompt": "只读评审",
+            "budget_tokens": 40_000
+        }))
+        .expect("五个字段都读得进来");
+        assert_eq!(cheap, reviewer());
+        assert!(
+            serde_json::from_value::<HarnessConfig>(serde_json::json!({ "thinking": "ultra" }))
+                .is_err(),
+            "不在四档里的档位读不进来，不静默当成没写"
         );
     }
 }

@@ -18,6 +18,7 @@ import {
   findNextBlock,
   findPrevBlock,
   flattenTree,
+  hostFor,
   insertAfter,
   insertAsLastChild,
   insertBefore,
@@ -30,10 +31,11 @@ import {
   updateBlockInTree,
   type BlockPatch,
 } from './BlockOperations'
-import { canHold, cloneSubtree, makeNode } from './node'
+import { canAccept, canHold, cloneSubtree, makeNode } from './node'
 import { planListItemDelete } from './listItemDelete'
 import { planBlockMove, type BlockMoveDirection } from './blockMove'
 import { planListItemIndent, planListItemOutdent } from './listIndent'
+import type { UndoStack } from './undo/UndoStack'
 import {
   getCursorPosition,
   syncBlockContent,
@@ -66,6 +68,32 @@ export interface CommandContext {
    * 并块这类正文已经同步进 DOM 的马上放。命令不直接碰光标，测试才能记下落点
    */
   focus: (blockId: string, offset: number, options?: { soon?: boolean }) => void
+}
+
+export interface RunCommandDeps {
+  getTree: () => BlockNodeView[]
+  getCursor: () => { blockId: string; offset: number } | null
+  /** 先把还没发出去的正文补发，不丢打字 */
+  flushPendingSaves: () => void
+  undoStack: UndoStack
+}
+
+/**
+ * 跑一个命令。树变了就记一条结构撤销：原来的数组就是改之前的快照。
+ * 跑之前先把待发正文补发出去，撤销回到这份快照时后端才有这些正文。
+ */
+export function runEditorCommand(
+  ctx: CommandContext,
+  deps: RunCommandDeps,
+  command: (ctx: CommandContext) => void,
+): void {
+  const before = deps.getTree()
+  const cursor = deps.getCursor()
+  deps.flushPendingSaves()
+  command(ctx)
+  if (deps.getTree() !== before) {
+    deps.undoStack.pushStructural(before, deps.getTree(), cursor?.blockId)
+  }
 }
 
 // ─── 参数 ────────────────────────────────────────────────────────
@@ -153,6 +181,34 @@ function dropEmptyLists(ctx: CommandContext, before: BlockNodeView[]): void {
   }
 }
 
+/**
+ * 一项的子块要挪到 anchor 后面得走的几步，按原顺序一个接一个；anchor 的父块就是它们的去处。
+ * 一项被删掉或者变成段落时用：列表项的子块多半是子列表，段落装不下，留在原处只能跟着这一项一起没。
+ */
+function liftMoves(
+  item: BlockNodeView,
+  parent: string | undefined,
+  anchorId: string,
+): Array<{ blockId: string; to: Position }> {
+  let anchor = anchorId
+  return item.children.map((child) => {
+    const to: Position = { parent, after: anchor }
+    anchor = child.id
+    return { blockId: child.id, to }
+  })
+}
+
+/** 子块先挪走再删这一项：后端那边子块还在这一项下面，先挪出去，删这一项时它们才不跟着走 */
+function liftChildren(ctx: CommandContext, moves: Array<{ blockId: string; to: Position }>): void {
+  for (const move of moves) ctx.flushPendingSave(move.blockId)
+  ctx.setTreeSync((prev) => {
+    let next = prev
+    for (const move of moves) next = moveSubtree(next, move.blockId, move.to) ?? next
+    return next
+  })
+  for (const move of moves) sendMove(ctx, move.blockId, move.to)
+}
+
 
 // ─── 回车 ────────────────────────────────────────────────────────
 
@@ -160,7 +216,7 @@ function dropEmptyLists(ctx: CommandContext, before: BlockNodeView[]): void {
  * 在光标处把块分成两个。当前块留前半段，新块是它的下一个兄弟，装后半段。
  *
  * 标题是叶子，不装子块，所以标题里按回车，新块是它下面的一个段落。
- * 空的列表项里按回车是结束列表：列表后面起一个段落。
+ * 空的列表项里按回车是结束列表：列表后面起一个段落，这一项带着的子块排在段落后面。
  */
 export function executeSplit(ctx: CommandContext): void {
   const cursor = getCursorPosition()
@@ -212,6 +268,7 @@ export function executeSplit(ctx: CommandContext): void {
 /**
  * 结束列表：删掉这一项，在列表后面起一个段落，光标落在段落里。
  * 这一项是列表里唯一的一项时，整个列表一起删，段落顶替列表原来的位置。
+ * 这一项带着子块时，子块挪到段落后面：段落装不下它们，留在原处又只能跟着这一项一起没。
  */
 export function executeExitList(ctx: CommandContext, blockId: string): void {
   const tree = ctx.getTree()
@@ -222,13 +279,30 @@ export function executeExitList(ctx: CommandContext, blockId: string): void {
 
   ctx.cancelPendingSave(blockId)
   const gone = goneWithList(tree, blockId)
-  const at = slotOf(tree, list.id)
+  const parent = parentOf(tree, list.id)?.id
+  const at: Position = { parent, after: list.id }
   const text = item.content ?? ''
   const paragraph = makeNode('paragraph', { content: text })
+  const moves = liftMoves(item, parent, paragraph.id)
+  const applied: typeof moves = []
 
-  ctx.setTreeSync((prev) => placeNode(removeBlock(prev, gone), paragraph, at) ?? prev)
-  // 段落要排在列表后面，所以先插段落、后删列表，锚点才在
+  ctx.setTreeSync((prev) => {
+    // 先放段落，再把子块挪到它后面，最后删这一项：删在挪后面，子块才不会跟着这一项一起没
+    let next = placeNode(prev, paragraph, at) ?? prev
+    for (const move of moves) {
+      const moved = moveSubtree(next, move.blockId, move.to)
+      if (!moved) continue
+      next = moved
+      applied.push(move)
+    }
+    return removeBlock(next, gone)
+  })
+  // 发给后端也是这个顺序：段落排在列表后面（列表还在，锚点才在），子块挪出去，再删这一项
   sendInsert(ctx, at, paragraph)
+  for (const move of applied) {
+    ctx.flushPendingSave(move.blockId)
+    sendMove(ctx, move.blockId, move.to)
+  }
   sendDelete(ctx, gone)
   ctx.focus(paragraph.id, text.length, { soon: true })
 }
@@ -259,10 +333,23 @@ export function executeDeleteListItem(ctx: CommandContext, blockId: string, dire
   if (plan.kind === 'outdent') return executeOutdentListItem(ctx, [blockId])
   if (plan.kind === 'exit-list') return executeExitList(ctx, blockId)
   const gone = plan.gone
+  const item = findBlockById(ctx.getTree(), blockId)
+  const list = parentOf(ctx.getTree(), blockId)
   ctx.cancelPendingSave(blockId)
+  let cursor = plan.cursor
+  // 往后删带着子块的项：删之前先把子块挪到列表后面，不能跟着一起没
+  if (item && list && item.children.length > 0) {
+    liftChildren(ctx, liftMoves(item, parentOf(ctx.getTree(), list.id)?.id, list.id))
+    // 光标按深度优先原本落在它自己的第一个子块上，子块挪到列表后面了：改落到列表里它的下一项，没有就上一项末尾
+    const index = list.children.findIndex((child) => child.id === blockId)
+    const next = list.children[index + 1]
+    const previous = list.children[index - 1]
+    if (next) cursor = { blockId: next.id, offset: 0 }
+    else if (previous) cursor = { blockId: previous.id, offset: (previous.content ?? '').length }
+  }
   ctx.setTreeSync((prev) => removeBlock(prev, gone))
   sendDelete(ctx, gone)
-  if (plan.cursor) ctx.focus(plan.cursor.blockId, plan.cursor.offset, { soon: true })
+  if (cursor) ctx.focus(cursor.blockId, cursor.offset, { soon: true })
 }
 
 /** 删掉跨块选区里的块。选区里既有父块又有它的子块时，只删父块。 */
@@ -270,27 +357,51 @@ export function executeDeleteRange(ctx: CommandContext, blockIds: string[]): voi
   if (blockIds.length === 0) return
   const tree = ctx.getTree()
   const flat = flattenTree(tree)
-  // 至少留一个块
-  if (blockIds.length >= flat.length) return
-
-  const chosen = new Set(blockIds)
-  const outermost = blockIds.filter((id) => {
+  const chosen = new Set(blockIds.filter((id) => findBlockById(tree, id) !== undefined))
+  if (chosen.size === 0) return
+  const outermost = [...chosen].filter((id) => {
     for (let node = parentOf(tree, id); node; node = parentOf(tree, node.id)) {
       if (chosen.has(node.id)) return false
     }
     return true
   })
-
+  const { remaining, emptiedLists } = planRangeDelete(tree, outermost)
+  // 删完成空文档时补一个空段落，界面和协议都不接受零块的文档
+  const paragraph = flattenTree(remaining).length === 0 ? makeNode('paragraph', { content: '' }) : null
   const first = flat.findIndex((block) => block.id === outermost[0])
   const before = first > 0 ? flat[first - 1] : null
 
-  for (const id of blockIds) ctx.cancelPendingSave(id)
-  ctx.setTreeSync((prev) => removeBlocks(prev, new Set(outermost)))
+  for (const id of chosen) ctx.cancelPendingSave(id)
+  ctx.setTreeSync(() => (paragraph ? [paragraph] : remaining))
+  // 段落先插入再删块：后端中间不出现一份零块的文档
+  if (paragraph) sendInsert(ctx, {}, paragraph)
   for (const id of outermost) sendDelete(ctx, id)
-  dropEmptyLists(ctx, tree)
+  for (const id of emptiedLists) sendDelete(ctx, id)
 
+  if (paragraph) {
+    ctx.focus(paragraph.id, 0, { soon: true })
+    return
+  }
   const still = before && findBlockById(ctx.getTree(), before.id)
   if (still) ctx.focus(still.id, (still.content ?? '').length, { soon: true })
+}
+
+/** 删掉这些块、连同因此空掉的列表之后剩下的树，和要跟着删的列表 id。只算，不改 ctx。 */
+function planRangeDelete(
+  tree: BlockNodeView[],
+  outermost: string[],
+): { remaining: BlockNodeView[]; emptiedLists: string[] } {
+  let remaining = removeBlocks(tree, new Set(outermost))
+  const emptiedLists: string[] = []
+  for (const block of flattenTree(tree)) {
+    if (block.type !== 'list' || block.children.length === 0) continue
+    const still = findBlockById(remaining, block.id)
+    if (still && still.children.length === 0) {
+      remaining = removeBlock(remaining, block.id)
+      emptiedLists.push(block.id)
+    }
+  }
+  return { remaining, emptiedLists }
 }
 
 // ─── 退格和 Delete：把两个块并成一个 ──────────────────────────────
@@ -396,21 +507,27 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
 
   ctx.cancelPendingSave(params.blockId)
   const at = slotOf(tree, block.id)
+  // 换了类型，旧引用（图片、视频、嵌入指向的资源）不再属于这一块
+  const clearReference = block.ref !== undefined ? { reference: null } : {}
 
   if (params.blockType === 'list') {
     const props = { ordered: params.props?.ordered === true }
     const itemProps = typeof params.props?.checked === 'boolean' ? { checked: params.props.checked } : {}
-    const item = makeNode('list_item', { content: params.content, props: itemProps })
-    const list: BlockNodeView = { id: block.id, type: 'list', props, children: [item] }
+    // 已经是列表的只是改列表属性，项原样留着；别的块转过来才新建一项装正文
+    const item = block.type === 'list' ? null : makeNode('list_item', { content: params.content, props: itemProps })
+    const list: BlockNodeView = { id: block.id, type: 'list', props, children: item ? [item] : block.children }
     ctx.setTreeSync((prev) => replaceBlockInTree(prev, block.id, list))
     sendUpdate(ctx, block.id, {
       block_type: 'list',
       content: null,
       set_props: props,
       remove_props: Object.keys(block.props).filter((key) => !(key in props)),
+      ...clearReference,
     })
-    sendInsert(ctx, { parent: block.id }, item)
-    ctx.focus(item.id, params.content.length, { soon: true })
+    if (item) {
+      sendInsert(ctx, { parent: block.id }, item)
+      ctx.focus(item.id, params.content.length, { soon: true })
+    }
     return
   }
 
@@ -423,6 +540,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
       content: null,
       set_props: {},
       remove_props: Object.keys(block.props),
+      ...clearReference,
     })
     sendInsert(ctx, { parent: at.parent, after: block.id }, paragraph)
     ctx.focus(paragraph.id, 0, { soon: true })
@@ -435,6 +553,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
       type: params.blockType,
       content: params.content,
       props,
+      ref: undefined,
     }),
   )
   sendUpdate(ctx, block.id, {
@@ -442,6 +561,7 @@ export function executeConvertBlock(ctx: CommandContext, params: ConvertParams):
     content: params.content,
     set_props: props,
     remove_props: Object.keys(block.props).filter((key) => !(key in props)),
+    ...clearReference,
   })
   ctx.focus(block.id, params.content.length, { soon: true })
 }
@@ -492,25 +612,31 @@ export function executeToggleListType(ctx: CommandContext, blockId: string): voi
 
 // ─── 移动 ────────────────────────────────────────────────────────
 
-/** 拖拽：把一个块连同子树放到目标块的前面或后面，和它做兄弟。放不了就不动。 */
-export function executeMove(ctx: CommandContext, params: MoveParams): void {
+/**
+ * 拖拽：把一个块连同子树放到目标块的前面或后面，和它做兄弟。放不了就不动，交回 false：
+ * 装不进那一层（段落进不了列表）、列表项离开列表、放进自己的子树。
+ */
+export function executeMove(ctx: CommandContext, params: MoveParams): boolean {
   const tree = ctx.getTree()
   const { blockId, target } = params
-  if (blockId === target.blockId) return
 
-  const parent = parentOf(tree, target.blockId)?.id
+  const moving = findBlockById(tree, blockId)
+  const parent = parentOf(tree, target.blockId)
+  if (!moving || blockId === target.blockId || !canAccept(parent, moving)) return false
+
   const to: Position =
     target.position === 'before'
-      ? { parent, before: target.blockId }
-      : { parent, after: target.blockId }
+      ? { parent: parent?.id, before: target.blockId }
+      : { parent: parent?.id, after: target.blockId }
 
   const next = moveSubtree(tree, blockId, to)
-  if (!next) return
+  if (!next) return false
 
   ctx.flushPendingSave(blockId)
   ctx.setTreeSync(() => next)
   sendMove(ctx, blockId, to)
   ctx.focus(blockId, 0, { soon: true })
+  return true
 }
 
 /**
@@ -549,7 +675,7 @@ export function executeOutdentListItem(ctx: CommandContext, blockIds: string[]):
   const plan = planListItemOutdent(tree, blockIds)
   if (plan.kind === 'none') return
   if (plan.kind === 'exit') {
-    // 反着来：前面那些先退出列表时，位置还没被后面的项挪动
+    // 反着来：每个段落都落在列表后面，后退出的先放，先退出的才排得在前
     for (const id of [...plan.itemIds].reverse()) executeExitList(ctx, id)
     return
   }
@@ -564,6 +690,8 @@ export function executeOutdentListItem(ctx: CommandContext, blockIds: string[]):
     sendMove(ctx, id, to)
     anchor = id
   }
+  // 子列表的项全提走了，空壳跟着删
+  dropEmptyLists(ctx, tree)
   ctx.focus(blockIds[0], offset, { soon: true })
 }
 
@@ -621,25 +749,24 @@ export function executeMoveVertical(ctx: CommandContext, blockId: string, direct
     sendMove(ctx, id, to)
     tail = id
   }
-  // 整个子列表往上/下挪：它的项全搬走了，空壳一起删掉
-  const source = plan.sourceListId ? findBlockById(ctx.getTree(), plan.sourceListId) : null
-  if (plan.sourceListId && source && source.children.length === 0) {
-    ctx.setTreeSync((prev) => removeBlock(prev, plan.sourceListId as string))
-    sendDelete(ctx, plan.sourceListId)
-  }
+  // 挪空了的列表（整个子列表挪走、或子列表只剩的一项挪走）跟着删
+  dropEmptyLists(ctx, tree)
   ctx.focus(blockId, offset, { soon: true })
 }
 
 // ─── 新建 ────────────────────────────────────────────────────────
 
-/** 在一个块后面加一个空段落，和它做兄弟。块左边的加号走这里。 */
+/**
+ * 在一个块后面加一个空段落，和它做兄弟。块左边的加号走这里。
+ * 列表装不下段落：列表项旁边的加号，段落加在那个列表的后面。
+ */
 export function executeAddBlockAfter(ctx: CommandContext, afterBlockId: string): void {
   const tree = ctx.getTree()
   if (!findBlockById(tree, afterBlockId)) return
-  const parent = parentOf(tree, afterBlockId)?.id
+  const host = hostFor(tree, afterBlockId, 'paragraph')
   const paragraph = makeNode('paragraph', { content: '' })
-  ctx.setTreeSync((prev) => insertAfter(prev, afterBlockId, paragraph))
-  sendInsert(ctx, { parent, after: afterBlockId }, paragraph)
+  ctx.setTreeSync((prev) => insertAfter(prev, host.anchor, paragraph))
+  sendInsert(ctx, { parent: host.parent, after: host.anchor }, paragraph)
   ctx.focus(paragraph.id, 0, { soon: true })
 }
 

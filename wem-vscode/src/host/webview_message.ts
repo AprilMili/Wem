@@ -15,6 +15,8 @@ const ALLOWED_PREFIXES = [
   'settings.',
   'documents.',
   'blocks.',
+  'workspaces.',
+  'assets.',
 ]
 
 /** 转发用到的消息字段（webview 发来的 {kind:'rpc'} 原样带这三个） */

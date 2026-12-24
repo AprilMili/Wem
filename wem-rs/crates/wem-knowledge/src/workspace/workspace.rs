@@ -29,7 +29,7 @@ pub struct Workspace {
 }
 
 /// 文件夹的规范路径。Windows 上系统给的路径带着 \\?\ 前缀，给界面看、在接口里传都不合适。
-fn canonical_root(root: &Path) -> Result<PathBuf, WorkspaceError> {
+pub(super) fn canonical_root(root: &Path) -> Result<PathBuf, WorkspaceError> {
     let root = dunce::canonicalize(root).map_err(|source| WorkspaceError::OpenRoot {
         path: root.to_path_buf(),
         source,

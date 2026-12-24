@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use wem_knowledge::editing::{BlockChange, Position, insert, update};
+use wem_knowledge::editing::{BlockChange, OpError, Position, insert, insert_many, update};
+use wem_knowledge::index::{BlockConflict, BlockRef};
+use wem_knowledge::standalone::{self, StandaloneError};
 use wem_knowledge::tree::BlockNode;
 use wem_knowledge::wemd::{AssetId, Package, parse};
 use wem_knowledge::workspace::{Scan, Workspace, WorkspaceError};
@@ -873,5 +875,518 @@ fn an_asset_can_be_put_into_and_read_from_a_document() {
             .assets
             .len(),
         1
+    );
+}
+
+#[test]
+fn a_file_from_outside_is_collected_into_a_folder_and_indexed() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let source = outside.path().join("随便叫什么.wemd");
+    package("d-c", "草稿", "收录进来的正文")
+        .save(&source)
+        .unwrap();
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+
+    let (collected, landed) = workspace.collect("资料", &source).unwrap();
+    assert_eq!(landed, "资料/草稿.wemd", "交回它落下的相对路径");
+    assert_eq!(collected.document.id, "d-c");
+    assert!(!source.exists(), "源文件移走了");
+    assert!(
+        root.path().join("资料").join("草稿.wemd").is_file(),
+        "目标文件夹不在就建出来，文件名按标题"
+    );
+
+    // 下一次扫描把它收进索引：清单和搜索都找得到
+    assert_eq!(workspace.scan().unwrap().indexed, vec!["d-c"]);
+    assert_eq!(paths(&workspace), vec!["资料/草稿.wemd"]);
+    assert_eq!(
+        workspace.index().doc_of_block("d-c-p").unwrap().as_deref(),
+        Some("d-c")
+    );
+    let hits = workspace.index().search("收录进来", None, 50).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].doc_id, "d-c");
+    assert_eq!(hits[0].body, "收录进来的正文");
+    assert_eq!(workspace.open_document("d-c").unwrap(), collected);
+}
+
+#[test]
+fn a_collection_that_fails_leaves_the_source_file_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let source = outside.path().join("草稿.wemd");
+    package("d-c", "草稿", "正文").save(&source).unwrap();
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+
+    let bad_folder = workspace.collect("..", &source).unwrap_err();
+    assert!(
+        matches!(bad_folder, WorkspaceError::BadFolder { .. }),
+        "{bad_folder}"
+    );
+    assert!(source.is_file(), "目标文件夹不合法，源文件不动");
+    assert!(
+        workspace.index().docs().unwrap().is_empty(),
+        "索引里什么都没多"
+    );
+
+    let missing = workspace
+        .collect("资料", &outside.path().join("没有.wemd"))
+        .unwrap_err();
+    assert!(matches!(missing, WorkspaceError::Missing(_)), "{missing}");
+}
+
+/// 同一篇文档（同一个文档 ID）已经在工作空间里：不收第二份，也不拿源文件去盖它
+#[test]
+fn collecting_a_document_already_in_the_workspace_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+    save(
+        root.path(),
+        "资料/草稿.wemd",
+        &package("d-c", "草稿", "库里那一份"),
+    );
+    workspace.scan().unwrap();
+
+    let source = outside.path().join("另一份.wemd");
+    package("d-c", "草稿", "外面那份旧的")
+        .save(&source)
+        .unwrap();
+
+    let error = workspace.collect("资料", &source).unwrap_err();
+    assert!(
+        matches!(error, WorkspaceError::AlreadyCollected { ref doc_id, .. } if doc_id == "d-c"),
+        "{error}"
+    );
+    assert!(source.is_file(), "被拒的收录不动源文件");
+    assert_eq!(
+        Package::open(&root.path().join("资料").join("草稿.wemd"))
+            .unwrap()
+            .doc
+            .children[0]
+            .content
+            .as_deref(),
+        Some("库里那一份"),
+        "库里那一份没被盖掉"
+    );
+}
+
+/// 目标文件夹里同名的是别的文档：得到序号，不覆盖
+#[test]
+fn collecting_a_second_document_with_the_same_title_gets_a_number() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+    save(
+        root.path(),
+        "资料/草稿.wemd",
+        &package("d-a", "草稿", "先来的"),
+    );
+    workspace.scan().unwrap();
+
+    let source = outside.path().join("随便叫什么.wemd");
+    package("d-c", "草稿", "后来的").save(&source).unwrap();
+    let (collected, landed) = workspace.collect("资料", &source).unwrap();
+    assert_eq!(collected.document.id, "d-c");
+    assert_eq!(landed, "资料/草稿 (2).wemd", "同名别的文档不覆盖，往后排");
+    assert_eq!(
+        Package::open(&root.path().join("资料").join("草稿.wemd"))
+            .unwrap()
+            .doc
+            .children[0]
+            .content
+            .as_deref(),
+        Some("先来的"),
+        "原来那一篇一个字没动"
+    );
+}
+
+/// 盘上已经有一个同名的文件（同一个文档 ID，但没进索引）：不覆盖它，源文件留在原处
+#[test]
+fn collecting_never_overwrites_a_file_already_at_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+    // 盘上有一份别的工具放进来的同一篇（没扫过，所以不在索引里）
+    save(
+        root.path(),
+        "资料/草稿.wemd",
+        &package("d-c", "草稿", "盘上原有的"),
+    );
+
+    let source = outside.path().join("草稿.wemd");
+    package("d-c", "草稿", "这次收的").save(&source).unwrap();
+    let error = workspace.collect("资料", &source).unwrap_err();
+    assert!(matches!(error, WorkspaceError::Move { .. }), "{error}");
+    assert!(source.is_file(), "被拒的收录不动源文件");
+    assert_eq!(
+        Package::open(&root.path().join("资料").join("草稿.wemd"))
+            .unwrap()
+            .doc
+            .children[0]
+            .content
+            .as_deref(),
+        Some("盘上原有的"),
+        "目标位置原有的文件不被覆盖"
+    );
+}
+
+/// 块 ID 和索引里别的文档撞了：扫描会跳过这一篇，所以在文件还没搬的时候拒，点名撞的块和那篇
+#[test]
+fn collecting_a_document_whose_block_id_is_taken_is_refused_at_the_source() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "另一篇"));
+    workspace.scan().unwrap();
+
+    let text = "{\"id\":\"d-c\",\"type\":\"doc\",\"title\":\"草稿\",\"children\":[\n  {\"id\":\"d-a-p\",\"type\":\"paragraph\",\"content\":\"撞了 ID\"}\n]}\n";
+    let source = outside.path().join("草稿.wemd");
+    Package::new(parse(text).unwrap()).save(&source).unwrap();
+
+    let error = workspace.collect("资料", &source).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            WorkspaceError::BlockConflict(BlockConflict { block_id, doc, owner })
+                if block_id == "d-a-p"
+                    && doc == &BlockRef {
+                        doc_id: "d-c".to_string(),
+                        path: None,
+                    }
+                    && owner == &BlockRef {
+                        doc_id: "d-a".to_string(),
+                        path: Some("甲.wemd".to_string()),
+                    }
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "文档 d-c 里的块 d-a-p 和 甲.wemd 里已有的块撞了 ID，同一个工作空间里块 ID 不能重复",
+        "没搬进去的这篇只知道文档 ID，那边知道路径就打路径"
+    );
+    assert!(source.is_file(), "被拒的收录不动源文件");
+    assert!(!root.path().join("资料").exists(), "目标文件夹都没建");
+    assert_eq!(paths(&workspace), vec!["甲.wemd"], "索引里什么都没多");
+}
+
+/// 树不合块规则（段落里塞子块）：保存也过不了这一关，收录同样在原处拒
+#[test]
+fn collecting_a_tree_that_breaks_the_block_rules_is_refused_at_the_source() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+
+    let text = "{\"id\":\"d-c\",\"type\":\"doc\",\"title\":\"草稿\",\"children\":[\n  {\"id\":\"d-c-p\",\"type\":\"paragraph\",\"content\":\"外层\",\"children\":[\n    {\"id\":\"d-c-p2\",\"type\":\"paragraph\",\"content\":\"塞进来的\"}\n  ]}\n]}\n";
+    let source = outside.path().join("草稿.wemd");
+    Package::new(parse(text).unwrap()).save(&source).unwrap();
+
+    let error = workspace.collect("资料", &source).unwrap_err();
+    assert!(
+        matches!(error, WorkspaceError::Op { .. }),
+        "不合规则的树按操作错误报: {error}"
+    );
+    assert!(source.is_file(), "被拒的收录不动源文件");
+    assert!(!root.path().join("资料").exists(), "目标文件夹都没建");
+}
+
+/// 改的那篇里塞进一个别的文档已经占着的块 ID：存盘之前就拒，点名两篇文档和那个
+/// 块 ID；文件一个字节没动，索引也没变
+#[test]
+fn editing_with_a_block_id_taken_by_another_document_names_both_documents() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "另一篇"));
+    save(root.path(), "乙.wemd", &package("d-b", "乙", "这一篇"));
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+    let before = std::fs::read(root.path().join("乙.wemd")).unwrap();
+
+    let error = workspace
+        .edit("d-b", None, |tree| {
+            insert(
+                tree,
+                Position::default(),
+                paragraph("d-a-p", "撞了 ID 的段落"),
+            )
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            WorkspaceError::BlockConflict(BlockConflict { block_id, doc, owner })
+                if block_id == "d-a-p"
+                    && doc == &BlockRef {
+                        doc_id: "d-b".to_string(),
+                        path: Some("乙.wemd".to_string()),
+                    }
+                    && owner == &BlockRef {
+                        doc_id: "d-a".to_string(),
+                        path: Some("甲.wemd".to_string()),
+                    }
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("乙.wemd")).unwrap(),
+        before,
+        "被拒的编辑没改文件一个字节"
+    );
+    assert_eq!(
+        workspace.index().doc_of_block("d-a-p").unwrap().as_deref(),
+        Some("d-a"),
+        "原来那篇还占着这个块"
+    );
+    assert_eq!(
+        workspace.index().doc_of_block("d-b-p").unwrap().as_deref(),
+        Some("d-b")
+    );
+    assert_eq!(
+        workspace.scan().unwrap(),
+        Scan {
+            unchanged: 2,
+            ..Scan::default()
+        },
+        "文件没变，扫描无事可做，也没有冲突残留"
+    );
+}
+
+/// 磁盘上两篇文档用了同一个块 ID：先扫到的那篇进索引，后一篇记进 conflicts，别的文档
+/// 照常进索引
+#[test]
+fn two_documents_sharing_a_block_id_are_reported_and_the_others_still_index() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "a.wemd", &package("d-a", "甲", "甲的段落"));
+    let shared = "{\"id\":\"d-b\",\"type\":\"doc\",\"title\":\"乙\",\"children\":[\n  {\"id\":\"d-a-p\",\"type\":\"paragraph\",\"content\":\"乙的段落\"}\n]}\n";
+    save(root.path(), "b.wemd", &Package::new(parse(shared).unwrap()));
+    save(root.path(), "c.wemd", &package("d-c", "丙", "丙的段落"));
+
+    let workspace = workspace(root.path());
+    let scan = workspace.scan().unwrap();
+    assert_eq!(
+        scan.conflicts,
+        vec![BlockConflict {
+            block_id: "d-a-p".to_string(),
+            doc: BlockRef {
+                doc_id: "d-b".to_string(),
+                path: Some("b.wemd".to_string()),
+            },
+            owner: BlockRef {
+                doc_id: "d-a".to_string(),
+                path: Some("a.wemd".to_string()),
+            },
+        }]
+    );
+    let mut indexed = scan.indexed;
+    indexed.sort();
+    assert_eq!(indexed, vec!["d-a", "d-c"], "坏的那篇不挡别的文档");
+    assert_eq!(paths(&workspace), vec!["a.wemd", "c.wemd"]);
+    assert_eq!(
+        workspace.index().doc_of_block("d-a-p").unwrap().as_deref(),
+        Some("d-a")
+    );
+}
+
+/// 同一篇文档换了路径、正文也改了，却撞上别的文档的块 ID：扫描跳过它、记进
+/// conflicts，旧路径上原来登记的行不能跟着删掉
+#[test]
+fn a_conflicting_document_moved_away_keeps_its_old_index_rows() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "a.wemd", &package("d-a", "甲", "甲的段落"));
+    save(root.path(), "b.wemd", &package("d-b", "乙", "乙的段落"));
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+
+    std::fs::remove_file(root.path().join("b.wemd")).unwrap();
+    let moved = "{\"id\":\"d-b\",\"type\":\"doc\",\"title\":\"乙\",\"children\":[\n  {\"id\":\"d-a-p\",\"type\":\"paragraph\",\"content\":\"换了块 ID 的新版\"}\n]}\n";
+    save(root.path(), "c.wemd", &Package::new(parse(moved).unwrap()));
+
+    let scan = workspace.scan().unwrap();
+    assert_eq!(
+        scan.conflicts,
+        vec![BlockConflict {
+            block_id: "d-a-p".to_string(),
+            doc: BlockRef {
+                doc_id: "d-b".to_string(),
+                path: Some("c.wemd".to_string()),
+            },
+            owner: BlockRef {
+                doc_id: "d-a".to_string(),
+                path: Some("a.wemd".to_string()),
+            },
+        }]
+    );
+    assert!(scan.removed.is_empty(), "旧路径消失也要保留它原来的索引行");
+    assert_eq!(paths(&workspace), vec!["a.wemd", "b.wemd"]);
+    assert_eq!(
+        workspace.index().doc_of_block("d-b-p").unwrap().as_deref(),
+        Some("d-b")
+    );
+}
+
+/// 同一进程里一篇单文件文档的保存与知识库收录撞在一起：按路径的锁让它们串行。
+/// 保存先走 → 收录落位的是新版；收录先走 → 保存按找不到源文件拒绝。两种都不丢写
+#[test]
+fn a_standalone_save_racing_with_collect_loses_neither_write() {
+    for round in 0..6 {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let source = outside.path().join("草稿.wemd");
+        let mut original = package("d-c", "草稿", "初版正文");
+        // 大一点的资源让拷贝与校验有可观察的耗时，两次操作真的能交叠
+        original.put_asset(vec![0xA5; 256 * 1024], Some("application/octet-stream"));
+        original.save(&source).unwrap();
+        let first = standalone::open(&source).unwrap();
+        let mut second = first.document.clone();
+        second.children[0].content = Some("改过的二版".to_string());
+        let workspace = workspace(root.path());
+        let barrier = std::sync::Barrier::new(2);
+
+        let (save_result, collect_result) = std::thread::scope(|scope| {
+            let saver = scope.spawn(|| {
+                barrier.wait();
+                standalone::save(&source, second.clone(), &first.version)
+            });
+            let collector = scope.spawn(|| {
+                barrier.wait();
+                workspace.collect("资料", &source)
+            });
+            (saver.join().unwrap(), collector.join().unwrap())
+        });
+
+        let (_, landed_path) = collect_result.expect("收录总该成功");
+        assert!(!source.exists(), "第 {round} 轮：源文件已被收录移走");
+        let landed = Package::open(&root.path().join(&landed_path)).unwrap();
+        match save_result {
+            Ok(saved) => {
+                assert_eq!(saved.document, second, "第 {round} 轮：保存交回新版");
+                assert_eq!(
+                    landed.doc, second,
+                    "第 {round} 轮：收录落位的是保存后的新版"
+                );
+            }
+            Err(error) => {
+                assert!(
+                    matches!(
+                        error,
+                        StandaloneError::Missing(_) | StandaloneError::Stale { .. }
+                    ),
+                    "第 {round} 轮：被收录抢先时保存只能报找不到或版本不符: {error}"
+                );
+                assert_eq!(
+                    landed.doc, first.document,
+                    "第 {round} 轮：收录落位的是初版"
+                );
+            }
+        }
+    }
+}
+
+/// 一次插一批块：整批一版落盘、一次进索引；下一遍扫描看到文件没变，不再重算
+#[test]
+fn a_batch_of_blocks_is_saved_and_indexed_in_one_go() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "原来的一段"));
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+
+    let before = hash_on_disk(root.path(), "甲.wemd");
+    let snapshot = workspace
+        .edit("d-a", Some(&before), |tree| {
+            insert_many(
+                tree,
+                Position::default(),
+                vec![
+                    paragraph("p2", "second apple"),
+                    paragraph("p3", "third banana"),
+                    paragraph("p4", "fourth cherry"),
+                ],
+            )
+        })
+        .unwrap();
+    let ids: Vec<&str> = snapshot
+        .document
+        .children
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    assert_eq!(ids, ["d-a-p", "p2", "p3", "p4"]);
+    assert_eq!(
+        Package::open(&root.path().join("甲.wemd")).unwrap().doc,
+        snapshot.document,
+        "整批一次落到文件里"
+    );
+    for block in ["d-a-p", "p2", "p3", "p4"] {
+        assert_eq!(
+            workspace.index().doc_of_block(block).unwrap().as_deref(),
+            Some("d-a"),
+            "块 {block} 进了索引"
+        );
+    }
+    let hits = workspace.index().search("banana", None, 50).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].block_id, "p3");
+    assert_eq!(
+        workspace.scan().unwrap(),
+        Scan {
+            unchanged: 1,
+            ..Scan::default()
+        },
+        "一次存盘、一次重建索引，扫描不用再补"
+    );
+}
+
+/// 批插的版本旧了或者批里有重复 ID：文件和索引都不动
+#[test]
+fn a_batch_with_a_stale_version_or_a_duplicate_id_writes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "原来的一段"));
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+    let on_disk = Package::open(&root.path().join("甲.wemd")).unwrap();
+
+    let stale = workspace
+        .edit("d-a", Some("不是这一版的哈希"), |tree| {
+            insert_many(tree, Position::default(), vec![paragraph("p2", "二")])
+        })
+        .unwrap_err();
+    assert!(matches!(stale, WorkspaceError::Stale { .. }), "{stale}");
+
+    let duplicate = workspace
+        .edit("d-a", None, |tree| {
+            insert_many(
+                tree,
+                Position::default(),
+                vec![paragraph("p2", "二"), paragraph("p2", "又一个")],
+            )
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            &duplicate,
+            WorkspaceError::Op {
+                source: OpError::DuplicateId(id),
+                ..
+            } if id == "p2"
+        ),
+        "{duplicate}"
+    );
+
+    assert_eq!(
+        Package::open(&root.path().join("甲.wemd")).unwrap(),
+        on_disk,
+        "两次被拒的批插都没碰文件"
+    );
+    assert_eq!(workspace.index().doc_of_block("p2").unwrap(), None);
+    assert_eq!(
+        workspace.scan().unwrap(),
+        Scan {
+            unchanged: 1,
+            ..Scan::default()
+        }
     );
 }

@@ -5,7 +5,8 @@
 //! - wemd — 文档包：一篇文档的文件表示（格式的读写在 wem-doc），资源的内容哈希，块和文档的 ID
 //! - index — 索引：从包算出来的行，存进 SQLite，可以随时重建
 //! - workspace — 工作空间：一个文件夹加它的 .wem。打开、扫描、改文档都从这里走；
-//!   它的 naming 管文档的文件名和文件夹规则
+//!   它的 naming 管文档的文件名和文件夹规则，discover 在一个文件夹里找知识库
+//! - standalone — 不在知识库里的文档：按路径打开一个包，把整棵树写回原文件
 //! - editing — 改一棵块树：在树上做的四个操作（ops），和每种块类型的规则（rules）
 //! - transform — 块 ↔ 文字：给 AI 的纯文本、Markdown 的导入导出，界面和 AI 都从这里走
 //!
@@ -18,7 +19,10 @@
 
 pub mod editing;
 pub mod index;
+pub mod standalone;
 pub mod transform;
 pub mod tree;
 pub mod wemd;
 pub mod workspace;
+
+mod path_locks;

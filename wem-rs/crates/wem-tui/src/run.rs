@@ -107,7 +107,7 @@ impl std::io::Write for FrameWriter {
 
 pub async fn run(
     client: Arc<dyn crate::daemon_api::DaemonApi>,
-    model: String,
+    model: Option<String>,
     working_dir: std::path::PathBuf,
     // 输入延迟追踪开关：命令行 --trace-input 与环境变量在入口处合流一次
     trace_input: bool,
@@ -205,10 +205,7 @@ pub async fn run(
     let mut last_draw: Option<std::time::Instant> = None;
     // 动画帧基准：帧序号 = 启动以来的毫秒 ÷ SPINNER_FRAME_MS（见 Tick 段）
     let anim_started = std::time::Instant::now();
-    // 光标写入去重：位置/显隐没变就不再发转义序列（conpty 上每次写都是
-    // 一次 IPC；高频按键时这些冗余写会直接叠进输入延迟）
-    let mut cursor_shown = false;
-    let mut last_cursor: Option<(u16, u16)> = None;
+    let mut cursor = CursorState::default();
     // 本帧是否由输入触发（决定要不要包同步输出块）；合并进同一帧后仍算输入帧
     let mut input_frame = false;
     // 最近一次泵放字时刻（泵里还有字时据此到点唤醒，见 pace_stream）
@@ -278,8 +275,9 @@ pub async fn run(
                 had_input = true;
             }
             if focus_rx.try_recv().is_ok() {
-                // 走共享写缓冲：直写 stdout 是一次独立的 ConPTY 往返，
-                // 焦点事件连发时会直接叠进输入延迟
+                // execute! 写完自带一次 flush：这一下立刻落到 stdout，不归
+                // 「帧末尾统一 flush」管。焦点切换是低频事件，而且发生在两次帧
+                // 之间、共享写缓冲此刻是空的，不会把任何一帧劈开
                 let mut w = writer.clone();
                 let _ = crossterm::execute!(w, crossterm::event::EnableMouseCapture);
                 drained = true;
@@ -352,6 +350,7 @@ pub async fn run(
                 app.handle_paste(&text); had_input = true;
             }
             Some(()) = focus_rx.recv() => {
+                // 立刻生效（execute! 自带 flush）；帧间单写，不劈帧
                 let mut w = writer.clone();
                 let _ = crossterm::execute!(w, crossterm::event::EnableMouseCapture);
                 had_input = true;
@@ -359,7 +358,12 @@ pub async fn run(
             Some(result) = command_bus.result() => {
                 app.apply_backend_result(result);
             }
-            Some(()) = resize_rx.recv() => { app.needs_redraw = true; }
+            Some(()) = resize_rx.recv() => {
+                app.needs_redraw = true;
+                // 尺寸变了：旧尺寸下钳过的光标位置不可信，整份状态重置，下一帧
+                // 重新查 size 并落位
+                cursor = CursorState::default();
+            }
             _ = tokio::time::sleep(frame_wait.unwrap_or(DRAW_MIN_INTERVAL)), if frame_wait.is_some() => {}
             _ = fast_tick.tick(), if !idle => {}
             _ = idle_tick.tick(), if idle => {}
@@ -412,103 +416,38 @@ pub async fn run(
             let frame_at = std::time::Instant::now();
             let frame_gap = last_draw.map(|t| frame_at.duration_since(t).as_secs_f64() * 1000.0);
             last_draw = Some(frame_at);
-            // 三种绘制路径各自量「算帧 + 编码进内存」的耗时（写 stdout 在下面统一量）
-            let draw_ms;
-            let frame_path;
             let content_changed = app.needs_redraw;
             app.needs_redraw = false;
             // 纯动画帧（没按键、没内容变化，只有 spinner 在轮换）：只重写那几个
             // 字形格子。整帧重排一屏是 5–6ms，30fps 下就是常驻 10% CPU——而这一帧
             // 真正变的只有几个盲文点
-            if !had_input && !content_changed && !input_frame && !app.spinner_cells.is_empty() {
-                use ratatui::backend::Backend as _;
-                let t = std::time::Instant::now();
-                let glyph = ui::base::text::spinner_char(app.tick_frame);
-                let cells: Vec<(u16, u16, ratatui::buffer::Cell)> = app
-                    .spinner_cells
-                    .iter()
-                    .map(|(x, y, cell)| {
-                        let mut patched = cell.clone();
-                        patched.set_symbol(glyph);
-                        (*x, *y, patched)
-                    })
-                    .collect();
-                let mut backend = ratatui::backend::CrosstermBackend::new(writer.clone());
-                let _ = backend.draw(cells.iter().map(|(x, y, c)| (*x, *y, c)));
-                let _ = backend.flush();
-                draw_ms = t.elapsed().as_secs_f64() * 1000.0;
-                frame_path = "spinner";
-                // 这几笔把终端光标挪走了：下面的落位去重必须失效，重新落一次
-                last_cursor = None;
+            let input_frame = std::mem::take(&mut input_frame);
+            let frame_path = if !had_input
+                && !content_changed
+                && !input_frame
+                && !app.spinner_cells.is_empty()
+            {
+                FramePath::Spinner
             } else if input_frame {
-                input_frame = false;
-                // 输入帧只改输入区几格：直接画。不包同步输出块——那要把
-                // 一帧拆成「BSU / 帧 / ESU」两次 flush，按键回显因此被推迟到
-                // 第二次提交（体感就是「输入有缓冲」）。撕裂风险也只在大面积
-                // 重绘的动画帧上才值得防
-                let t = std::time::Instant::now();
-                terminal.draw(|f| ui::render(f, &mut app))?;
-                draw_ms = t.elapsed().as_secs_f64() * 1000.0;
-                frame_path = "input";
+                FramePath::Input
             } else {
-                // 动画/状态帧：整帧原子提交防撕裂；不识别这两个私有序列的
-                // 老终端会直接忽略（安全）
-                let mut w = writer.clone();
-                let _ = std::io::Write::write_all(&mut w, b"\x1b[?2026h");
-                let t = std::time::Instant::now();
-                terminal.draw(|f| ui::render(f, &mut app))?;
-                draw_ms = t.elapsed().as_secs_f64() * 1000.0;
-                let _ = std::io::Write::write_all(&mut w, b"\x1b[?2026l");
-                frame_path = "full";
-            }
+                FramePath::Full
+            };
+            let draw_time = emit_frame(&mut terminal, &mut app, frame_path, &mut cursor)?;
 
-            // 光标在同步更新块之外落位：ratatui 把「显示 + 定位」放在块内
-            // （draw 内部），而部分终端的同步输出实现里块内的光标指令不生效——
-            // 症状正是「输入框有焦点却看不到光标」。这里拿渲染层记下的同一份
-            // 落点在 ESU 之后再落一次（越界钳到屏幕内）
-            // 位置没变时连 terminal.size() 都不必查（Windows 上是每次一次
-            // 控制台 API 调用，落在按键回显的路径上）
-            let pos = app.cursor_pos.map(|(x, y)| {
-                if last_cursor == Some((x, y)) {
-                    return (x, y);
-                }
-                match terminal.size() {
-                    Ok(size) => (
-                        x.min(size.width.saturating_sub(1)),
-                        y.min(size.height.saturating_sub(1)),
-                    ),
-                    Err(_) => (x, y),
-                }
-            });
-            match pos {
-                Some((x, y)) => {
-                    if !cursor_shown {
-                        let _ = terminal.show_cursor();
-                        cursor_shown = true;
-                    }
-                    if last_cursor != Some((x, y)) {
-                        let _ = terminal.set_cursor_position((x, y));
-                        last_cursor = Some((x, y));
-                    }
-                }
-                None => {
-                    if cursor_shown {
-                        let _ = terminal.hide_cursor();
-                        cursor_shown = false;
-                    }
-                }
-            }
             // 光标指令也走同一个写缓冲：这里一次 flush 把整帧 + 光标落点
             // 交给终端（Windows 上就是一次 ConPTY 往返，而不是每次写入一次）
             let flush_at = std::time::Instant::now();
             let _ = std::io::Write::flush(&mut writer.clone());
             if let Some(frames_path) = &frames_path {
+                let draw_ms = draw_time.as_secs_f64() * 1000.0;
                 let write_ms = flush_at.elapsed().as_secs_f64() * 1000.0;
                 let line = format!(
-                    "frame: gap {} draw {draw_ms:.2}ms write {write_ms:.2}ms path {frame_path}\n",
+                    "frame: gap {} draw {draw_ms:.2}ms write {write_ms:.2}ms path {}\n",
                     frame_gap
                         .map(|g| format!("{g:.1}ms"))
                         .unwrap_or_else(|| "  -  ".into()),
+                    frame_path.label(),
                 );
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
@@ -591,6 +530,154 @@ pub async fn run(
     Ok(())
 }
 
+// ─── 一帧的输出 ───
+
+/// 一帧走哪条出帧路径
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FramePath {
+    /// 纯动画帧：只重写上一整帧登记的 spinner 格
+    Spinner,
+    /// 输入帧：整帧渲染，不包同步输出块
+    Input,
+    /// 动画 / 状态帧：整帧渲染，包在同步输出块里
+    Full,
+}
+
+impl FramePath {
+    /// 帧日志里的路径名
+    fn label(self) -> &'static str {
+        match self {
+            FramePath::Spinner => "spinner",
+            FramePath::Input => "input",
+            FramePath::Full => "full",
+        }
+    }
+}
+
+/// 终端光标的已知状态（显隐 / 位置）。输入帧位置没变就不重发转义序列：conpty
+/// 上每次写都是一次 IPC，高频按键时这些冗余写会直接叠进输入延迟；整帧（同步
+/// 块内指令不可信，见 place）与动画帧（格子重写挪走了光标）每帧都重新落位
+struct CursorState {
+    is_shown: bool,
+    last_position: Option<(u16, u16)>,
+}
+
+impl Default for CursorState {
+    /// 初值 is_shown = true：terminal::enter 发过 Show，此刻终端光标可见；
+    /// 位置未知（None），第一帧必查尺寸并落位
+    fn default() -> Self {
+        Self {
+            is_shown: true,
+            last_position: None,
+        }
+    }
+}
+
+impl CursorState {
+    /// 把光标落到 pos（越界钳到屏幕内），None 为隐藏。落位必须在同步更新块之外：
+    /// ratatui 把「显示 + 定位」放在块内（draw 内部），而部分终端的同步输出实现里
+    /// 块内的光标指令不生效——症状正是「输入框有焦点却看不到光标」
+    fn place<B>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+        pos: Option<(u16, u16)>,
+    ) -> std::io::Result<()>
+    where
+        B: ratatui::backend::Backend<Error = std::io::Error>,
+    {
+        let Some((x, y)) = pos else {
+            if self.is_shown {
+                terminal.hide_cursor()?;
+                self.is_shown = false;
+            }
+            // 隐藏之后画面还会变（整帧重绘把终端光标挪走）：再显示时必须重新
+            // 定位，不能拿隐藏前的位置当「没变」
+            self.last_position = None;
+            return Ok(());
+        };
+        // 位置没变时连 terminal.size() 都不必查（Windows 上是每次一次
+        // 控制台 API 调用，落在按键回显的路径上）
+        let (x, y) = if self.last_position == Some((x, y)) {
+            (x, y)
+        } else {
+            match terminal.size() {
+                Ok(size) => (
+                    x.min(size.width.saturating_sub(1)),
+                    y.min(size.height.saturating_sub(1)),
+                ),
+                Err(_) => (x, y),
+            }
+        };
+        if !self.is_shown {
+            terminal.show_cursor()?;
+            self.is_shown = true;
+        }
+        if self.last_position != Some((x, y)) {
+            terminal.set_cursor_position((x, y))?;
+            self.last_position = Some((x, y));
+        }
+        Ok(())
+    }
+}
+
+/// 一帧的输出：画面走三条路径之一，光标紧随其后落位。帧内的一切都经终端的后端
+/// 写进共享缓冲——后端的 writer 不出帧（FrameWriter），帧的出口只有主循环末尾
+/// 那一次 flush。返回「算帧 + 编码进内存」的耗时（写 stdout 由调用方统一量）
+///
+/// 规则：spinner 格与光标落位必须在同一帧、同一次 flush 里出去。
+/// 机制：另建一个后端直通共享缓冲会就地 flush，真的写 stdout；格子先出帧、光标落位后出帧。
+/// 症状：终端在两次写之间按「光标停在最后一个 spinner 格（底部的任务行）」渲染一帧，
+/// 30fps 下光标就在任务行与输入框之间来回跳。
+fn emit_frame<B>(
+    terminal: &mut ratatui::Terminal<B>,
+    app: &mut App,
+    frame_path: FramePath,
+    cursor: &mut CursorState,
+) -> std::io::Result<std::time::Duration>
+where
+    B: ratatui::backend::Backend<Error = std::io::Error> + std::io::Write,
+{
+    let started = std::time::Instant::now();
+    match frame_path {
+        FramePath::Spinner => {
+            let glyph = ui::base::text::spinner_char(app.tick_frame);
+            let cells: Vec<(u16, u16, ratatui::buffer::Cell)> = app
+                .spinner_cells
+                .iter()
+                .map(|(x, y, cell)| {
+                    let mut patched = cell.clone();
+                    patched.set_symbol(glyph);
+                    (*x, *y, patched)
+                })
+                .collect();
+            terminal
+                .backend_mut()
+                .draw(cells.iter().map(|(x, y, c)| (*x, *y, c)))?;
+            // 这几笔把终端光标挪到了最后一个格子：落位去重必须失效，本帧末尾
+            // 重新落一次——与格子同在一次写里出帧
+            cursor.last_position = None;
+        }
+        FramePath::Input => {
+            // 输入帧只改输入区几格：直接画。不包同步输出块——那要把一帧拆成
+            // 「BSU / 帧 / ESU」两次 flush，按键回显因此被推迟到第二次提交（体感
+            // 就是「输入有缓冲」）。撕裂风险也只在大面积重绘的动画帧上才值得防
+            terminal.draw(|f| ui::render(f, app))?;
+        }
+        FramePath::Full => {
+            // 同步块内的光标指令不可信（见 place）：本帧末尾必须在 ESU 之后
+            // 再落一次，所以先清掉位置去重，place 才不会再跳过。Full 本来就整屏
+            // 重写，多一次 size() 换块外必落位；输入帧仍走去重，不摊到按键路径
+            cursor.last_position = None;
+            // 整帧原子提交防撕裂；不识别这两个私有序列的老终端会直接忽略（安全）
+            terminal.backend_mut().write_all(b"\x1b[?2026h")?;
+            terminal.draw(|f| ui::render(f, app))?;
+            terminal.backend_mut().write_all(b"\x1b[?2026l")?;
+        }
+    }
+    cursor.place(terminal, app.cursor_pos)?;
+    Ok(started.elapsed())
+}
+
 /// 把 UI 线程刚产生的命令交给后台总线；发送是纯内存操作，不等待 RPC。
 fn dispatch_backend_commands(app: &mut App, command_bus: &CommandBus) -> bool {
     for command in app.drain_backend_commands() {
@@ -666,5 +753,180 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
             app.mouse_release(mouse.column, mouse.row);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CursorState, FramePath, emit_frame};
+    use crate::tests::{BackendOp, CursorRecorder, roster_entry, test_app};
+    use ratatui::backend::Backend;
+    use wem_protocol::wire::agent::session::{RosterStatus, SessionRosterView};
+
+    /// 一帧结束后终端光标的位置：本帧最后一次落位指令
+    fn cursor_after(ops: &[BackendOp]) -> (u16, u16) {
+        ops.iter()
+            .rev()
+            .find_map(|op| match op {
+                BackendOp::MoveTo(x, y) => Some((*x, *y)),
+                _ => None,
+            })
+            .expect("帧里应有光标落位")
+    }
+
+    /// 有后台任务时的连续几帧：动画帧只重写登记的 spinner 格，光标落位紧随其后、
+    /// 中间不出帧；整帧 / 输入帧之后光标也都在输入框。曾经 spinner 格经另建的
+    /// 后端直通 stdout 并就地 flush，光标先停在最后一个格子（底部的任务行），
+    /// 下一次落位才跳回来——30fps 下光标就在两处之间来回
+    #[tokio::test]
+    async fn spinner_frames_keep_the_terminal_cursor_on_the_input_while_a_task_runs()
+    -> std::io::Result<()> {
+        let mut app = test_app().await;
+        let mut task = roster_entry("t1", RosterStatus::Running);
+        task.agent_id = Some("main".into());
+        task.summary = "cargo build".into();
+        app.units.apply_roster(SessionRosterView {
+            main_agent: roster_entry("main", RosterStatus::Idle),
+            sub_agents: Vec::new(),
+            tasks: vec![task],
+        });
+        app.input_focused = true;
+        app.input.text = "你好".into();
+        app.input.cursor = app.input.text.len();
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30))?;
+        let mut cursor = CursorState::default();
+
+        // 第 1 帧（输入帧）：整帧渲染登记 spinner 格，光标落在输入框
+        emit_frame(&mut terminal, &mut app, FramePath::Input, &mut cursor)?;
+        let input_pos = app.cursor_pos.expect("输入框聚焦时应有光标");
+        assert_eq!(cursor_after(&terminal.backend().ops), input_pos);
+        let (_, last_row, _) = *app.spinner_cells.last().expect("有后台任务就有 spinner 格");
+        assert_eq!(last_row, 29, "最后一个 spinner 格在屏幕最底行（任务行）");
+
+        // 之后是连续的纯动画帧：每帧只重写 spinner 格，光标紧随其后落回输入框，
+        // 中间不得出帧（出帧 = 终端按当时的光标位置渲染一帧）
+        for frame in 1..=3 {
+            app.tick_frame += 1;
+            terminal.backend_mut().begin_frame();
+            emit_frame(&mut terminal, &mut app, FramePath::Spinner, &mut cursor)?;
+            let expected: Vec<BackendOp> = app
+                .spinner_cells
+                .iter()
+                .map(|(x, y, _)| BackendOp::Cell(*x, *y))
+                .chain([BackendOp::MoveTo(input_pos.0, input_pos.1)])
+                .collect();
+            assert_eq!(
+                terminal.backend().ops,
+                expected,
+                "第 {frame} 个动画帧：格子之后紧跟光标落位，中间没有 flush"
+            );
+        }
+
+        // 任务进度到达：整帧；再一个动画帧。每帧结束光标都在输入框
+        terminal.backend_mut().begin_frame();
+        emit_frame(&mut terminal, &mut app, FramePath::Full, &mut cursor)?;
+        assert_eq!(
+            cursor_after(&terminal.backend().ops),
+            input_pos,
+            "整帧之后光标仍在输入框"
+        );
+        app.tick_frame += 1;
+        terminal.backend_mut().begin_frame();
+        emit_frame(&mut terminal, &mut app, FramePath::Spinner, &mut cursor)?;
+        assert_eq!(cursor_after(&terminal.backend().ops), input_pos);
+
+        // 再敲一个字：输入帧把光标挪到新字之后，随后的动画帧落回同一处
+        app.input.text.push('！');
+        app.input.cursor = app.input.text.len();
+        terminal.backend_mut().begin_frame();
+        emit_frame(&mut terminal, &mut app, FramePath::Input, &mut cursor)?;
+        let typed_pos = app.cursor_pos.expect("输入框聚焦时应有光标");
+        assert!(
+            typed_pos.0 > input_pos.0,
+            "敲了一个字，光标右移: {typed_pos:?}"
+        );
+        assert_eq!(
+            cursor_after(&terminal.backend().ops),
+            typed_pos,
+            "输入帧之后光标在新字之后"
+        );
+        app.tick_frame += 1;
+        terminal.backend_mut().begin_frame();
+        emit_frame(&mut terminal, &mut app, FramePath::Spinner, &mut cursor)?;
+        assert_eq!(
+            cursor_after(&terminal.backend().ops),
+            typed_pos,
+            "动画帧之后光标仍在新字之后"
+        );
+        Ok(())
+    }
+
+    /// 整帧帧的光标落位必须在同步块之外：块内的 Show/MoveTo 在部分终端不生效。
+    /// 连续两个 Full 且位置不变时，块外的去重不能把第二次落位省掉——否则流式
+    /// 期间（每帧 Full）光标会留在最后一笔写的格子，直到下一次按键或动画帧
+    #[tokio::test]
+    async fn consecutive_full_frames_keep_re_parking_the_cursor_outside_the_sync_block()
+    -> std::io::Result<()> {
+        let mut app = test_app().await;
+        app.input_focused = true;
+        app.input.text = "你好".into();
+        app.input.cursor = app.input.text.len();
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30))?;
+        terminal.backend_mut().ignore_cursor_in_sync_block();
+        // terminal::enter 发过 Show：此刻终端光标可见
+        terminal.backend_mut().show_cursor()?;
+        let mut cursor = CursorState::default();
+        let mut expected = None;
+        for frame in 0..2 {
+            terminal.backend_mut().begin_frame();
+            emit_frame(&mut terminal, &mut app, FramePath::Full, &mut cursor)?;
+            let pos = app.cursor_pos.expect("输入框聚焦时应有光标");
+            if let Some(prev) = expected {
+                assert_eq!(pos, prev, "前提：两帧光标位置不变");
+            }
+            expected = Some(pos);
+            let ops = &terminal.backend().ops;
+            let esu = ops
+                .iter()
+                .rposition(|op| matches!(op, BackendOp::Bytes(bytes) if bytes == b"\x1b[?2026l"))
+                .expect("Full 帧应写出 ESU");
+            let after = &ops[esu + 1..];
+            assert!(
+                after.contains(&BackendOp::MoveTo(pos.0, pos.1)),
+                "第 {frame} 个 Full 帧：ESU 之后必须仍有 MoveTo，实际 {after:?}"
+            );
+            assert_eq!(
+                terminal.backend().show,
+                Some(ratatui::layout::Position { x: pos.0, y: pos.1 }),
+                "块内指令被丢的终端上，只有块外这次落位有效"
+            );
+        }
+
+        // 无光标一帧（失焦空输入，等同审批挂起时没人给光标）：块外 Hide 生效并
+        // 清掉位置；再显示时即使位置与隐藏前相同，也必须重新 Show + MoveTo
+        app.input_focused = false;
+        app.input.text.clear();
+        app.input.cursor = 0;
+        terminal.backend_mut().begin_frame();
+        emit_frame(&mut terminal, &mut app, FramePath::Full, &mut cursor)?;
+        assert!(!terminal.backend().visible(), "隐藏帧的块外 Hide 有效");
+        app.input_focused = true;
+        app.input.text = "你好".into();
+        app.input.cursor = app.input.text.len();
+        terminal.backend_mut().begin_frame();
+        emit_frame(&mut terminal, &mut app, FramePath::Full, &mut cursor)?;
+        let pos = expected.expect("前面记下过光标位置");
+        assert!(terminal.backend().visible(), "重新显示：块外 Show 有效");
+        let ops = &terminal.backend().ops;
+        let esu = ops
+            .iter()
+            .rposition(|op| matches!(op, BackendOp::Bytes(bytes) if bytes == b"\x1b[?2026l"))
+            .expect("Full 帧应写出 ESU");
+        let after = &ops[esu + 1..];
+        assert!(
+            after.contains(&BackendOp::Show) && after.contains(&BackendOp::MoveTo(pos.0, pos.1)),
+            "隐藏后再显示：ESU 之后既 Show 又定回原位置，实际 {after:?}"
+        );
+        Ok(())
     }
 }

@@ -3,7 +3,7 @@
  *
  * - rpc(method, params)：发 JSON-RPC 请求，按 id 匹配响应，返回 Promise
  * - onNotification(method, handler)：订阅 daemon 推送（按方法名过滤）
- * - onOpen / onReconnect：连上（含第一次）/ 断线后重连时补拉列表、重订订阅
+ * - onOpen：每次连上（含第一次与断线后的重连）补拉列表、重订订阅（唯一入口，不另设重连钩子）
  * - 自动重连；断线期间发出的请求攒在队列里，连上按先后发出
  *
  * 对应后端 wem-daemon/src/ws.rs + jsonrpc.rs。
@@ -75,7 +75,6 @@ export class WsClient {
   private pending = new Map<RpcId, Pending>()
   /** 断线期间发出的请求，连上后按先后发出。只攒连上过之后又断掉的那一段 */
   private queue: { req: RpcRequest; entry: Pending; timer: ReturnType<typeof setTimeout> }[] = []
-  private reconnectHandlers = new Set<() => void>()
   private openHandlers = new Set<() => void>()
   private everConnected = false
   private notificationHandlers = new Set<NotificationHandler>()
@@ -139,12 +138,7 @@ export class WsClient {
             /* 单个 handler 异常不影响其他 */
           }
         })
-        // 第一次连上不算重连。之后每一次连上，旧连接上的订阅都已经销毁
-        const reconnected = this.everConnected
         this.everConnected = true
-        if (reconnected) {
-          this.reconnectHandlers.forEach((h) => h())
-        }
         this.flushQueue()
       }
       ws.onmessage = (e) => {
@@ -231,15 +225,9 @@ export class WsClient {
   }
 
   /**
-   * 断线后重新连上时调用。连接层的重连只把连接接回来：订阅跟着旧连接一起销毁，
-   * 上层要在这里重新订阅，否则重连之后再收不到事件
+   * 每次连接打开（含第一次与断线后的重连）时调用：连上之前发失败的列表请求、
+   * 跟着旧连接一起销毁的订阅都在这里补拉/重订
    */
-  onReconnect(handler: () => void): () => void {
-    this.reconnectHandlers.add(handler)
-    return () => this.reconnectHandlers.delete(handler)
-  }
-
-  /** 每次连接打开（含第一次）时调用：连上之前发失败的列表请求在这里补拉 */
   onOpen(handler: () => void): () => void {
     this.openHandlers.add(handler)
     return () => this.openHandlers.delete(handler)

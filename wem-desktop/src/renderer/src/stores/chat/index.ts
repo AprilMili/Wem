@@ -29,8 +29,20 @@ export {
   patchShard,
   patchShardsOfSession,
   removeShardsOfSession,
+  markSessionGone,
   fillEmptyModel,
+  isRunActive,
   shardFromSnapshot,
   applyShardEvent,
 } from './shard'
 export { type ChatShardHost, type ChatControls, chatControls } from './controls'
+export {
+  createTabSubscriptions,
+  createSessionSubscriptions,
+  type TabSubscriptions,
+  type SubscriptionIO,
+  type SessionSubscriptions,
+  type SessionSubscriptionIO,
+  type SessionSubscriptionBook,
+  type ApplySessionSnapshot,
+} from './subscriptions'

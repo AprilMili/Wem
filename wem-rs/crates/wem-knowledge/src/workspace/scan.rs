@@ -10,13 +10,14 @@
 //!   两边的正文一样不一样都这样
 //! - 索引里有、磁盘上没有的文档：删掉它的行；同一个路径上换成了别的文档，原来那一篇也一样消失
 //! - 打不开的包跳过，别的文档照常扫，记进 broken 由调用方记日志；它在索引里原来的行不动
+//! - 和别的文档撞了块 ID 的文档：跳过，记进 conflicts，它原来的索引行不动
 //! - 某个文件夹自己是一个工作空间（里面有 .wem）的，不往下扫，它的文档只属于它自己
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::index::{DocEntry, FileFacts};
+use crate::index::{BlockConflict, DocEntry, FileFacts, IndexError};
 use crate::wemd::{EXTENSION, Package};
 
 use super::WorkspaceError;
@@ -36,6 +37,8 @@ pub struct Scan {
     pub duplicates: Vec<String>,
     /// 打不开的包。跳过了，索引里它原来的行不动。
     pub broken: Vec<BrokenPackage>,
+    /// 和索引里已有的块撞了 ID 的文档。跳过了，它原来的索引行不动。
+    pub conflicts: Vec<BlockConflict>,
     /// 什么都没变、没有被打开的文件数。
     pub unchanged: usize,
 }
@@ -65,8 +68,22 @@ impl Workspace {
             .collect();
         for (absolute, relative) in self.packages()? {
             let path = relative_string(&relative);
-            let facts = file_facts(&absolute)?;
             let at_path = self.index.doc_by_path(&path)?;
+            // 单篇的元信息读不到不拖累整趟：按打不开的包跳过它，别的文档照常收；
+            // 它登记在案的行和打不开的包装一样留着
+            let facts = match file_facts(&absolute) {
+                Ok(facts) => facts,
+                Err(error) => {
+                    if let Some(known) = &at_path {
+                        seen.insert(known.doc_id.clone());
+                    }
+                    scan.broken.push(BrokenPackage {
+                        path: path.clone(),
+                        error: error.to_string(),
+                    });
+                    continue;
+                }
+            };
             if let Some(known) = &at_path
                 && known.mtime_ms == facts.mtime_ms
                 && known.size == facts.size
@@ -121,7 +138,24 @@ impl Workspace {
                 self.index.relocate(&doc_id, &path, facts)?;
                 scan.relocated.push(doc_id.clone());
             } else {
-                self.index.replace(&rows, &path, facts)?;
+                match self.index.replace(&rows, &path, facts) {
+                    Ok(()) => {}
+                    Err(IndexError::BlockConflict(conflict)) => {
+                        // 块 ID 撞了：这一篇跳过，和打不开的包一样；它登记在案的行留着不动，
+                        // 文件改对之后下一遍扫描再收它
+                        // 同一篇文档换了路径、正文也改了却撞上块 ID 时，旧路径上的行同样
+                        // 不能删（registered_elsewhere 是它离开前的登记）
+                        for known in [at_path.as_ref(), registered_elsewhere.as_ref()]
+                            .into_iter()
+                            .flatten()
+                        {
+                            seen.insert(known.doc_id.clone());
+                        }
+                        scan.conflicts.push(conflict);
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
                 scan.indexed.push(doc_id.clone());
             }
             seen.insert(doc_id);

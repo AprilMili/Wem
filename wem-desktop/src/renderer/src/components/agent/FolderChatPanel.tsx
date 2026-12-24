@@ -5,7 +5,7 @@
  * 切标签不动别的分片。列表、新建在侧边栏；切换会话就是切标签。渲染委托 ChatView。
  * 会话归哪个文件夹由点「新建对话」的那个列表决定（lib/newChat），这里不认工作台的文件夹。
  */
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { Sparkles, FolderOpen } from 'lucide-react'
 import { useAgentStore } from '@/stores/agentStore'
 import { useModelStore } from '@/stores/modelStore'
@@ -51,11 +51,15 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
   // store 的方法引用恒定：取一次快照当回调，ChatView 的 props 不再每次渲染换身份
   const actions = useMemo(() => useAgentStore.getState(), [])
 
+  // 只在标签挂上/卸下时 attach/detach：会话 id 之后由 send() 绑上，prop 变化不代表要重订阅
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
   useEffect(() => {
-    void useAgentStore.getState().init()
-    void useAgentStore.getState().attach(tabKey, sessionId)
+    const store = useAgentStore.getState()
+    void store.init()
+    void store.attach(tabKey, sessionIdRef.current)
     return () => useAgentStore.getState().detach(tabKey)
-  }, [tabKey, sessionId])
+  }, [tabKey])
 
   const onSend = useCallback((text: string) => void actions.send(tabKey, text), [actions, tabKey])
   const onAbort = useCallback(() => void actions.abort(tabKey), [actions, tabKey])

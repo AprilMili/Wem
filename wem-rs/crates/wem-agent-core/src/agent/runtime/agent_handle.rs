@@ -661,7 +661,13 @@ mod tests {
             "还没组装过也没换过模型：额度未知，不拿默认窗口冒充"
         );
 
-        agent.runtime().lock().await.announce_context_budget().await;
+        let (budget, context) = {
+            let rt = agent.runtime().lock().await;
+            rt.pending_context_budget()
+                .expect("换模型后应按当前路由解析出新窗口")
+        };
+        context.set_budget(budget).await;
+        agent.runtime().lock().await.announce_context_changed();
 
         assert_eq!(
             agent.context_report().await.budget_tokens,

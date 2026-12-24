@@ -7,6 +7,7 @@
  */
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import type { Position } from '@/api/generated/Position'
+import type { BlockType } from '@/types/blockType'
 // 带 .ts 后缀：这个文件要在 node --test 里跑，Node 的 ESM 不给相对导入补扩展名
 import { canHold, indexTree } from './node.ts'
 
@@ -155,6 +156,24 @@ export function insertBefore(tree: BlockNodeView[], beforeId: string, node: Bloc
 /** 成为某个块的最后一个子块。 */
 export function insertAsLastChild(tree: BlockNodeView[], parentId: string, node: BlockNodeView): BlockNodeView[] {
   return placeNode(tree, node, { parent: parentId }) ?? tree
+}
+
+/**
+ * 一种新块该挂在哪一层：从 blockId 往上找第一个装得下这种块的父块。
+ * 光标在列表项里加段落、贴段落时，列表装不下段落，段落要排在那个列表的后面。
+ * 交回锚点（新块排在它后面）和它们所在的父块。
+ */
+export function hostFor(
+  tree: BlockNodeView[],
+  blockId: string,
+  type: BlockType,
+): { anchor: string; parent: string | undefined } {
+  let anchor = blockId
+  for (let parent = parentOf(tree, anchor); parent && !canHold(parent, type); ) {
+    anchor = parent.id
+    parent = parentOf(tree, anchor)
+  }
+  return { anchor, parent: parentOf(tree, anchor)?.id }
 }
 
 // ─── 删除 ────────────────────────────────────────────────────────

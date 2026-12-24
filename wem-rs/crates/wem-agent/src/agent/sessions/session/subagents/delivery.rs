@@ -57,6 +57,8 @@ impl Session {
                 }
             }
             entry.runtime = None;
+            // 休眠跳过名下有任务在跑的成员，走到这里已没有待还的待机账
+            entry.pending_standby = false;
             changed = true;
             tracing::info!(agent = %key, "子 agent 空闲休眠：runtime 已释放，唤醒时从执行流重放");
             if let Some(db) = self.deps.db.as_ref() {
@@ -176,6 +178,8 @@ impl Session {
         };
 
         if let Delivered::Started(_) = outcome {
+            // 新起了一轮：上一轮压下的待机账归这一轮的收尾重新判
+            entry.pending_standby = false;
             entry.summary = crate::text::truncate_chars(summary_text.trim(), 80);
             entry.last_active = std::time::Instant::now();
             if let Some(db) = self.deps.db.as_ref() {

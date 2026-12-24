@@ -313,12 +313,12 @@ export function ChatView(props: ChatViewProps) {
     [detectMention],
   )
 
-  /** 「+」引用文件/目录：系统对话框选路径，光标处插入 @引用 */
+  /** 「+」引用文件：系统对话框选文件路径，光标处插入 @引用 */
   const pickFileToMention = useCallback(async () => {
     if (!isElectron()) return
     let picked: string | null = null
     try {
-      picked = await showOpenDialog()
+      picked = await showOpenDialog('file')
     } catch {
       return
     }
@@ -503,7 +503,7 @@ export function ChatView(props: ChatViewProps) {
             {isElectron() && (
               <button
                 onClick={() => void pickFileToMention()}
-                title="引用文件或目录"
+                title="引用文件"
                 className="shrink-0 w-7 h-7 flex items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
               >
                 <Plus className="h-4 w-4" />

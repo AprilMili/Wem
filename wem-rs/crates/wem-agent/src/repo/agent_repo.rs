@@ -3,7 +3,7 @@
 //!（哑进程）解耦。SQL 在 wem-db 的 AgentStore；这里只管 config 列那段 JSON
 //!（AgentRecord：会话级设置与出生事实）的编码与事务的编排。
 
-use wem_db::{AgentStore, Db, NewAgent, RepoError};
+use wem_db::{AgentRemoval, AgentStore, Db, NewAgent, RepoError};
 
 use crate::agent::config::{AgentRecord, SessionAgentSettings};
 use crate::agent::message::AgentMessage;
@@ -74,8 +74,9 @@ pub(crate) fn insert_main(
         .map_err(|e| e.to_string())
 }
 
-/// 整行换掉 config 列。出生事实只在出生时写：运行中要改的只有会话级设置，
-/// 走 set_settings
+/// 整行换掉 config 列：只给测试改出生事实用。生产的出生事实随出生事务写，
+/// 运行中要改的只有会话级设置，走 set_settings（事务内读改写）
+#[cfg(test)]
 pub(crate) fn write_record(db: &Db, id: &str, record: &AgentRecord) -> Result<(), String> {
     let config = encode(record)?;
     let changed = db
@@ -93,11 +94,20 @@ pub(crate) fn set_settings(
     id: &str,
     settings: &SessionAgentSettings,
 ) -> Result<(), String> {
-    let mut record = read_record(db, id)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("Agent {id} 不在当前状态表"))?;
-    record.settings = settings.clone();
-    write_record(db, id, &record)
+    let now = crate::time::now_iso();
+    db.transaction(|tx| {
+        let payload = tx
+            .agent_config(id)?
+            .ok_or_else(|| RepoError::Corrupt(format!("Agent {id} 不在当前状态表")))?;
+        let mut record = decode_record(payload, id)?;
+        record.settings = settings.clone();
+        let config = encode(&record).map_err(RepoError::Corrupt)?;
+        if tx.set_agent_config(id, &config, &now)? == 0 {
+            return Err(RepoError::Corrupt(format!("Agent {id} 不在当前状态表")));
+        }
+        Ok(())
+    })
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn get_record(db: &Db, id: &str) -> Option<AgentRecord> {
@@ -116,13 +126,12 @@ pub(crate) fn parse_record(
     payload: Option<String>,
     id: &str,
 ) -> Result<Option<AgentRecord>, RepoError> {
-    payload
-        .map(|json| {
-            serde_json::from_str(&json).map_err(|error| {
-                RepoError::Corrupt(format!("agent {id} 的登记配置解析失败: {error}"))
-            })
-        })
-        .transpose()
+    payload.map(|json| decode_record(json, id)).transpose()
+}
+
+fn decode_record(payload: String, id: &str) -> Result<AgentRecord, RepoError> {
+    serde_json::from_str(&payload)
+        .map_err(|error| RepoError::Corrupt(format!("agent {id} 的登记配置解析失败: {error}")))
 }
 
 fn encode(record: &AgentRecord) -> Result<String, String> {

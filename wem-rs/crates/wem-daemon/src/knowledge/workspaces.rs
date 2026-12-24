@@ -1,9 +1,9 @@
 //! 打开着的工作空间、它们的锁，和重启时照着恢复的清单。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -45,6 +45,12 @@ struct WorkspaceManifest {
 pub(crate) struct Knowledge {
     /// 打开着的工作空间，按句柄排。
     workspaces: Mutex<BTreeMap<String, Arc<OpenWorkspace>>>,
+    /// 正在打开或初始化中的根（规范路径）。同根的后来者在这里等前面那次
+    /// 扫完进表再复查，不会各扫一遍、各拿一个句柄。
+    opening: Mutex<BTreeSet<PathBuf>>,
+    opening_done: Condvar,
+    /// 清单的读快照与写盘串行：两个并发打开各自快照，后写的那份不能盖掉先写的项
+    manifest: Mutex<()>,
     /// 下一个句柄的序号。
     next: AtomicU64,
     /// 清单在哪。每次打开或关闭工作空间都把它重写一遍。
@@ -73,6 +79,9 @@ impl Knowledge {
         let (events, _) = broadcast::channel(EVENT_BUFFER_MAX_EVENTS);
         let knowledge = Arc::new(Self {
             workspaces: Mutex::new(BTreeMap::new()),
+            opening: Mutex::new(BTreeSet::new()),
+            opening_done: Condvar::new(),
+            manifest: Mutex::new(()),
             next: AtomicU64::new(1),
             registry_path: registry_path.to_path_buf(),
             events,
@@ -92,6 +101,13 @@ impl Knowledge {
         Ok(info)
     }
 
+    /// 打开一个已经初始化过的工作空间。没有 `.wem` 的文件夹打不开，也不在里面写东西。
+    pub(crate) fn open(&self, root: &Path) -> Result<WorkspaceInfoView, OpenError> {
+        let info = self.open_inner(root)?;
+        self.persist();
+        Ok(info)
+    }
+
     /// 打开着的工作空间，按文件夹的路径排。
     pub(crate) fn list(&self) -> Vec<WorkspaceInfoView> {
         let mut workspaces: Vec<WorkspaceInfoView> = self
@@ -103,6 +119,16 @@ impl Knowledge {
             .collect();
         workspaces.sort_by(|a, b| a.root.cmp(&b.root));
         workspaces
+    }
+
+    /// 打开着的全部工作空间根（规范路径）：单文件接口凭它认出「这篇归知识库管」。
+    pub(super) fn roots(&self) -> Vec<PathBuf> {
+        self.workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|opened| opened.workspace.root().to_path_buf())
+            .collect()
     }
 
     /// 按句柄找打开着的工作空间。找不到是句柄不对，比如这个工作空间已经被关掉。
@@ -125,6 +151,9 @@ impl Knowledge {
     }
 
     /// 拿到工作空间（打开或初始化由调用方给的那个函数决定），扫一遍、起监听、进表。
+    ///
+    /// 同一个根同时只走一遍扫描：先到的在 opening 里占位，后到的等它结束再复查
+    /// 表；拿到同一个根的两个句柄会让两把门各自放行并发改同一篇文档。
     fn open_with(
         &self,
         acquire: fn(&Path) -> Result<Workspace, WorkspaceError>,
@@ -136,6 +165,7 @@ impl Knowledge {
                 path: root.to_path_buf(),
                 source: Box::new(source),
             })?;
+        let _opening = self.begin_opening(workspace.root());
         if let Some(opened) = self.by_root(workspace.root()) {
             return Ok(opened.info.clone());
         }
@@ -168,6 +198,26 @@ impl Knowledge {
         Ok(info)
     }
 
+    /// 占住一个根的打开名额；已经有同根的在扫就等到它放手。返回的守卫在
+    /// 扫描完成、进表之后（或中途失败离开时）放行下一个等待者。
+    fn begin_opening(&self, root: &Path) -> Opening<'_> {
+        let mut opening = self.opening.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if !opening.contains(root) {
+                opening.insert(root.to_path_buf());
+                break;
+            }
+            opening = self
+                .opening_done
+                .wait(opening)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        Opening {
+            knowledge: self,
+            root: root.to_path_buf(),
+        }
+    }
+
     /// 这个文件夹是不是已经打开着。
     fn by_root(&self, root: &Path) -> Option<Arc<OpenWorkspace>> {
         self.workspaces
@@ -180,6 +230,9 @@ impl Knowledge {
 
     /// 把打开着的工作空间写回清单。原子写走 config/file 那一份实现，写坏了也不毁原来那一份。
     fn persist(&self) {
+        // 快照和写盘放在同一把锁里：后拿到锁的那次总能看见前一次的插入，不会用
+        // 自己更旧的快照盖掉别的打开动作刚写进去的项
+        let _serial = self.manifest.lock().unwrap_or_else(PoisonError::into_inner);
         let workspaces: Vec<PathBuf> = self
             .workspaces
             .lock()
@@ -196,12 +249,33 @@ impl Knowledge {
     }
 }
 
+/// 一个根的打开名额：放手时从 opening 里摘掉并叫醒等着的同根打开。
+struct Opening<'a> {
+    knowledge: &'a Knowledge,
+    root: PathBuf,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let mut opening = self
+            .knowledge
+            .opening
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        opening.remove(&self.root);
+        self.knowledge.opening_done.notify_all();
+    }
+}
+
 impl OpenWorkspace {
     /// 改文档的入口：拿着这个工作空间的锁做。闭包返回之前不要跨 await 持有它，这把锁是阻塞的。
-    pub(super) fn edit<T>(
+    ///
+    /// 错误类型跟着闭包走（E: From<WorkspaceError>）：闭包里就能把失败换成调用方的错误，
+    /// 不用在外面按元组拆开再拼
+    pub(super) fn edit<T, E: From<WorkspaceError>>(
         &self,
-        use_it: impl FnOnce(&Workspace) -> Result<T, WorkspaceError>,
-    ) -> Result<T, WorkspaceError> {
+        use_it: impl FnOnce(&Workspace) -> Result<T, E>,
+    ) -> Result<T, E> {
         // 锁被毒住，是别的线程拿着它的时候 panic 了。工作空间没有会被改坏的内部状态，
         // 每个方法都是读文件、写文件、动索引，接着用是安全的
         let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
@@ -236,7 +310,13 @@ fn read_registry(path: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::Knowledge;
+    use std::path::Path;
+    use std::sync::{Arc, Barrier};
+
+    use wem_knowledge::wemd::{Package, parse};
+    use wem_knowledge::workspace::Workspace;
+
+    use super::{Knowledge, WorkspaceManifest};
 
     /// 打开过的工作空间记在清单里：重启照着它再打开一遍。清单里的文件夹这会儿
     /// 打不开就记一条警告照常起，清单不动它，下次还在
@@ -277,5 +357,107 @@ mod tests {
             missing,
             "清单原样留着"
         );
+    }
+
+    /// 同根同时打开两次：只扫描一次、只进表一次，两个调用方拿到同一个句柄
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_opens_of_one_folder_share_one_workspace() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("笔记");
+        std::fs::create_dir_all(&folder).unwrap();
+        Workspace::init(&folder).unwrap();
+        add_packages(&folder, 60);
+        let registry = home.path().join("workspaces.json");
+        let knowledge = Knowledge::load(&registry);
+        let barrier = Arc::new(Barrier::new(2));
+
+        let open = |knowledge: Arc<Knowledge>,
+                    folder: std::path::PathBuf,
+                    barrier: Arc<Barrier>| async move {
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                knowledge.open(&folder)
+            })
+            .await
+            .unwrap()
+        };
+        let (first, second) = tokio::join!(
+            open(knowledge.clone(), folder.clone(), barrier.clone()),
+            open(knowledge.clone(), folder.clone(), barrier),
+        );
+        let first = first.expect("第一次打开");
+        let second = second.expect("并发的那次打开");
+
+        assert_eq!(first.id, second.id, "并发打开拿到同一个句柄");
+        let listed = knowledge.list();
+        assert_eq!(listed.len(), 1, "表里只有这一个工作空间: {listed:?}");
+        let manifest: WorkspaceManifest =
+            serde_json::from_str(&std::fs::read_to_string(&registry).unwrap()).unwrap();
+        assert_eq!(manifest.workspaces.len(), 1, "清单里也只记一次");
+        assert_eq!(
+            manifest.workspaces[0].to_string_lossy(),
+            listed[0].root,
+            "清单里记的是这个根"
+        );
+    }
+
+    /// 并发打开不同根：每次打开都重写清单，最后一次写下的必须包含全部项
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_opens_keep_every_workspace_in_the_manifest() {
+        let home = tempfile::tempdir().unwrap();
+        let folders: Vec<_> = (0..12)
+            .map(|index| {
+                let folder = home.path().join(format!("空间{index}"));
+                std::fs::create_dir_all(&folder).unwrap();
+                Workspace::init(&folder).unwrap();
+                folder
+            })
+            .collect();
+        let registry = home.path().join("workspaces.json");
+        let knowledge = Knowledge::load(&registry);
+        let barrier = Arc::new(Barrier::new(folders.len()));
+
+        let handles: Vec<_> = folders
+            .iter()
+            .cloned()
+            .map(|folder| {
+                let knowledge = knowledge.clone();
+                let barrier = barrier.clone();
+                tokio::task::spawn_blocking(move || {
+                    barrier.wait();
+                    knowledge.open(&folder)
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.await.unwrap().expect("打开");
+        }
+
+        assert_eq!(knowledge.list().len(), folders.len());
+        let manifest: WorkspaceManifest =
+            serde_json::from_str(&std::fs::read_to_string(&registry).unwrap()).unwrap();
+        let mut roots: Vec<String> = manifest
+            .workspaces
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        roots.sort();
+        let mut expected: Vec<String> =
+            knowledge.list().into_iter().map(|info| info.root).collect();
+        expected.sort();
+        assert_eq!(roots, expected, "清单不丢任何打开的项");
+    }
+
+    /// 往文件夹里放若干合法包，把一次扫描拉长到足够让两次并发打开真正重叠
+    fn add_packages(folder: &Path, count: usize) {
+        for index in 0..count {
+            let text = format!(
+                "{{\"id\":\"d-{index}\",\"type\":\"doc\",\"title\":\"标题{index}\",\"children\":[\n  {{\"id\":\"p-{index}\",\"type\":\"paragraph\",\"content\":\"正文 {index}\"}}\n]}}\n"
+            );
+            let package = Package::new(parse(&text).unwrap());
+            package
+                .save(&folder.join(format!("文档{index}.wemd")))
+                .unwrap();
+        }
     }
 }

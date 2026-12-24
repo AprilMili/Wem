@@ -611,7 +611,7 @@ mod tests {
     #[tokio::test]
     async fn resume_syncs_model_from_session_config() {
         let mut app = test_app().await; // 默认模型 = "test"
-        app.env.model = "stale".into();
+        app.env.model = Some("stale".into());
         let id = app
             .agent
             .client
@@ -629,7 +629,11 @@ mod tests {
         }
         let result = bus.test_result().await.expect("后台结果");
         app.apply_backend_result(result);
-        assert_eq!(app.env.model, "test", "恢复会话应把模型同步为会话配置里的");
+        assert_eq!(
+            app.env.model.as_deref(),
+            Some("test"),
+            "恢复会话应把模型同步为会话配置里的"
+        );
     }
 
     // ─── /model 的清单以 daemon 此刻的为准 ─────────────────────
@@ -662,7 +666,7 @@ mod tests {
             entry("GLM/glm-5.3"),
             entry("qwen/qwen4"),
         ];
-        app.env.model = "glm-5.3".into();
+        app.env.model = Some("glm-5.3".into());
         app.open_model_picker();
         assert_eq!(app.picker.selected, 1, "打开时按模型部分对上当前模型");
         app.picker.selected = 2;
@@ -692,7 +696,7 @@ mod tests {
     async fn a_refreshed_list_drops_the_pending_thinking_only_when_the_highlight_moves() {
         let mut app = test_app().await;
         app.agent.models = vec![entry("a/a-model"), entry("b/b-model")];
-        app.env.model = "a-model".into();
+        app.env.model = Some("a-model".into());
         app.open_model_picker();
         app.picker.pending_thinking = Some(ThinkingLevelConfig::High);
 
@@ -727,7 +731,11 @@ mod tests {
         let result = bus.test_result().await.expect("后台结果");
         app.apply_backend_result(result);
 
-        assert_eq!(app.env.model, "test", "env.model 只留模型名，不带端点前缀");
+        assert_eq!(
+            app.env.model.as_deref(),
+            Some("test"),
+            "env.model 只留模型名，不带端点前缀"
+        );
     }
 
     /// 同名模型声明在两个端点上：配置写法是全名，浮层打开时高亮落在那一家的
@@ -736,7 +744,7 @@ mod tests {
     async fn a_model_shared_by_two_endpoints_points_at_its_own_entry() {
         let mut app = test_app().await;
         app.agent.models = vec![entry("gateway/deepseek-v4"), entry("official/deepseek-v4")];
-        app.env.model = "official/deepseek-v4".into();
+        app.env.model = Some("official/deepseek-v4".into());
 
         app.open_model_picker();
 
@@ -749,7 +757,7 @@ mod tests {
         );
 
         // 裸名两家都在声明：指不到任何一家，不能随手挑一条，也不该两条都算当前
-        app.env.model = "deepseek-v4".into();
+        app.env.model = Some("deepseek-v4".into());
         assert_eq!(app.current_model_index(), None, "歧义裸名指不到具体哪一家");
     }
 

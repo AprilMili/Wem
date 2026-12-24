@@ -148,19 +148,10 @@ pub(crate) fn validate_harness_configs(
                 }
             }
         }
-        // 「没有」不写成 0：预算写 0 是笔误，不是「不限」（不限就不写这个字段）
-        if config.budget_tokens == Some(0) {
-            return Err(format!(
-                "harness 配置「{name}」的 budget_tokens=0 不成立：不限预算就别写这个字段，要限就给一个正数"
-            ));
-        }
-        // 空串同理：写了字段却没填内容，删掉它才是「不加角色说明」
-        if let Some(prompt) = &config.prompt
-            && prompt.trim().is_empty()
-        {
-            return Err(format!(
-                "harness 配置「{name}」的 prompt 是空的：不要角色说明就别写这个字段"
-            ));
+        // 形状规则与出生检查同一份（HarnessConfig::field_problems），翻译成内核形状再问它
+        let translated = crate::config::translate::harness_config(config);
+        if let Some(problem) = translated.field_problems(name).into_iter().next() {
+            return Err(problem);
         }
     }
     Ok(())

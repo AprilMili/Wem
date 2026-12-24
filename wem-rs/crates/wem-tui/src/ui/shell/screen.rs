@@ -490,6 +490,174 @@ mod tests {
         );
     }
 
+    /// 复制一段选区后画面停在原处：往上翻看旧内容时视口之上留着没建的块，提取
+    /// 文本的那一步若把所有块建齐，行索引整体下移——复制到的是更早的行，下一帧
+    /// 视口也跳到更早的内容（实拍「复制时内容跳页」）
+    #[tokio::test]
+    async fn copying_a_selection_keeps_the_scrolled_view_on_the_same_content() {
+        use crate::app::ChatEntry;
+
+        let mut app = test_app().await;
+        for i in 0..150 {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("MARK{i:03} 行 {i}"),
+            });
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        // 往上翻几屏、停掉贴底跟随：视口之上留着没建的块
+        for _ in 0..10 {
+            app.main.scroll.scroll_up(3);
+            terminal.draw(|f| render(f, &mut app)).unwrap();
+        }
+        let ca = app.main.scroll.chat_area;
+        assert!(!app.main.scroll.auto_follow, "前提：停在中途，不贴底");
+        let built = app
+            .main
+            .chat
+            .render
+            .blocks
+            .iter()
+            .filter(|b| !b.key.revs.is_empty())
+            .count();
+        assert!(
+            built < app.main.chat.render.regions.len(),
+            "前提：视口之上还有没建的块: {built}/{}",
+            app.main.chat.render.regions.len()
+        );
+        // 视口里第一行有字的行：用户正看着它，就在它上面拖选
+        let row = (ca.y..ca.bottom())
+            .find(|y| {
+                !screen_row(terminal.backend().buffer(), *y)
+                    .trim()
+                    .is_empty()
+            })
+            .expect("对话区里应有正文行");
+        let top_before = screen_row(terminal.backend().buffer(), row);
+
+        app.mouse_press(ca.x + 1, row);
+        app.mouse_drag(ca.x + 10, row);
+        app.mouse_release(ca.x + 10, row);
+        // 抬键那一帧消费 pending_copy（提取文本）；回执再触发一帧
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let copied = app
+            .main
+            .scroll
+            .copied_text
+            .clone()
+            .expect("抬键后应产出复制文本");
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        let flat = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        assert!(
+            flat(&top_before).contains(&flat(&copied)) && flat(&copied).contains("MARK"),
+            "复制到的应是视口里选中的那段（带那一行的标记）: copied={copied:?} row={top_before:?}"
+        );
+        assert_eq!(
+            screen_row(terminal.backend().buffer(), row),
+            top_before,
+            "复制之后视口停在原处，不跳到更早的内容"
+        );
+    }
+
+    /// 拖选途中在已建区顶端滚轮触发上方补屏：补建的行插在数据源前面，选区
+    /// 锚定的绝对行要一起平移——否则高亮跳到别的行，松手复制到的也是更早的内容
+    #[tokio::test]
+    async fn wheel_building_blocks_above_keeps_the_selection_on_its_rows() {
+        use crate::app::App;
+        use crate::app::ChatEntry;
+
+        let mut app = test_app().await;
+        for i in 0..150 {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("MARK{i:03} 行 {i}"),
+            });
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let ca = app.main.scroll.chat_area;
+        let visible = ca.height as usize;
+        let built_count = |app: &App| {
+            app.main
+                .chat
+                .render
+                .blocks
+                .iter()
+                .filter(|b| !b.key.revs.is_empty())
+                .count()
+        };
+        // 滚轮上滚并渲染，直到停在「已建区顶端、再上滚 3 行就会触发上方补屏」
+        loop {
+            app.wheel_scroll(true);
+            terminal.draw(|f| render(f, &mut app)).unwrap();
+            assert!(
+                built_count(&app) < app.main.chat.render.regions.len(),
+                "前提：视口之上还有没建的块"
+            );
+            let off = app.main.scroll.offset;
+            if off >= visible && off < visible + 3 {
+                break;
+            }
+        }
+        // 视口上部挑一行 MARK 行（下方留出 3 行，滚轮后它下移 3 行仍在区内）
+        let row = (ca.y..ca.bottom().saturating_sub(3))
+            .find(|y| screen_row(terminal.backend().buffer(), *y).contains("MARK"))
+            .expect("视口里应有 MARK 行");
+        let row_before = screen_row(terminal.backend().buffer(), row);
+
+        app.mouse_press(ca.x + 1, row);
+        app.mouse_drag(ca.x + 24, row);
+        let anchor_before = app.main.scroll.selection.anchor.expect("按下后应有锚点");
+        assert!(
+            app.main.scroll.selection.has_selection(),
+            "前提：拖出了选区"
+        );
+
+        let off_before = app.main.scroll.offset;
+        let built_before = built_count(&app);
+        app.wheel_scroll(true);
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let added = app.main.scroll.offset - (off_before - 3);
+        assert!(added > 0, "前提：这一帧在上方补建了一屏块");
+        assert!(built_count(&app) > built_before, "前提：块确实多建了");
+        let anchor_after = app.main.scroll.selection.anchor.expect("锚点还在");
+        assert_eq!(
+            anchor_after.0,
+            anchor_before.0 + added,
+            "补建的行插在数据源前面：选区锚点要跟着平移"
+        );
+
+        // 选中的那一行随着滚轮下移 3 行，内容不变；高亮跟着它，不留在旧行号上
+        let moved_row = row + 3;
+        assert_eq!(
+            screen_row(terminal.backend().buffer(), moved_row),
+            row_before,
+            "选中的那一行滚轮后仍应在屏幕上（只是下移 3 行）"
+        );
+        let select_bg = crate::ui::base::theme::select_bg();
+        let buf = terminal.backend().buffer();
+        assert!(
+            (ca.x + 1..=ca.x + 24).any(|x| buf[(x, moved_row)].style().bg == Some(select_bg)),
+            "选区高亮应画在选中那一行的新位置上"
+        );
+
+        app.mouse_release(ca.x + 24, moved_row);
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let copied = app
+            .main
+            .scroll
+            .copied_text
+            .clone()
+            .expect("抬键后应产出复制文本");
+        let flat = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        assert!(
+            flat(&row_before).contains(&flat(&copied)) && flat(&copied).contains("MARK"),
+            "复制到的应是原来选中的那一行，不是补建出来的更早内容: copied={copied:?} row={row_before:?}"
+        );
+    }
+
     /// 动画帧只重写 spinner 那几格：整帧渲染要记下名单，且名单里的格子都是盲文点
     /// （run.rs 的动画分支据此跳整帧重排）
     #[tokio::test]

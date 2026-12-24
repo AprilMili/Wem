@@ -40,6 +40,7 @@ export function CommandPalette({
   }
   const openTab = useWindowStore((s) => s.openTab)
   const workspace = useWorkspaceStore((s) => s.current)
+  const workspaceRoot = useWorkspaceStore((s) => s.root)
 
   // 列出来的文档和它们所在的工作空间；换工作空间后旧的那份不显示
   const [docList, setDocList] = useState<{ workspace: string | null; docs: DocumentSummary[] }>({
@@ -58,16 +59,28 @@ export function CommandPalette({
 
   const handleCreateDoc = useCallback(async (workspace: string) => {
     const { document: doc } = await knowledgeApi.createDocument(workspace, '无标题文档')
-    openTab({ id: doc.id, kind: 'note', title: doc.title || '无标题', documentId: doc.id })
+    openTab({
+      id: doc.id,
+      kind: 'note',
+      title: doc.title || '无标题',
+      documentId: doc.id,
+      workspaceRoot: workspaceRoot ?? undefined,
+    })
     onClose()
-  }, [openTab, onClose])
+  }, [openTab, onClose, workspaceRoot])
 
   const handleOpenDoc = useCallback(
     (doc: DocumentSummary) => {
-      openTab({ id: doc.doc_id, kind: 'note', title: doc.title || '无标题', documentId: doc.doc_id })
+      openTab({
+        id: doc.doc_id,
+        kind: 'note',
+        title: doc.title || '无标题',
+        documentId: doc.doc_id,
+        workspaceRoot: workspaceRoot ?? undefined,
+      })
       onClose()
     },
-    [openTab, onClose],
+    [openTab, onClose, workspaceRoot],
   )
 
   const commands: Command[] = useMemo(() => {

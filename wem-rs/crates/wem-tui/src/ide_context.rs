@@ -64,34 +64,16 @@ pub struct IdeContext {
 
 // ─── 渲染（照抄 Codex ide_context/prompt.rs 格式）────────────
 
-/// 注入消息流的来源片段：渲染成 <wem_context source="X">body</wem_context>。
-///
-/// 只有客户端实现它——daemon 收到的是渲染好的文本（session.update_context 的
-/// ide_context 字段），它只认标签、不构造片段，所以这个 trait 不在协议层。
-pub trait ContextFragment {
-    fn source(&self) -> &'static str;
-    fn body(&self) -> String;
-
-    fn render(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "<wem_context source=\"{}\">", self.source());
-        out.push_str(&self.body());
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str("</wem_context>");
-        out
-    }
-}
-
 /// 选中文本渲染上限
 const MAX_SELECTION_CHARS: usize = 40_000;
 /// Open tabs 渲染上限
 const MAX_OPEN_TABS: usize = 100;
 
-/// IdeContext 实现 ContextFragment：来源 "ide"，正文 = 当前文件/选区/打开的标签。
-/// 对标 Codex ContextualUserFragment——XML 标签自描述，消息流可区分、可裁剪。
-impl ContextFragment for IdeContext {
+/// 注入消息流的片段：渲染成 <wem_context source="ide">body</wem_context>，正文是当前
+/// 文件、选区与打开的标签。对标 Codex ContextualUserFragment——XML 标签自描述，消息流
+/// 可区分、可裁剪。daemon 收到的只是渲染好的文本（session.update_context 的
+/// ide_context 字段），它只认标签、不构造片段，所以渲染只留在客户端
+impl IdeContext {
     fn source(&self) -> &'static str {
         "ide"
     }
@@ -141,6 +123,17 @@ impl ContextFragment for IdeContext {
                 ));
             }
         }
+        out
+    }
+
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "<wem_context source=\"{}\">", self.source());
+        out.push_str(&self.body());
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("</wem_context>");
         out
     }
 }

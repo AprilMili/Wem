@@ -90,8 +90,12 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         }
         m::AGENT_MCP_STATUS => reply::answer(id, agent::mcp_status(state)),
         // ─── 知识库（workspaces.* / documents.* / blocks.* / assets.*）──
+        m::WORKSPACES_INIT => reply::answer(id, workspaces::init(&params, &state.knowledge).await),
         m::WORKSPACES_OPEN => reply::answer(id, workspaces::open(&params, &state.knowledge).await),
         m::WORKSPACES_LIST => reply::answer(id, workspaces::list(&state.knowledge).await),
+        m::WORKSPACES_DISCOVER => {
+            reply::answer(id, workspaces::discover(&params, &state.knowledge).await)
+        }
         m::DOCUMENTS_LIST => reply::answer(id, documents::list(&params, &state.knowledge).await),
         m::DOCUMENTS_GET => reply::answer(id, documents::get(&params, &state.knowledge).await),
         m::DOCUMENTS_CREATE => {
@@ -100,7 +104,19 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::DOCUMENTS_RENAME => {
             reply::answer(id, documents::rename(&params, &state.knowledge).await)
         }
+        m::DOCUMENTS_OPEN_FILE => {
+            reply::answer(id, documents::open_file(&params, &state.knowledge).await)
+        }
+        m::DOCUMENTS_SAVE_FILE => {
+            reply::answer(id, documents::save_file(&params, &state.knowledge).await)
+        }
+        m::DOCUMENTS_COLLECT => {
+            reply::answer(id, documents::collect(&params, &state.knowledge).await)
+        }
         m::BLOCKS_INSERT => reply::answer(id, blocks::insert(&params, &state.knowledge).await),
+        m::BLOCKS_INSERT_MANY => {
+            reply::answer(id, blocks::insert_many(&params, &state.knowledge).await)
+        }
         m::BLOCKS_UPDATE => reply::answer(id, blocks::update(&params, &state.knowledge).await),
         m::BLOCKS_MOVE => reply::answer(id, blocks::r#move(&params, &state.knowledge).await),
         m::BLOCKS_DELETE => reply::answer(id, blocks::delete(&params, &state.knowledge).await),

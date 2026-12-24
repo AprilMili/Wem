@@ -10,6 +10,7 @@
 use std::io;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +46,15 @@ pub fn path() -> PathBuf {
     data_root().join(DAEMON_FILE_NAME)
 }
 
+/// 临时文件名的进程内序号：同进程两个写者各拿各的名字，不踩同一个临时文件。
+/// 只单调加，不回绕（到 u64 上限之前早就不在这台机器上了）
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// 原子写：先写同目录临时文件，再 rename 盖过去。客户端任何时刻读到的要么是
 /// 上一份完整的、要么是这一份完整的，不会撞上一个写了一半的 JSON。
+///
+/// 临时名带 pid 与进程内序号：固定名会被同进程的两个写者互踩（一个写进另一个的
+/// 临时文件，改名时拿到半截内容）；pid 只隔开跨进程，计数隔开同进程。
 ///
 /// Unix 下把权限收到 600：它是运行态文件，没有给同机其他用户看的理由。
 /// Windows 没有这一位，权限跟着数据目录的 ACL 走（~/.wem 本来只有本人可读）。
@@ -55,16 +63,32 @@ pub fn write(path: &Path, record: &DaemonRecord) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let temp = path.with_extension("json.tmp");
-    {
-        let mut file = std::fs::File::create(&temp)?;
-        // 先收权限再写内容：内容一刻都不以默认权限暴露
-        restrict(&file)?;
-        file.write_all(&body)?;
-        // 落盘之后再 rename：断电时不能出现「文件换名了、内容还在页缓存里」
-        file.sync_all()?;
+    let temp = temp_path(path);
+    if let Err(error) = write_temp(&temp, &body).and_then(|()| std::fs::rename(&temp, path)) {
+        // 删不掉临时文件没有别的补救办法；原文件没被碰过，报出去的是失败本身
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
     }
-    std::fs::rename(&temp, path)
+    Ok(())
+}
+
+/// 同目录下这次写专用的临时文件名：原名 + pid + 进程内序号 + .tmp
+fn temp_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| DAEMON_FILE_NAME.to_string());
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()))
+}
+
+fn write_temp(temp: &Path, body: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::File::create(temp)?;
+    // 先收权限再写内容：内容一刻都不以默认权限暴露
+    restrict(&file)?;
+    file.write_all(body)?;
+    // 落盘之后再 rename：断电时不能出现「文件换名了、内容还在页缓存里」
+    file.sync_all()
 }
 
 /// 读发现文件。不存在、读不出来、形状不对一律当「没有」——与指纹库同一条约定，
@@ -120,10 +144,54 @@ mod tests {
         write(&path, &record(6810)).expect("写发现文件");
 
         assert_eq!(read(&path), Some(record(6810)));
-        assert!(
-            !dir.path().join("daemon.json.tmp").exists(),
+        assert_eq!(
+            only_file_in(dir.path()),
+            DAEMON_FILE_NAME,
             "临时文件必须已经 rename 掉"
         );
+    }
+
+    /// 同进程两个线程同时写同一个发现文件：临时名带 pid + 序号，互不踩写；
+    /// 最终读到的必须是其中一份完整记录，目录里也不留临时文件
+    #[test]
+    fn two_threads_writing_at_once_leave_one_whole_record() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let path = dir.path().join(DAEMON_FILE_NAME);
+
+        let handles: Vec<_> = [record(7001), record(7002)]
+            .into_iter()
+            .map(|record| {
+                let path = path.clone();
+                std::thread::spawn(move || write(&path, &record))
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("写线程不 panic").expect("写发现文件");
+        }
+
+        let got = read(&path).expect("最终是两份完整记录之一");
+        assert!(got == record(7001) || got == record(7002), "{got:?}");
+        assert_eq!(
+            only_file_in(dir.path()),
+            DAEMON_FILE_NAME,
+            "临时文件都落位了，不留垃圾"
+        );
+    }
+
+    /// 目录里唯一那个文件的名字
+    fn only_file_in(dir: &Path) -> String {
+        let names: Vec<String> = std::fs::read_dir(dir)
+            .expect("读目录")
+            .map(|entry| {
+                entry
+                    .expect("目录项")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names.len(), 1, "目录里只该有一个文件: {names:?}");
+        names.into_iter().next().unwrap()
     }
 
     /// 再启一次 daemon 覆盖上一份（新 pid、新端口）：读到的整份都是新的，

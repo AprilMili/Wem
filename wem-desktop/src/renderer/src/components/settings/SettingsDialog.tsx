@@ -157,7 +157,7 @@ function PersonalSpacePanel() {
             <button
               type="button"
               onClick={() =>
-                void showOpenDialog()
+                void showOpenDialog('directory')
                   .then((picked) => {
                     if (picked !== null) setDraft(picked)
                   })

@@ -5,6 +5,10 @@
  * 纯领域内核、分片规则与公共动作。状态按分片存（键是助手标签的 id，
  * 只有一块）——形状与 agentStore 一样，两个 store 的面板/动作/事件路由是同一套。
  *
+ * 订阅同样记在 stores/chat/subscriptions 的订阅簿上（按标签登记、0→1 才订、1→0 才退），
+ * 重连重订只有一个入口（wsClient.onOpen）。助手还多一步：挂上时若还没有会话，
+ * 找回最近一条全局会话（folder NULL）；连上之前列表被拒的，连上后再找一次。
+ *
  * 产品语义：助手是一条连续的长会话——打开即恢复最近一条全局会话（folder NULL），没有则新建；
  * 不提供切换 / 新建 / 删除（清空用 /clear，重建即删档重聊）。
  */
@@ -19,10 +23,12 @@ import {
   listSessionSummaries,
   sendMessage,
   abortSession,
+  isSessionGone,
 } from '@/api/agent'
 import type { AgentErrorNotification } from '@/api/generated/AgentErrorNotification'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
 import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
+import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
 import { useModelStore } from '@/stores/modelStore'
 
@@ -33,10 +39,13 @@ import {
   applyEvent,
   applyShardEvent,
   chatControls,
+  createSessionSubscriptions,
+  createTabSubscriptions,
   emptyShard,
   errorToEvent,
   fillEmptyModel,
   localEntryId,
+  markSessionGone,
   patchShard,
   patchShardsOfSession,
   shardFromSnapshot,
@@ -49,9 +58,9 @@ interface AssistantStore extends ChatControls {
   init(): Promise<void>
   /** 标签挂上：没分片就建；没会话就恢复最近一条全局会话；有会话就订阅 */
   attach(key: string): Promise<void>
-  /** 标签卸下：有会话就退订（分片留着） */
+  /** 标签卸下：退订（分片留着；订阅簿按登记退） */
   detach(key: string): void
-  /** 断线重连后重新订阅 */
+  /** 断线重连后重新订阅 / 连上后重找还没定下来的会话 */
   resubscribe(): Promise<void>
   send(key: string, text: string): Promise<void>
   abort(key: string): Promise<void>
@@ -74,6 +83,54 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
         [key]: { ...emptyShard(null, false), model: useModelStore.getState().defaultModel },
       },
     })
+  }
+
+  /** 组件此刻挂着的标签（attach 的意图）：异步找会话回来时若已 detach 过，不再把标签挂上去 */
+  const wanted = new Set<string>()
+  /** attach 过、会话还没定下来的标签（列表被拒 / 还没有全局会话）：连上后重找一次 */
+  const waiting = new Set<string>()
+
+  /** 快照回填适配：回填给此刻还在的分片；会话已删时记一句并解开流式发送锁 */
+  const applyAssistant = (tabs: string[], sessionId: string, snapshot: SessionSnapshot | null): boolean => {
+    if (snapshot === null) {
+      set({ chats: markSessionGone(get().chats, sessionId) })
+      return false
+    }
+    const liveTabs = tabs.filter((key) => get().chats[key] !== undefined)
+    if (liveTabs.length === 0) return false
+    let chats = get().chats
+    for (const key of liveTabs) {
+      chats = patchShard(chats, key, (shard) => shardFromSnapshot(shard, sessionId, snapshot))
+    }
+    set({ chats })
+    return true
+  }
+
+  /** 1→0（退订微任务里）：退会话订阅（在途 token 由会话簿先作废） */
+  const releaseSubscription = (sessionId: string): void => {
+    void unsubscribeSession(sessionId).catch(() => {})
+  }
+
+  const book = createTabSubscriptions({
+    subscribe: (sessionId) => startSessionSubscription(sessionId),
+    unsubscribe: (sessionId) => stopSessionSubscription(sessionId),
+  })
+  const subscriptions = createSessionSubscriptions(
+    {
+      subscribe: (sessionId, resume) =>
+        resume === false ? subscribeSession(sessionId, { resume: false }) : subscribeSession(sessionId),
+      unsubscribe: releaseSubscription,
+      isGone: isSessionGone,
+    },
+    book,
+  )
+
+  function startSessionSubscription(sessionId: string): void {
+    void subscriptions.subscribeInto(sessionId, applyAssistant)
+  }
+
+  function stopSessionSubscription(sessionId: string): void {
+    subscriptions.unsubscribe(sessionId)
   }
 
   return {
@@ -109,13 +166,9 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
           })),
         })
       })
-      // 事件订阅跟着旧连接销毁，连接层重连上了要重新订阅
-      wsClient.onReconnect(() => {
-        void get().resubscribe()
-      })
-      // 第一次连上之前 attach 拿不到会话（list 被拒）：连上时重新挂一遍
+      // 每次连上（含第一次与断线重连）都重订挂着的会话、重找还没定下来的会话：唯一入口
       wsClient.onOpen(() => {
-        for (const key of Object.keys(get().chats)) void get().attach(key)
+        void get().resubscribe()
       })
       await useModelStore.getState().init()
       set({ chats: fillEmptyModel(get().chats, useModelStore.getState().defaultModel) })
@@ -123,37 +176,45 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
 
     async attach(key) {
       ensureShard(key)
+      wanted.add(key)
       const shard = get().chats[key]
       if (shard === undefined) return
       let sessionId = shard.ctx.sessionId
       if (sessionId === null) {
         // 空白：恢复最近一条全局会话（folder NULL）；没有就留空地，第一句话发出时再建
-        const all = await listSessionSummaries().catch(() => [])
+        const all = await listSessionSummaries().catch(() => null)
+        if (!wanted.has(key)) return
+        if (all === null) {
+          waiting.add(key)
+          return
+        }
         sessionId = all.find((s) => !s.folder)?.id ?? null
+        if (sessionId === null) {
+          waiting.add(key)
+          return
+        }
       }
-      if (sessionId === null) return
-      try {
-        const snapshot = await subscribeSession(sessionId, { resume: false })
-        set({ chats: patchShard(get().chats, key, (shard) => shardFromSnapshot(shard, sessionId, snapshot)) })
-      } catch (e) {
-        console.error('[assistant] subscribe', e)
-      }
+      if (!wanted.has(key)) return
+      waiting.delete(key)
+      // 已经挂着这条会话（重复挂、或 send() 建会话后由它挂上）：不重订、不记账
+      if (book.sessionOf(key) === sessionId) return
+      book.attach(key, sessionId)
+      // 订阅簿在 0→1 时会同步起订阅；同一拍里撤回退订的话沿用上一轮订阅
+      await subscriptions.subscribeInto(sessionId, applyAssistant)
     },
 
     detach(key) {
-      const sessionId = get().chats[key]?.ctx.sessionId ?? null
-      if (sessionId !== null) void unsubscribeSession(sessionId).catch(() => {})
+      wanted.delete(key)
+      waiting.delete(key)
+      book.detach(key)
     },
 
     async resubscribe() {
-      for (const [key, shard] of Object.entries(get().chats)) {
-        const sessionId = shard.ctx.sessionId
-        if (sessionId === null) continue
-        // 续传上了就不动，等补发的事件；没续传上才按快照重建
-        const snapshot = await subscribeSession(sessionId).catch(() => null)
-        if (snapshot !== null && snapshot.main_agent.resumed_from == null) {
-          set({ chats: patchShard(get().chats, key, (shard) => shardFromSnapshot(shard, sessionId, snapshot)) })
-        }
+      // 还挂着会话的标签重订：按会话分组、续不上快照按 applyAssistant 重建
+      await subscriptions.resubscribe(book.entries())
+      // 连上之前 attach 时没找回最近一条全局会话的（列表被拒 / 当时还没有）：连上后重试
+      for (const key of [...waiting]) {
+        if (wanted.has(key)) await get().attach(key)
       }
     },
 
@@ -163,23 +224,22 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
       if (shard === undefined || shard.ctx.streaming || !trimmed) return
       // 空白对话：第一句话在这里把会话建出来
       if (!shard.ctx.sessionId) {
+        let sessionId: string
         try {
-          const { sessionId } = await createSession({
+          const created = await createSession({
             global: true,
             model: shard.model || undefined,
             thinking: thinkingToRpc(shard.thinking) ?? undefined,
           })
-          const snapshot = await subscribeSession(sessionId, { resume: false })
-          set({
-            chats: patchShard(get().chats, key, (s) => ({
-              ctx: { ...s.ctx, sessionId },
-              agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
-            })),
-          })
+          sessionId = created.sessionId
         } catch (e) {
           console.error('[assistant] create session', e)
           return
         }
+        // 标签挂到新会话上（0→1 订阅）；等快照落进分片（名册/历史）再接乐观条目
+        waiting.delete(key)
+        book.attach(key, sessionId)
+        if (!(await subscriptions.subscribeInto(sessionId, applyAssistant))) return
       }
       const current = get().chats[key]
       const sessionId = current?.ctx.sessionId ?? null
@@ -235,5 +295,3 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
     },
   }
 })
-
-

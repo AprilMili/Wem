@@ -251,7 +251,7 @@ fn harness_configs(table: &settings::HarnessConfigTable) -> HarnessConfigTable {
 }
 
 /// 一套 harness 配置：装配用得上的那几样搬过去
-fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
+pub(crate) fn harness_config(config: &settings::HarnessConfig) -> HarnessConfig {
     let settings::HarnessConfig {
         model,
         thinking,

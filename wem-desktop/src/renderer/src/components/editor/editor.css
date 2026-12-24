@@ -212,6 +212,10 @@
   position: relative;
   margin: 2px 0;
   border-radius: var(--wem-editor-radius);
+  /* 块的布局和样式算到自己这层为止（实验）：两千块的长笔记里，一个块进视口挂上真组件时，
+     浏览器不必为它把整篇的布局和样式重算一遍。块里的绝对定位（gutter、拖放指示器）本来就以
+     这个容器为参照；风格包含只管计数器和引号这类整页继承的东西，其余不变 */
+  contain: layout style;
 }
 
 /* 标题块更大的块间间距 */
@@ -445,6 +449,26 @@
   pointer-events: none;
 }
 
+/* ─── 重块占位（HeavyBlockSlot）─── */
+
+/* 代码块 / 表格还没挂上时站的占位：高度由 core/heavy.ts 估计并贴齐真块；
+   margin、边框跟着真块走，滚到跟前换下来时滚动条不跳 */
+.wem-heavy-placeholder {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.wem-heavy-placeholder-code_block {
+  margin: 6px 0;
+  border: 1px solid color-mix(in oklab, var(--wem-editor-border) 80%, transparent);
+  border-radius: var(--wem-editor-radius);
+  background: color-mix(in oklab, var(--muted) 50%, var(--background));
+}
+
+.wem-heavy-placeholder-table {
+  margin: 8px 0;
+}
+
 /* ─── 代码块 — Notion 风格更轻 ─── */
 
 .wem-codeblock {
@@ -549,16 +573,41 @@
 
 /* ─── 列表 ─── */
 
+/* 列表块自己没有正文：内容区不占高度，但它的 gutter（拖柄、切换有序无序、折叠、加号）要能用。
+   第一项的左边已经站着它自己的手柄，列表的手柄放到正文右边，按钮反过来排，拖柄挨着文字 */
 .wem-block-container[data-block-type="list"] > .wem-block-content {
-  display: none;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  overflow: visible;
+}
+
+.wem-block-container[data-block-type="list"] > .wem-block-content .wem-block-gutter {
+  left: calc(100% + 4px);
+  right: auto;
+  flex-direction: row-reverse;
+  /* 平时的 gutter 不接事件，靠正文的 hover 才亮；列表块没有正文可悬停，手柄自己接住指针，
+     指针一到这儿列表就是 :hover，下面那条把它亮起来 */
+  pointer-events: auto;
+}
+
+/* 指针在列表上任何一处，列表自己的 gutter 都亮着 */
+.wem-block-container[data-block-type="list"]:hover > .wem-block-content .wem-block-gutter {
+  opacity: 1;
+  transform: translateX(0);
 }
 
 .wem-block-container[data-block-type="list"] > .wem-block-children-wrapper > .wem-block-children {
   padding-left: 0;
   /* 列表项的 left 就在这一层的左边上，它的 gutter（拖柄、加号）挂在左边界的负坐标里——
-     overflow: hidden 会把它整条裁掉，拖柄就没了。列表块自己的 gutter 在 .wem-block-content 里
-     （那个是 display: none），没有折叠按钮可按，所以放开裁剪不影响折叠 */
+     overflow: hidden 会把它整条裁掉，拖柄就没了。列表块自己的 gutter 在正文右边（见上），不在这条边上，
+     所以放开裁剪不影响折叠 */
   overflow: visible;
+}
+
+/* 折叠的列表：子项照样收起来（放开裁剪只在展开时用） */
+.wem-block-container[data-block-type="list"].wem-block-collapsed > .wem-block-children-wrapper > .wem-block-children {
+  overflow: hidden;
 }
 
 .wem-list-item {

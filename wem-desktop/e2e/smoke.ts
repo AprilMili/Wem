@@ -38,13 +38,13 @@ await withWem(async (w) => {
   // ─── 2. rpc ───
   type DocList = { documents: { doc_id: string; title: string }[] }
   type WorkspaceInfo = { id: string; root: string; name: string }
-  // 文档都住在一个工作空间里：先把沙箱里那个空文件夹打开成工作空间，拿到它的句柄
-  const opened = await w.rpc<{ workspace: WorkspaceInfo }>('workspaces.open', { path: w.workspaceDir })
-  assert.equal(opened.workspace.name, 'workspace', 'workspaces.open 交回的 name 应是文件夹的名字')
+  // 文档都住在一个工作空间里：先把沙箱里那个空文件夹初始化成工作空间，拿到它的句柄
+  const opened = await w.rpc<{ workspace: WorkspaceInfo }>('workspaces.init', { path: w.workspaceDir })
+  assert.equal(opened.workspace.name, 'workspace', 'workspaces.init 交回的 name 应是文件夹的名字')
   const workspace = opened.workspace.id
   const listed = await w.rpc<{ workspaces: WorkspaceInfo[] }>('workspaces.list')
   assert.deepEqual(listed.workspaces.map((s) => s.id), [workspace], 'workspaces.list 应正好列出让刚打开的那一个')
-  console.log(`rpc   workspaces.open 打开 ${opened.workspace.root}，句柄 ${workspace}；workspaces.list 列出 ${listed.workspaces.length} 个`)
+  console.log(`rpc   workspaces.init 初始化并打开 ${opened.workspace.root}，句柄 ${workspace}；workspaces.list 列出 ${listed.workspaces.length} 个`)
   const before = await w.rpc<DocList>('documents.list', { workspace })
   assert.ok(Array.isArray(before.documents), 'documents.list 应返回 { documents: [...] }')
   await w.rpc('documents.create', { workspace, title: 'e2e 冒烟' })

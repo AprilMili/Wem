@@ -28,7 +28,7 @@ impl App {
         if self.agent.session_id.is_empty() {
             self.agent.pending_prompt = Some(text);
             let request = wem_protocol::wire::agent::session::CreateSessionRequest {
-                model: Some(self.env.model.clone()),
+                model: self.env.model.clone(),
                 folder: Some(self.env.working_dir.to_string_lossy().into_owned()),
                 ..Default::default()
             };
@@ -229,8 +229,14 @@ impl App {
         // [agent].model 要的是选择串（<端点>/<模型>）：清单里有当前模型的条目就发它，
         // 指不到（离线拉不到清单 / 裸名被多个端点声明）才照抄当前写法——歧义时
         // 挑第一家就是悄悄换了端点
-        let model = self.model_entry_index(&self.env.model).map_or_else(
-            || self.env.model.clone(),
+        let Some(current) = self.env.model.clone() else {
+            self.main.chat.push_entry(ChatEntry::Error {
+                text: "还不知道当前模型：先 /model 选一个，再设全局默认".into(),
+            });
+            return;
+        };
+        let model = self.model_entry_index(&current).map_or_else(
+            || current.clone(),
             |index| self.agent.models[index].model.clone(),
         );
         let _ = self.request_backend(BackendCommand::SetDefaultModel { model });
@@ -451,6 +457,30 @@ mod tests {
                 .is_some_and(|(text, _)| text.contains("取回失败")),
             "失败要提示一次：{:?}",
             app.toast
+        );
+    }
+
+    /// 不知道当前模型（env.model None）时 /model default 明说不知道，一条
+    /// SetDefaultModel 都不发——空串或瞎猜的名字写进 wem.json 就是污染全局
+    #[tokio::test]
+    async fn default_model_without_a_known_model_refuses_to_write_config() {
+        let mut app = test_app().await;
+        app.env.model = None;
+        app.drain_backend_commands();
+
+        app.request_default_model();
+
+        assert!(
+            app.drain_backend_commands().is_empty(),
+            "未知模型时不发 SetDefaultModel"
+        );
+        assert!(
+            app.main.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::Error { text } if text.contains("还不知道当前模型")
+            )),
+            "要明说当前模型未知: {:?}",
+            app.main.chat.entries
         );
     }
 }

@@ -7,6 +7,8 @@
 //! 定位一个位置用父块加锚点：挂在哪个父块下面，排在这个父块的哪个孩子前后。
 //! 锚点必须是那个父块自己的孩子。找不到锚点，整个操作失败。
 
+use std::collections::BTreeSet;
+
 use super::change::BlockChange;
 use super::position::Position;
 use super::rules::{self, RuleError};
@@ -38,15 +40,22 @@ pub enum OpError {
 
 /// 插入一个块，连着它的子树。
 pub fn insert(tree: &mut DocTree, at: Position, node: BlockNode) -> Result<(), OpError> {
-    if tree.get(&node.id).is_some() {
-        return Err(OpError::DuplicateId(node.id));
+    insert_many(tree, at, vec![node])
+}
+
+/// 插入一串块：按数组顺序紧接着排在同一个位置，每个都连着它的子树。
+///
+/// 整批要么全插进去，要么树一点都不动：批里自己有两个块用同一个 ID、和树里已有的重了、
+/// 位置不对，都整批不插。空批不在这里下判断——至少插一个块是调用方的规矩
+pub fn insert_many(tree: &mut DocTree, at: Position, nodes: Vec<BlockNode>) -> Result<(), OpError> {
+    let mut named = BTreeSet::new();
+    for node in &nodes {
+        if tree.get(&node.id).is_some() || !named.insert(node.id.as_str()) {
+            return Err(OpError::DuplicateId(node.id.clone()));
+        }
     }
     let before = tree.clone();
-    let outcome = children_of(tree, at.parent.as_deref()).and_then(|siblings| {
-        let index = insertion_index(siblings, &at)?;
-        siblings.insert(index, node);
-        Ok(())
-    });
+    let outcome = place(tree, &at, nodes);
     finish(tree, before, outcome)
 }
 
@@ -105,7 +114,7 @@ pub fn move_node(tree: &mut DocTree, block_id: &str, to: Position) -> Result<(),
     }
     let before = tree.clone();
     // 先摘下来再算位置：锚点如果排在原来位置的后面，摘掉之后它的下标会前移一个
-    let outcome = take(tree, block_id).and_then(|node| place(tree, to, node));
+    let outcome = take(tree, block_id).and_then(|node| place(tree, &to, vec![node]));
     finish(tree, before, outcome)
 }
 
@@ -137,11 +146,11 @@ fn finish(
     Ok(())
 }
 
-/// 把摘下来的块放到目标位置。
-fn place(tree: &mut DocTree, to: Position, node: BlockNode) -> Result<(), OpError> {
+/// 把一串块接到 to 说的位置：整串从同一个下标起、按给的顺序排下去。
+fn place(tree: &mut DocTree, to: &Position, nodes: Vec<BlockNode>) -> Result<(), OpError> {
     let siblings = children_of(tree, to.parent.as_deref())?;
-    let index = insertion_index(siblings, &to)?;
-    siblings.insert(index, node);
+    let index = insertion_index(siblings, to)?;
+    siblings.splice(index..index, nodes);
     Ok(())
 }
 
@@ -272,6 +281,96 @@ mod tests {
             ids(&tree),
             ["p1", "n2", "n3", "l1", "i1", "n4", "i2", "p3", "p2", "n1"].map(String::from)
         );
+    }
+
+    #[test]
+    fn a_run_of_blocks_is_inserted_in_order_at_one_spot() {
+        let mut tree = sample();
+        insert_many(
+            &mut tree,
+            Position {
+                before: Some("l1".into()),
+                ..Position::default()
+            },
+            vec![
+                paragraph("n1", "一"),
+                paragraph("n2", "二"),
+                paragraph("n3", "三"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&tree),
+            ["p1", "n1", "n2", "n3", "l1", "i1", "i2", "p3", "p2"].map(String::from)
+        );
+
+        // 放进列表里排在锚点后面：整批都挂在同一个父块下，也可以带自己的子树
+        let mut item = list_item("n4");
+        item.children = vec![paragraph("n4-p", "项里的段落")];
+        insert_many(
+            &mut tree,
+            Position {
+                parent: Some("l1".into()),
+                after: Some("i1".into()),
+                before: None,
+            },
+            vec![item, list_item("n5")],
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&tree),
+            [
+                "p1", "n1", "n2", "n3", "l1", "i1", "n4", "n4-p", "n5", "i2", "p3", "p2"
+            ]
+            .map(String::from)
+        );
+    }
+
+    #[test]
+    fn a_batch_with_a_duplicate_id_or_a_bad_anchor_changes_nothing() {
+        let mut tree = sample();
+        // 批里两个块用同一个 ID：整批不插
+        assert!(matches!(
+            refused(&mut tree, |tree| insert_many(
+                tree,
+                Position::default(),
+                vec![paragraph("n1", "一"), paragraph("n1", "二")]
+            )),
+            OpError::DuplicateId(id) if id == "n1"
+        ));
+        // 后面那个块和树里已有的重了：前面那个合法的也不留下
+        assert!(matches!(
+            refused(&mut tree, |tree| insert_many(
+                tree,
+                Position::default(),
+                vec![paragraph("n1", "一"), paragraph("p2", "二")]
+            )),
+            OpError::DuplicateId(id) if id == "p2"
+        ));
+        // 锚点不在那一层
+        assert!(matches!(
+            refused(&mut tree, |tree| insert_many(
+                tree,
+                Position {
+                    after: Some("p3".into()),
+                    ..Position::default()
+                },
+                vec![paragraph("n1", "一"), paragraph("n2", "二")]
+            )),
+            OpError::AnchorNotHere { anchor, .. } if anchor == "p3"
+        ));
+        // 规则不答应（列表里不能放段落）：整批不插
+        assert!(matches!(
+            refused(&mut tree, |tree| insert_many(
+                tree,
+                Position {
+                    parent: Some("l1".into()),
+                    ..Position::default()
+                },
+                vec![list_item("n1"), paragraph("n2", "段落不能进列表")]
+            )),
+            OpError::Invalid(RuleError::ChildNotAllowed { .. })
+        ));
     }
 
     #[test]

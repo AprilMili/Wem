@@ -4,7 +4,7 @@
  * 用法——写个脚本用 node 直接跑（node e2e/xxx.ts）：
  *
  *   await withWem(async (w) => {
- *     const { workspace } = await w.rpc('workspaces.open', { path: w.workspaceDir })  // 文档都住在一个工作空间里，先打开一个
+ *     const { workspace } = await w.rpc('workspaces.init', { path: w.workspaceDir })  // 文档都住在一个工作空间里，先建一个（幂等）
  *     await w.rpc('documents.create', { workspace: workspace.id, title: '测试' })   // 准备数据 / 断言，直连 daemon
  *     await w.page.click('[data-testid=editor]')           // puppeteer 的页
  *     await w.type('标题')                                  // 逐个字符键入（实体键盘）
@@ -22,8 +22,12 @@
  * - 开发服务器：纯浏览器没有 preload，renderer 按页面同源 /ws 连（api/ws.ts 的
  *   buildWsUrl），由 vite 代理转给 daemon。代理配置直接取 electron.vite.config.ts 的
  *   renderer 段，目标端口由 resolveDaemonPort 读 WEM_PORT 决定——这里只设 WEM_PORT，
- *   不另抄一份配置；
+ *   不另抄一份配置。withWem 的 options.renderer 给 'prod' 时不是开发服务器，而是把同一个
+ *   renderer 配置生产构建一遍再 preview（同一套代理）：量生产构建的数字用它（perf-prod.ts）；
  * - 浏览器：puppeteer-core 驱动本机 Edge（没有再找 Chrome），不下载浏览器。
+ *   withWem 的 options.app 给 'electron' 时不开 Edge：起真正的 Electron 窗口（out/main/index.js，
+ *   renderer 仍走上面那个生产构建的预览地址，ELECTRON_RENDERER_URL 交给主进程），再用
+ *   puppeteer.connect 接到它的远程调试端口——真机 GPU、真合成器的数字（perf-electron.ts）。
  *
  * 不碰别人的东西：6931 被占直接报错（可能是你自己起的 daemon），不 kill 任何不是自己
  * spawn 的进程，临时目录只删自己的。
@@ -37,7 +41,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import type { UserConfig as ElectronViteConfig } from 'electron-vite'
-import puppeteer, { type Browser, type CDPSession, type Page, TimeoutError } from 'puppeteer-core'
+import puppeteer, { type CDPSession, type Page, TimeoutError } from 'puppeteer-core'
 import { createServer, loadConfigFromFile } from 'vite'
 import { RpcClient } from './rpc.ts'
 
@@ -72,7 +76,10 @@ export interface Wem {
   readonly workspaceDir: string
 }
 
-export async function withWem<T>(body: (wem: Wem) => Promise<T>): Promise<T> {
+export async function withWem<T>(
+  body: (wem: Wem) => Promise<T>,
+  options: { renderer?: 'dev' | 'prod'; app?: 'browser' | 'electron' } = {},
+): Promise<T> {
   // 开发服务器的代理目标和 daemon 子进程的端口是同一个事实：WEM_PORT
   //（electron.vite.config.ts 加载时读它算代理目标，daemon 子进程继承它）
   process.env['WEM_PORT'] = String(DAEMON_PORT)
@@ -93,13 +100,16 @@ export async function withWem<T>(body: (wem: Wem) => Promise<T>): Promise<T> {
     const tDaemon = performance.now()
     console.log(`[e2e] daemon 就绪 ${elapsed(t0, tDaemon)}：${DAEMON_HOST}:${DAEMON_PORT}，数据目录 ${sandbox.data}`)
 
-    const devServer = await startDevServer()
+    const renderer = options.renderer ?? 'dev'
+    const devServer = renderer === 'prod' ? await startProdServer() : await startDevServer()
     cleanup.push(() => devServer.close())
     const tVite = performance.now()
-    console.log(`[e2e] 开发服务器就绪 ${elapsed(tDaemon, tVite)}：${devServer.origin}`)
+    console.log(
+      `[e2e] ${renderer === 'prod' ? '生产构建与预览' : '开发服务器'}就绪 ${elapsed(tDaemon, tVite)}：${devServer.origin}`,
+    )
 
-    const app = await openApp(devServer.origin)
-    cleanup.push(() => app.browser.close())
+    const app = options.app === 'electron' ? await openElectronApp(devServer.origin, sandbox) : await openApp(devServer.origin)
+    cleanup.push(() => app.close())
     const tPage = performance.now()
     console.log(`[e2e] 页面就绪 ${elapsed(tVite, tPage)}：首屏已渲染，/ws 已握手；环境总用时 ${elapsed(t0, tPage)}`)
 
@@ -327,12 +337,54 @@ async function startDevServer(): Promise<DevServer> {
   return { origin, close: () => server.close() }
 }
 
+/**
+ * 生产构建的 renderer + 预览服务器：同一个 renderer 配置（root、插件、别名、代理）先 vite build
+ * 到临时目录，再 vite preview 起服务（preview.proxy 带上和开发服务器同一份代理）。
+ * 浏览器拿到的是 React 生产版（没有 jsxDEV 的 owner stack 开销），数字才是能拿去定验收的。
+ */
+async function startProdServer(): Promise<DevServer> {
+  const loaded = await loadConfigFromFile(
+    { command: 'build', mode: 'production' },
+    path.join(WEB_ROOT, 'electron.vite.config.ts'),
+    WEB_ROOT,
+  )
+  const renderer = (loaded?.config as ElectronViteConfig | undefined)?.renderer
+  if (!renderer) throw new Error('electron.vite.config.ts 里没有 renderer 段')
+  const { build, preview } = await import('vite')
+  const outDir = await mkdtemp(path.join(tmpdir(), 'wem-e2e-prod-'))
+  const buildConfig = { ...renderer, configFile: false as const, mode: 'production' as const }
+  await build({
+    ...buildConfig,
+    build: { ...(renderer.build ?? {}), outDir, emptyOutDir: true },
+    logLevel: 'warn',
+  })
+  const server = await preview({
+    ...buildConfig,
+    build: { ...(renderer.build ?? {}), outDir },
+    preview: { ...(renderer.preview ?? {}), proxy: renderer.server?.proxy },
+    logLevel: 'warn',
+  })
+  const origin = server.resolvedUrls?.local[0]
+  if (!origin) {
+    await server.close()
+    await rm(outDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    throw new Error('生产构建的预览起来了但没报出本地地址')
+  }
+  return {
+    origin,
+    close: async () => {
+      await server.close()
+      await rm(outDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    },
+  }
+}
+
 // ─── 浏览器 ─────────────────────────────────────────────────────
 
 interface App {
-  browser: Browser
   page: Page
   cdp: CDPSession
+  close: () => Promise<void>
 }
 
 async function openApp(origin: string): Promise<App> {
@@ -361,9 +413,134 @@ async function openApp(origin: string): Promise<App> {
     await page.evaluate(async () => {
       await document.fonts.ready
     })
-    return { browser, page, cdp }
+    return {
+      page,
+      cdp,
+      close: async () => {
+        await browser.close()
+      },
+    }
   } catch (error) {
     await browser.close()
+    throw error
+  }
+}
+
+// ─── Electron 真机 ─────────────────────────────────────────────
+
+/** Electron 真机的远程调试端口起点：随机挑一个，免得和别的调试会话撞 */
+const ELECTRON_DEBUG_PORT_BASE = 9300
+const ELECTRON_DEBUG_PORT_SPAN = 200
+
+/**
+ * 起真正的 Electron 窗口接到生产构建的 renderer 上：主进程用仓库里构建好的 out/main/index.js
+ * （先 electron-vite build），ELECTRON_RENDERER_URL 指向预览服务器；daemon 端口和数据根走
+ * WEM_PORT / WEM_DATA_ROOT（和自测台同一个沙箱，主进程探到 6931 上有 daemon 就复用它，不另起）。
+ * 窗口带 --remote-debugging-port，puppeteer.connect 接进去拿 Page，后面的探针和浏览器里完全一样。
+ */
+async function openElectronApp(origin: string, sandbox: Sandbox): Promise<App> {
+  const binaryName = process.platform === 'win32' ? 'electron.exe' : 'electron'
+  const electron = path.join(WEB_ROOT, 'node_modules', 'electron', 'dist', binaryName)
+  if (!existsSync(electron)) throw new Error(`找不到 Electron 可执行文件：${electron}`)
+  const main = path.join(WEB_ROOT, 'out', 'main', 'index.js')
+  if (!existsSync(main)) throw new Error(`没有 ${main}：先跑一次 electron-vite build`)
+  const debugPort = ELECTRON_DEBUG_PORT_BASE + Math.floor(Math.random() * ELECTRON_DEBUG_PORT_SPAN)
+  // 用应用目录（.）而不是 main 文件路径：package.json 里 type=module、main 指向它，Electron 按它认 ESM 主进程
+  // 环境只换 daemon 相关的（WEM_PORT / WEM_DATA_ROOT）：USERPROFILE / HOME 不动——Electron 自己的用户数据
+  // 和 Chromium 的缓存要跟着真实家目录走，一刀换掉它起来就崩（0x80000003）
+  const child = spawn(electron, [`--remote-debugging-port=${debugPort}`, '.'], {
+    cwd: WEB_ROOT,
+    env: {
+      ...process.env,
+      ELECTRON_RENDERER_URL: origin,
+      WEM_PORT: String(DAEMON_PORT),
+      WEM_DATA_ROOT: sandbox.data,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let log = ''
+  const keep = (chunk: Buffer): void => {
+    log = (log + chunk.toString()).slice(-4_096)
+  }
+  child.stdout?.on('data', keep)
+  child.stderr?.on('data', keep)
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  const close = async (): Promise<void> => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill()
+      await Promise.race([exited, sleep(5_000)])
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }
+  }
+  try {
+    const browserURL = `http://127.0.0.1:${debugPort}`
+    const deadline = Date.now() + PAGE_START_TIMEOUT_MS
+    let version = ''
+    for (;;) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(
+          `Electron 起来就退了（${describeExit(child)}）——多半是已经有一个桌面端开着（单实例锁）。它的输出：\n${log}`,
+        )
+      }
+      try {
+        const res = await fetch(`${browserURL}/json/version`, { signal: AbortSignal.timeout(1_000) })
+        if (res.ok) {
+          version = (await res.json() as { Browser?: string }).Browser ?? ''
+          break
+        }
+      } catch {
+        // 还没监听，下一轮再探
+      }
+      if (Date.now() > deadline) {
+        await close()
+        throw new Error(`Electron ${PAGE_START_TIMEOUT_MS / 1000} 秒内没开远程调试端口 ${debugPort}：\n${log}`)
+      }
+      await sleep(200)
+    }
+    const browser = await puppeteer.connect({ browserURL })
+    let page: Page | undefined
+    while (page === undefined) {
+      for (const target of browser.targets()) {
+        if (target.type() !== 'page') continue
+        const candidate = await target.page()
+        if (candidate !== null && candidate.url().startsWith(origin)) {
+          page = candidate
+          break
+        }
+      }
+      if (page === undefined) {
+        if (Date.now() > deadline) {
+          await browser.disconnect()
+          await close()
+          throw new Error(`Electron 窗口 ${PAGE_START_TIMEOUT_MS / 1000} 秒内没打开 ${origin}：\n${log}`)
+        }
+        await sleep(200)
+      }
+    }
+    page.on('pageerror', (error) => console.error(`[electron page] 未捕获异常: ${String(error)}`))
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') console.error(`[electron page] ${msg.text()}`)
+    })
+    const cdp = await page.createCDPSession()
+    try {
+      await waitForFirstScreen(page)
+      await page.evaluate(() => document.fonts.ready)
+    } catch (error) {
+      await browser.disconnect()
+      await close()
+      throw error
+    }
+    console.log(`[e2e] Electron 真机就绪：${version}，调试端口 ${debugPort}，页面 ${page.url()}`)
+    return {
+      page,
+      cdp,
+      close: async () => {
+        await browser.disconnect()
+        await close()
+      },
+    }
+  } catch (error) {
+    await close()
     throw error
   }
 }

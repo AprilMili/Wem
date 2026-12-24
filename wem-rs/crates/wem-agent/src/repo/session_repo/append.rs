@@ -15,7 +15,7 @@
 //! 一次写进去。
 
 use wem_agent_core::model::vocabulary::{ContentBlock, Role};
-use wem_db::{Db, NewMessage, RepoError, Store};
+use wem_db::{Db, NewMessage, RepoError, SessionStore, SqliteTx};
 
 use crate::agent::message::{AgentMessage, MessageKind};
 use crate::agent::storage::history::{HistoryAction, HistoryWrite, replaced_through_seq};
@@ -40,7 +40,7 @@ pub fn append(
 /// 销账一起提交。开启会话的消息（首条用户消息）顺带建索引行，folder 从 agent
 /// 登记配置推一次；计入索引的消息顺带派生标题
 pub(crate) fn append_in_transaction(
-    store: &dyn Store,
+    store: &SqliteTx<'_>,
     agent_id: &str,
     session_id: Option<&str>,
     message: &AgentMessage,
@@ -96,7 +96,7 @@ pub(crate) fn write_history(
 }
 
 fn write_history_in_transaction(
-    store: &dyn Store,
+    store: &SqliteTx<'_>,
     agent_id: &str,
     session_id: Option<&str>,
     write: &HistoryWrite,
@@ -186,12 +186,12 @@ fn write_history_in_transaction(
 
 /// 当前最大序号（没有消息是 -1）。读失败必须上抛：这个值决定 Clear/Rewind/RunEnded
 /// 的边界落在哪，冒充 -1 会把一笔历史操作挪到所有消息之前。
-fn current_max_seq(store: &dyn Store, agent_id: &str) -> Result<i64, RepoError> {
+fn current_max_seq(store: &SqliteTx<'_>, agent_id: &str) -> Result<i64, RepoError> {
     Ok(store.max_message_seq(agent_id)?.unwrap_or(-1))
 }
 
 fn insert_action(
-    store: &dyn Store,
+    store: &SqliteTx<'_>,
     agent_id: &str,
     at_seq: i64,
     action: &HistoryAction,

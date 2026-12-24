@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
+use wem_agent_core::model::ThinkingLevel;
 
+use super::harness::HarnessSource;
 use super::session::{RosterEntry, Session};
 
 /// 工具回调路由：按 session_id 把调用转给 Session。
@@ -25,10 +27,22 @@ impl SessionControl {
         task: &str,
         tools: Option<Vec<String>>,
         name: Option<String>,
-        harness: Option<String>,
+        harness: Option<HarnessSource>,
     ) -> Result<String, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         s.spawn_sub_agent(task, tools, name, harness).await
+    }
+
+    /// 改一个子 agent 的模型与思考档；下一步生效。至少给一项由 Session 判
+    pub(crate) async fn configure_sub_agent(
+        &self,
+        session_id: &str,
+        target: &str,
+        model: Option<String>,
+        thinking: Option<ThinkingLevel>,
+    ) -> Result<(), String> {
+        let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
+        s.configure_sub_agent(target, model, thinking).await
     }
 
     pub(crate) async fn release_sub_agent(
@@ -55,7 +69,7 @@ impl SessionControl {
         task: &str,
         tools: Option<Vec<String>>,
         name: Option<String>,
-        harness: Option<String>,
+        harness: Option<HarnessSource>,
     ) -> Result<String, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         s.spawn_copy_agent(task, tools, name, harness).await

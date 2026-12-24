@@ -1,6 +1,6 @@
 //! 知识库的入线投影：线上传进来的块、位置与改动 → 知识库的写法。
 
-use wem_protocol::wire::knowledge::{BlockChange, BlockNodeView, Position};
+use wem_protocol::wire::knowledge::{BlockChange, BlockNodeView, DocTreeView, Position};
 
 /// 线上传进来的一个块 → 知识库的块：六个字段一一对应，子块跟着翻
 pub(crate) fn block_node(block: BlockNodeView) -> wem_knowledge::tree::BlockNode {
@@ -53,4 +53,35 @@ pub(crate) fn block_change(change: BlockChange) -> wem_knowledge::editing::Block
         set_props,
         remove_props,
     }
+}
+
+/// 线上树的根块类型不是文档：投影只交出看到什么、该是什么，文案在这一处
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("根块的类型是 {found}，不是文档（{expected}）")]
+pub(crate) struct KindMismatch {
+    pub found: String,
+    pub expected: &'static str,
+}
+
+/// 线上传进来的一篇文档 → 知识库的树：根的类型恒为 doc，写别的不是文档。
+pub(crate) fn doc_tree(tree: DocTreeView) -> Result<wem_knowledge::tree::DocTree, KindMismatch> {
+    let DocTreeView {
+        id,
+        block_type,
+        title,
+        props,
+        children,
+    } = tree;
+    if block_type != wem_knowledge::tree::DocTree::KIND {
+        return Err(KindMismatch {
+            found: block_type,
+            expected: wem_knowledge::tree::DocTree::KIND,
+        });
+    }
+    Ok(wem_knowledge::tree::DocTree {
+        id,
+        title,
+        props,
+        children: children.into_iter().map(block_node).collect(),
+    })
 }

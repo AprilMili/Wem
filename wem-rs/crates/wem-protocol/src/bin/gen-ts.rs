@@ -29,8 +29,9 @@ use wem_protocol::wire::jsonrpc::PROTOCOL_VERSION;
 use wem_protocol::wire::knowledge::{
     AssetsPutParams, AssetsPutResult, BlockChange, BlockLookupView, BlockSearchView,
     BlocksFromMarkdownParams, BlocksFromMarkdownResult, BlocksLookupParams, BlocksLookupResult,
-    BlocksToMarkdownParams, BlocksToMarkdownResult, DocumentChangeNotification, DocumentList,
-    DocumentSnapshot, DocumentSummary, Position, SearchHitView, WorkspaceInfoView,
+    BlocksToMarkdownParams, BlocksToMarkdownResult, DiscoveredWorkspaceView,
+    DocumentChangeNotification, DocumentList, DocumentSnapshot, DocumentSummary, Position,
+    SearchHitView, WorkspaceInfoView,
 };
 use wem_protocol::wire::rpc::{methods, notifications};
 
@@ -100,6 +101,8 @@ fn main() {
         export::<BlocksFromMarkdownParams>(&dir);
         export::<BlocksFromMarkdownResult>(&dir);
         export::<WorkspaceInfoView>(&dir);
+        // workspaces.discover 找到的一个知识库：界面按路径打开它，按名字显示
+        export::<DiscoveredWorkspaceView>(&dir);
         export::<McpServerConfig>(&dir);
         // 思考档位：配置文件与报文共用这一份词表（住 settings），前端的档位选择器按它渲染
         export::<ThinkingLevelConfig>(&dir);

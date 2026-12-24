@@ -14,6 +14,17 @@ use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
+/// 一条条目解压之后的字节上限。资源是图片、音视频这类本来就在外面压过的文件，
+/// 经由接口放进包的一份只有几 MB（一次传一个，WS 一帧默认最多 64 MiB，base64
+/// 之后占掉四分之三）。再大的条目只可能来自别的工具写出来的畸形包或伪造的头：
+/// 读它就是把整份文件读进内存，虚报的头能让一次 `open_file` 吃掉几 GB。
+const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+
+/// 一个包全部条目解压之后的字节上限。一篇笔记几十张几 MB 的图远到不了这里；
+/// 它挡的是「包里塞上千个合规的条目」——每一条都过得了单条上限，加起来能把内存
+/// 放大上千倍。
+const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveEntry {
     pub name: String,
@@ -27,6 +38,14 @@ pub enum ArchiveError {
     Zip(#[from] ZipError),
     #[error("读写压缩包时出错: {0}")]
     Io(#[from] std::io::Error),
+    #[error("包里的条目 {name} 有 {size} 字节，超过一条 {limit} 字节的上限")]
+    EntryTooLarge { name: String, size: u64, limit: u64 },
+    #[error("包里条目解压之后一共超过 {limit} 字节（读到 {name} 时已到 {total} 字节）")]
+    TotalTooLarge {
+        name: String,
+        total: u64,
+        limit: u64,
+    },
 }
 
 /// 把一组条目写成一个包。条目给的顺序就是它们在包里的顺序。
@@ -51,18 +70,46 @@ pub(super) fn write(entries: &[ArchiveEntry]) -> Result<Vec<u8>, ArchiveError> {
 /// 把一个包读成一组条目，顺序和包里一致。目录条目跳过。
 ///
 /// 包的目录在文件末尾。文件被截断时找不到目录，整包报错，不会读出半个条目当成完整的。
+/// 条目的头里写着未压缩大小，那份数不可信（可以伪造，也可能比真解压出来的小），
+/// 所以按它拦一次之后，读的时候再按实际读到的字节拦一次。
 pub(super) fn read(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, ArchiveError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let mut entries = Vec::with_capacity(archive.len());
+    let mut total: u64 = 0;
     for index in 0..archive.len() {
         let mut file = archive.by_index(index)?;
         if file.is_dir() {
             continue;
         }
+        let name = file.name().to_string();
+        if file.size() > MAX_ENTRY_BYTES {
+            return Err(ArchiveError::EntryTooLarge {
+                name,
+                size: file.size(),
+                limit: MAX_ENTRY_BYTES,
+            });
+        }
         let mut buffer = Vec::with_capacity(file.size() as usize);
-        file.read_to_end(&mut buffer)?;
+        (&mut file)
+            .take(MAX_ENTRY_BYTES + 1)
+            .read_to_end(&mut buffer)?;
+        if buffer.len() as u64 > MAX_ENTRY_BYTES {
+            return Err(ArchiveError::EntryTooLarge {
+                name,
+                size: buffer.len() as u64,
+                limit: MAX_ENTRY_BYTES,
+            });
+        }
+        total += buffer.len() as u64;
+        if total > MAX_TOTAL_BYTES {
+            return Err(ArchiveError::TotalTooLarge {
+                name,
+                total,
+                limit: MAX_TOTAL_BYTES,
+            });
+        }
         entries.push(ArchiveEntry {
-            name: file.name().to_string(),
+            name,
             bytes: buffer,
             compressed: file.compression() != CompressionMethod::Stored,
         });
@@ -116,6 +163,56 @@ mod tests {
         assert!(
             matches!(read(cut), Err(ArchiveError::Zip(_))),
             "截断的包应报错"
+        );
+    }
+
+    /// 把第一个条目的「未压缩大小」改掉：ZipArchive 看的是中央目录里那一份，
+    /// 伪造的头（或写坏的头）改这里，压缩数据本身还是合法的
+    fn forge_declared_size(bytes: &mut [u8], size: u32) {
+        let eocd = bytes
+            .windows(4)
+            .rposition(|window| window == [0x50, 0x4b, 0x05, 0x06])
+            .expect("zip 末尾有中央目录结束记录");
+        let central = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+        assert_eq!(
+            &bytes[central..central + 4],
+            [0x50, 0x4b, 0x01, 0x02],
+            "中央目录文件头"
+        );
+        bytes[central + 24..central + 28].copy_from_slice(&size.to_le_bytes());
+    }
+
+    /// 头里声称超过单条上限的条目：不读内容就拒（不是读进来再判——那正是要防的）
+    #[test]
+    fn an_entry_declaring_more_than_the_limit_is_refused_before_reading_it() {
+        let mut bytes = write(&entries()).expect("打包到内存不会失败");
+        forge_declared_size(&mut bytes, (MAX_ENTRY_BYTES + 1) as u32);
+        assert!(
+            matches!(read(&bytes), Err(ArchiveError::EntryTooLarge { .. })),
+            "头里声称 32 MiB 以上的条目应被拒"
+        );
+    }
+
+    /// 头里写小了、解压出来才发现超上限的条目（压缩炸弹的形态）：按读到的字节拒；
+    /// 不伪造头的同一份包按声明的大小拒
+    #[test]
+    fn an_entry_that_grows_past_the_limit_while_reading_is_refused() {
+        let big = vec![0u8; MAX_ENTRY_BYTES as usize + 1];
+        let bytes = write(&[ArchiveEntry {
+            name: "assets/huge.bin".to_string(),
+            bytes: big,
+            compressed: true,
+        }])
+        .expect("打包到内存不会失败");
+        let mut understated = bytes.clone();
+        forge_declared_size(&mut understated, 1);
+        assert!(
+            matches!(read(&understated), Err(ArchiveError::EntryTooLarge { .. })),
+            "头里写 1 字节、解压出来超过上限的条目应被拒"
+        );
+        assert!(
+            matches!(read(&bytes), Err(ArchiveError::EntryTooLarge { .. })),
+            "不伪造头的同一份包也按声明的大小拒"
         );
     }
 

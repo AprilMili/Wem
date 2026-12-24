@@ -39,5 +39,5 @@ pub fn delete_session_facts(
     session_id: &str,
     agent_ids: &[String],
 ) -> Result<(), wem_db::RepoError> {
-    wem_db::SessionStore::delete_session_facts(db.as_ref(), session_id, agent_ids)
+    wem_db::SessionRemoval::delete_session_facts(db, session_id, agent_ids)
 }

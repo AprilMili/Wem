@@ -14,6 +14,7 @@ import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { goTo, useEditorSession } from '../core/session'
 import { textOf } from '../core/node'
 import { useWindowStore } from '@/layout/windowStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { ExternalLinkIcon, LinkIcon } from 'lucide-react'
 
 interface EmbedBlockProps {
@@ -84,6 +85,7 @@ function Embedded({ target }: { target: string }) {
   }, [target, workspace])
 
   const icon = <LinkIcon className="h-8 w-8 text-muted-foreground/40" />
+  if (!workspace) return <Empty icon={icon} text="单文件不支持嵌入：收录进知识库之后才能用" />
   if (!target) return <Empty icon={icon} text="嵌入块没有指向任何内容" />
   if (found === undefined) return <Empty icon={icon} text="正在读取嵌入的内容…" />
   if (!found || !found.block || !found.doc_id) {
@@ -96,7 +98,9 @@ function Embedded({ target }: { target: string }) {
   const text = textOf(found.block)
   const open = () => {
     if (!workspace) return
-    openTab({ id: docId, kind: 'note', title: docTitle, documentId: docId })
+    // 被嵌入的那一篇和这一篇在同一个知识库里：标签记它的根路径
+    const root = useWorkspaceStore.getState().list.find((base) => base.id === workspace)?.root
+    openTab({ id: docId, kind: 'note', title: docTitle, documentId: docId, workspaceRoot: root })
     goTo(workspace, docId, blockId)
   }
 

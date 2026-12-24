@@ -8,9 +8,10 @@
  */
 
 import type { AgentEvent } from '@/api/generated/AgentEvent'
+import type { AgentRunStateView } from '@/api/generated/AgentRunStateView'
 import type { RosterEntryView } from '@/api/generated/RosterEntryView'
 import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
-import { emptyContext, type SessionContext } from './entry.ts'
+import { emptyContext, localEntryId, type SessionContext } from './entry.ts'
 import { applyEvent } from './events.ts'
 import { entriesOf } from './history.ts'
 import type { ThinkingLevel } from './thinking.ts'
@@ -99,6 +100,21 @@ export function removeShardsOfSession(
   return next
 }
 
+/** 会话已经不在了（订阅回 -32001）：挂着它的每块分片记一句，解开流式发送锁 */
+export function markSessionGone(chats: Record<string, ChatShard>, sessionId: string): Record<string, ChatShard> {
+  return patchShardsOfSession(chats, sessionId, (shard) => ({
+    ctx: {
+      ...shard.ctx,
+      streaming: false,
+      activity: null,
+      entries: [
+        ...shard.ctx.entries,
+        { kind: 'notice', id: localEntryId(shard.ctx.entries), text: '这条会话已经不在了' },
+      ],
+    },
+  }))
+}
+
 /** 还没定模型的分片（空白对话）用默认模型；都定了原样返回同一份 */
 export function fillEmptyModel(
   chats: Record<string, ChatShard>,
@@ -111,19 +127,43 @@ export function fillEmptyModel(
   return next
 }
 
+/** run_state 有在跑的轮次：running 在干、waiting_for_user 等审批/回答；其余（idle/settled/error/null）没在跑 */
+export function isRunActive(runState: AgentRunStateView | null): boolean {
+  return runState === 'running' || runState === 'waiting_for_user'
+}
+
 /**
- * 一条会话快照落成一块分片的公有那份（会话 id、消息行、模型、名册与任务行）。
+ * 一条会话快照落成一块分片的公有那份（会话 id、消息行、运行态、待办、模型、名册与任务行）。
  * 两个 store 共用；各自再补自己的字段（助手没有空白对话、文件夹对话选中回到主 agent）。
+ * streaming 由快照里的 run_state 推出来：订阅回来时正在跑的一轮不能被当成空闲；
+ * 状态行（activity）没有快照字段，还在跑就沿用旧文案，跑完了清掉。
  */
 export function shardFromSnapshot(
   shard: ChatShard,
   sessionId: string,
   snapshot: SessionSnapshot,
 ): ChatShard {
+  const agent = snapshot.main_agent
+  const running = isRunActive(agent.run_state)
   return {
     ...shard,
-    ctx: { ...emptyContext(), sessionId, entries: entriesOf(snapshot.main_agent.history) },
-    model: snapshot.main_agent.config.model || shard.model,
+    ctx: {
+      ...emptyContext(),
+      sessionId,
+      entries: entriesOf(agent.history),
+      streaming: running,
+      activity: running ? shard.ctx.activity : null,
+      pendingApproval: agent.pending_approval
+        ? {
+            approvalId: agent.pending_approval.approval_id,
+            toolName: agent.pending_approval.tool_name,
+            message: agent.pending_approval.message,
+            suggestions: agent.pending_approval.suggestions,
+          }
+        : null,
+      pendingQuestions: agent.pending_question?.questions ?? [],
+    },
+    model: agent.config.model || shard.model,
     agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
     tasks: snapshot.roster.tasks,
   }

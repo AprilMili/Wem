@@ -12,6 +12,7 @@
 
 import { domToMarkdown, renderMathInElement } from './InlineParser'
 import { inlineMarkdownToHtml } from './inlineMarkdown'
+import { activateHeavyBlock } from './heavy'
 
 /** 查找 block 对应的 contentEditable 元素（排除 contenteditable="false" 的折叠按钮等） */
 export function findEditable(blockId: string): HTMLElement | null {
@@ -38,6 +39,8 @@ export function findFocusable(blockId: string): HTMLElement | null {
 export function syncBlockContent(blockId: string, content: string): void {
   const el = findEditable(blockId)
   if (!el) return
+  // 代码块里第一个可编辑元素是 CodeMirror 的内容区，整块换掉会把编辑器拆了；它的同步在自己那边
+  if (el.closest('.cm-editor')) return
   el.innerHTML = inlineMarkdownToHtml(content)
   renderMathInElement(el)
 }
@@ -173,6 +176,8 @@ function placeCursor(el: HTMLElement, offset: number): boolean {
  * 比固定次数 rAF 重试更可靠：元素出现即响应，无需猜测渲染时机。
  */
 export function focusBlock(blockId: string, offset: number = 0): void {
+  // 代码块、表格可能是占位（还没挂上）：先喊它挂，元素出来之后下面的观察器把光标放进去
+  activateHeavyBlock(blockId)
   // 1. 立即尝试：元素已存在时直接聚焦
   const el = findFocusable(blockId)
   if (el) {

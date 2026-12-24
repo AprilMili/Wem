@@ -191,8 +191,14 @@ fn within(base: &std::path::Path, joined: &std::path::Path) -> bool {
 /// 去掉 Windows 的长路径 / 设备前缀（`\\?\`、`\\.\`）：它不是路径的一部分，
 /// 只是 canonicalize 的一种写法。权限规则按普通绝对路径匹配，带前缀的路径
 /// 到了引擎那里一条规则都对不上
+///
+/// `\\?\UNC\server\share\...` 是长路径写法的 UNC：摘掉前缀后不是「盘符」而是一个
+/// 裸 `UNC\`，所以单独认出来还原成普通 `\\server\share\...`
 pub fn strip_verbatim(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
     match text
         .strip_prefix(r"\\?\")
         .or_else(|| text.strip_prefix(r"\\.\"))
@@ -491,6 +497,45 @@ mod tests {
             contained_path(base, lower).is_ok(),
             cfg!(windows),
             "Windows 上大小写不同仍是目录内；别的平台 `l:\\...` 本就不是绝对路径"
+        );
+    }
+
+    /// 前缀去掉之后不留 `\\?\`：UNC 长路径还原成 `\\server\share\...`，不是相对路径
+    /// `UNC\server\share\...`；盘符与设备路径的旧行为不变
+    #[test]
+    fn strip_verbatim_restores_unc_paths() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share\dir\a.rs")),
+            PathBuf::from(r"\\server\share\dir\a.rs")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\L:\CCSpace\Wem\a.rs")),
+            PathBuf::from(r"L:\CCSpace\Wem\a.rs")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\.\pipe\wem")),
+            PathBuf::from(r"pipe\wem")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"L:\CCSpace\Wem")),
+            PathBuf::from(r"L:\CCSpace\Wem"),
+            "没有前缀的原样交回"
+        );
+    }
+
+    /// UNC 共享根的越界判定与盘符路径同一套：分量逐个比，服务器名与共享名也折叠大小写
+    #[cfg(windows)]
+    #[test]
+    fn unc_containment_folds_case_like_drive_paths() {
+        let base = Path::new(r"\\Server\Share\proj");
+        assert_eq!(
+            contained_path(base, Path::new(r"\\server\share\proj\src\a.rs")),
+            Ok(PathBuf::from(r"\\server\share\proj\src\a.rs")),
+            "大小写不同仍是同一处，交回的是折叠后的原写法"
+        );
+        assert!(
+            contained_path(base, Path::new(r"\\server\share\other\a.rs")).is_err(),
+            "别的共享名在外面"
         );
     }
 }

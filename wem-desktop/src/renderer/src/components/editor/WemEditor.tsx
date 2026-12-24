@@ -8,12 +8,17 @@
  * 别处改了这篇文档时后端会通知。收到通知先重新打开一遍：版本号和自己手里的一样，
  * 是自己刚才那次改动传回来的，什么都不做；不一样、并且本地没有没发出去的改动，
  * 才换成后端的那一版。只认自己这个工作空间、这篇文档的通知。
+ *
+ * 打开的是不在知识库里的单文件（给了 filePath）时走另一套落盘：没有块级接口，每一步都是把当前整棵树
+ * 存回原文件（documents.save_file）；标题在树根上，跟着整棵树一起存。图片不能插（资源只存得进知识库
+ * 里的文档包）；大纲照常，搜索用不了。
  */
 // 块编辑器的样式必须随组件进来（否则整篇文档渲染成无样式的裸 HTML）
 import './editor.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import type { DocTreeView } from '@/api/generated/DocTreeView'
 import type { DocumentSnapshot } from '@/api/generated/DocumentSnapshot'
 import type { BlockType } from '@/types/blockType'
 import type { BlockAction as BlockLayerAction } from '@/components/block/BlockActionLayer'
@@ -42,11 +47,13 @@ import {
   executeSplit,
   executeToggleListType,
   executeUpdateBlock,
+  runEditorCommand,
 } from './core/Commands'
 import type { CommandContext } from './core/Commands'
 import { executeSmartPaste } from './core/smartPaste'
 import { headingLevel, makeNode } from './core/node'
 import { planReplay } from './core/replay'
+import { reconcileTrees } from './core/reconcile'
 import { clearTarget, useEditorSession } from './core/session'
 import type { BlockAction } from './core/actions'
 import type { EditorSelection } from './core/EditorSelection'
@@ -60,21 +67,38 @@ import { InlineToolbar } from './popups/InlineToolbar'
 import { MathEditPopup } from './popups/MathEditPopup'
 import { HeadingNumberingProvider, computeHeadingNumbers } from './contexts/HeadingNumbering'
 import { UndoStack } from './core/undo/UndoStack'
-import { focusBlock, getCursorPosition } from './core/SelectionManager'
+import { findEditable, focusBlock, getCursorPosition, syncBlockContent } from './core/SelectionManager'
 import { useContentSave } from './hooks/useContentSave'
+import { flushBeforeLeave } from './core/pendingSaves'
+import { slashCommandContent } from './core/slashCommand'
+import { resetHeavyBlocks } from './core/heavy'
+import { isComposing, resetComposition } from './core/composition'
+import {
+  canAdoptRemote,
+  createSyncScheduler,
+  runRemoteSync,
+  type SyncOutcome,
+  type SyncScheduler,
+} from './core/notifySync'
 import { useImageHandlers } from './hooks/useImageHandlers'
 import { useUndoRedo } from './hooks/useUndoRedo'
 import { useSettingsStore } from '@/stores/settingsStore'
 
-// 编辑器存一次盘会连着触发好几个文件事件，这段时间里到的一并算一次
-const NOTIFY_DEBOUNCE_MS = 300
+// 两次「别处改了」的同步开始之间至少隔这么久：一次存盘连着来几条通知，各走一遍打开整篇太贵；
+// 一收到就跑（不设尾防抖），这 50 ms 只用来把同一批通知合进来，写方一直不停手也饿不住
+const MIN_SYNC_GAP_MS = 50
+
+/**
+ * 同步失败后的重试退避：2 秒起，每次翻倍，封顶 30 秒。
+ * 从 2 秒起：网络抖一下或正在重连时别立刻再撞一次；翻倍封顶：持续失败时最低 30 秒才问一次，
+ * 不会狂打 daemon，恢复后最坏 30 秒也能追上。
+ */
+const SYNC_RETRY_FIRST_MS = 2_000
+const SYNC_RETRY_MAX_MS = 30_000
 
 // ─── Props ──────────────────────────────────────────────────────
 
-export interface WemEditorProps {
-  /** 文档所在的工作空间，daemon 给的句柄。 */
-  workspace: string
-  documentId: string
+export type WemEditorProps = {
   /**
    * 这个编辑器所在的标签是不是当前活动的。只让活动的那一篇把树写进 session：
    * 非活动标签仍挂载着，都写的话大纲面板会显示另一篇文档。
@@ -82,18 +106,26 @@ export interface WemEditorProps {
   active?: boolean
   readonly?: boolean
   placeholder?: string
-}
+} & (
+  /** 知识库里的文档：句柄和文档 id */
+  | { workspace: string; documentId: string; filePath?: undefined }
+  /** 不在知识库里的单文件：磁盘上的路径。文档 id 要打开之后从文件里读到 */
+  | { filePath: string; workspace?: undefined; documentId?: undefined }
+)
 
 // ─── Main Component ─────────────────────────────────────────────
 
-export function WemEditor({
-  workspace,
-  documentId,
-  active = true,
-  readonly = false,
-  placeholder = '输入内容，或输入 / 插入块…',
-}: WemEditorProps) {
+export function WemEditor(props: WemEditorProps) {
+  const { active = true, readonly = false, placeholder = '输入内容，或输入 / 插入块…' } = props
+  const isFile = props.filePath !== undefined
+  const filePath = props.filePath ?? ''
+  // 知识库里的文档：标签给的句柄和文档 id。单文件没有句柄、打开之前也没有文档 id：
+  // 块级接口只在知识库里的文档上用（单文件每一步都是整棵存回文件，见 commit），这里空着不碍事
+  const workspace = props.workspace ?? ''
+  const documentId = props.documentId ?? ''
   const [tree, setTreeState] = useState<BlockNodeView[]>([])
+  // 结构（块的类型、层级、容器）改一次的计数：标题编号只跟结构走，打字只改正文，不该每键重算
+  const [structureTick, setStructureTick] = useState(0)
   const [title, setTitle] = useState('')
   // 标题的草稿。编辑器报上来的标题变了，草稿跟着换；没存上的时候也退回它
   const [titleDraft, setTitleDraft] = useState('')
@@ -114,20 +146,32 @@ export function WemEditor({
   // treeRef.current 是单一的真相：命令读它、改它，React 的 state 只是它的影子
   const treeRef = useRef<BlockNodeView[]>([])
   const undoStackRef = useRef(new UndoStack())
+  // 打开的那一版文档的根（id、类型、属性）：单文件存回时树根原样带上，文档 id 也在它上面
+  const docRootRef = useRef<{ id: string; type: string; props: Record<string, unknown> } | null>(null)
+  // 单文件存回时树根上的标题：改标题先记在这里，随整棵树一起写进去
+  const titleForSaveRef = useRef('')
+  /** 当前编辑的是哪一篇：知识库里的文档用标签给的 id，单文件用打开时读到的文档 id */
+  const ownDocId = useCallback(
+    (): string => (isFile ? (docRootRef.current?.id ?? '') : documentId),
+    [isFile, documentId],
+  )
 
   // 落盘的状态。版本号是后端交回的、这一版正文的哈希
   const versionRef = useRef<string | null>(null)
   const chainRef = useRef<Promise<void>>(Promise.resolve())
   const unsentRef = useRef(0)
   const needsSyncRef = useRef(false)
+  const syncFailureNoticeRef = useRef<string | null>(null)
   // 提交队列每空一次记一下。要同步的话由下面「同步」那一段响应
   const [idleTick, setIdleTick] = useState(0)
 
   // ─── 树 ──────────────────────────────────────────────────────
 
-  const applyTree = useCallback((next: BlockNodeView[]) => {
+  /** 换树。打字（contentOnly）不动结构，不打 structureTick；其余每一处换树都当结构可能变了 */
+  const applyTree = useCallback((next: BlockNodeView[], contentOnly = false) => {
     treeRef.current = next
     setTreeState(next)
+    if (!contentOnly) setStructureTick((tick) => tick + 1)
   }, [])
 
   /** 同步更新，命令靠它让 DOM 立刻跟上，下一步按键读到的才是新结构。 */
@@ -136,13 +180,17 @@ export function WemEditor({
     treeRef.current = next
     flushSync(() => {
       setTreeState(next)
+      setStructureTick((tick) => tick + 1)
     })
   }, [])
 
   const headingNumberMap = useMemo(() => {
     if (!headingNumbering) return null
-    return computeHeadingNumbers(tree)
-  }, [headingNumbering, tree])
+    // 读的是 treeRef 里当下那棵树：structureTick 变了才重算，打字那几帧不碰它
+    return computeHeadingNumbers(treeRef.current)
+    // structureTick 不进闭包体，它就是这个 memo 的失效信号（打字改正文不涨它）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [headingNumbering, structureTick, treeRef])
 
 
   // ─── 失败 ────────────────────────────────────────────────────
@@ -154,22 +202,51 @@ export function WemEditor({
       setNotice('这篇文档在别处被改过，你刚才那一步没有保存，这里会换成最新的一版。')
       return
     }
+    if (isFile && api.isNotFound(error)) {
+      // 文件不在了（被删、被移走）：这一篇没法再存
+      setGone(true)
+      return
+    }
     console.error(`[editor] ${label} 没有保存成功`, error)
     setNotice(`有一步没有保存成功（${label}）。检查连接之后重新打开这篇文档。`)
-  }, [])
+  }, [isFile])
 
   // ─── 提交 ────────────────────────────────────────────────────
 
+  /** 单文件整棵树（根上的 id、类型、标题、属性都在）：documents.save_file 要的就是它 */
+  const buildFileTree = useCallback((): DocTreeView => {
+    const root = docRootRef.current
+    return {
+      id: root?.id ?? '',
+      type: root?.type ?? 'doc',
+      title: titleForSaveRef.current,
+      props: root?.props ?? {},
+      children: treeRef.current,
+    }
+  }, [])
+
+  /** 这一步怎么落盘：单文件没有块级接口，每一步都把整棵树存回文件（树按发送那一刻取）；知识库文档走调用点给的块级接口 */
+  const persistStep = useCallback(
+    (knowledge: (version: string) => Promise<DocumentSnapshot>) =>
+      isFile
+        ? (version: string) => api.saveDocumentFile(filePath, buildFileTree(), version)
+        : knowledge,
+    [isFile, filePath, buildFileTree],
+  )
+
   /**
    * 把一步落盘排进队列。按调用的先后顺序执行，每一步带上前一步交回的版本号。
-   * 交回这一步做完之后的文档；失败时拒绝，同时已经报过错。
+   * 交回这一步做完之后的文档；失败时拒绝，同时已经报过错。版本号还没拿到（未打开完/已关闭）就不发。
    */
   const commit = useCallback(
-    (label: string, send: (version: string | null) => Promise<DocumentSnapshot>) => {
+    (label: string, persist: (version: string) => Promise<DocumentSnapshot>) => {
       unsentRef.current += 1
-      const attempt = async (): Promise<DocumentSnapshot> => {
+      const attempt = async (): Promise<DocumentSnapshot | null> => {
         try {
-          const snapshot = await send(versionRef.current)
+          const version = versionRef.current
+          // 协议要必填版本号：还没打开完或已关闭时没东西可发，跳过
+          if (version === null) return null
+          const snapshot = await persist(version)
           versionRef.current = snapshot.version
           return snapshot
         } finally {
@@ -201,13 +278,25 @@ export function WemEditor({
       setTitleDraft(title)
       return
     }
-    commit('rename', (version) => api.renameDocument(workspace, documentId, next, version))
-      .then((snapshot) => setTitle(snapshot.document.title))
+    // 单文件的标题在树根上：先记进要存的树，随整棵树写进去（知识库里的文档走改名接口）
+    if (isFile) titleForSaveRef.current = next
+    commit('rename', persistStep((version) => api.renameDocument(workspace, documentId, next, version)))
+      .then((snapshot) => {
+        if (snapshot === null) return
+        setTitle(snapshot.document.title)
+        titleForSaveRef.current = snapshot.document.title
+      })
       // 没存上：commit 已经报过错（别处改过时随后会换成最新的一版，标题跟着过来）
-      .catch(() => setTitleDraft(title))
-  }, [titleDraft, title, commit, workspace, documentId])
+      .catch(() => {
+        setTitleDraft(title)
+        if (isFile) titleForSaveRef.current = title
+      })
+  }, [isFile, titleDraft, title, persistStep, commit, workspace, documentId])
 
   // ─── 正文输入 ────────────────────────────────────────────────
+
+  // 打字只改正文：结构计数不动（标题编号不用重算，见 structureTick）
+  const applyContentTree = useCallback((next: BlockNodeView[]) => applyTree(next, true), [applyTree])
 
   const {
     handleContentChange,
@@ -215,14 +304,15 @@ export function WemEditor({
     takePending,
     pendingBlockIds,
     pendingCount,
-    clearAllPendingSaves,
+    flushAllPendingSaves,
   } = useContentSave({
     treeRef,
     undoStackRef,
-    setTreeState: applyTree,
+    setTreeState: applyContentTree,
     save: (blockId, content) => {
-      void commit(`content:${blockId}`, (version) =>
-        api.updateBlock(workspace, documentId, blockId, { content }, version),
+      void commit(
+        `content:${blockId}`,
+        persistStep((version) => api.updateBlock(workspace, documentId, blockId, { content }, version)),
       )
     },
   })
@@ -234,50 +324,96 @@ export function WemEditor({
     (snapshot: DocumentSnapshot) => {
       const inside = rootRef.current?.contains(document.activeElement)
       const cursor = inside ? getCursorPosition() : null
+      const before = treeRef.current
       versionRef.current = snapshot.version
+      docRootRef.current = {
+        id: snapshot.document.id,
+        type: snapshot.document.type,
+        props: snapshot.document.props,
+      }
+      titleForSaveRef.current = snapshot.document.title
       setTitle(snapshot.document.title)
-      applyTree(snapshot.document.children)
+      // 后端给的是整棵新树：按 id 和值对一遍，没变的块沿用旧对象，React 只重画变了的那几块
+      const next = reconcileTrees(before, snapshot.document.children)
+      applyTree(next)
+      syncChangedText(before, next)
+      // 手里这棵树换成别处那一版了：本地撤销栈里的快照是上一版树的，按它回退对不上
+      undoStackRef.current.clear()
       if (cursor) requestAnimationFrame(() => focusBlock(cursor.blockId, cursor.offset))
     },
     [applyTree],
   )
 
+  const showSyncFailure = useCallback((message: string) => {
+    syncFailureNoticeRef.current = message
+    setNotice(message)
+  }, [])
+
+  /** 同步成功后只撤掉自己那条失败提示，页面上别的提示不碰 */
+  const clearSyncFailureNotice = useCallback(() => {
+    const message = syncFailureNoticeRef.current
+    if (message === null) return
+    syncFailureNoticeRef.current = null
+    setNotice((current) => (current === message ? null : current))
+  }, [])
+
   const isClean = useCallback(
-    () => unsentRef.current === 0 && pendingCount() === 0,
-    [pendingCount],
+    () =>
+      canAdoptRemote({
+        unsent: unsentRef.current,
+        pendingSaves: pendingCount(),
+        composing: isComposing(),
+        titleDraft,
+        title,
+      }),
+    [pendingCount, titleDraft, title],
   )
 
   /**
    * 重新打开这篇文档。和自己手里的一版一样就不换。
    * 还没打开过的文档没什么可同步的，打开的那一次拿到的就是最新的。
    */
-  const syncFromServer = useCallback(async () => {
-    if (versionRef.current === null) return
-    if (!isClean()) {
-      needsSyncRef.current = true
-      return
+  const syncFromServer = useCallback(
+    (): Promise<SyncOutcome> =>
+      runRemoteSync({
+        isClean,
+        version: () => versionRef.current,
+        open: () => (isFile ? api.openDocumentFile(filePath) : api.openDocument(workspace, documentId)),
+        isNotFound: api.isNotFound,
+        adopt,
+        setNeedsSync: (on) => {
+          needsSyncRef.current = on
+        },
+        onFailure: showSyncFailure,
+        onRecovered: clearSyncFailureNotice,
+        onGone: () => setGone(true),
+      }),
+    [isClean, isFile, filePath, workspace, documentId, adopt, showSyncFailure, clearSyncFailureNotice],
+  )
+
+  const syncFromServerRef = useRef(syncFromServer)
+  syncFromServerRef.current = syncFromServer
+  const syncSchedulerRef = useRef<SyncScheduler | null>(null)
+
+  useEffect(() => {
+    const scheduler = createSyncScheduler({
+      gapMs: MIN_SYNC_GAP_MS,
+      retryBackoff: { firstMs: SYNC_RETRY_FIRST_MS, maxMs: SYNC_RETRY_MAX_MS },
+      run: () => syncFromServerRef.current(),
+    })
+    syncSchedulerRef.current = scheduler
+    return () => {
+      scheduler.dispose()
+      syncSchedulerRef.current = null
+      // 模块级状态只属于这一篇编辑器：重块挂载史、实测高度与 IME 组合态，卸载时一起清
+      resetHeavyBlocks()
+      resetComposition()
     }
-    needsSyncRef.current = false
-    let snapshot: DocumentSnapshot
-    try {
-      snapshot = await api.openDocument(workspace, documentId)
-    } catch (error) {
-      if (api.isNotFound(error)) setGone(true)
-      else console.error('[editor] 重新打开文档失败', error)
-      return
-    }
-    // 等的这一会儿用户又动手了，先不打扰，发完再同步
-    if (!isClean()) {
-      needsSyncRef.current = true
-      return
-    }
-    if (snapshot.version === versionRef.current) return
-    adopt(snapshot)
-  }, [workspace, documentId, adopt, isClean])
+  }, [])
 
   // 本地都发完了才去同步，不然会把还没发出去的改动冲掉
   useEffect(() => {
-    if (needsSyncRef.current) void syncFromServer()
+    if (needsSyncRef.current) syncSchedulerRef.current?.wake()
   }, [idleTick, syncFromServer])
 
   // ─── 打开文档 ────────────────────────────────────────────────
@@ -287,15 +423,17 @@ export function WemEditor({
     setLoaded(false)
     setGone(false)
     setNotice(null)
+    syncFailureNoticeRef.current = null
     setCollapsedIds(new Set())
     undoStackRef.current.clear()
     versionRef.current = null
     needsSyncRef.current = false
+    docRootRef.current = null
 
     wsClient
       .connect()
       .then(async () => {
-        const snapshot = await api.openDocument(workspace, documentId)
+        const snapshot = isFile ? await api.openDocumentFile(filePath) : await api.openDocument(workspace, documentId)
         if (!cancelled) {
           adopt(snapshot)
           setLoaded(true)
@@ -313,36 +451,34 @@ export function WemEditor({
 
     return () => {
       cancelled = true
-      // 换文档之前，把还没发出去的正文发完。版本号用离开时的那一个
-      const version = versionRef.current
-      for (const blockId of pendingBlockIds()) {
-        const content = takePending(blockId)
-        if (content !== null) {
-          void api.updateBlock(workspace, documentId, blockId, { content }, version).catch((error) => {
-            console.error('[editor] 离开前保存正文失败', error)
-          })
-        }
-      }
+      // 换文档之前，把还没发出去的正文排进同一条队列（单文件的树在离开这一刻冻住）
+      flushBeforeLeave(
+        { isFile, pendingBlockIds, takePending, buildFileTree },
+        {
+          commitFile: (label, tree) => {
+            void commit(label, (version) => api.saveDocumentFile(filePath, tree, version)).catch(() => {})
+          },
+          commitContent: (blockId, content) => {
+            void commit(`content:${blockId}`, (version) =>
+              api.updateBlock(workspace, documentId, blockId, { content }, version),
+            ).catch(() => {})
+          },
+        },
+      )
     }
-  }, [workspace, documentId, adopt, pendingBlockIds, takePending])
+  }, [isFile, filePath, workspace, documentId, adopt, pendingBlockIds, takePending, commit, buildFileTree])
 
   // ─── 别处的改动 ──────────────────────────────────────────────
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const schedule = () => {
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(() => {
-        timer = null
-        void syncFromServer()
-      }, NOTIFY_DEBOUNCE_MS)
-    }
+    // 单文件不在索引里，daemon 不会为它发广播；别处的改动到存的时候版本对不上才知道
+    if (isFile) return
     // 别的工作空间、别的文档的通知不是这篇的
     const ours = (params: unknown) =>
       api.isDocumentEvent(params) && params.workspace === workspace && params.doc_id === documentId
     const offs = [
       wsClient.onNotification(api.DOCUMENT_CHANGED, (params) => {
-        if (ours(params)) schedule()
+        if (ours(params)) syncSchedulerRef.current?.notify()
       }),
       wsClient.onNotification(api.DOCUMENT_DELETED, (params) => {
         if (ours(params)) setGone(true)
@@ -350,28 +486,34 @@ export function WemEditor({
     ]
     return () => {
       offs.forEach((off) => off())
-      if (timer) clearTimeout(timer)
     }
-  }, [workspace, documentId, syncFromServer])
+  }, [isFile, workspace, documentId])
 
   // ─── 给面板看的状态 ──────────────────────────────────────────
 
   useEffect(() => {
     if (!active) return
-    useEditorSession.setState({ workspace, docId: documentId, title, tree })
-  }, [active, workspace, documentId, title, tree])
+    useEditorSession.setState({
+      workspace: isFile ? null : workspace,
+      docId: ownDocId(),
+      filePath: isFile ? filePath : null,
+      title,
+      tree,
+    })
+  }, [active, isFile, filePath, workspace, ownDocId, title, tree])
 
   useEffect(() => () => {
     // 只清自己那一篇：关掉一个非活动的文档标签，不能把活动文档的 session 抹掉
-    if (useEditorSession.getState().docId !== documentId) return
-    useEditorSession.setState({ workspace: null, docId: null, title: '', tree: [], focusBlockId: null })
-  }, [documentId])
+    if (useEditorSession.getState().docId !== ownDocId()) return
+    useEditorSession.setState({ workspace: null, docId: null, filePath: null, title: '', tree: [], focusBlockId: null })
+  }, [ownDocId, isFile, filePath])
 
-  // 面板要求停到某个块上：文档打开之后滚过去、聚焦
+  // 面板要求停到某个块上：文档打开之后滚过去、聚焦。
+  // 目标在会话里是随时可来的（打开另一篇、或者就在这一篇里点大纲/搜索结果），得订阅着它
+  const target = useEditorSession((state) => state.target)
   useEffect(() => {
-    if (!loaded) return
-    const target = useEditorSession.getState().target
-    if (!target || target.workspace !== workspace || target.docId !== documentId) return
+    if (!loaded || target === null) return
+    if (!target || target.workspace !== (isFile ? null : workspace) || target.docId !== ownDocId()) return
     clearTarget()
     if (!target.blockId) return
     requestAnimationFrame(() => {
@@ -380,7 +522,7 @@ export function WemEditor({
         ?.scrollIntoView({ block: 'center' })
       focusBlock(target.blockId!, 0)
     })
-  }, [workspace, documentId, loaded])
+  }, [target, isFile, workspace, ownDocId, loaded])
 
   // ─── 跨块选区 ────────────────────────────────────────────────
 
@@ -441,11 +583,12 @@ export function WemEditor({
     (blockId: string) => {
       const content = takePending(blockId)
       if (content === null) return
-      void commit(`content:${blockId}`, (version) =>
-        api.updateBlock(workspace, documentId, blockId, { content }, version),
+      void commit(
+        `content:${blockId}`,
+        persistStep((version) => api.updateBlock(workspace, documentId, blockId, { content }, version)),
       )
     },
-    [takePending, commit, workspace, documentId],
+    [takePending, commit, persistStep, workspace, documentId],
   )
 
   const ctx = useMemo<CommandContext>(
@@ -457,31 +600,39 @@ export function WemEditor({
       cancelPendingSave,
       takePendingSave: takePending,
       flushPendingSave,
-      commit,
+      commit: (label, send) => commit(label, persistStep(send)),
       focus: (blockId, offset, options) => {
         if (options?.soon) requestAnimationFrame(() => focusBlock(blockId, offset))
         else focusBlock(blockId, offset)
       },
     }),
-    [workspace, documentId, setTreeSync, cancelPendingSave, takePending, flushPendingSave, commit],
+    [workspace, documentId, setTreeSync, cancelPendingSave, takePending, flushPendingSave, commit, persistStep],
   )
 
   /** 跑一个命令。树变了就记一条撤销：树的操作都是不可变的，原来的数组就是改之前的快照。 */
   const runCommand = useCallback(
     (command: (context: CommandContext) => void) => {
-      const before = treeRef.current
-      const cursor = getCursorPosition()
-      command(ctx)
-      if (treeRef.current !== before) {
-        undoStackRef.current.pushStructural(before, treeRef.current, cursor?.blockId)
-      }
+      runEditorCommand(
+        ctx,
+        {
+          getTree: () => treeRef.current,
+          getCursor: getCursorPosition,
+          flushPendingSaves: flushAllPendingSaves,
+          undoStack: undoStackRef.current,
+        },
+        command,
+      )
     },
-    [ctx],
+    [ctx, flushAllPendingSaves],
   )
 
   /** 给一个已有的图片块换图：先把文件存进包里，再改它指向的资源。 */
   const replaceImage = useCallback(
     async (blockId: string, file: File) => {
+      if (isFile) {
+        setNotice('单文件文档还不能换图：收录进知识库之后再改。')
+        return
+      }
       let assetId = ''
       await commit(`asset:${file.name}`, async (version) => {
         const stored = await putAsset(workspace, documentId, file, version)
@@ -490,7 +641,7 @@ export function WemEditor({
       })
       runCommand((context) => executeUpdateBlock(context, { blockId, ref: assetId }))
     },
-    [commit, workspace, documentId, runCommand],
+    [isFile, commit, workspace, documentId, runCommand],
   )
 
   // 拖拽的回调要先拿到一个稳定的引用，再转给最新的 handleAction
@@ -545,7 +696,10 @@ export function WemEditor({
         }
         case 'move-block': {
           const { blockId, target } = action
-          runCommand((context) => executeMove(context, { blockId, target }))
+          runCommand((context) => {
+            // 放不下（装不进那一层、列表项拖出列表、放进自己的子树）：树不动，告诉一声
+            if (!executeMove(context, { blockId, target })) setNotice('这里放不下这一块。')
+          })
           break
         }
         case 'toggle-list-type': {
@@ -620,7 +774,8 @@ export function WemEditor({
   /** 把树换成目标的样子，再让后端照着追上。 */
   const restoreTree = useCallback(
     (target: BlockNodeView[]) => {
-      const plan = planReplay(treeRef.current, target)
+      const before = treeRef.current
+      const plan = planReplay(before, target)
       if (!plan) {
         setNotice('这一步没法回退：要回到的位置已经不成立。')
         return
@@ -628,28 +783,34 @@ export function WemEditor({
       treeRef.current = target
       flushSync(() => {
         setTreeState(target)
+        setStructureTick((tick) => tick + 1)
       })
+      syncChangedText(before, target)
       for (const step of plan) {
         if (step.kind === 'delete') {
-          void commit(`delete:${step.blockId}`, (version) =>
-            api.deleteBlock(workspace, documentId, step.blockId, version),
+          void commit(
+            `delete:${step.blockId}`,
+            persistStep((version) => api.deleteBlock(workspace, documentId, step.blockId, version)),
           )
         } else if (step.kind === 'update') {
-          void commit(`update:${step.blockId}`, (version) =>
-            api.updateBlock(workspace, documentId, step.blockId, step.change, version),
+          void commit(
+            `update:${step.blockId}`,
+            persistStep((version) => api.updateBlock(workspace, documentId, step.blockId, step.change, version)),
           )
         } else if (step.kind === 'insert') {
-          void commit(`insert:${step.block.id}`, (version) =>
-            api.insertBlock(workspace, documentId, step.at, step.block, version),
+          void commit(
+            `insert:${step.block.id}`,
+            persistStep((version) => api.insertBlock(workspace, documentId, step.at, step.block, version)),
           )
         } else {
-          void commit(`move:${step.blockId}`, (version) =>
-            api.moveBlock(workspace, documentId, step.blockId, step.to, version),
+          void commit(
+            `move:${step.blockId}`,
+            persistStep((version) => api.moveBlock(workspace, documentId, step.blockId, step.to, version)),
           )
         }
       }
     },
-    [commit, workspace, documentId],
+    [commit, persistStep, workspace, documentId],
   )
 
   const { handleUndo, handleRedo } = useUndoRedo({
@@ -657,10 +818,11 @@ export function WemEditor({
     getTree: () => treeRef.current,
     setTreeSync,
     cancelPendingSave,
-    clearAllPendingSaves,
+    flushPendingSaves: flushAllPendingSaves,
     saveContent: (blockId, content) => {
-      void commit(`content:${blockId}`, (version) =>
-        api.updateBlock(workspace, documentId, blockId, { content }, version),
+      void commit(
+        `content:${blockId}`,
+        persistStep((version) => api.updateBlock(workspace, documentId, blockId, { content }, version)),
       )
     },
     restoreTree,
@@ -670,6 +832,10 @@ export function WemEditor({
 
   const insertImage = useCallback(
     async (file: File, afterBlockId: string | null) => {
+      if (isFile) {
+        setNotice('单文件文档还不能插图：把这篇收录进知识库之后再插。')
+        return
+      }
       // 先存进包里拿到资源 ID，再插块。这一步也走队列，版本号不会乱
       let assetId = ''
       await commit(`asset:${file.name}`, async (version) => {
@@ -680,11 +846,14 @@ export function WemEditor({
       const parent = afterBlockId ? parentOf(treeRef.current, afterBlockId)?.id : undefined
       const image = makeNode('image', { ref: assetId })
       setTreeSync((prev) => (afterBlockId ? insertAfter(prev, afterBlockId, image) : [...prev, image]))
-      void commit(`insert:${image.id}`, (version) =>
-        api.insertBlock(workspace, documentId, { parent, after: afterBlockId ?? undefined }, image, version),
+      void commit(
+        `insert:${image.id}`,
+        persistStep((version) =>
+          api.insertBlock(workspace, documentId, { parent, after: afterBlockId ?? undefined }, image, version),
+        ),
       )
     },
-    [commit, workspace, documentId, setTreeSync],
+    [isFile, commit, persistStep, workspace, documentId, setTreeSync],
   )
 
   const { handleEditorPaste, handleEditorDrop } = useImageHandlers({
@@ -889,10 +1058,10 @@ export function WemEditor({
 
   const handleSlashSelect = useCallback(
     (item: SlashMenuItem, blockId: string, slashOffset: number, filterLen: number) => {
-      const block = findBlockById(treeRef.current, blockId)
-      if (!block) return
-      const text = block.content ?? ''
-      const content = text.slice(0, slashOffset) + text.slice(slashOffset + 1 + filterLen)
+      if (!findBlockById(treeRef.current, blockId)) return
+      const el = findEditable(blockId)
+      if (!el) return
+      const content = slashCommandContent(el, slashOffset, filterLen)
       handleAction({
         type: 'convert-block',
         blockId,
@@ -985,6 +1154,19 @@ export function WemEditor({
       </HeadingNumberingProvider>
     </SlashMenuProvider>
   )
+}
+
+/**
+ * 整棵树换成另一棵之后，正文变了的那几块文字块要把 contentEditable 里的 DOM 也换掉：
+ * 它不受 React 控制，组件只在块 id 变化时写一次，不换的话界面上还是旧字，接着打字会把旧字写回去。
+ * 代码块、表格自己盯着 content，不在这里管；第一次打开时整棵树都是新的，挂载那一下写过，也不用管。
+ */
+function syncChangedText(before: BlockNodeView[], after: BlockNodeView[]): void {
+  if (before.length === 0) return
+  const previous = new Map(flattenTree(before).map((block) => [block.id, block.content ?? ''] as const))
+  for (const block of flattenTree(after)) {
+    if (previous.get(block.id) !== (block.content ?? '')) syncBlockContent(block.id, block.content ?? '')
+  }
 }
 
 /** 这块能转成哪些类型：代码块只能转回段落；其余的都能转，只是不列自己（标题按级别比） */

@@ -69,7 +69,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         ]),
         Line::from(vec![
             Span::styled("  模型  ", subtle),
-            Span::styled(app.env.model.clone(), text),
+            Span::styled(app.env.model_label().to_string(), text),
         ]),
         Line::raw(""),
         Line::from(Span::styled("直接输入对话即可开始，比如：", text)),

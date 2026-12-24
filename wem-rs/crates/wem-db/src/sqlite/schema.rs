@@ -196,7 +196,7 @@ pub(crate) fn create_session_schema(conn: &Connection) -> Result<(), DbInitError
 // 每个工作空间一份索引库，放在它自己的 .wem/index.sqlite 里，不和会话的表共库。
 
 /// 索引表结构的版本。改了下面的建表语句就加一。
-const KNOWLEDGE_SCHEMA_VERSION: u32 = 3;
+const KNOWLEDGE_SCHEMA_VERSION: u32 = 4;
 
 /// 版本号存在 index_meta 表里用的键。
 const VERSION_KEY: &str = "schema_version";
@@ -241,11 +241,13 @@ CREATE INDEX IF NOT EXISTS idx_index_refs_target ON index_refs(target_id, kind);
 CREATE INDEX IF NOT EXISTS idx_index_refs_doc ON index_refs(doc_id);
 "#;
 
-/// 全文检索。block_id 和 doc_id 只是定位，不参与索引，否则按词搜会命中 ID。
-/// unicode61 不会切开连续的汉字，所以中文靠子串匹配兜底，在存储层的搜索里。
+/// 全文检索。tokens 是切好的词元串（空格分隔），unicode61 按空白切成词位：它不会切开
+/// 连续的汉字，所以切词由知识库在进这里之前做完。body 是正文原样，不参与索引：命中的块
+/// 把它交回界面，索引没命中时在它上面按子串找。block_id 和 doc_id 只是定位，不参与索引，
+/// 否则按词搜会命中 ID。
 const CREATE_FTS: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS index_fts USING fts5(
-    block_id UNINDEXED, doc_id UNINDEXED, body,
+    block_id UNINDEXED, doc_id UNINDEXED, tokens, body UNINDEXED,
     tokenize='unicode61'
 );
 "#;

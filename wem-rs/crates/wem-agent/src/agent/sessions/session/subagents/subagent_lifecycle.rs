@@ -127,6 +127,11 @@ impl Session {
             }
             idle
         };
+        // 打断方已发 Interrupted：成员仍是待机。名下有任务时，它们若也被终止
+        // （取消不发通知），那条「已回待机」由任务终态回调按欠账补
+        if idle {
+            entry.pending_standby = !self.tasks.list_active_for_agent(agent_id).is_empty();
+        }
         // 落库只留 entry 锁（同 settle_member_run）：投递起轮要先拿这把锁。
         // 续跑在跑时这一行归下一轮的收尾写——现在写 idle 会盖掉它
         if idle && let Some(db) = self.deps.db.as_ref() {

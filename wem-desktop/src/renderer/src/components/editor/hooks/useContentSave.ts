@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { findBlockById, updateBlockInTree } from '../core/BlockOperations'
 import type { UndoStack } from '../core/undo/UndoStack'
+import { flushPendingSaves } from '../core/pendingSaves'
 
 const CONTENT_DEBOUNCE_MS = 300
 
@@ -92,10 +93,13 @@ export function useContentSave({
 
   const pendingCount = useCallback((): number => pendingTimers.current.size, [])
 
-  const clearAllPendingSaves = useCallback(() => {
-    pendingTimers.current.forEach((timer) => clearTimeout(timer))
-    pendingTimers.current.clear()
-  }, [])
+  /** 把待发正文按块补发出去（走 save 的提交队列），一块都不丢。 */
+  const flushAllPendingSaves = useCallback(() => {
+    flushPendingSaves(
+      { pendingBlockIds, takePending },
+      (blockId, content) => saveRef.current(blockId, content),
+    )
+  }, [pendingBlockIds, takePending])
 
   // 卸载时不再触发了。没发出去的正文由编辑器在换文档之前发完，不在这里丢
   useEffect(
@@ -111,6 +115,6 @@ export function useContentSave({
     takePending,
     pendingBlockIds,
     pendingCount,
-    clearAllPendingSaves,
+    flushAllPendingSaves,
   }
 }

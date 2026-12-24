@@ -435,23 +435,19 @@ impl AgentRuntime {
         self.user_context = ctx;
     }
 
-    /// 模型换了：按当前路由解析一次新额度推进上下文管理器，再广播一条
-    /// ContextChanged——已用不变、分母跟着新窗口走。空闲时没有别的事件，界面的
-    /// ctx% 否则要等下一轮才换分母。路由不上就没有新额度可报：不广播，原因由
-    /// 下一轮开头那条失败给出。调用方持有运行时锁
-    pub async fn announce_context_budget(&mut self) {
+    /// 换模型后要推进的上下文窗口额度与共享句柄：调用方持运行时锁取走这一对就放锁，
+    /// 锁外 set_budget，之后短暂持锁 announce_context_changed。路由不上返回 None：
+    /// 不广播，原因由下一轮开头那条失败给出
+    pub fn pending_context_budget(&self) -> Option<(u32, ContextHandle)> {
         let components = load(&self.components);
         // 主 agent 没有 id（只是关联键）：空串就是「主」
         let Ok(resolved) = components.resolve_model(
             &self.agent_id.clone().unwrap_or_default(),
             self.context_max_tokens,
         ) else {
-            return;
+            return None;
         };
-        self.context_manager
-            .set_budget(resolved.context_budget_tokens)
-            .await;
-        self.announce_context_changed();
+        Some((resolved.context_budget_tokens, self.context_manager.clone()))
     }
 
     /// 上下文在 step 之外变了（换模型改了额度、手动压缩、清空、回退）：推进代数并

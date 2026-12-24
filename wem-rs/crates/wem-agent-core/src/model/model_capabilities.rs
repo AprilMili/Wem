@@ -3,12 +3,13 @@
 //! 「模型」是路由、窗口、截断与能力的共同主语：一个模型名 + 它被声明出来的能力。
 //! 能力整份给全（缺就报错，不给默认值）——「没声明」不许冒充成某一档默认能力。
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 // ─── 思考档位 ─────────────────────────────────────────────────
 
 /// 思考档位，由低到高。线上与配置文件里写小写的线上名
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingLevel {
     Off,

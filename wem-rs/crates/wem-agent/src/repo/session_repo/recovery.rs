@@ -9,7 +9,7 @@
 //!
 //! 队列因此只存「还没转正的事实」：入队与销账都不碰消息历史。
 
-use wem_db::{Db, InputWrite, RepoError, SessionStore, Store};
+use wem_db::{AgentStore, Db, InputWrite, RepoError, SessionStore};
 
 use crate::agent::config::AgentRecord;
 use crate::agent::message::AgentMessage;
@@ -37,7 +37,7 @@ pub(crate) fn folder_of(record: &AgentRecord) -> Option<String> {
 /// 配置读不出来与「登记行不存在」必须分开：前者按默认配置建行会把会话静默归成
 /// 全局会话（folder 为空），后者才是真的没有配置可推。
 pub(crate) fn folder_from_config(
-    store: &dyn Store,
+    store: &dyn AgentStore,
     agent_id: &str,
 ) -> Result<Option<String>, RepoError> {
     // 读坏就上抛（?）；缺行才是「没有配置可推」，按默认配置建行（归属为空即全局会话）

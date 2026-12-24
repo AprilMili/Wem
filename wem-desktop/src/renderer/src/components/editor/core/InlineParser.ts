@@ -41,6 +41,8 @@ function canonicalTag(tag: string, className?: string): string {
 export function domToMarkdown(el: HTMLElement, parentCanonical?: string): string {
   // Fast path: plain text only (no inline elements) — avoids DOM walk on every keystroke
   if (el.childElementCount === 0) return el.textContent || ''
+  // 聚焦的空块里浏览器垫一个 br 撑住行高，它不是内容
+  if (el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') return ''
 
   let out = ''
   for (const child of el.childNodes) {
@@ -49,6 +51,18 @@ export function domToMarkdown(el: HTMLElement, parentCanonical?: string): string
     } else if (child.nodeType === Node.ELEMENT_NODE) {
       const ce = child as HTMLElement
       const tag = ce.tagName.toLowerCase()
+
+      // 软换行：br 是一个换行；浏览器插进来的 div（带换行的 insertText）一行算一个换行
+      if (tag === 'br') {
+        out += '\n'
+        continue
+      }
+      if (tag === 'div' || tag === 'p') {
+        if (out && !out.endsWith('\n')) out += '\n'
+        out += domToMarkdown(ce, parentCanonical)
+        continue
+      }
+
       const cls = ce.className || undefined
       const canonical = canonicalTag(tag, cls)
 

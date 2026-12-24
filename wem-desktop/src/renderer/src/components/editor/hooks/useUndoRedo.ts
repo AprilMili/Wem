@@ -5,16 +5,16 @@
  */
 import { useCallback } from 'react'
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
-import { findBlockById, flattenTree, updateBlockInTree } from '../core/BlockOperations'
-import { syncBlockContent, focusBlock } from '../core/SelectionManager'
-import type { UndoResult, UndoStack } from '../core/undo/UndoStack'
+import { applyUndoResult } from '../core/undo/apply'
+import type { UndoStack } from '../core/undo/UndoStack'
 
 interface UseUndoRedoOptions {
   undoStackRef: React.RefObject<UndoStack>
   getTree: () => BlockNodeView[]
   setTreeSync: (updater: (prev: BlockNodeView[]) => BlockNodeView[]) => void
   cancelPendingSave: (blockId: string) => void
-  clearAllPendingSaves: () => void
+  /** 结构换树前把待发正文补发，不丢打字 */
+  flushPendingSaves: () => void
   /** 保存一个块的正文。 */
   saveContent: (blockId: string, content: string) => void
   /** 把整棵树换成目标的样子，并让后端追上。 */
@@ -26,31 +26,21 @@ export function useUndoRedo({
   getTree,
   setTreeSync,
   cancelPendingSave,
-  clearAllPendingSaves,
+  flushPendingSaves,
   saveContent,
   restoreTree,
 }: UseUndoRedoOptions) {
   const apply = useCallback(
-    (result: Exclude<UndoResult, null>) => {
-      if (result.type === 'content') {
-        // 块已经被删了，这一条没法撤销
-        if (!findBlockById(getTree(), result.blockId)) return
-        cancelPendingSave(result.blockId)
-        setTreeSync((prev) => updateBlockInTree(prev, result.blockId, { content: result.content }))
-        syncBlockContent(result.blockId, result.content)
-        focusBlock(result.blockId, result.content.length)
-        saveContent(result.blockId, result.content)
-        return
-      }
-      clearAllPendingSaves()
-      restoreTree(result.tree)
-      const focus =
-        result.focusBlockId && findBlockById(result.tree, result.focusBlockId)
-          ? result.focusBlockId
-          : flattenTree(result.tree)[0]?.id
-      if (focus) requestAnimationFrame(() => focusBlock(focus, 0))
-    },
-    [getTree, setTreeSync, cancelPendingSave, clearAllPendingSaves, saveContent, restoreTree],
+    (result: Parameters<typeof applyUndoResult>[0]) =>
+      applyUndoResult(result, {
+        getTree,
+        setTreeSync,
+        cancelPendingSave,
+        flushPendingSaves,
+        saveContent,
+        restoreTree,
+      }),
+    [getTree, setTreeSync, cancelPendingSave, flushPendingSaves, saveContent, restoreTree],
   )
 
   const handleUndo = useCallback(() => {

@@ -32,6 +32,18 @@ struct InsertBlockParams {
 }
 
 #[derive(Deserialize)]
+struct InsertManyParams {
+    workspace: String,
+    doc_id: String,
+    #[serde(default)]
+    version: Option<String>,
+    blocks: Vec<BlockNodeView>,
+    /// 整批放到哪里。不给就是文档根的末尾。
+    #[serde(default)]
+    at: Position,
+}
+
+#[derive(Deserialize)]
 struct UpdateBlockParams {
     workspace: String,
     doc_id: String,
@@ -84,6 +96,24 @@ pub(crate) async fn insert(params: &Value, knowledge: &Arc<Knowledge>) -> Result
                 inbound::position(p.at),
                 inbound::block_node(p.block),
             )
+            .map_err(AppError::from)
+    })
+    .await?;
+    to_value(outbound::document_snapshot_view(snapshot))
+}
+
+/// blocks.insert_many：一次插一批块，按数组顺序紧接着排在同一个位置
+pub(crate) async fn insert_many(
+    params: &Value,
+    knowledge: &Arc<Knowledge>,
+) -> Result<Value, AppError> {
+    let p: InsertManyParams = decode(params)?;
+    let blocks: Vec<_> = p.blocks.into_iter().map(inbound::block_node).collect();
+    let at = inbound::position(p.at);
+    let knowledge = knowledge.clone();
+    let snapshot = crate::api::blocking(move || {
+        knowledge
+            .insert_blocks(&p.workspace, &p.doc_id, p.version.as_deref(), at, blocks)
             .map_err(AppError::from)
     })
     .await?;
@@ -194,10 +224,13 @@ pub(crate) fn from_markdown(params: &Value) -> Result<Value, AppError> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::json;
 
     use super::*;
     use crate::api::methods::documents;
+    use crate::knowledge::KnowledgeEvent;
     use crate::tests::{Fixture, insert_block, new_document, paragraph, top};
 
     #[tokio::test]
@@ -342,35 +375,66 @@ mod tests {
         assert_eq!(none["hits"], json!([]), "可以只搜一篇");
     }
 
-    /// 协议文档写的上限是 200、缺省 50：要得再多也只回 200 条
+    /// 协议文档写的上限是 200、缺省 50：要得再多也只回 200 条；两路（词元 / 子串）的
+    /// 并集按同一个上限截，子串独有的命中不能被另一路的 200 条挤掉
     #[tokio::test]
     async fn search_stops_at_the_documented_limit() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(root.path());
         let doc = new_document(&fixture, "长文").await;
-        for i in 0..205 {
-            insert_block(
-                &fixture,
-                &doc,
-                paragraph(&format!("p{i}"), &format!("关键词 {i}")),
-                json!({}),
-            )
-            .await;
-        }
-
-        let unlimited = search(
-            &fixture.with_workspace(json!({ "query": "关键词", "limit": 1000 })),
+        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
+        // 前 150 块按词元命中（「可」「拔」挨着但没连着写），后 55 块只在子串里命中
+        //（「可拔」在那儿切成了一个词，词元路搜不到）
+        let blocks: Vec<_> = (0..205)
+            .map(|i| {
+                let body = if i < 150 {
+                    "可，拔"
+                } else {
+                    "这种设计可拔插的模块"
+                };
+                paragraph(&format!("b{i:03}"), body)
+            })
+            .collect();
+        insert_many(
+            &fixture.with_workspace(json!({ "doc_id": doc_id, "blocks": blocks })),
             &fixture.knowledge,
         )
         .await
         .unwrap();
+
+        let unlimited = search(
+            &fixture.with_workspace(json!({ "query": "可拔", "limit": 1000 })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        let hits = unlimited["hits"].as_array().unwrap();
         assert_eq!(
-            unlimited["hits"].as_array().unwrap().len(),
+            hits.len(),
             200,
-            "文档写的最多 200 条"
+            "文档写的最多 200 条（limit 传 1000 也钳到 200）"
         );
+        let ids: Vec<_> = hits
+            .iter()
+            .map(|hit| hit["block_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.first(), Some(&"b000"), "按文档和块 ID 排");
+        assert_eq!(ids.last(), Some(&"b199"), "截在第 200 条");
+        let substring_only: Vec<_> = hits
+            .iter()
+            .filter(|hit| hit["body"].as_str().unwrap().contains("可拔插"))
+            .map(|hit| hit["block_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            substring_only.len(),
+            50,
+            "子串独有的 b150..b199 都在 200 条里: {substring_only:?}"
+        );
+        assert_eq!(substring_only.first(), Some(&"b150"));
+        assert_eq!(substring_only.last(), Some(&"b199"));
+
         let default = search(
-            &fixture.with_workspace(json!({ "query": "关键词" })),
+            &fixture.with_workspace(json!({ "query": "可拔" })),
             &fixture.knowledge,
         )
         .await
@@ -403,6 +467,11 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, AppError::VersionConflict(_)), "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!("文档 {doc_id} 有了新版本"),
+            "文档的冲突文案点名文档 ID"
+        );
         assert_eq!(
             documents::get(
                 &fixture.with_workspace(json!({ "doc_id": doc_id })),
@@ -479,6 +548,110 @@ mod tests {
         assert_eq!(
             back["markdown"],
             "## 标题\n\n- 一\n  - 二\n\n```rust\nfn f() {}\n```"
+        );
+    }
+
+    /// 一次插一批块：整批在一版里落盘，索引一次收全，只广播一条变更
+    #[tokio::test]
+    async fn a_batch_of_blocks_lands_in_one_version_and_one_announcement() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let doc = new_document(&fixture, "笔记").await;
+        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
+        let mut events = fixture.knowledge.subscribe();
+
+        let inserted = insert_many(
+            &fixture.with_workspace(json!({
+                "doc_id": doc_id,
+                "blocks": [
+                    paragraph("p1", "第一段"),
+                    { "id": "l1", "type": "list", "children": [
+                        { "id": "i1", "type": "list_item", "content": "第一项" },
+                        { "id": "i2", "type": "list_item", "content": "第二项" },
+                    ]},
+                    paragraph("p2", "工具系统的笔记"),
+                ],
+            })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(top(&inserted), ["p1", "l1", "p2"]);
+        assert_eq!(
+            inserted["document"]["children"][1]["children"][1]["id"],
+            "i2"
+        );
+        assert_ne!(inserted["version"], doc["version"], "整批改完版本只变一次");
+        assert_eq!(
+            documents::get(
+                &fixture.with_workspace(json!({ "doc_id": doc_id })),
+                &fixture.knowledge
+            )
+            .await
+            .unwrap(),
+            inserted,
+            "读回来的就是这一版"
+        );
+        // 整批一次进索引：刚插进去的段落立刻搜得到
+        let hits = search(
+            &fixture.with_workspace(json!({ "query": "工具" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits["hits"][0]["block_id"], "p2");
+
+        // 整批是一次改动：只广播一条变更
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("应收到变更通知")
+            .unwrap();
+        assert!(
+            matches!(&event, KnowledgeEvent::Changed { workspace, doc_id: changed } if workspace == &fixture.workspace && changed == &doc_id),
+            "{event:?}"
+        );
+        assert!(events.try_recv().is_err(), "整批只发一条变更");
+    }
+
+    /// 空批参数不对；批里有重复 ID 时整批不插，文件和索引都不动
+    #[tokio::test]
+    async fn inserting_an_empty_or_duplicated_batch_writes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        let doc = new_document(&fixture, "笔记").await;
+        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
+
+        let empty = insert_many(
+            &fixture.with_workspace(json!({ "doc_id": doc_id, "blocks": [] })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(empty, AppError::BadRequest(ref message) if message.contains("blocks 不能为空")),
+            "{empty}"
+        );
+
+        let duplicate = insert_many(
+            &fixture.with_workspace(json!({
+                "doc_id": doc_id,
+                "blocks": [paragraph("p1", "一"), paragraph("p1", "二")],
+            })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(duplicate, AppError::BadRequest(_)), "{duplicate}");
+        assert!(duplicate.to_string().contains("p1"), "{duplicate}");
+        assert_eq!(
+            documents::get(
+                &fixture.with_workspace(json!({ "doc_id": doc_id })),
+                &fixture.knowledge
+            )
+            .await
+            .unwrap(),
+            doc,
+            "被拒绝的批插什么都没写"
         );
     }
 }
