@@ -11,7 +11,15 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { homedir } from 'node:os'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
-import type { MenuAction, MenuKind, OpenPathOptions, WemBridge, WindowState } from '../shared/ipcChannels'
+import type {
+  MenuAction,
+  MenuKind,
+  OpenPathOptions,
+  TerminalExitEvent,
+  TerminalOutputEvent,
+  WemBridge,
+  WindowState,
+} from '../shared/ipcChannels'
 import type { DaemonStatus } from '../shared/daemonStatus'
 
 const bridge: WemBridge = {
@@ -57,6 +65,7 @@ const bridge: WemBridge = {
         ipcRenderer.removeListener(IPC_CHANNELS.menuOnAction, listener)
       }
     },
+    editableTrace: () => ipcRenderer.invoke(IPC_CHANNELS.menuEditableTrace),
   },
   dialog: {
     openPath: (options?: OpenPathOptions) =>
@@ -75,6 +84,27 @@ const bridge: WemBridge = {
     read: () => ipcRenderer.invoke(IPC_CHANNELS.themeRead),
     write: (setting) => ipcRenderer.invoke(IPC_CHANNELS.themeWrite, setting),
     bootstrap: () => ipcRenderer.sendSync(IPC_CHANNELS.themeBootstrap),
+  },
+  terminal: {
+    create: (options) => ipcRenderer.invoke(IPC_CHANNELS.terminalCreate, options),
+    write: (id, data) => ipcRenderer.invoke(IPC_CHANNELS.terminalWrite, id, data),
+    resize: (id, cols, rows) => ipcRenderer.invoke(IPC_CHANNELS.terminalResize, id, cols, rows),
+    close: (id) => ipcRenderer.invoke(IPC_CHANNELS.terminalClose, id),
+    onOutput: (handler) => {
+      const listener = (_event: IpcRendererEvent, payload: TerminalOutputEvent): void => handler(payload)
+      ipcRenderer.on(IPC_CHANNELS.terminalOnOutput, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.terminalOnOutput, listener)
+      }
+    },
+    onExited: (handler) => {
+      const listener = (_event: IpcRendererEvent, payload: TerminalExitEvent): void => handler(payload)
+      ipcRenderer.on(IPC_CHANNELS.terminalOnExited, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.terminalOnExited, listener)
+      }
+    },
+    debugCount: () => ipcRenderer.invoke(IPC_CHANNELS.terminalDebugCount),
   },
 }
 

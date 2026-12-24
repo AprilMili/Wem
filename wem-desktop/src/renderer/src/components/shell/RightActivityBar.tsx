@@ -11,8 +11,6 @@ import { ActivityRail, type RailItem } from './ActivityRail'
 
 export function RightActivityBar() {
   const right = useWindowStore((s) => s.right)
-  const width = useWindowStore((s) => s.doc.rightActivityWidth)
-  const setRightActivityWidth = useWindowStore((s) => s.setRightActivityWidth)
   const setRightSidebarView = useWindowStore((s) => s.setRightSidebarView)
   const toggleRightSidebar = useWindowStore((s) => s.toggleRightSidebar)
 
@@ -27,5 +25,5 @@ export function RightActivityBar() {
     },
   ]
 
-  return <ActivityRail side="right" items={items} width={width} onWidthChange={setRightActivityWidth} />
+  return <ActivityRail items={items} />
 }

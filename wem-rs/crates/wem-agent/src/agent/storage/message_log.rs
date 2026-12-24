@@ -333,7 +333,7 @@ fn searchable_text(message: &AgentMessage) -> String {
                     out.push('\n');
                 }
             }
-            ContentBlock::Image { path } => {
+            ContentBlock::Image { path, .. } => {
                 out.push_str(path);
                 out.push('\n');
             }
@@ -474,6 +474,8 @@ mod tests {
             }];
             blocks.push(ContentBlock::Image {
                 path: "shot.png".into(),
+                width: None,
+                height: None,
             });
             AgentMessage::tool_results(vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),

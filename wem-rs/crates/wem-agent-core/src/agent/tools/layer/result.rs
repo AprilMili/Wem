@@ -1,4 +1,4 @@
-use crate::model::vocabulary::{Tag, ToolArtifactRef};
+use crate::model::vocabulary::{ContentBlock, Tag, ToolArtifactRef};
 use serde::{Deserialize, Serialize};
 
 use super::artifact_store::ArtifactStore;
@@ -37,14 +37,14 @@ impl Outcome {
 }
 
 /// executor 组装成协议层 ContentBlock::ToolResult 时，文字成 Text 子块、图片成
-/// Image 子块（read_file 读图片、截图类工具产出图片）。图片不走字符额度截断
-/// ——大小防线在产出侧（read_file 限 50MB）。
+/// Image 子块（read_file 读图片、截图类工具产出图片，带摆正后的显示尺寸）。
+/// 图片不走字符额度截断——大小防线在产出侧（read_file 限 50MB）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
     pub content: String,
-    /// 附带图片的本地路径（空 = 纯文字结果，绝大多数工具）
+    /// 附带的 Image 子块（空 = 纯文字结果，绝大多数工具）；只装 Image 块
     #[serde(default)]
-    pub images: Vec<String>,
+    pub images: Vec<ContentBlock>,
     /// 完整结果落盘后的引用；context 投影时转为模型可见文本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact: Option<ToolArtifactRef>,
@@ -114,8 +114,8 @@ impl ToolResult {
             tags: Vec::new(),
         }
     }
-    /// 文字 + 图片的成功结果（图片路径相对/绝对均可，投影时按绝对路径读）
-    pub fn ok_with_images(content: impl Into<String>, images: Vec<String>) -> Self {
+    /// 文字 + 图片的成功结果（图片块指向快照路径，投影时按绝对路径读）
+    pub fn ok_with_images(content: impl Into<String>, images: Vec<ContentBlock>) -> Self {
         Self {
             content: content.into(),
             images,

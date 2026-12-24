@@ -323,8 +323,8 @@ async fn a_client_drives_the_rpc_entry_to_disk_and_is_notified_back() {
     }
     assert!(!project.join("资料").exists(), "空目录删掉了");
 
-    // 另一篇文档里用一个别的文档已经占着的块 ID：edit 的预检（与 collect 同一道检查）
-    // 拦下，回 -32602（参数问题，换个块 ID 就好），报错点名两篇文档和块 ID，不是 SQLite
+    // 另一篇文档里用一个别的文档已经占着的块 ID：edit 的预检拦下，回 -32602（参数问题，
+    // 换个块 ID 就好），报错点名两篇文档和块 ID，不是 SQLite
     // 的原始报错
     let second = client
         .rpc(
@@ -451,6 +451,104 @@ async fn a_client_drives_the_rpc_entry_to_disk_and_is_notified_back() {
             .len(),
         2,
         "再开重新扫，两篇文档都在: {listed_again}"
+    );
+
+    // ─── 文件树写操作：建文件夹 → 建文件 → 改名 → 删除，收到 4 条 fs.changed ─
+    // 只带绝对路径（契约形状）：允许范围按各自父目录装配
+    let code_dir = home.path().join("代码");
+    std::fs::create_dir(&code_dir).expect("建代码文件夹");
+    let code_dir = std::fs::canonicalize(&code_dir).expect("规范化代码文件夹");
+    let shown = |path: &std::path::Path| {
+        wem_layout::strip_verbatim(path)
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    let src = code_dir.join("src");
+    let created_folder = client
+        .rpc(
+            m::FS_CREATE,
+            json!({ "path": src.to_string_lossy(), "kind": "folder" }),
+        )
+        .await;
+    assert_eq!(
+        created_folder["result"],
+        json!({ "path": shown(&src) }),
+        "建文件夹回规范化路径: {created_folder}"
+    );
+    assert!(src.is_dir());
+    let changed = client.notification(notifications::FS_CHANGED).await;
+    assert_eq!(
+        changed["params"],
+        json!({ "path": shown(&src), "kind": "created" }),
+        "建文件夹广播 created: {changed}"
+    );
+
+    let file = src.join("main.rs");
+    let created_file = client
+        .rpc(
+            m::FS_CREATE,
+            json!({ "path": file.to_string_lossy(), "kind": "file" }),
+        )
+        .await;
+    assert_eq!(
+        created_file["result"],
+        json!({ "path": shown(&file) }),
+        "建文件回规范化路径: {created_file}"
+    );
+    assert_eq!(file.metadata().expect("文件在盘上").len(), 0, "空文件");
+    let changed = client.notification(notifications::FS_CHANGED).await;
+    assert_eq!(
+        changed["params"],
+        json!({ "path": shown(&file), "kind": "created" }),
+        "{changed}"
+    );
+
+    let renamed = src.join("lib.rs");
+    let rename_result = client
+        .rpc(
+            m::FS_RENAME,
+            json!({
+                "path": file.to_string_lossy(),
+                "new_path": renamed.to_string_lossy(),
+            }),
+        )
+        .await;
+    assert_eq!(
+        rename_result["result"],
+        json!({ "path": shown(&renamed) }),
+        "改名回新路径: {rename_result}"
+    );
+    assert!(!file.exists() && renamed.is_file(), "改名落盘");
+    let changed = client.notification(notifications::FS_CHANGED).await;
+    assert_eq!(
+        changed["params"],
+        json!({
+            "path": shown(&renamed),
+            "kind": "renamed",
+            "old_path": shown(&file),
+        }),
+        "{changed}"
+    );
+
+    let deleted = client
+        .rpc(m::FS_DELETE, json!({ "path": renamed.to_string_lossy() }))
+        .await;
+    assert_eq!(deleted["result"], json!({}), "删除回空对象: {deleted}");
+    assert!(!renamed.exists(), "删除后不在原处");
+    let changed = client.notification(notifications::FS_CHANGED).await;
+    assert_eq!(
+        changed["params"],
+        json!({ "path": shown(&renamed), "kind": "deleted" }),
+        "{changed}"
+    );
+    assert!(
+        !client
+            .notifications
+            .iter()
+            .any(|frame| frame["method"] == notifications::FS_CHANGED),
+        "正好 4 条 fs.changed: {:?}",
+        client.notifications
     );
 
     client.close().await;

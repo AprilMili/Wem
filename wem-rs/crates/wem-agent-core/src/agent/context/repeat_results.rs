@@ -311,6 +311,7 @@ mod tests {
                 runtime_updates: Vec::new(),
                 tool_set,
                 context_budget_tokens: 100_000,
+                image_bytes: |_| 0,
             },
             &TestPrompt,
         );

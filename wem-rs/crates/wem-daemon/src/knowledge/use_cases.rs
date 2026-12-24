@@ -7,24 +7,16 @@ use wem_knowledge::editing::{self, BlockChange, OpError, Position};
 use wem_knowledge::index::{DocEntry, SearchHit};
 use wem_knowledge::tree::{BlockNode, DocTree};
 use wem_knowledge::workspace::{
-    AssetsPutResult, BlockLookup, DiscoveredWorkspace, DocumentSnapshot, Scan, discover,
+    AssetsPutResult, BlockLookup, DiscoveredWorkspace, DocumentSnapshot, discover,
 };
 
 use super::UseCaseError;
 use super::knowledge_event::KnowledgeEvent;
-use super::watch::announce_scan;
 use super::workspaces::{Knowledge, OpenWorkspace};
 
 /// 搜正文缺省回多少条：一屏结果十到二十条，五十条已经要翻好几屏，再多用户也翻不动。
 /// 给少了小仓库里搜到的全在屏外；真要更多由调用方传 limit，上限 SEARCH_LIMIT 兜
 const DEFAULT_SEARCH_LIMIT: usize = 50;
-
-/// 只认「不在知识库里的路径」的入口：被拒时说要走哪条路，因入口而异
-enum SingleFileAction {
-    OpenFile,
-    SaveFile,
-    Collect,
-}
 
 impl Knowledge {
     /// 按句柄要一个打开着的工作空间。句柄对不上是这个工作空间没有打开，
@@ -44,7 +36,7 @@ impl Knowledge {
     /// 打开一篇不在知识库里的文档：按路径读包，不查索引。落在任何打开着的知识库根里的
     /// 路径不收（见 refuse_in_workspace）。
     pub(crate) fn open_file(&self, path: &Path) -> Result<DocumentSnapshot, UseCaseError> {
-        self.refuse_in_workspace(path, SingleFileAction::OpenFile)?;
+        self.refuse_in_workspace(path)?;
         Ok(wem_knowledge::standalone::open(path)?)
     }
 
@@ -55,37 +47,8 @@ impl Knowledge {
         document: DocTree,
         version: &str,
     ) -> Result<DocumentSnapshot, UseCaseError> {
-        self.refuse_in_workspace(path, SingleFileAction::SaveFile)?;
+        self.refuse_in_workspace(path)?;
         Ok(wem_knowledge::standalone::save(path, document, version)?)
-    }
-
-    /// 收录一篇不在知识库里的文档：把文件移进一个工作空间的文件夹，扫一遍收进索引。
-    ///
-    /// 已经在任何一个打开着的知识库根里的文件不收：搬它只是把它从原处挪走。包打不开、
-    /// 树不合规则、块 ID 和目标索引撞了，也都是文件还在原处时拒（见 Workspace::collect）。
-    pub(crate) fn collect_document(
-        &self,
-        handle: &str,
-        folder: &str,
-        source: &Path,
-    ) -> Result<DocumentSnapshot, UseCaseError> {
-        self.refuse_in_workspace(source, SingleFileAction::Collect)?;
-        let opened = self.require(handle)?;
-        let (snapshot, scan) = opened.edit(
-            |workspace| -> Result<(DocumentSnapshot, Scan), UseCaseError> {
-                let (snapshot, path) = workspace.collect(folder, source)?;
-                // 收进来就扫一遍：不等监听的防抖，收录返回时它已经在索引里了。扫不动时
-                // 文件已经搬进来了：错误里得写清它现在在哪，不能只说一句失败
-                let scan = workspace.scan().map_err(|error| {
-                    UseCaseError::Internal(format!(
-                        "{path} 已经移进知识库，但没进索引（下一遍扫描会再收它）: {error}"
-                    ))
-                })?;
-                Ok((snapshot, scan))
-            },
-        )?;
-        announce_scan(scan, &self.events, handle);
-        Ok(snapshot)
     }
 
     /// 这个路径落在哪个打开着的知识库根里（不在任何一个里是 None）。
@@ -104,24 +67,15 @@ impl Knowledge {
         })
     }
 
-    /// 知识库里的文档不归单文件接口和收录管：库里那篇要带着句柄和版本号走文档接口（索引、
-    /// 块 ID 唯一、工作空间的锁都在那条路上）。走到这里多半是收录之后还开着的旧标签
-    fn refuse_in_workspace(
-        &self,
-        path: &Path,
-        action: SingleFileAction,
-    ) -> Result<(), UseCaseError> {
+    /// 知识库里的文档不归单文件接口管：库里那篇要带着句柄和版本号走文档接口（索引、
+    /// 块 ID 唯一、工作空间的锁都在那条路上）。走到这里多半是文件后来被移进了知识库，
+    /// 旧标签还开着
+    fn refuse_in_workspace(&self, path: &Path) -> Result<(), UseCaseError> {
         let Some(root) = self.containing_workspace(path) else {
             return Ok(());
         };
-        let next = match action {
-            SingleFileAction::OpenFile | SingleFileAction::SaveFile => {
-                "按文档接口（documents.get / blocks.*）处理它"
-            }
-            SingleFileAction::Collect => "不用再收录",
-        };
         Err(UseCaseError::BadRequest(format!(
-            "{} 已经在知识库 {} 里了，{next}",
+            "{} 已经在知识库 {} 里了，按文档接口（documents.get / blocks.*）处理它",
             path.display(),
             root.display()
         )))

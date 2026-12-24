@@ -1,8 +1,10 @@
 //! FileArtifactStore — 工具产物的会话数据目录布局
 //!
 //! 内核只产出「这条结果太大」的事实，这里决定存哪：
-//! `<sessions_root>/<owner>/tools/<uuid>.txt|.<ext>`。落盘与「这条路径是不是
-//! 落盘内容」共用这一处布局；sessions_root 由调用方传，这里不认识数据根
+//! `<sessions_root>/<owner>/tools/<uuid>.txt|.<ext>`，图片快照进
+//! `<sessions_root>/<owner>/images/<blake3>.<ext>`（内容寻址）。落盘与
+//! 「这条路径是不是落盘内容」共用这一处布局；sessions_root 由调用方传，
+//! 这里不认识数据根
 
 use std::path::{Path, PathBuf};
 
@@ -11,13 +13,16 @@ use wem_agent_core::model::vocabulary::ToolArtifactRef;
 
 pub struct FileArtifactStore {
     tools_dir: PathBuf,
+    images_dir: PathBuf,
 }
 
 impl FileArtifactStore {
     /// owner 是目录名：产品传会话 id，独立使用传自己的名字
     pub fn new(sessions_root: &Path, owner: &str) -> Self {
+        let owner_dir = sessions_root.join(owner);
         Self {
-            tools_dir: sessions_root.join(owner).join("tools"),
+            tools_dir: owner_dir.join("tools"),
+            images_dir: owner_dir.join("images"),
         }
     }
 
@@ -47,6 +52,27 @@ impl ArtifactStore for FileArtifactStore {
         let path = dir.join(format!("{}.{extension}", uuid::Uuid::new_v4()));
         tokio::fs::write(&path, bytes).await?;
         Ok(path)
+    }
+
+    /// 图片快照：内容哈希定名，同一份内容重读得到同一路径；已有就不重写
+    async fn put_image(&self, bytes: &[u8], extension: &str) -> Result<PathBuf, ArtifactError> {
+        tokio::fs::create_dir_all(&self.images_dir).await?;
+        let hash = blake3::hash(bytes).to_hex();
+        let path = self.images_dir.join(format!("{hash}.{extension}"));
+        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            return Ok(path);
+        }
+        match crate::agent::storage::write_atomic(&path, bytes) {
+            Ok(()) => Ok(path),
+            // 并发写同一份内容时另一个写者先改名成功：目标已存在且内容就是这份
+            Err(error) => {
+                if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                    Ok(path)
+                } else {
+                    Err(error.into())
+                }
+            }
+        }
     }
 
     /// 字面比较，不做 canonicalize：模型拿到的就是我们写下的绝对路径，原样回传
@@ -93,5 +119,23 @@ mod tests {
         assert_eq!(first.extension().unwrap(), "bin");
         assert!(store.is_artifact(&first));
         assert!(!store.is_artifact(Path::new("/elsewhere/bin")));
+    }
+
+    /// 图片快照落在 owner 的 images/ 下，按内容哈希命名，同图去重
+    #[tokio::test]
+    async fn image_snapshots_are_content_addressed_under_images_dir() {
+        let root = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = FileArtifactStore::new(root.path(), "session");
+
+        let first = store.put_image(b"png-bytes", "png").await.unwrap();
+        let again = store.put_image(b"png-bytes", "png").await.unwrap();
+        let other = store.put_image(b"other", "png").await.unwrap();
+
+        assert_eq!(first, again, "同内容返回同一快照路径");
+        assert_ne!(first, other);
+        assert!(first.starts_with(root.path().join("session").join("images")));
+        let name = first.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name, format!("{}.png", blake3::hash(b"png-bytes").to_hex()));
+        assert_eq!(tokio::fs::read(&first).await.unwrap(), b"png-bytes");
     }
 }

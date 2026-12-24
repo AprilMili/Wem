@@ -6,6 +6,7 @@
 //! ContextReport、ContextManagerConfig）在 agent::runtime。
 
 mod compaction_unit;
+mod image_budget;
 mod message_view;
 mod repeat_results;
 mod request_composer;
@@ -15,6 +16,7 @@ pub use compaction_unit::{
     compact_line_tokens, hot_boundary, hot_window_tokens, select_compact_split,
     summary_target_tokens,
 };
+pub use image_budget::limit_request_images;
 pub use message_view::{MessageFold, MessageView};
 pub use request_composer::{CompositionInput, compose};
 pub use usage_metering::{ContextUsage, estimate_tokens};

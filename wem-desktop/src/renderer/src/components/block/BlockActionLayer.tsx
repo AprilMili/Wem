@@ -9,7 +9,8 @@
  * 对话里两种选区并存，靠手势分：在文字上拖是浏览器自己的字符级选区，这层不管；按拖柄或 Shift+单击
  * 才是块级选中。在文字上按下（不带 Shift）时把块级选中清掉，让位给字符级。
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { ChevronRight, GripVertical } from 'lucide-react'
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { Button } from '@/components/ui/button'
@@ -24,6 +25,11 @@ export interface BlockActionItem {
   shortcut?: string
   /** 危险动作（删除）在菜单里标红 */
   danger?: boolean
+  /**
+   * 这一步现在做不做得了（有没有选中的文字、这块能不能格式化）。
+   * 在菜单打开时求值：返回 false 的项不画，子菜单里一项都不剩时整个子菜单也不画
+   */
+  when?: (block: BlockNodeView) => boolean
 }
 
 /** 一个动作：要么自己能跑，要么是按块算出来的子菜单（「转换为…」要看这块现在是什么） */
@@ -162,6 +168,7 @@ function ActionMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const label = block.type === 'heading' ? `H${headingLevel(block)}` : (BLOCK_TYPE_LABELS[block.type] ?? block.type)
+  const [pos, setPos] = useState(at)
 
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
@@ -180,43 +187,85 @@ function ActionMenu({
     }
   }, [onClose])
 
-  return (
+  // 量出菜单实际宽高再夹回视口：写死每行 56px 估高、宽 200px 在窄窗口会把右边的子菜单和底部几项顶出屏幕
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el === null) return
+    const rect = el.getBoundingClientRect()
+    const margin = 8
+    setPos({
+      x: Math.max(margin, Math.min(at.x, window.innerWidth - rect.width - margin)),
+      y: Math.max(margin, Math.min(at.y, window.innerHeight - rect.height - margin)),
+    })
+  }, [at, actions.length])
+
+  // 挂到 body：块的容器带 contain: layout，会成为 fixed 的包含块，菜单的视口坐标会被错当成相对块的坐标
+  return createPortal(
     <div
       ref={ref}
+      data-slot="block-action-menu"
       className="fixed z-50 bg-surface-raised border border-border-subtle rounded-lg shadow-md py-1 min-w-44"
-      style={{ left: Math.min(at.x, window.innerWidth - 200), top: Math.min(at.y, window.innerHeight - 56 * (actions.length + 1)) }}
+      style={{ left: pos.x, top: pos.y, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' }}
     >
       <div className="px-3 py-2 text-xs text-muted-foreground">
         <span className="font-medium text-foreground">{label}</span>
         <span className="ml-2 text-subtle-foreground">{block.id.slice(0, 8)}…</span>
       </div>
-      {actions.map((action) =>
-        action.items ? (
-          <SubMenu key={action.id} block={block} action={action} onClose={onClose} />
-        ) : (
-          <MenuItem key={action.id} action={action} block={block} onClose={onClose} />
-        ),
-      )}
-    </div>
+      {actions.map((action) => {
+        if (action.when !== undefined && !action.when(block)) return null
+        if (action.items === undefined) {
+          return <MenuItem key={action.id} action={action} block={block} onClose={onClose} />
+        }
+        const items = action.items(block).filter((item) => item.when?.(block) !== false)
+        if (items.length === 0) return null
+        return <SubMenu key={action.id} block={block} action={action} items={items} onClose={onClose} />
+      })}
+    </div>,
+    document.body,
   )
 }
 
 function SubMenu({
   block,
   action,
+  items,
   onClose,
 }: {
   block: BlockNodeView
   action: Extract<BlockAction, { items: (block: BlockNodeView) => BlockAction[] }>
+  items: BlockAction[]
   onClose: () => void
 }) {
   const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const triggerRef = useRef<HTMLDivElement>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
+  // 子菜单默认往右展开；贴到视口右边就翻到左边，别被裁掉（贴着触发行的边，不留缝，免得鼠标穿过空隙触发 mouseleave）
+  useLayoutEffect(() => {
+    if (!open) return
+    const trigger = triggerRef.current
+    const popup = popupRef.current
+    if (trigger === null || popup === null) return
+    const t = trigger.getBoundingClientRect()
+    const p = popup.getBoundingClientRect()
+    const margin = 8
+    const fitsRight = t.right + p.width <= window.innerWidth - margin
+    setPos({
+      left: fitsRight ? t.right : Math.max(margin, t.left - p.width),
+      top: Math.max(margin, Math.min(t.top - 4, window.innerHeight - p.height - margin)),
+    })
+  }, [open, items.length])
   return (
-    <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+    <div ref={triggerRef} className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
       <MenuItem action={action} block={block} onClose={onClose} hasSubmenu />
       {open && (
-        <div className="absolute left-full top-0 bg-surface-raised border border-border-subtle rounded-lg shadow-md py-1 min-w-36">
-          {action.items(block).map((item) => (
+        <div
+          ref={popupRef}
+          data-slot="block-action-submenu"
+          className="fixed z-50 bg-surface-raised border border-border-subtle rounded-lg shadow-md py-1 min-w-36"
+          style={pos === null ? { left: 0, top: 0, visibility: 'hidden' } : pos}
+        >
+          {items.map((item) => (
             <MenuItem key={item.id} action={item} block={block} onClose={onClose} />
           ))}
         </div>
@@ -242,6 +291,8 @@ function MenuItem({
   return (
     <Button
       variant="ghost"
+      // 不抢焦点与选区：编辑器里右键菜单点的格式要作用在刚才选中的文字上
+      onMouseDown={(event) => event.preventDefault()}
       className={`h-auto w-full justify-start gap-2 rounded-none px-3 py-2 text-sm font-normal ${
         action.danger ? 'text-danger hover:bg-danger/10 hover:text-danger' : 'text-foreground'
       }`}

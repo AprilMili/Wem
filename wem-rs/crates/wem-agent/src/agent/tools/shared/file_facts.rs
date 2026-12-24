@@ -28,7 +28,7 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
-    /// 整文件都看过：图片、整文件写、新建
+    /// 整文件都看过：整文件写、新建（图片不贴 file.seen）
     pub(crate) fn whole(version: impl Into<String>) -> Self {
         Self {
             version: version.into(),

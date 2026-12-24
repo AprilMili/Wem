@@ -31,6 +31,7 @@ impl ToolGate {
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
+        has_vision: bool,
     ) -> Option<ToolCallOutcome> {
         // 取消已到：不必再挂一次审批（挂出来也没人等到），调用不跑
         if self.cancel.is_cancelled() {
@@ -117,8 +118,15 @@ impl ToolGate {
             footprint: call.footprint.clone(),
         };
         Some(
-            self.run_cleared(&cleared, context, tool_set, working_dir, scope_id)
-                .await,
+            self.run_cleared(
+                &cleared,
+                context,
+                tool_set,
+                working_dir,
+                scope_id,
+                has_vision,
+            )
+            .await,
         )
     }
 }

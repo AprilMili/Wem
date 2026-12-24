@@ -99,8 +99,6 @@ pub enum WorkspaceError {
     NotInitialized { path: PathBuf },
     #[error(transparent)]
     Missing(#[from] MissingDocument),
-    #[error("文档 {doc_id} 已经在知识库里（{path}），不用再收")]
-    AlreadyCollected { doc_id: String, path: String },
     #[error(transparent)]
     BlockConflict(#[from] crate::index::BlockConflict),
     #[error("把 {from} 移进 {to} 失败: {source}")]

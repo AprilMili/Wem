@@ -29,6 +29,9 @@ pub struct ToolIdent {
 
 pub struct ToolEnv {
     pub working_dir: PathBuf,
+    /// 当前步模型是否接受图片输入（ModelCapabilities.input.image）：
+    /// read_file 据此分流 Image 块与文字摘要
+    pub has_vision: bool,
     /// 轮级令牌（用户中断 / 主 agent 让出时取消——只停当前这轮的工具调用）
     pub cancel: CancellationToken,
     /// 作用域级令牌（业务销毁整个作用域时取消——长任务随之终止，轮级中断不带走它们）

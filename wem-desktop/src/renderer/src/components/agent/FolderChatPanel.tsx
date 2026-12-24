@@ -11,7 +11,6 @@ import { useAgentStore } from '@/stores/agentStore'
 import { useModelStore } from '@/stores/modelStore'
 import { useFolderStore } from '@/stores/folderStore'
 import { newChatInCurrentFolder } from '@/lib/newChat'
-import { fileBaseName } from '@/lib/paths'
 import { isElectron } from '@/api/fs'
 import { Button } from '@/components/ui/button'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
@@ -141,7 +140,6 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
     <ChatView
       ctx={ctx}
       variant="folder"
-      header={<SessionTitle tabKey={tabKey} />}
       models={models}
       model={model}
       thinking={thinking}
@@ -165,17 +163,3 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
 }
 
 const EMPTY_TASKS: RosterEntryView[] = []
-
-/** 会话页头部：只有当前对话的标题。切换、新建都在侧边栏的对话列表，这里不再放一份 */
-function SessionTitle({ tabKey }: { tabKey: string }) {
-  const sessionId = useAgentStore((s) => s.chats[tabKey]?.ctx.sessionId ?? null)
-  const session = useAgentStore((s) => s.sessions.find((candidate) => candidate.id === sessionId))
-  const pendingFolder = useAgentStore((s) => s.chats[tabKey]?.pendingFolder ?? null)
-  // 还没有标题（刚点的新建）时显示归属的文件夹：已建会话看它的，空白对话看点名要归的那个
-  const folderName = session?.folder ?? pendingFolder
-  return (
-    <div className="flex min-w-0 flex-1 items-center px-2 py-1 text-sm">
-      <span className="truncate">{session?.title || (folderName ? `对话 · ${fileBaseName(folderName)}` : '对话')}</span>
-    </div>
-  )
-}

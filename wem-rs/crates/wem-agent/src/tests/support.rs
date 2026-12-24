@@ -286,6 +286,7 @@ pub(crate) fn test_ctx_with_inbox(
         },
         env: ToolEnv {
             working_dir: working_dir.to_path_buf(),
+            has_vision: true,
             cancel: tokio_util::sync::CancellationToken::new(),
             scope_cancel: tokio_util::sync::CancellationToken::new(),
             context_used: 0,

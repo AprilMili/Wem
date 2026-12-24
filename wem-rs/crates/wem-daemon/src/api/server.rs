@@ -1,11 +1,11 @@
-//! axum 路由与应用装配：health、assets、/ws 升级，外加 daemon 服务的启动与退休。
+//! axum 路由与应用装配：health、assets、/file、/ws 升级，外加 daemon 服务的启动与退休。
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -43,6 +43,7 @@ fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> R
 
     Router::new()
         .route("/api/v1/health", get(health))
+        .route("/file", get(super::file::file))
         .merge(asset_routes)
         .merge(ws_routes)
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
@@ -66,8 +67,13 @@ async fn health() -> Json<serde_json::Value> {
 /// 不占工作空间的锁：编辑器里每张图都来这里取一次，不该排在一个正在改文档的人后面。
 async fn asset(
     State(knowledge): State<Arc<Knowledge>>,
+    headers: HeaderMap,
     Path((workspace, doc_id, asset_id)): Path<(String, String, String)>,
 ) -> Response {
+    let cors = match check_origin(&headers) {
+        Ok(cors) => cors,
+        Err(()) => return (StatusCode::FORBIDDEN, "origin not allowed").into_response(),
+    };
     // 读资源是同步文件与 sqlite：挪到阻塞线程，不占 async worker
     let loaded = blocking(move || {
         knowledge
@@ -75,14 +81,72 @@ async fn asset(
             .map_err(AppError::from)
     })
     .await;
-    match loaded {
+    let response = match loaded {
         Ok((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
         Err(AppError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
         Err(other) => {
             tracing::warn!(%other, "读资源失败");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
+    };
+    with_cors(response, cors)
+}
+
+/// HTTP 端点的来源闸门（/file 与 /assets 共用这一份）。
+///
+/// 不带 Origin 的请求放行、不加 CORS 头：`<img>`、`<iframe>` 导航和本机工具都不带它。
+/// 带了 Origin 的只放行本机来源——回环 http(s)（Electron 开发期的 vite 源、纯浏览器
+/// 调试）、file://（Electron 生产页）、null（file:// 页与沙箱 iframe 发 fetch 时的
+/// 序列化形式）；外部网页发来的一律 403，挡的是拿用户的浏览器当跳板读本机文件。
+///
+/// 放行的回环 http(s) 来源交回 Some(origin)，由调用方回写 Access-Control-Allow-Origin
+/// （开发期渲染页在 vite 端口、daemon 在另一个端口，跨源取字节要它）。null / file://
+/// 不回写：Electron 的 file:// 页 fetch 回环不需要它，回写 null 反而让任意沙箱页都能读。
+pub(super) fn check_origin(headers: &HeaderMap) -> Result<Option<String>, ()> {
+    let Some(value) = headers.get(header::ORIGIN) else {
+        return Ok(None);
+    };
+    let Ok(origin) = value.to_str() else {
+        return Err(());
+    };
+    if origin == "null" {
+        return Ok(None);
     }
+    let Ok(url) = url::Url::parse(origin) else {
+        return Err(());
+    };
+    if url.scheme() == "file" {
+        return Ok(None);
+    }
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(());
+    }
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(host)) => host.is_loopback(),
+        Some(url::Host::Ipv6(host)) => host.is_loopback(),
+        _ => false,
+    };
+    if loopback {
+        Ok(Some(origin.to_string()))
+    } else {
+        Err(())
+    }
+}
+
+/// 放行的回环来源回写成 CORS 回应；没有来源（None）原样交回
+pub(super) fn with_cors(mut response: Response, cors: Option<String>) -> Response {
+    if let Some(origin) = cors
+        && let Ok(value) = HeaderValue::from_str(&origin)
+    {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        response
+            .headers_mut()
+            .append(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    response
 }
 
 /// 一个在服务的 daemon：绑到的地址、连接注册表与停机开关。
@@ -252,6 +316,7 @@ mod tests {
 
         let response = asset(
             State(knowledge.clone()),
+            HeaderMap::new(),
             Path((workspace.clone(), doc_id.clone(), asset_id.clone())),
         )
         .await;
@@ -268,12 +333,14 @@ mod tests {
 
         let missing = asset(
             State(knowledge.clone()),
+            HeaderMap::new(),
             Path((workspace.clone(), doc_id.clone(), "0".repeat(32))),
         )
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND, "没有这个资源");
         let odd = asset(
             State(knowledge.clone()),
+            HeaderMap::new(),
             Path((workspace, doc_id, "不是资源 ID".to_string())),
         )
         .await;
@@ -284,6 +351,7 @@ mod tests {
         );
         let closed = asset(
             State(knowledge),
+            HeaderMap::new(),
             Path(("s99".to_string(), "d".to_string(), "0".repeat(32))),
         )
         .await;
@@ -291,6 +359,66 @@ mod tests {
             closed.status(),
             StatusCode::NOT_FOUND,
             "工作空间没有打开也是找不到"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_asset_only_answers_loopback_or_local_origins() {
+        let (_root, knowledge, workspace, doc_id, asset_id) = knowledge_with_asset().await;
+        let route = (workspace, doc_id, asset_id);
+        let origin = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, HeaderValue::from_str(value).unwrap());
+            headers
+        };
+
+        let local = asset(
+            State(knowledge.clone()),
+            origin("http://127.0.0.1:5173"),
+            Path(route.clone()),
+        )
+        .await;
+        assert_eq!(local.status(), StatusCode::OK, "回环来源放行");
+        assert_eq!(
+            local
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "http://127.0.0.1:5173",
+            "放行的回环来源回写 CORS 回应"
+        );
+        let desktop = asset(
+            State(knowledge.clone()),
+            origin("file://"),
+            Path(route.clone()),
+        )
+        .await;
+        assert_eq!(desktop.status(), StatusCode::OK, "Electron 生产页放行");
+        assert_eq!(
+            desktop.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            None,
+            "file:// 不回写 Access-Control-Allow-Origin"
+        );
+        let evil = asset(
+            State(knowledge.clone()),
+            origin("https://evil.example"),
+            Path(route.clone()),
+        )
+        .await;
+        assert_eq!(
+            evil.status(),
+            StatusCode::FORBIDDEN,
+            "外部网页带 Origin 一律拒绝"
+        );
+        let opaque = asset(State(knowledge), origin("null"), Path(route)).await;
+        assert_eq!(
+            opaque.status(),
+            StatusCode::OK,
+            "null 来源放行但不回写 CORS 头"
+        );
+        assert_eq!(
+            opaque.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            None
         );
     }
 

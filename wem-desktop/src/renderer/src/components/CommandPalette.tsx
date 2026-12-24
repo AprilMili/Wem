@@ -5,11 +5,13 @@
  * 命令可以是异步的（新建文档、打开最近会话）：失败时面板不关，底下给一行原因，可以再试。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FilePlus, FileText, Loader2, MessagesSquare, Search, Sparkles } from 'lucide-react'
+import { FilePlus, FileText, Loader2, MessagesSquare, Search, Sparkles, SquareTerminal } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
 import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useFolderStore } from '@/stores/folderStore'
+import { isTerminalAvailable, openTerminalTab } from '@/components/terminal/openTerminalTab'
 import { openLatestChat } from '@/lib/newChat'
 import { clampSelection, filterByLabel, stepSelection } from '@/lib/commandList'
 import { Button } from '@/components/ui/button'
@@ -68,6 +70,7 @@ export function CommandPalette({
   const openTab = useWindowStore((s) => s.openTab)
   const workspace = useWorkspaceStore((s) => s.current)
   const workspaceRoot = useWorkspaceStore((s) => s.root)
+  const folder = useFolderStore((s) => s.dir)
 
   // 列出来的文档和它们所在的工作空间；换工作空间后旧的那份不显示
   const [docList, setDocList] = useState<{ workspace: string | null; docs: DocumentSummary[] }>({
@@ -172,6 +175,22 @@ export function CommandPalette({
     const builtIn: Command[] = workspace
       ? [{ id: 'new-doc', label: '新建文档', icon: FilePlus, action: () => handleCreateDoc(workspace) }]
       : []
+    // 终端要一个工作台文件夹（cwd）；没有工作台不列，纯浏览器调试没有终端桥也不列
+    const terminalCmds: Command[] =
+      folder !== null && isTerminalAvailable()
+        ? [
+            {
+              id: 'new-terminal',
+              label: '终端：在工作台新建',
+              icon: SquareTerminal,
+              hint: '终端',
+              action: async () => {
+                await openTerminalTab()
+                onClose()
+              },
+            },
+          ]
+        : []
     const docCmds: Command[] = workspace
       ? docs.map((d) => ({
           id: `doc-${d.doc_id}`,
@@ -181,8 +200,8 @@ export function CommandPalette({
           hint: '文档',
         }))
       : []
-    return [...builtIn, ...chatCmds, ...docCmds]
-  }, [workspace, docs, handleCreateDoc, handleOpenDoc, openTab, onClose])
+    return [...builtIn, ...chatCmds, ...terminalCmds, ...docCmds]
+  }, [workspace, folder, docs, handleCreateDoc, handleOpenDoc, openTab, onClose])
 
   const filtered = useMemo(() => filterByLabel(commands, query), [commands, query])
 
@@ -271,8 +290,9 @@ export function CommandPalette({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        {/* 搜索输入 */}
-        <div className="flex items-center gap-2 px-3 py-2">
+        {/* 搜索输入：焦点环画在整行上（focus-within）。输入框去了边框、占满这一行，环只包输入框会贴着文字；
+            面板 overflow-hidden 裁掉外扩，所以用 ring-inset，环贴面板内沿走 */}
+        <div className="flex items-center gap-2 px-3 py-2 focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
           <Input
             ref={inputRef}

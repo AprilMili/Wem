@@ -13,6 +13,7 @@ use wem_agent::agent::events::{AgentUpdate, LoopPhase};
 use wem_agent_core::agent::runtime::ContextReport;
 use wem_agent_core::model::vocabulary::Usage;
 use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent, PhaseView, UsageReport};
+use wem_protocol::wire::agent::files::FsChangeNotification;
 use wem_protocol::wire::agent::session::AgentErrorNotification;
 use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
@@ -311,6 +312,15 @@ async fn broadcast<T: serde::Serialize>(
     }
 }
 
+/// 文件树写操作的结果广播给所有连接：只报经 fs.create / fs.rename / fs.delete
+/// 做的改动，不监听磁盘——外部改动由客户端刷新树时自己发现。
+pub(crate) async fn broadcast_fs_changed(
+    connections: &DashMap<usize, WsSink>,
+    notification: &FsChangeNotification,
+) {
+    broadcast(connections, notifications::FS_CHANGED, notification).await;
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::sync::mpsc;
@@ -538,6 +548,66 @@ mod tests {
         assert!(
             !notification.roster.main_agent.id.is_empty(),
             "全量含主 agent 行"
+        );
+    }
+
+    /// fs.changed 的线上形状：method 是协议常量，params 只带 path / kind，
+    /// old_path 只在改名时出现
+    #[tokio::test]
+    async fn fs_changed_broadcast_carries_path_kind_and_old_path_only_when_renamed() {
+        use dashmap::DashMap;
+        use wem_protocol::wire::agent::files::{FsChangeKind, FsChangeNotification};
+
+        let connections = DashMap::new();
+        let (sink, mut outbox) = mpsc::channel(4);
+        connections.insert(1, sink);
+
+        super::broadcast_fs_changed(
+            &connections,
+            &FsChangeNotification {
+                path: "L:/proj/b.txt".into(),
+                kind: FsChangeKind::Renamed,
+                old_path: Some("L:/proj/a.txt".into()),
+            },
+        )
+        .await;
+
+        let axum::extract::ws::Message::Text(text) = outbox.recv().await.expect("应有一帧")
+        else {
+            panic!("应为文本帧");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).expect("JSON 帧");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": wem_protocol::wire::rpc::notifications::FS_CHANGED,
+                "params": {
+                    "path": "L:/proj/b.txt",
+                    "kind": "renamed",
+                    "old_path": "L:/proj/a.txt",
+                },
+            })
+        );
+
+        super::broadcast_fs_changed(
+            &connections,
+            &FsChangeNotification {
+                path: "L:/proj/c.txt".into(),
+                kind: FsChangeKind::Deleted,
+                old_path: None,
+            },
+        )
+        .await;
+        let axum::extract::ws::Message::Text(text) = outbox.recv().await.expect("应有一帧")
+        else {
+            panic!("应为文本帧");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).expect("JSON 帧");
+        assert_eq!(
+            value["params"],
+            serde_json::json!({ "path": "L:/proj/c.txt", "kind": "deleted" }),
+            "非改名不带 old_path: {value}"
         );
     }
 }

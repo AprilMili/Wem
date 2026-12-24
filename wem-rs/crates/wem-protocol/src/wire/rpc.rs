@@ -75,7 +75,6 @@ pub mod methods {
     pub const DOCUMENTS_RENAME: &str = "documents.rename";
     pub const DOCUMENTS_OPEN_FILE: &str = "documents.open_file";
     pub const DOCUMENTS_SAVE_FILE: &str = "documents.save_file";
-    pub const DOCUMENTS_COLLECT: &str = "documents.collect";
 
     pub const FOLDERS_CREATE: &str = "folders.create";
     pub const FOLDERS_DELETE: &str = "folders.delete";
@@ -110,14 +109,20 @@ pub mod methods {
     /// 客户端不自己跑 git
     pub const FOLDER_INFO: &str = "folder.info";
 
-    // ─── 文件系统只读视图（fs.*）─────────────────────────────────
-    // 桌面端本地文件树与代码预览的数据源。三条都只读，没有写入接口；
-    // 路径要过权限门（与 read_file 工具同一套规则），越界与敏感路径一律拒。
+    // ─── 文件树（fs.*）───────────────────────────────────────────
+    // 桌面端本地文件树与代码预览的数据源：三条读视图加三条写操作。
+    // 路径要过权限门（read_file / write_file 工具同一套规则），越界与敏感路径一律拒。
 
     pub const FS_LIST: &str = "fs.list";
     pub const FS_READ: &str = "fs.read";
-    /// 唯一的写入口：按版本写（expected_version=null 只许新建）
+    /// 按版本写单个文件（expected_version=null 只许新建）
     pub const FS_WRITE: &str = "fs.write";
+    /// 新建一个空文件或一层文件夹；目标已存在就撞名拒绝，不覆盖
+    pub const FS_CREATE: &str = "fs.create";
+    /// 移动或改名文件 / 文件夹（含跨目录）；目标已存在就撞名拒绝，不覆盖
+    pub const FS_RENAME: &str = "fs.rename";
+    /// 把文件 / 文件夹送进系统回收站；根目录与用户主目录拒绝
+    pub const FS_DELETE: &str = "fs.delete";
 
     // ─── daemon 自身状态（daemon.*）──────────────────────────────
 
@@ -171,7 +176,6 @@ pub mod methods {
         DOCUMENTS_RENAME,
         DOCUMENTS_OPEN_FILE,
         DOCUMENTS_SAVE_FILE,
-        DOCUMENTS_COLLECT,
         FOLDERS_CREATE,
         FOLDERS_DELETE,
         BLOCKS_INSERT,
@@ -194,6 +198,9 @@ pub mod methods {
         FS_LIST,
         FS_READ,
         FS_WRITE,
+        FS_CREATE,
+        FS_RENAME,
+        FS_DELETE,
         DAEMON_ACTIVITY,
     ];
 }
@@ -214,6 +221,9 @@ pub mod notifications {
     /// 对不上。
     pub const DOCUMENT_CHANGED: &str = "document.changed";
     pub const DOCUMENT_DELETED: &str = "document.deleted";
+    /// 文件树变更：经 fs.create / fs.rename / fs.delete 做的改动，广播给所有连接。
+    /// 只报经 RPC 做的手脚，不监听磁盘——外部改动由客户端刷新树时自己发现
+    pub const FS_CHANGED: &str = "fs.changed";
 
     /// 全部通知名（一致性测试用）
     pub const ALL: &[&str] = &[
@@ -222,6 +232,7 @@ pub mod notifications {
         SESSION_METADATA,
         DOCUMENT_CHANGED,
         DOCUMENT_DELETED,
+        FS_CHANGED,
     ];
 }
 

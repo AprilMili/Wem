@@ -10,9 +10,13 @@ use crate::agent::message::{AgentMessage, MessageKind};
 use crate::agent::runtime::{CompactStatus, ContextEntry, ModelContext, UsageSample, UsageSamples};
 use crate::model::vocabulary::ContentBlock;
 
-/// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
-/// tile 制，典型截图 1000+ token）
-const IMAGE_TOKENS: u32 = 1000;
+/// 图片长边折算上限：Anthropic 视觉输入把长边超过 1568 的图折到 1568 计费
+const IMAGE_LONG_EDGE: u32 = 1568;
+/// Anthropic 图片 token 口径：宽 × 高 / 750（OpenAI high-detail 分块后的量级
+/// 与它接近）；这里只做预算预判，不做计费
+const IMAGE_TOKENS_PER_PIXEL_DIVISOR: u32 = 750;
+/// 没有尺寸的老记录的兜底：按典型截图 1568×1176 折算（1568×1176/750）
+const IMAGE_TOKENS: u32 = IMAGE_LONG_EDGE * 1176 / IMAGE_TOKENS_PER_PIXEL_DIVISOR;
 const USAGE_SAMPLE_CAPACITY: usize = 64;
 const RECENT_USAGE_SAMPLE_LIMIT: usize = 20;
 
@@ -216,7 +220,9 @@ pub(crate) fn estimate_message_tokens(message: &AgentMessage) -> u32 {
                 for sub in content {
                     match sub {
                         ContentBlock::Text { text } => total += estimate_text_tokens(text),
-                        ContentBlock::Image { .. } => total += IMAGE_TOKENS,
+                        ContentBlock::Image { width, height, .. } => {
+                            total += estimate_image_tokens(*width, *height);
+                        }
                         _ => {}
                     }
                 }
@@ -224,9 +230,9 @@ pub(crate) fn estimate_message_tokens(message: &AgentMessage) -> u32 {
                     total += estimate_text_tokens(&artifact.model_reference());
                 }
             }
-            // 图片按张粗估：Anthropic (宽×高)/750、OpenAI 512px tile 制，
-            // 典型截图量级 1000+ token；此处只做预算预判，不做计费
-            ContentBlock::Image { .. } => total += IMAGE_TOKENS,
+            ContentBlock::Image { width, height, .. } => {
+                total += estimate_image_tokens(*width, *height);
+            }
             // 两侧完整定义都按工具声明同一把尺子估；None 档实际不发送这些定义，
             // 偏保守高估（宁可提前压缩）
             ContentBlock::ToolChange { added, removed } => {
@@ -242,8 +248,29 @@ pub fn estimate_tokens(messages: &[AgentMessage]) -> u32 {
     messages.iter().map(estimate_message_tokens).sum()
 }
 
+/// 单张图片的 token 估算：有尺寸按宽×高/750，长边超 1568 先等比折到 1568；
+/// 没有尺寸（老记录）退回典型截图常量
+fn estimate_image_tokens(width: Option<u32>, height: Option<u32>) -> u32 {
+    let (Some(width), Some(height)) = (width, height) else {
+        return IMAGE_TOKENS;
+    };
+    if width == 0 || height == 0 {
+        return IMAGE_TOKENS;
+    }
+    let (mut width, mut height) = (u64::from(width), u64::from(height));
+    let long = width.max(height);
+    if long > u64::from(IMAGE_LONG_EDGE) {
+        let scale = f64::from(IMAGE_LONG_EDGE) / long as f64;
+        width = ((width as f64 * scale).round() as u64).max(1);
+        height = ((height as f64 * scale).round() as u64).max(1);
+    }
+    let tokens = width * height / u64::from(IMAGE_TOKENS_PER_PIXEL_DIVISOR);
+    (tokens as u32).max(1)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::estimate_message_tokens;
     use super::{
         AgentMessage, CompactStatus, ContextEntry, ContextUsage, MessageKind, ModelContext,
         RECENT_USAGE_SAMPLE_LIMIT,
@@ -251,6 +278,7 @@ mod tests {
     use crate::agent::estimate::{estimate_text_tokens, estimate_tool, estimate_tools};
     use crate::agent::tools::{AgentToolSet, ToolRegistry};
     use crate::model::ToolDef;
+    use crate::model::vocabulary::ContentBlock;
 
     /// 只关心条目的测试上下文：空 system、空工具面（两项估算都为 0）
     fn context_of(entries: Vec<ContextEntry>) -> ModelContext {
@@ -384,5 +412,56 @@ mod tests {
         let snapshot = usage.snapshot(1_000, CompactStatus::Idle);
         assert_eq!(snapshot.messages_tokens, expected);
         assert_eq!(snapshot.by_kind, vec![(MessageKind::Notice, expected)]);
+    }
+
+    /// 带尺寸的图按宽×高/750 估算；长边超 1568 先等比折算；无尺寸退回 1568×1176 常量
+    #[test]
+    fn image_tokens_follow_dimensions_and_clamp_to_long_edge() {
+        let dimensions = |width, height| {
+            estimate_message_tokens(&AgentMessage::user_blocks(vec![ContentBlock::Image {
+                path: "shot.png".into(),
+                width,
+                height,
+            }]))
+        };
+        assert_eq!(
+            dimensions(Some(800), Some(600)),
+            640,
+            "800×600 → 480000/750"
+        );
+        assert_eq!(
+            dimensions(Some(3136), Some(2352)),
+            dimensions(Some(1568), Some(1176)),
+            "长边超 1568 先折到 1568×1176"
+        );
+        let expected_constant = 1568 * 1176 / 750;
+        assert_eq!(dimensions(None, None), expected_constant, "无尺寸退常量");
+        assert_eq!(
+            dimensions(Some(1568), Some(1176)),
+            expected_constant,
+            "典型截图与常量同值"
+        );
+    }
+
+    /// 工具结果里的图片子块与消息顶层图片走同一个公式
+    #[test]
+    fn tool_result_image_subblocks_use_the_same_estimate() {
+        let text_tokens = estimate_text_tokens("ok");
+        let message = AgentMessage::tool_results(vec![ContentBlock::ToolResult {
+            tool_use_id: "t1".into(),
+            content: vec![
+                ContentBlock::Text { text: "ok".into() },
+                ContentBlock::Image {
+                    path: "shot.png".into(),
+                    width: Some(800),
+                    height: Some(600),
+                },
+            ],
+            is_error: false,
+            artifact: None,
+            task_id: None,
+            tags: Vec::new(),
+        }]);
+        assert_eq!(estimate_message_tokens(&message), text_tokens + 640);
     }
 }

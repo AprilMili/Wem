@@ -3,9 +3,10 @@
  */
 
 import { BrowserWindow, Menu } from 'electron'
-import type { Input, Point } from 'electron'
+import type { ContextMenuParams, Input, Point } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
-import type { MenuKind } from '../shared/ipcChannels'
+import type { EditableContextMenuEntry, MenuKind } from '../shared/ipcChannels'
+import { editableContextMenu, editableContextMenuTemplate } from './editableContextMenu'
 import { appMenuTemplate, darwinApplicationMenuTemplate, pcMenuShortcut, windowMenuTemplate } from './menuTemplate'
 import type { MenuHandlers } from './menuTemplate'
 import { toggleMaximize } from './windowState'
@@ -22,11 +23,17 @@ export interface Menus {
   popup(window: BrowserWindow, kind: MenuKind, at?: Point): Promise<void>
   /** 没有应用菜单的平台，主进程能力的那几组快捷键在这里接（挂在 webContents 的 before-input-event 上） */
   interceptShortcut(event: { preventDefault(): void }, input: Input, window: BrowserWindow): void
+  /** 可编辑目标上右键：弹系统剪贴板菜单；不可编辑目标不弹（那些面由界面自己的 ContextMenu 画） */
+  attachEditableContextMenu(window: BrowserWindow): void
+  /** 只读的测试钩子：最近一次可编辑目标上弹出的菜单条目，没有写入能力 */
+  lastEditableMenu(): EditableContextMenuEntry[] | null
 }
 
 const isMac = process.platform === 'darwin'
 
 export function createMenus(hooks: MenuHooks): Menus {
+  let lastEditable: EditableContextMenuEntry[] | null = null
+
   /** 动作落到哪个窗口：弹出菜单就是它自己，应用菜单是当前聚焦的那个 */
   const handlersFor = (target: () => BrowserWindow | null): MenuHandlers => ({
     sendAction: (action) => target()?.webContents.send(IPC_CHANNELS.menuOnAction, action),
@@ -82,6 +89,17 @@ export function createMenus(hooks: MenuHooks): Menus {
           window.setFullScreen(!window.isFullScreen())
           break
       }
+    },
+    attachEditableContextMenu(window) {
+      window.webContents.on('context-menu', (_event, params: ContextMenuParams) => {
+        const entries = editableContextMenu(params)
+        if (entries === null) return
+        lastEditable = entries
+        Menu.buildFromTemplate(editableContextMenuTemplate(entries)).popup({ window })
+      })
+    },
+    lastEditableMenu() {
+      return lastEditable
     },
   }
 }

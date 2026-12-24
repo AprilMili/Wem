@@ -137,19 +137,23 @@ export async function reloadPage(page: Page): Promise<void> {
 export async function openDocInUi(page: Page, title: string, expectBlocks: number): Promise<number> {
   // 后台页的 requestAnimationFrame 是停着的，靠 rAF 轮询的等待永远等不到：先把这一页拉到前台
   await page.bringToFront()
+  // 文档树的行是 role=treeitem 的 div，名字在 aria-label 上
   await page.waitForFunction(
-    (title) => [...document.querySelectorAll('button')].some((b) => b.textContent?.trim() === title),
+    (title) =>
+      [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].some(
+        (row) => row.getAttribute('aria-label') === title && row.getBoundingClientRect().width > 0,
+      ),
     { timeout: WAIT_MS },
     title,
   )
   await page.evaluate(ensureKnowledgeListOpen)
   await page.evaluate((title) => {
     window.__wemOpenAt = performance.now()
-    const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent?.trim() === title,
+    const row = [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(
+      (item) => item.getAttribute('aria-label') === title && item.getBoundingClientRect().width > 0,
     )
-    if (button === undefined) throw new Error(`知识库列表里没有「${title}」`)
-    button.click()
+    if (row === undefined) throw new Error(`知识库列表里没有「${title}」`)
+    row.click()
   }, title)
   try {
     await page.waitForFunction(editorReady, { timeout: WAIT_MS }, title, expectBlocks)

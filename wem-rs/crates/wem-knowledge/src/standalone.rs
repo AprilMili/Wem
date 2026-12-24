@@ -53,16 +53,15 @@ pub fn open(path: &Path) -> Result<DocumentSnapshot, StandaloneError> {
 ///
 /// expected_version 是调用方读到的版本号，必带：文件此后被别人改过（版本对不上），这次
 /// 保存被拒绝，文件不动。版本核对挡住跨进程的静默覆盖（别的编辑器、另一个 daemon）；
-/// 同一进程里同一路径的并发保存与知识库收录由按路径的锁串行（见 path_locks）。树要先
-/// 过一遍规则：结构要合法，每个块要符合它的类型。
+/// 同一进程里同一路径的并发保存由按路径的锁串行（见 path_locks）。树要先过一遍规则：
+/// 结构要合法，每个块要符合它的类型。
 pub fn save(
     path: &Path,
     tree: DocTree,
     expected_version: &str,
 ) -> Result<DocumentSnapshot, StandaloneError> {
     // 读版本、核对、写回要串成一段：两次并发保存各自读到同一个版本、都能过核对，
-    // 后写的那一份把先写的静默盖掉。收录同一个源文件也拿这把锁：它删源时，这一次
-    // 保存要么还没开始（之后按 Missing / 旧版本拒绝），要么已经写完落盘
+    // 后写的那一份把先写的静默盖掉
     let lock = crate::path_locks::lock_for(path);
     let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut package = load(path)?;

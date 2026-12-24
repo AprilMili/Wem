@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 /// server.info 返回、客户端连接时对比——语义版本不一致说明两端协议对不上。
 ///
 /// 2：`workspaces.open` 改成只打开已初始化的文件夹（没初始化回 -32004），初始化归
-/// `workspaces.init`；同时新增 workspaces.discover、documents.open_file/save_file/collect、
+/// `workspaces.init`；同时新增 workspaces.discover、documents.open_file/save_file、
 /// blocks.insert_many。按 1 连上来的旧客户端会把没初始化的文件夹当成已打开，新客户端也
 /// 调不到新方法
-pub const PROTOCOL_VERSION: u32 = 2;
+/// 3：删除 documents.collect；知识库只靠移动文件进出
+pub const PROTOCOL_VERSION: u32 = 3;
 
 // ─── 错误码（JSON-RPC 2.0 标准码 + 业务扩展段 -32xxx）──────────
 

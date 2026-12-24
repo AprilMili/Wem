@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Plus, Trash2, Save, Loader2, Mic } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -129,6 +130,9 @@ export function AudioSettings() {
       <SettingsPanelHeader title="语音">
         {!loading && (
           <>
+            <Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={addProvider}>
+              <Plus /> 添加 API 服务
+            </Button>
             {dirty && !saving && <span className="text-xs text-muted-foreground">有未保存的修改</span>}
             <Button onClick={() => void handleSave()} disabled={saving} size="sm" className="gap-2">
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
@@ -192,10 +196,6 @@ export function AudioSettings() {
               onRemove={() => removeProvider(idx)}
             />
           ))}
-
-          <Button variant="outline" size="sm" onClick={addProvider}>
-            <Plus /> 添加 API 服务
-          </Button>
         </div>
       )}
     </div>
@@ -218,29 +218,31 @@ function AudioProviderCard({
 
   return (
     <div className="space-y-3 rounded-md bg-muted/30 p-3">
-      <div className="flex items-center justify-between gap-3">
-        <Button
-          type="button"
-          variant={isDefault ? 'secondary' : 'ghost'}
-          size="xs"
-          onClick={onSetDefault}
-          disabled={!canDefault}
-          aria-pressed={isDefault}
-          title={canDefault ? '作为默认语音服务' : '先填 ID 才能设为默认'}
-        >
-          {isDefault ? '默认' : '设为默认'}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={onRemove}
-          title="删除这个语音服务"
-          aria-label="删除这个语音服务"
-          className="text-muted-foreground hover:text-danger"
-        >
-          <Trash2 className="h-4 w-4" />
-        </Button>
+      <div className="flex items-center justify-between gap-2">
+        <p className="min-w-0 truncate text-xs font-medium text-foreground">
+          {provider.id.trim() || '（未填 ID）'}
+        </p>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant={isDefault ? 'secondary' : 'ghost'}
+            size="xs"
+            onClick={onSetDefault}
+            disabled={!canDefault}
+            aria-pressed={isDefault}
+            title={canDefault ? '作为默认语音服务' : '先填 ID 才能设为默认'}
+          >
+            {isDefault ? '默认' : '设为默认'}
+          </Button>
+          <IconButton
+            aria-label="删除这个语音服务"
+            title="删除这个语音服务"
+            onClick={onRemove}
+            className="hover:text-danger"
+          >
+            <Trash2 aria-hidden="true" />
+          </IconButton>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3">

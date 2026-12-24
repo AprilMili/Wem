@@ -10,7 +10,8 @@
  * 一屏量这几样（读数只报事实，越线的才进问题榜）：
  *   对比度     可见文本节点的前景/背景对比度，含透明度合成；正文线 4.5:1、大字线 3:1
  *   溢出裁切   scrollWidth > clientWidth 的元素（分被裁、可滚、溢出可见三种）与省略号截断的文本
- *   焦点       Tab 走查：每一站有没有看得见的焦点环（outline 或 box-shadow）
+ *   焦点       Tab 走查：每一站有没有看得见的焦点环（outline 或 box-shadow）；标签条与命令面板输入框
+ *              另走一组严格判据（影子带非零长度且不透明，环画在 focus-within 容器上也算，ring-0 的透明影子不算）
  *   弹层焦点   打开时焦点在不在弹层内、Tab 会不会漏出去、Esc 关掉后是不是还原到打开它的那个控件
  *   对齐       并排栏的 top 差（齐不齐）、列表项左右 padding（两侧一样不一样）
  *   颜色与按钮 一屏几种文字颜色、几个主操作按钮
@@ -236,7 +237,12 @@ interface FocusState {
   selector: string
   outline: string
   boxShadow: string
+  /** 宽判据：有 box-shadow（不是 none）或 outline 带宽度；Tab 走查与问题榜用这条 */
   visible: boolean
+  /** 严判据：自己或往上两级的 box-shadow 至少一层带非零长度、颜色不透明（容器上的 focus-within 环也算）；ring-0 的零长透明层不算 */
+  ring: boolean
+  /** 焦点环画在谁身上：self / parent / grandparent，没画出来是空串 */
+  ringHost: string
 }
 
 interface FocusProbe {
@@ -853,7 +859,29 @@ function probeFocus(containerSelector: string | null): FocusProbe {
   const outlineStyle = style?.outlineStyle ?? ''
   const outlineWidth = Number.parseFloat(style?.outlineWidth ?? '0')
   const boxShadow = style?.boxShadow ?? ''
+  /** box-shadow 真的画出来了：至少一层带非零长度、颜色不透明 */
+  const paints = (shadow: string): boolean => {
+    if (shadow === '' || shadow === 'none') return false
+    return shadow.split(/,(?![^(]*\))/).some((layer) => {
+      const lengths = layer.match(/-?[\d.]+px/g) ?? []
+      if (!lengths.some((value) => Number.parseFloat(value) > 0)) return false
+      // rgba() 的第四项、oklch() / color() 的 / alpha：0 就是看不见
+      const rgba = layer.match(/rgba?\([^)]*,\s*([\d.]+)\s*\)/)
+      if (rgba !== null) return Number.parseFloat(rgba[1]) > 0
+      const alpha = layer.match(/\/\s*([\d.]+)%?\s*\)/)
+      return alpha === null || Number.parseFloat(alpha[1]) > 0
+    })
+  }
   const visible = style !== null && (boxShadow !== 'none' || (outlineStyle !== 'none' && outlineWidth > 0))
+  // 焦点环落在谁身上：自己和往上两级里第一个 box-shadow 真画出来的——命令面板这类把环画在 focus-within 容器上
+  const ringHosts = ['self', 'parent', 'grandparent']
+  let ringHost = ''
+  for (let el: HTMLElement | null = active, up = 0; el !== null && up < ringHosts.length; up++, el = el.parentElement) {
+    if (paints(up === 0 ? boxShadow : getComputedStyle(el).boxShadow)) {
+      ringHost = ringHosts[up] ?? ''
+      break
+    }
+  }
   const parts: string[] = []
   let node: Element | null = active
   for (let depth = 0; node !== null && node !== document.body && depth < 4; depth++) {
@@ -877,8 +905,10 @@ function probeFocus(containerSelector: string | null): FocusProbe {
       text: (active?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 32),
       selector: parts.join(' > ').slice(0, 180),
       outline: `${outlineStyle} ${outlineWidth}px`,
-      boxShadow: boxShadow.slice(0, 80),
+      boxShadow: boxShadow.slice(0, 160),
       visible,
+      ring: ringHost !== '',
+      ringHost,
     },
     insideContainer: container === null || active === null ? null : container.contains(active),
   }
@@ -922,14 +952,11 @@ function clickFirst(query: ClickQuery): { ok: boolean; hint: string } {
 
 /**
  * 等左侧边栏的会话列表出来，点第一条。不认 title（它是会话标题，可能空），认结构：
- * 侧栏头一格是「个人空间／文件夹选择器 + 收起钮」，下一格的内容里 `ul > li > button` 就是会话行。
+ * 侧栏头一格是「个人空间／文件夹选择器」，下一格的内容里 `ul > li > button` 就是会话行。
  */
 function clickFirstSessionRow(): { ok: boolean; hint: string } {
-  const collapse = [...document.querySelectorAll('button')].find(
-    (button) => (button.getAttribute('title') ?? '') === '收起侧边栏',
-  )
-  if (collapse === undefined) return { ok: false, hint: '左侧边栏没开：找不到「收起侧边栏」按钮' }
-  const header = collapse.parentElement
+  const header = document.querySelector<HTMLElement>('[data-sidebar="left"] > div > :first-child')
+  if (header === null) return { ok: false, hint: '左侧边栏没开：找不到侧栏头部' }
   const row = header?.nextElementSibling?.querySelector('ul li button')
   if (!(row instanceof HTMLElement)) return { ok: false, hint: '侧边栏列表里还没有会话行' }
   row.click()
@@ -947,6 +974,22 @@ const PALETTE = 'div.fixed.inset-0.z-50'
  */
 function railButton(label: string, hint = '展开侧边栏'): string {
   return `button[title="${label}"], button[title="${label}（${hint}）"]`
+}
+
+/** 切到活动栏的某一项：当前项再点一下是折叠，所以只在它不是当前项时才点 */
+async function ensureRailView(w: Wem, label: string): Promise<void> {
+  await w.page.waitForFunction(
+    (label: string) => {
+      const button = [...document.querySelectorAll<HTMLElement>('button')].find(
+        (candidate) => (candidate.getAttribute('title') ?? '').startsWith(label),
+      )
+      if (button === undefined) return false
+      if (button.getAttribute('aria-current') !== 'page') button.click()
+      return true
+    },
+    { timeout: WAIT_MS },
+    label,
+  )
 }
 
 /** 关键容器：并排栏（rows）与列表项（lists）各取几处，读数里逐条报 */
@@ -1027,6 +1070,47 @@ async function tabWalk(w: Wem, steps: number): Promise<FocusStop[]> {
     stops.push({ step, ...probe.active })
     if (probe.active.tag === '' || probe.active.tag === 'body' || probe.active.tag === 'html') break
   }
+  return stops
+}
+
+/**
+ * 标签条的焦点环：激活标签 → 它的关闭钮 →「全部标签」触发器 → 菜单打开后落到的行，逐站用键盘走到，
+ * 按 probeFocus 的严判据（ring）判有环：标签静止态那圈 1px 内环、ring-0 的零长透明影子都不算。
+ * 站号从 101 起，跟 tabWalk 的站分开，报告里一眼认得出是标签条这一组。
+ */
+async function tabStripFocusWalk(w: Wem): Promise<FocusStop[]> {
+  await w.page.bringToFront()
+  const stops: FocusStop[] = []
+  const record = async (step: number): Promise<void> => {
+    // 标签这些钮带 transition：焦点环随 box-shadow 一起淡入（120ms），不等过渡跑完量到的是起始的透明影子
+    await waitForAnimations(w)
+    const probe = await w.page.evaluate(probeFocus, null)
+    stops.push({ step, ...probe.active, visible: probe.active.ring })
+  }
+  // 起点不靠上一次焦点记着：在标题栏第一个钮上坐定，Tab 的顺序由此往下
+  await w.page.evaluate(() => {
+    document.querySelector<HTMLElement>('button[title="菜单"]')?.focus()
+  })
+  let reachedTab = false
+  for (let step = 1; step <= 40 && !reachedTab; step++) {
+    await w.page.keyboard.press('Tab')
+    reachedTab = await w.page.evaluate(() => document.activeElement?.getAttribute('role') === 'tab')
+  }
+  if (!reachedTab) throw new Error('Tab 走不到激活标签：标签条没法按键盘进')
+  await record(101) // 激活标签
+  await w.page.keyboard.press('Tab')
+  await record(102) // 激活标签里的关闭钮
+  await w.page.keyboard.press('Tab')
+  await record(103) // 「全部标签」触发器
+  await w.page.keyboard.press('Enter')
+  await w.page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'menuitemradio', {
+    timeout: WAIT_MS,
+  })
+  await record(104) // 菜单打开后落到的激活行
+  await w.page.keyboard.press('Escape')
+  await w.page.waitForFunction(() => document.querySelector('[role="menu"][aria-label="全部标签"]') === null, {
+    timeout: WAIT_MS,
+  })
   return stops
 }
 
@@ -1599,14 +1683,17 @@ await withWem(async (w) => {
   //   vite 第一次遇到 monaco 依赖会重新优化并整页重载，放在最前面，重来的代价最小） ───
   let codeFileOpened = false
   for (let attempt = 1; attempt <= 3 && !codeFileOpened; attempt++) {
-    await click(w, { selector: railButton('工作台'), titleIncludes: '工作台' })
+    await ensureRailView(w, '工作台')
     await ensureRightSidebarOpen(w)
-    await click(w, { selector: 'button', textEquals: 'src' })
+    await click(w, { selector: '[role="treeitem"]', textEquals: 'src' })
     await w.page.waitForFunction(
-      () => [...document.querySelectorAll('button')].some((b) => (b.textContent ?? '').trim() === 'paths.ts'),
+      () =>
+        [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].some(
+          (row) => (row.textContent ?? '').trim() === 'paths.ts',
+        ),
       { timeout: WAIT_MS },
     )
-    await click(w, { selector: 'button', textEquals: 'index.ts' })
+    await click(w, { selector: '[role="treeitem"]', textEquals: 'index.ts' })
     codeFileOpened = await w.page
       .waitForFunction(() => document.querySelector('.monaco-editor .view-lines') !== null, { timeout: 60_000 })
       .then(() => true)
@@ -1618,7 +1705,18 @@ await withWem(async (w) => {
     rows: [SIDEBAR_HEADER, TAB_STRIP],
     lists: [LIST_ROW],
   })
-  workbenchShot.focus = await tabWalk(w, 10)
+  // 10 站只走到「全部标签」；放宽到 16 站，标签条之后的面板控件也走进去；标签条另按严判据走一组
+  const tabStops = await tabWalk(w, 16)
+  const tabStripStops = await tabStripFocusWalk(w)
+  workbenchShot.focus = [...tabStops, ...tabStripStops]
+  workbenchShot.notes.push(
+    `标签条焦点环（严格判据，影子非零长度且不透明）：${tabStripStops
+      .map(
+        (stop) =>
+          `#${stop.step} ${stop.title === '' ? stop.text : stop.title} ${stop.visible ? '有环' : '没环'}${stop.visible ? '' : `（shadow ${stop.boxShadow.slice(0, 60)}）`}`,
+      )
+      .join(' ｜ ')}`,
+  )
   workbenchScreen.shots.push(workbenchShot)
   console.log(`[ui-audit] 三、工作台 ${workbenchShot.file}`)
 
@@ -1681,7 +1779,7 @@ await withWem(async (w) => {
   // ─── 四之二：有库树（工作台知识库区：左侧栏上半段，逐库展开） ───
   //  工作台里的知识库挂在左侧 WorkspaceKnowledgeSection，不再走右侧栏的切换器；
   //  没折过的库默认展开，所以切到工作台后树自己就在那儿
-  await click(w, { selector: railButton('工作台'), titleIncludes: '工作台' })
+  await ensureRailView(w, '工作台')
   await w.page.waitForFunction(() => document.body.innerText.includes('周会记录'), { timeout: WAIT_MS })
   const treeShot = await shoot(w, 'ui-audit-06-kb-tree', '有库树', { rows: [SIDEBAR_HEADER, TAB_STRIP], lists: [LIST_ROW] })
   treeShot.focus = await tabWalk(w, 8)
@@ -1690,13 +1788,11 @@ await withWem(async (w) => {
 
   // ─── 二、一段对话：工具卡、审批卡、系统提示 ───
   await click(w, { selector: railButton('知识库', '展开右侧边栏'), titleIncludes: '知识库' })
-  await click(w, { selector: railButton('个人空间'), titleIncludes: '个人空间' })
+  await ensureRailView(w, '个人空间')
   await w.page.waitForFunction(
     () => {
-      const collapse = [...document.querySelectorAll('button')].find(
-        (button) => (button.getAttribute('title') ?? '') === '收起侧边栏',
-      )
-      return collapse?.parentElement?.nextElementSibling?.querySelector('ul li button') != null
+      const header = document.querySelector('[data-sidebar="left"] > div > :first-child')
+      return header?.nextElementSibling?.querySelector('ul li button') != null
     },
     { timeout: WAIT_MS },
   )
@@ -1791,6 +1887,11 @@ await withWem(async (w) => {
     `面板打开时焦点在面板内：${paletteOpened.insideContainer}（落在 ${paletteOpened.active.tag}「${paletteOpened.active.text}」）`,
   )
   paletteShot.focus = await tabWalk(w, 5)
+  // 输入框自己 ring-0（搜索行是面板主角，环不贴着文字），焦点环画在它的 focus-within 容器上：按严判据另记一站
+  paletteShot.focus.push({ step: 101, ...paletteOpened.active, visible: paletteOpened.active.ring })
+  paletteShot.notes.push(
+    `输入框焦点环（严格判据，环可落在 focus-within 容器上）：${paletteOpened.active.ring ? `有环，落在 ${paletteOpened.active.ringHost}` : '没环'}`,
+  )
   const paletteAfterTabs = await w.page.evaluate(probeFocus, PALETTE)
   paletteShot.notes.push(`Tab 5 次后焦点仍在面板内：${paletteAfterTabs.insideContainer}`)
   await w.page.keyboard.press('Escape')

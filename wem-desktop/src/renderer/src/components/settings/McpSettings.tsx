@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Plus, Trash2, Save, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -167,6 +168,9 @@ export function McpSettings() {
       <SettingsPanelHeader title="MCP">
         {!loading && (
           <>
+            <Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={addRow}>
+              <Plus /> 添加 MCP server
+            </Button>
             {dirty && !saving && <span className="text-xs text-muted-foreground">有未保存的修改</span>}
             <Button onClick={() => void handleSave()} disabled={saving} size="sm" className="gap-2">
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
@@ -200,15 +204,6 @@ export function McpSettings() {
               onRemove={() => removeRow(idx)}
             />
           ))}
-
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full text-xs text-muted-foreground"
-            onClick={addRow}
-          >
-            <Plus /> 添加 MCP server
-          </Button>
         </div>
       )}
     </div>
@@ -239,16 +234,9 @@ function ServerCard({
           <span className="font-medium text-foreground">{row.name.trim() || '（未命名）'}</span>
           <span className="text-muted-foreground"> · {row.kind === 'http' ? 'HTTP' : 'stdio'} · {shape}</span>
         </p>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={onRemove}
-          title="删除此 server"
-          className="shrink-0 text-muted-foreground hover:text-danger"
-        >
-          <Trash2 /> 删除
-        </Button>
+        <IconButton aria-label="删除此 server" title="删除此 server" onClick={onRemove} className="shrink-0 hover:text-danger">
+          <Trash2 aria-hidden="true" />
+        </IconButton>
       </div>
       {failure !== undefined && failure !== '' && (
         <p className="text-xs text-danger select-text">最近失败：{failure}</p>
@@ -301,7 +289,16 @@ function ServerCard({
           </div>
 
           <div className="space-y-2">
-            <Label className="text-xs">参数</Label>
+            <div className="flex items-center justify-between">
+              <Label className="text-xs">参数</Label>
+              <IconButton
+                aria-label="添加参数"
+                title="添加参数"
+                onClick={() => onChange({ args: [...row.args, ''] })}
+              >
+                <Plus aria-hidden="true" />
+              </IconButton>
+            </div>
             {row.args.map((arg, i) => (
               <div key={i} className="flex items-center gap-2">
                 <Input
@@ -326,25 +323,24 @@ function ServerCard({
                 </Button>
               </div>
             ))}
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => onChange({ args: [...row.args, ''] })}
-              className="text-muted-foreground"
-            >
-              <Plus /> 添加参数
-            </Button>
           </div>
 
           <div className="space-y-2">
-            <Label className="text-xs">环境变量</Label>
+            <div className="flex items-center justify-between">
+              <Label className="text-xs">环境变量</Label>
+              <IconButton
+                aria-label="添加环境变量"
+                title="添加环境变量"
+                onClick={() => onChange({ env: [...row.env, ['', '']] })}
+              >
+                <Plus aria-hidden="true" />
+              </IconButton>
+            </div>
             <KeyValueRows
               rows={row.env}
               onChange={(env) => onChange({ env })}
               keyPlaceholder="GITHUB_TOKEN"
               valuePlaceholder="${GITHUB_TOKEN}"
-              addLabel="添加环境变量"
             />
             <p className="text-xs text-muted-foreground">
               值可写 ${'{VAR}'} 取环境变量，建连接时才展开；*** 开头 = 已保存（未修改）
@@ -366,13 +362,21 @@ function ServerCard({
           </div>
 
           <div className="space-y-2">
-            <Label className="text-xs">请求头</Label>
+            <div className="flex items-center justify-between">
+              <Label className="text-xs">请求头</Label>
+              <IconButton
+                aria-label="添加请求头"
+                title="添加请求头"
+                onClick={() => onChange({ headers: [...row.headers, ['', '']] })}
+              >
+                <Plus aria-hidden="true" />
+              </IconButton>
+            </div>
             <KeyValueRows
               rows={row.headers}
               onChange={(headers) => onChange({ headers })}
               keyPlaceholder="Authorization"
               valuePlaceholder="Bearer ${MCP_TOKEN}"
-              addLabel="添加请求头"
             />
             <p className="text-xs text-muted-foreground">
               鉴权头写在这里；值可写 ${'{VAR}'} 取环境变量，明文 token 不必落盘；*** 开头 = 已保存（未修改）
@@ -387,13 +391,12 @@ function ServerCard({
 // ─── 键值行（环境变量 / 请求头共用）────────────────────────────
 
 function KeyValueRows({
-  rows, onChange, keyPlaceholder, valuePlaceholder, addLabel,
+  rows, onChange, keyPlaceholder, valuePlaceholder,
 }: {
   rows: Array<[string, string]>
   onChange: (rows: Array<[string, string]>) => void
   keyPlaceholder: string
   valuePlaceholder: string
-  addLabel: string
 }) {
   return (
     <div className="space-y-2">
@@ -430,15 +433,6 @@ function KeyValueRows({
           </Button>
         </div>
       ))}
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        onClick={() => onChange([...rows, ['', '']])}
-        className="text-muted-foreground"
-      >
-        <Plus /> {addLabel}
-      </Button>
     </div>
   )
 }

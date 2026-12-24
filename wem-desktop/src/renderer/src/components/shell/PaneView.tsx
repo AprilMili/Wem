@@ -38,12 +38,19 @@ import { canSplit, isPaneNode, paneOfTab, type PaneNode, type SplitDirection } f
 import type { LayoutTab } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { newChatInCurrentFolder } from '@/lib/newChat'
+import { isTerminalAvailable, openTerminalTab } from '@/components/terminal/openTerminalTab'
+import { useFolderStore } from '@/stores/folderStore'
 import { Button } from '@/components/ui/button'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { EmptyState } from '@/components/ui/empty-state'
+import { revealFolderInFileTree } from '@/components/files/FileTree'
+import { relativeSegments } from '@/lib/paths'
 import { TabContent } from './TabContent'
+import { TabNewMenu } from './TabNewMenu'
 import { TabOverflowMenu } from './TabOverflowMenu'
 import { TAB_ICONS, useTabState } from './tabMeta'
-import { closeTabWithConfirm } from './closeTab'
+import { closeTabWithConfirm, closeTabsWithConfirm } from './closeTab'
+import { TabContextMenuContent, TabStripContextMenuContent, type TabMenuHandlers } from './tabContextMenu'
 
 /** 标签拖动的数据类型：只认自家标签 */
 const TAB_DRAG_TYPE = 'application/x-wem-tab'
@@ -112,6 +119,10 @@ export function PaneView({ pane }: { pane: PaneNode }) {
   const tabs = pane.tabs.map((tabId) => panes.tabs[tabId]).filter((tab) => tab !== undefined)
   const activeTab = pane.activeTabId === null ? null : (panes.tabs[pane.activeTabId] ?? null)
   const isActivePane = panes.activePaneId === pane.id
+  const folder = useFolderStore((s) => s.dir)
+  const terminalAvailable = isTerminalAvailable()
+  const terminalDisabled = folder === null || !terminalAvailable
+  const terminalDisabledHint = folder === null ? '先打开工作台' : '只在桌面端可用'
 
   const updateEdges = useCallback((): void => {
     const container = strip.current
@@ -270,6 +281,48 @@ export function PaneView({ pane }: { pane: PaneNode }) {
     newChatInCurrentFolder()
   }
 
+  /** 标签条「+」菜单的新建终端：在这个窗格里开；没有工作台时菜单项已禁用 */
+  const openNewTerminal = (): void => {
+    focusPane(pane.id)
+    void openTerminalTab().catch((cause: unknown) => {
+      console.warn('[terminal] 新建终端失败：', cause)
+    })
+  }
+
+  /** 关完一批标签后焦点落到窗格剩下的激活标签；窗格空了交给空态主按钮 */
+  const focusAfterClose = (): void => {
+    const after = useWindowStore.getState().panes.nodes[pane.id]
+    if (isPaneNode(after) && after.activeTabId !== null) focusTabElement(after.activeTabId)
+    else if (isPaneNode(after) && after.tabs.length === 0) setFocusEmpty(true)
+  }
+
+  const closeMany = (subset: LayoutTab[]): void => {
+    if (subset.length === 0) return
+    if (!closeTabsWithConfirm(subset)) return
+    focusAfterClose()
+  }
+
+  /** 标签右键菜单的四个关闭范围（只在这个窗格里） */
+  const menuHandlers: TabMenuHandlers = {
+    close: requestClose,
+    closeOthers: (tab) => {
+      // 留下来的那一条成为激活标签：关完其它之后焦点和视线都落在它上面
+      useWindowStore.getState().focusTab(tab.id)
+      closeMany(tabs.filter((candidate) => candidate.id !== tab.id))
+    },
+    closeRight: (tab) => {
+      const index = tabs.findIndex((candidate) => candidate.id === tab.id)
+      if (index >= 0) closeMany(tabs.slice(index + 1))
+    },
+    closeAll: () => closeMany(tabs),
+    reveal: (tab) => {
+      if (tab.filePath === undefined || folder === null) return
+      // 和面包屑点文件夹同一条路：切到文件视图、在树里展开到它并滚到可见
+      useWindowStore.getState().setSidebarView('files')
+      revealFolderInFileTree(folder, tab.filePath)
+    },
+  }
+
   // 落点高亮：拆分是那半边一块半透明区（告诉你松手会在这儿长出新窗格），并入是整个窗格描边，
   // 插入是标签栏染色 + 插入位前一道竖线
   const overlayTarget = dropTarget !== null && dropTarget.kind !== 'insert' ? dropTarget : null
@@ -338,69 +391,97 @@ export function PaneView({ pane }: { pane: PaneNode }) {
       onDrop={onDrop}
       className={`relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background ${isActivePane ? '' : 'text-muted-foreground'}`}
     >
-      <div
-        ref={tabBar}
-        role="tablist"
-        aria-label="打开的标签"
-        aria-orientation="horizontal"
-        onWheel={onStripWheel}
-        onKeyDown={onStripKeyDown}
-        className={`flex h-10 shrink-0 items-center gap-2 px-2 transition-colors ${
-          insertAt !== null ? 'bg-accent/60' : 'bg-surface'
-        }`}
-      >
-        <div className="relative flex h-7 min-w-0 flex-1 items-center">
-          <div
-            ref={strip}
-            onScroll={updateEdges}
-            className="scrollbar-none flex h-7 min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden"
-          >
-            {tabs.map((tab) => (
-              <TabButton
-                key={tab.id}
-                ref={tab.id === pane.activeTabId ? activeElement : undefined}
-                tab={tab}
-                active={tab.id === pane.activeTabId}
-                activeFocused={isActivePane}
-                dragging={tab.id === draggingTabId}
-                insertBefore={insertAt !== null && insertAt === positionAmongOthers(tab.id)}
-                onActivate={() => focusTab(tab.id)}
-                onClose={() => requestClose(tab)}
-                onMouseDown={(event) => onTabMouseDown(event, tab)}
-                onDragStart={setDraggingTab}
-                onDragEnd={() => setDraggingTab(null)}
-              />
-            ))}
-            {/* 插入位在末尾：最后一个标签后面一道竖线。标签栏能横向滚，线跟着内容走，所以不绝对定位 */}
-            {insertAt !== null && insertAt === othersCount && (
-              <span
+      {/* 标签条空白处也能右键：标签自己的菜单（内层触发器）会拦下事件，落不到这里 */}
+      <ContextMenu>
+        <ContextMenuTrigger
+          render={
+            <div
+              ref={tabBar}
+              role="tablist"
+              aria-label="打开的标签"
+              aria-orientation="horizontal"
+              onWheel={onStripWheel}
+              onKeyDown={onStripKeyDown}
+              className={`flex h-10 shrink-0 items-center gap-2 px-2 transition-colors ${
+                insertAt !== null ? 'bg-accent/60' : 'bg-surface'
+              }`}
+            />
+          }
+        >
+          <div className="relative flex h-7 min-w-0 flex-1 items-center">
+            <div
+              ref={strip}
+              onScroll={updateEdges}
+              className="scrollbar-none flex h-7 min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden"
+            >
+              {tabs.map((tab, index) => (
+                <TabButton
+                  key={tab.id}
+                  ref={tab.id === pane.activeTabId ? activeElement : undefined}
+                  tab={tab}
+                  active={tab.id === pane.activeTabId}
+                  activeFocused={isActivePane}
+                  dragging={tab.id === draggingTabId}
+                  insertBefore={insertAt !== null && insertAt === positionAmongOthers(tab.id)}
+                  canCloseOthers={tabs.length > 1}
+                  canCloseRight={index < tabs.length - 1}
+                  canReveal={
+                    folder !== null &&
+                    tab.filePath !== undefined &&
+                    relativeSegments(folder, tab.filePath) !== null
+                  }
+                  menu={menuHandlers}
+                  onActivate={() => focusTab(tab.id)}
+                  onClose={() => requestClose(tab)}
+                  onMouseDown={(event) => onTabMouseDown(event, tab)}
+                  onDragStart={setDraggingTab}
+                  onDragEnd={() => setDraggingTab(null)}
+                />
+              ))}
+              {/* 插入位在末尾：最后一个标签后面一道竖线。标签栏能横向滚，线跟着内容走，所以不绝对定位 */}
+              {insertAt !== null && insertAt === othersCount && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none h-5 w-0.5 shrink-0 self-center rounded-full bg-primary"
+                />
+              )}
+            </div>
+            {scrollEdges.left && (
+              <div
                 aria-hidden="true"
-                className="pointer-events-none h-5 w-0.5 shrink-0 self-center rounded-full bg-primary"
+                className="pointer-events-none absolute inset-y-0 left-0 w-5 bg-linear-to-r from-surface to-transparent"
+              />
+            )}
+            {scrollEdges.right && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-linear-to-l from-surface to-transparent"
               />
             )}
           </div>
-          {scrollEdges.left && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 left-0 w-5 bg-linear-to-r from-surface to-transparent"
-            />
-          )}
-          {scrollEdges.right && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-linear-to-l from-surface to-transparent"
-            />
-          )}
-        </div>
-        <TabOverflowMenu
-          tabs={tabs}
-          activeTabId={pane.activeTabId}
-          onSelect={(tabId) => {
-            focusTab(tabId)
-            focusTabElement(tabId)
-          }}
+          <TabOverflowMenu
+            tabs={tabs}
+            activeTabId={pane.activeTabId}
+            onSelect={(tabId) => {
+              focusTab(tabId)
+              focusTabElement(tabId)
+            }}
+          />
+          <TabNewMenu
+            terminalDisabled={terminalDisabled}
+            terminalDisabledHint={terminalDisabledHint}
+            onNewChat={openNewChat}
+            onNewTerminal={openNewTerminal}
+          />
+        </ContextMenuTrigger>
+        <TabStripContextMenuContent
+          onNewChat={openNewChat}
+          onNewTerminal={openNewTerminal}
+          terminalDisabled={terminalDisabled}
+          terminalDisabledHint={terminalDisabledHint}
+          onCloseAll={() => closeMany(tabs)}
         />
-      </div>
+      </ContextMenu>
 
       {/* 内容区是纵向 flex：h-full 的面板（对话、代码）与 flex-1 的面板（编辑器的停靠层）都能填满，不靠内容撑高度 */}
       {activeTab !== null ? (
@@ -415,6 +496,8 @@ export function PaneView({ pane }: { pane: PaneNode }) {
   )
 }
 
+// 焦点环走 ring（box-shadow）：同一元素上的 outline-none 在 Tailwind 4 会把 --tw-outline-style 置成 none，
+// focus-visible:outline-2 画不出来（ui-audit 实测 outline-style: none）；button.tsx 的 ring 写法已验证生效
 const TabButton = forwardRef<HTMLDivElement, {
   tab: LayoutTab
   active: boolean
@@ -423,13 +506,23 @@ const TabButton = forwardRef<HTMLDivElement, {
   dragging: boolean
   /** 拖到这个标签前松手会插在这儿：左侧 -3px 一道 2×20 的竖线 */
   insertBefore: boolean
+  /** 右键菜单：「关闭其它」有没有对象 */
+  canCloseOthers: boolean
+  /** 右键菜单：「关闭右侧」有没有对象 */
+  canCloseRight: boolean
+  /** 右键菜单：「在文件树中定位」画不画（文件标签且路径在当前工作台里） */
+  canReveal: boolean
+  menu: TabMenuHandlers
   onActivate: () => void
   onClose: () => void
   onMouseDown(event: MouseEvent<HTMLElement>): void
   onDragStart(tabId: string): void
   onDragEnd(): void
 }>(function TabButton(
-  { tab, active, activeFocused, dragging, insertBefore, onActivate, onClose, onMouseDown, onDragStart, onDragEnd },
+  {
+    tab, active, activeFocused, dragging, insertBefore, canCloseOthers, canCloseRight, canReveal, menu,
+    onActivate, onClose, onMouseDown, onDragStart, onDragEnd,
+  },
   ref,
 ) {
   const { dirty, running } = useTabState(tab)
@@ -439,74 +532,87 @@ const TabButton = forwardRef<HTMLDivElement, {
   const stateAria = `${dirty ? '，未保存' : ''}${running ? '，运行中' : ''}`
   const Icon = TAB_ICONS[tab.kind]
   return (
-    <div
-      ref={ref}
-      draggable
-      role="tab"
-      data-tab-id={tab.id}
-      aria-selected={active}
-      aria-label={`${tab.title}${stateAria}`}
-      tabIndex={active ? 0 : -1}
-      onKeyDown={(event) => {
-        // 关闭钮上的回车是它自己的（别被当成「激活标签」拦下来）
-        if (event.target !== event.currentTarget) return
-        if (event.key !== 'Enter' && event.key !== ' ') return
-        event.preventDefault()
-        onActivate()
-      }}
-      onDragStart={(event) => {
-        event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id)
-        event.dataTransfer.effectAllowed = 'move'
-        onDragStart(tab.id)
-      }}
-      onDragEnd={onDragEnd}
-      onClick={onActivate}
-      onMouseDown={onMouseDown}
-      title={`${tab.title}${stateTitle}（拖到别的窗格可以搬过去，拖到窗格边缘可以拆分）`}
-      className={`group relative flex h-7 min-w-24 max-w-52 shrink-0 cursor-grab select-none items-center gap-1 rounded-md pl-2 pr-1 text-sm outline-none transition active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring ${
-        dragging ? 'opacity-40' : ''
-      } ${
-        active
-          ? `bg-background font-semibold ring-1 ring-inset ring-border-subtle ${
-              activeFocused ? 'text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
-            }`
-          : 'font-medium text-muted-foreground hover:bg-accent hover:text-foreground'
-      }`}
-    >
-      {insertBefore && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1 bottom-1 w-0.5 rounded-full bg-primary"
-          style={{ left: '-3px' }}
-        />
-      )}
-      <Icon className="size-4 shrink-0" />
-      {(dirty || running) && (
-        <span
-          aria-hidden="true"
-          className={`size-1.5 shrink-0 rounded-full ${dirty ? 'bg-warning' : 'bg-primary'}`}
-        />
-      )}
-      <span className="min-w-0 truncate text-left">{tab.title}</span>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        tabIndex={active ? 0 : -1}
-        aria-label={`关闭：${tab.title}`}
-        title="关闭标签"
-        onClick={(event) => {
-          event.stopPropagation()
-          onClose()
-        }}
-        onMouseDown={(event) => event.stopPropagation()}
-        className={`size-5 shrink-0 rounded-sm p-0 text-muted-foreground outline-none transition hover:bg-foreground/10 hover:text-foreground focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-ring ${
-          activeHit
-            ? 'pointer-events-auto opacity-100'
-            : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'
-        }`}
+    <ContextMenu>
+      <ContextMenuTrigger
+        ref={ref}
+        render={
+          <div
+            draggable
+            role="tab"
+            data-tab-id={tab.id}
+            aria-selected={active}
+            aria-label={`${tab.title}${stateAria}`}
+            tabIndex={active ? 0 : -1}
+            onKeyDown={(event) => {
+              // 关闭钮上的回车是它自己的（别被当成「激活标签」拦下来）
+              if (event.target !== event.currentTarget) return
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              onActivate()
+            }}
+            onDragStart={(event) => {
+              event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id)
+              event.dataTransfer.effectAllowed = 'move'
+              onDragStart(tab.id)
+            }}
+            onDragEnd={onDragEnd}
+            onClick={onActivate}
+            onMouseDown={onMouseDown}
+            title={`${tab.title}${stateTitle}（拖到别的窗格可以搬过去，拖到窗格边缘可以拆分）`}
+            className={`group relative flex h-7 min-w-24 max-w-52 shrink-0 cursor-grab select-none items-center gap-1 rounded-md pl-2 pr-1 text-sm outline-none transition active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-ring ${
+              dragging ? 'opacity-40' : ''
+            } ${
+              active
+                ? `bg-background font-semibold ring-1 ring-inset ring-border-subtle ${
+                    activeFocused ? 'text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  }`
+                : 'font-medium text-muted-foreground hover:bg-accent hover:text-foreground'
+            }`}
+          />
+        }
       >
-        <X className="size-3" aria-hidden="true" />
-      </Button>
-    </div>
+        {insertBefore && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 bottom-1 w-0.5 rounded-full bg-primary"
+            style={{ left: '-3px' }}
+          />
+        )}
+        <Icon className="size-4 shrink-0" />
+        {(dirty || running) && (
+          <span
+            aria-hidden="true"
+            className={`size-1.5 shrink-0 rounded-full ${dirty ? 'bg-warning' : 'bg-primary'}`}
+          />
+        )}
+        <span className="min-w-0 truncate text-left">{tab.title}</span>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          tabIndex={active ? 0 : -1}
+          aria-label={`关闭：${tab.title}`}
+          title="关闭标签"
+          onClick={(event) => {
+            event.stopPropagation()
+            onClose()
+          }}
+          onMouseDown={(event) => event.stopPropagation()}
+          className={`size-5 shrink-0 rounded-sm p-0 text-muted-foreground outline-none transition hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ${
+            activeHit
+              ? 'pointer-events-auto opacity-100'
+              : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'
+          }`}
+        >
+          <X className="size-3" aria-hidden="true" />
+        </Button>
+      </ContextMenuTrigger>
+      <TabContextMenuContent
+        tab={tab}
+        canCloseOthers={canCloseOthers}
+        canCloseRight={canCloseRight}
+        canReveal={canReveal}
+        handlers={menu}
+      />
+    </ContextMenu>
   )
 })

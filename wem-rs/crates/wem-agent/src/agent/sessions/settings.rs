@@ -42,7 +42,7 @@ impl Default for SessionSettings {
     fn default() -> Self {
         Self {
             hooks: Vec::new(),
-            max_sub_agents: 10,
+            max_sub_agents: 20,
             idle_timeout_secs: 300,
             context_limits: ContextLimits::default(),
             context: ContextManagerConfig::default(),

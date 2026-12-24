@@ -90,13 +90,6 @@ export function workbenchRelativeLabel(base: KnowledgeBase, workbench: string): 
   return rel.join('/')
 }
 
-/** 收录弹框能选的目标：全局那个，加上当前工作台里的全部知识库 */
-export function basesForCollect(list: KnowledgeBase[], workbench: string | null): KnowledgeBase[] {
-  const globals = list.filter((base) => base.scope.kind === 'global')
-  const inWorkbench = basesInWorkbench(list, workbench).filter((base) => base.scope.kind !== 'global')
-  return [...globals, ...inWorkbench]
-}
-
 /** 根目录包住这个文件的那些知识库，嵌套时最深的（离文件最近的）排最前；一篇文档属于离它最近的那个 */
 export function basesContaining(list: KnowledgeBase[], file: string): KnowledgeBase[] {
   return list

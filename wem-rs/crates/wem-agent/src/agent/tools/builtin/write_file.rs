@@ -298,23 +298,24 @@ mod tests {
         assert!(r.content.contains("new file"), "{}", r.content);
     }
 
-    /// 覆盖一个非文本的既有文件：不给 diff，但也不能报成「新建」——
-    /// 那会让模型以为这次调用没有覆盖任何东西（读图片也算看过整文件）
+    /// 覆盖一个非文本的既有文件：不给 diff，但也不能报成「新建」——那会让
+    /// 模型以为这次调用没有覆盖任何东西。旧历史里的整文件事实仍能放行
     #[tokio::test]
     async fn overwriting_a_binary_file_is_not_reported_as_a_new_file() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let target = dir.path().join("blob.png");
-        std::fs::write(&target, [0xff, 0xfe, 0x00]).unwrap();
+        let raw = [0xff, 0xfe, 0x00];
+        std::fs::write(&target, raw).unwrap();
         let sessions_root = tempfile::tempdir().expect("系统临时目录不可用");
-        let ctx = tests::test_ctx(dir.path(), sessions_root.path());
         let tool = write_tool();
-
-        let ctx = after_reading(
-            &ctx,
-            sessions_root.path(),
-            serde_json::json!([{ "path": "blob.png" }]),
-        )
-        .await;
+        let fact = Seen::whole(content_version(&raw)).tag(FILE_SEEN, &target, dir.path());
+        let ctx = tests::with_facts(
+            tests::test_ctx(dir.path(), sessions_root.path()),
+            vec![TaggedMessage {
+                seq: 0,
+                tags: vec![fact],
+            }],
+        );
         let r = tool
             .execute(
                 serde_json::json!({"path": "blob.png", "content": "text now"}),

@@ -144,7 +144,7 @@ pub struct AgentSettings {
 
     /// 最大输出 token（全局默认；provider 可用 max_tokens 覆盖）
     pub max_tokens: u32,
-    /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算；到顶新建需先释放；默认 10）
+    /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算；到顶新建需先释放；默认 20）
     pub max_sub_agents: usize,
     /// 空闲多久释放内存（秒）：子 agent 空闲休眠与会话闲置卸载共用；默认 300
     #[serde(default = "default_idle_timeout_secs")]
@@ -212,7 +212,7 @@ impl Default for AgentSettings {
             compaction: CompactionConfig::default(),
 
             max_tokens: 16384,
-            max_sub_agents: 10,
+            max_sub_agents: 20,
             idle_timeout_secs: 300,
             temperature: 0.3,
             shell: None,

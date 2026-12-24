@@ -329,8 +329,14 @@ Session 的持久状态分布在 SQLite 表、会话数据目录和工作区文�
 | 历史操作         | `agent_history_ops`      | 清空、压缩、回退和 Run 收尾等边界                |
 | 待处理输入       | `agent_inputs`           | 忙时和崩溃恢复期间尚未进入对话的消息             |
 | 后台命令         | `background_tasks`       | 后台命令状态、发起 Agent 和结果摘要              |
-| 附件与快照       | `sessions/<session_id>/` | 用户上传图片、文件快照和大工具结果               |
+| 附件与快照       | `sessions/<session_id>/` | 用户上传图片（`uploads/`）、读图快照（`images/`）、文件快照和大工具结果 |
 | 工作区文件       | `working_dir`            | 实际源码和用户文件                               |
+
+表里的 SQLite 表和会话数据目录都在数据根下，不在工作区文件夹里。数据根由 `WEM_DATA_ROOT` 指定；没设时开发构建用仓库根下的 `.wem_develop/`，正式构建用 `~/.wem/`。
+
+这是一条有意的分法：会话是用户私人的工作状态，不跟文件夹走、不进仓库、不随项目分享；知识库是内容，住在文件夹里（`.wemd` 文档和 `.wem/` 里的索引），跟项目走。工作区文件夹只提供 `working_dir`，Wem 不往里写任何会话数据。
+
+会话归属哪个工作台，记的是文件夹路径（`sessions.folder`）。工作台改名或搬家后，旧路径下的会话不会自动跟到新路径。这是已知限制：给工作台一个稳定身份（而不是路径）还没有做，列在待办里。
 
 主 Agent 的消息历史键是 `main-{session_id}`，子 Agent 使用自己的 agent id。这样主对话和每个子 Agent 都能独立分页、压缩、回退和恢复。
 
@@ -385,7 +391,7 @@ flowchart LR
 
 | 内容                                                             | 作用域               | 保存与生效方式                                                         |
 | ---------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------- |
-| `workspace`                                                    | Session              | 随 `sessions` 索引保存，决定会话归属哪个文件夹                         |
+| `workspace`                                                    | Session              | 随 `sessions` 索引保存，记的是文件夹路径，决定会话归属哪个工作台；工作台搬家的限制见第 3 节 |
 | `working_dir`                                                  | 出生事实（`BirthRecord`）| 随 `agents.config` 的出生段保存，决定实际执行目录；出生时定下，之后不改 |
 | 模型、温度、思考档位、可选来源开关、是否全局助手 | 单个 Agent 的会话级设置（`SessionAgentSettings`）| 写入 `agents.config` 的设置段；下一 Turn 读取当前设置；`set_model` / `set_thinking` 只改这一段 |
 | Run 预算（`budget_tokens`）、身份段覆盖                         | 出生事实             | 随出生段保存，出生时定下 |
@@ -395,6 +401,7 @@ flowchart LR
 | git 状态和系统环境                                               | 当前 Step            | 每步重新采集，变化作为运行时消息注入                                   |
 | 文件夹说明书                                                       | 工作区               | 从用户级、仓库根和子目录的 `AGENTS.md` 等文件加载                    |
 | 用户附件                                                         | Session              | 复制到 `sessions/<session_id>/uploads/`，消息中引用副本              |
+| 读图快照                                                         | Session              | 能收图的模型经 `read_file` 读到的图按内容哈希快照到 `sessions/<session_id>/images/`，消息引用快照路径 |
 | 编辑快照和大工具结果                                             | Session              | 保存在 Session 数据目录，供 rewind 和后续读取                          |
 | 后台任务输出                                                     | Session 与发起 Agent | 登记中包含 `origin_agent`，输出按任务 id 读取                        |
 | 知识库                                                           | 全局共享             | 通过知识库查询，不随 Session 销毁                                 |

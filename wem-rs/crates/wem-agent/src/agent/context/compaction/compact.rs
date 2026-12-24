@@ -13,7 +13,7 @@ use wem_agent_core::agent::runtime::{Prompt, PromptText, TaggedMessage, collect_
 use wem_agent_core::model::vocabulary::{FILE_SEEN, ModelMessage};
 
 use crate::agent::runtime::provider_input::project_message;
-use wem_agent_core::agent::context::{MessageFold, select_compact_split};
+use wem_agent_core::agent::context::{MessageFold, limit_request_images, select_compact_split};
 use wem_agent_core::model::ModelApi;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
@@ -72,7 +72,15 @@ pub(crate) async fn summarize(
         instruction.push_str(&prompt.text(PromptText::SummaryRecentFiles { files: &files }));
     }
 
-    let mut prefix: Vec<ModelMessage> = old_messages.iter().map(project_message).collect();
+    // 摘要请求与真实请求走同一道每请求图片总量闸：先改自己这份前缀副本，
+    // 存储的历史不动
+    let mut request_prefix = old_messages.to_vec();
+    limit_request_images(
+        &mut request_prefix,
+        &super::super::assembly::pipeline::image_file_bytes,
+        prompt,
+    );
+    let mut prefix: Vec<ModelMessage> = request_prefix.iter().map(project_message).collect();
     prefix.push(ModelMessage::user(instruction));
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
@@ -327,5 +335,76 @@ mod tests {
             collect_tagged(&cm.messages()[..1], None, None).is_empty(),
             "摘要不等于看过：摘要消息不贴 file.seen"
         );
+    }
+
+    /// 摘要前缀也守每请求图片总量闸：21 张旧图只保留最新 20 张，最旧的换成占位
+    #[tokio::test]
+    async fn summary_prefix_applies_the_same_image_budget() {
+        struct Capturing(std::sync::Mutex<Vec<ModelMessage>>);
+
+        #[async_trait::async_trait]
+        impl ModelApi for Capturing {
+            async fn stream_generation(
+                &self,
+                _system: &str,
+                _messages: &[ModelMessage],
+                _tools: &[wem_agent_core::model::ToolDef],
+            ) -> Result<wem_agent_core::model::GenerationStream, wem_agent_core::model::ModelApiError>
+            {
+                unreachable!("压缩不走流式生成");
+            }
+
+            async fn complete_generation(
+                &self,
+                _system: &str,
+                messages: &[ModelMessage],
+                _tools: &[wem_agent_core::model::ToolDef],
+            ) -> Result<String, wem_agent_core::model::ModelApiError> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend(messages.iter().cloned());
+                Ok("摘要".into())
+            }
+        }
+
+        let api = Capturing(std::sync::Mutex::new(Vec::new()));
+        let messages: Vec<AgentMessage> = (0..21)
+            .map(|index| {
+                AgentMessage::user_blocks(vec![ContentBlock::Image {
+                    path: format!("/missing/shot-{index}.png"),
+                    width: Some(10),
+                    height: Some(10),
+                }])
+            })
+            .collect();
+        let _fold = summarize(
+            &messages,
+            &SummaryRequest::bare(0),
+            &api,
+            &crate::agent::prompt::DefaultPrompt,
+        )
+        .await
+        .expect("摘要成功");
+
+        assert_eq!(messages.len(), 21);
+        assert!(
+            matches!(messages[0].content()[0], ContentBlock::Image { .. }),
+            "摘要改的是自己的前缀副本，传入的历史不变"
+        );
+        let captured = api.0.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(captured.len(), 22, "21 条前缀 + 1 条摘要指令");
+        assert_eq!(
+            captured[0].content,
+            vec![ContentBlock::Text {
+                text: "[image omitted: too many images in this request]".into()
+            }],
+            "最旧的图片在前缀里换成占位"
+        );
+        assert!(matches!(captured[1].content[0], ContentBlock::Image { .. }));
+        assert!(matches!(
+            captured[20].content[0],
+            ContentBlock::Image { .. }
+        ));
     }
 }

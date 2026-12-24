@@ -23,6 +23,7 @@ import { createMenus } from './menu'
 import { shutdownForExit } from './shutdown'
 import { DaemonSupervisor } from './supervisor'
 import type { SidecarSpec } from './supervisor/process'
+import { TerminalManager } from './terminal'
 import { windowBackground } from './theme'
 import { createTray } from './tray'
 import type { AppTray } from './tray'
@@ -64,6 +65,7 @@ const supervisor = new DaemonSupervisor({
 })
 
 const menus = createMenus({ openLogDir: () => void shell.openPath(daemonLogDir()) })
+const terminals = new TerminalManager()
 
 /**
  * 生产窗口用 loadFile 加载，WebSocket 的浏览器 Origin 是本地文件来源
@@ -194,9 +196,18 @@ function createWindow(): void {
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (mainWindow !== null && !mainWindow.isDestroyed()) menus.interceptShortcut(event, input, mainWindow)
   })
+  // 输入框与可编辑区上的右键（Electron 默认什么都不弹）
+  menus.attachEditableContextMenu(mainWindow)
 
+  // 终端归窗口：整页重载换掉整份文档，旧页的终端全部收掉（did-start-navigation 带 isSameDocument，
+  // 路由里的同文档变化不算）。HMR 只换模块不触发导航，残留的终端留到关窗时在 closed / before-quit 收
+  const ownerId = mainWindow.webContents.id
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) void terminals.closeOwner(ownerId)
+  })
   mainWindow.on('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => {
+    void terminals.closeOwner(ownerId)
     mainWindow = null
   })
   mainWindow.on('close', (event) => {
@@ -268,7 +279,7 @@ async function startApp(): Promise<void> {
   // 控制台编码检测先于一切 [backend] 输出（GBK 终端中文转码依赖它）
   await initConsoleEncoding()
   configureRendererTransport()
-  registerIpc(supervisor, menus)
+  registerIpc(supervisor, menus, terminals)
   menus.install()
   supervisor.onStatus((status) => {
     // 控制台播报只此一处：状态变化写一行，失败与协议不符带上原因
@@ -331,5 +342,6 @@ app.on('before-quit', () => {
   // 不走托盘菜单的退出（Cmd+Q、系统关机）也不能把 owned 的 daemon 留成孤儿。
   // 不等它退完：SIGTERM 已经发出，daemon 自己落定后台任务，退出流程不能挂住
   isQuitting = true
+  void terminals.closeAll()
   void supervisor.stop()
 })

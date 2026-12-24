@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::agent::tools::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
-use wem_agent_core::model::vocabulary::Tag;
+use wem_agent_core::model::vocabulary::{ContentBlock, Tag};
 
 use super::lines::read_one;
 
@@ -112,9 +112,10 @@ impl Tool for FileRead {
          - A path under this session's tool-artifact dir (spilled tool output) is read by \
            character range instead of lines: `offset`/`limit` count characters, and the result \
            says which range you got plus the offset to continue from.\n\
-         - Image files (png/jpg/jpeg/gif/webp) are returned as images (oversized ones\n\
-           are auto-downscaled at projection; hard gate 50 MB), viewable by multimodal\n\
-           models; offset/limit do not apply to them.\n\
+         - Image files (png/jpg/jpeg/gif/webp) are returned as images when the current \
+           model accepts images (snapshot into session images; oversized ones are \
+           auto-downscaled at projection; hard gate 50 MB); non-vision models get a text \
+           summary instead; offset/limit do not apply to them.\n\
          - Always read before editing to ensure accurate changes."
     }
 
@@ -166,7 +167,7 @@ impl Tool for FileRead {
         let batch = args.files.len() > 1;
 
         let mut out = String::new();
-        let mut images: Vec<String> = Vec::new();
+        let mut images: Vec<ContentBlock> = Vec::new();
         // 读完成功的事实随结果落账：逐文件各一条（见 file_facts）
         let mut tags: Vec<Tag> = Vec::new();
         let mut failures = 0usize;
@@ -357,7 +358,9 @@ mod tests {
         let tools_dir = sessions_root.path().join(&ctx.ident.scope_id).join("tools");
         std::fs::create_dir_all(&tools_dir).unwrap();
         let path = tools_dir.join("shot.png");
-        std::fs::write(&path, b"fake-png-bytes").unwrap();
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([1, 2, 3, 255]))
+            .save(&path)
+            .unwrap();
 
         let result = tool()
             .execute(
@@ -366,11 +369,24 @@ mod tests {
             )
             .await;
 
-        assert_eq!(
-            result.images,
-            vec![path.to_string_lossy().into_owned()],
-            "{}",
-            result.content
+        assert!(result.content.contains("(image 4×3,"), "{}", result.content);
+        let ContentBlock::Image {
+            path: snapshot,
+            width: Some(4),
+            height: Some(3),
+        } = &result.images[0]
+        else {
+            panic!("应产带尺寸的 Image 块: {:?}", result.images);
+        };
+        assert!(
+            std::path::Path::new(snapshot).starts_with(
+                sessions_root
+                    .path()
+                    .join(&ctx.ident.scope_id)
+                    .join("images")
+            ),
+            "{snapshot}"
         );
+        assert!(result.tags.is_empty(), "图片不贴 file.seen");
     }
 }

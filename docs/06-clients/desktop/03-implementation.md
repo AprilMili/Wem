@@ -22,6 +22,7 @@ wem-desktop/
         session/      会话列表、会话流、审批与提问、后台任务
         notes/        文档树、wemd 渲染（M1 只读）、编辑层（M2）
         files/        文件树、CodeMirror 预览、diff、深链 VSCode
+        terminal/     xterm.js 终端视图与主题（会话在 api/terminal.ts，pty 在主进程 main/terminal.ts）
         settings/     服务商、模型、工具、MCP
         api/          RPC 客户端（连接、重连、订阅续传、错误翻译）
   e2e/                端到端场景
@@ -148,7 +149,9 @@ contributes.tools: Array<{ name: string; description: string; inputSchema: unkno
 
 **窗口与标题栏**：Windows / Linux `frame: false`，macOS `titleBarStyle: 'hiddenInset'` + `trafficLightPosition`（红绿灯按 36px 的标题栏对齐，让位宽度随 `window.state` 交给界面）。标题栏由界面自绘（`components/shell/TitleBar.tsx`），整条是拖拽区。Windows / Linux 不设应用菜单（`Menu.setApplicationMenu(null)`），File/Edit/View 的入口收进标题栏上的汉堡菜单：重载、开发者工具、全屏的快捷键由主进程在 `before-input-event` 里接，新建对话与设置经 `menu.onAction` 推给界面；标题栏右键由主进程的 `system-context-menu` 弹窗口菜单。macOS 照常设应用菜单（Cmd+Q / Cmd+H / Cmd+W 挂在上面），条目与汉堡同源（`main/menuTemplate.ts`）。
 
-**窗口区**：界面只有一条布局文档（`layout.read/write` 那份 JSON）：`{ pane, right, activityWidth, sidebar, rightActivityWidth, rightSidebarWidth }`。`pane` 是窗格树（节点表 + 根 + 焦点窗格 + 一张全局唯一的标签表，叶子 ≤ 4、`sizes` 和为 1 且每项 ≥ 0.12、一个标签只在一个窗格里），`right` 是右侧边栏的开合与选中，`sidebar` 是左侧边栏的视图、折叠与宽度（视图 = 活动栏选中的功能区：个人空间的对话，或工作台的文件 / 对话）。**一条会话一个标签**（id `chat:<会话 id>`，空白对话 `chat:new:…` 建成会话后只填 `sessionId` 与标题、id 不动），所以窗口区能同时开多个会话标签。规则全在 `layout/windowModel.ts` 的纯函数里（拆、并、关、挪、改比例、读取时校验），`windowStore` 只负责把变更落到文档上。没有上下文这回事，标签只有一套；「工作台选的是哪个文件夹、打开过哪些、个人空间路径在哪」由 `stores/folderStore.ts` 管（存 localStorage），换文件夹只影响工作台视图列什么。旧形态（按上下文分套的 `contexts`、分割树、left/right、main/secondary）读到就整份回默认，不迁移。
+**窗口区**：界面只有一条布局文档（`layout.read/write` 那份 JSON）：`{ pane, right, sidebar, rightSidebarWidth }`。`pane` 是窗格树（节点表 + 根 + 焦点窗格 + 一张全局唯一的标签表，叶子 ≤ 4、`sizes` 和为 1 且每项 ≥ 0.12、一个标签只在一个窗格里），`right` 是右侧边栏的开合与选中，`sidebar` 是左侧边栏的视图、折叠与宽度（视图 = 活动栏选中的功能区：个人空间的对话，或工作台的文件 / 对话），`rightSidebarWidth` 是右侧边栏的宽度。两条活动栏是固定 48px 的图标列，宽度是视觉定死的、不进布局；旧布局里多出来的活动栏宽度键读时忽略。**一条会话一个标签**（id `chat:<会话 id>`，空白对话 `chat:new:…` 建成会话后只填 `sessionId` 与标题、id 不动），所以窗口区能同时开多个会话标签。规则全在 `layout/windowModel.ts` 的纯函数里（拆、并、关、挪、改比例、读取时校验），`windowStore` 只负责把变更落到文档上。没有上下文这回事，标签只有一套；「工作台选的是哪个文件夹、打开过哪些、个人空间路径在哪」由 `stores/folderStore.ts` 管（存 localStorage），换文件夹只影响工作台视图列什么。旧形态（按上下文分套的 `contexts`、分割树、left/right、main/secondary）读到就整份回默认，不迁移。
+
+标签表里 `kind` 有 `chat` / `assistant` / `note` / `code` / `terminal` 五种；`terminalId` 是渲染端终端会话的 id（`api/terminal.ts`）。**终端标签不持久化**：本机进程不跨重载与重启，`serializeLayout` 落盘前按关标签滤掉终端标签，`deserializeLayout` 读到也忽略，`terminalId` 不进布局文档。
 
 **对话状态按会话分片**：`agentStore`（文件夹对话）与 `assistantStore`（全局助手）都是 `chats: Record<分片键, ChatShard>`，分片键是开这条对话的标签 id，每块分片自带 ctx / 模型 / 思考档位 / 成员 / 任务 / 未读（`stores/chat/shard.ts` 的纯函数：`applyShardEvent` 按事件自带的 `session_id` 写进装着那条会话的分片，同一条会话开在两个标签里就两块都写，别的分片原样不动；`patchShard` 换一块不碰其余）。订阅按标签来：标签挂上 `attach`（同一条会话被几个标签挂着有计数，0→1 才 `session.subscribe`，1→0 才退订），卸下 `detach`；断线重连按每块分片重订（续传上就等补发，没续传上按快照重建）；`chatControls`（`stores/chat/controls.ts`）的动作第一个参数都是分片键。
 

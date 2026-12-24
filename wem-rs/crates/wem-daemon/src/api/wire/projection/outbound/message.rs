@@ -74,7 +74,7 @@ fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Option
             artifact: artifact.as_ref().map(artifact_view),
             task_id: task_id.clone(),
         },
-        wem_agent_core::model::vocabulary::ContentBlock::Image { path } => {
+        wem_agent_core::model::vocabulary::ContentBlock::Image { path, .. } => {
             ContentBlockView::Image { path: path.clone() }
         }
         wem_agent_core::model::vocabulary::ContentBlock::ToolChange { .. } => return None,
@@ -128,6 +128,8 @@ mod tests {
                     },
                     ContentBlock::Image {
                         path: "uploads/a.png".into(),
+                        width: None,
+                        height: None,
                     },
                 ]),
                 json!({

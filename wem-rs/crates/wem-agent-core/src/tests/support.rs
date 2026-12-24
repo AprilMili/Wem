@@ -625,6 +625,7 @@ impl Prompt for TestPrompt {
                 format!("<environment-update:{}>", snapshot.working_dir)
             }
             PromptText::NoVisionSupport => "<no-vision-support>".into(),
+            PromptText::ImageOmittedTooMany => "<image-omitted-too-many>".into(),
             PromptText::CompactStalled => "<compact-stalled>".into(),
             PromptText::SourcesDeferred { sources } => {
                 format!("<sources-deferred:{}>", sources.join(","))
@@ -930,6 +931,14 @@ impl crate::agent::tools::ArtifactStore for FailingArtifactStore {
     }
 
     async fn put_binary(
+        &self,
+        _: &[u8],
+        _: &str,
+    ) -> Result<std::path::PathBuf, crate::agent::tools::ArtifactError> {
+        Err(std::io::Error::other("disk full").into())
+    }
+
+    async fn put_image(
         &self,
         _: &[u8],
         _: &str,

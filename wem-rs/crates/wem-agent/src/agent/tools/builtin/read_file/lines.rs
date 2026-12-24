@@ -1,5 +1,6 @@
 //! read_file 的文本通道：落盘产物交给 artifact 续读，其余走行号视图
 //! （流式算整份文件的版本、分页、超长行截断、续读提示），读完成功贴 file.seen。
+//! 图片走 image.rs：那边不贴 file.seen，只按模型能力交摘要或会话快照。
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -19,7 +20,7 @@ use super::tool::{DEFAULT_MAX_LINES, MAX_LINE_CHARS};
 /// 单个文件的读取产出（多文件批量时逐段拼接）
 pub(super) struct FileSection {
     pub(super) text: String,
-    pub(super) images: Vec<String>,
+    pub(super) images: Vec<ContentBlock>,
     /// 读完成功的事实标签；什么都没读到的空范围没有
     pub(super) seen: Option<Tag>,
 }
@@ -43,8 +44,8 @@ pub(super) async fn read_one(
     limit: Option<usize>,
     line_numbers: bool,
 ) -> Result<FileSection, String> {
-    // 图片文件走多模态通道：不读文本（会 invalid utf-8 报错），返回摘要 + 图片块，
-    // 多模态模型直接看图、纯文本模型至少拿到文件信息
+    // 图片文件走读图通道：不读文本（会 invalid utf-8 报错），按当前模型能力
+    // 返回文字摘要或会话快照 + 带尺寸的 Image 块
     if ContentBlock::image_media_type(&path.to_string_lossy()).is_some() {
         return read_image(ctx, path).await;
     }

@@ -60,7 +60,6 @@ const WIRE_ROOTS: &[(&str, &str)] = &[
     ("WorkspacesDiscoverResult", "workspaces.discover 的返回"),
     ("DocumentsOpenFileParams", "documents.open_file 的参数"),
     ("DocumentsSaveFileParams", "documents.save_file 的参数"),
-    ("DocumentsCollectParams", "documents.collect 的参数"),
 ];
 
 /// 配置文件形状的入口只有一条：整份 wem.json 的根。agent.config.read 交回的是它

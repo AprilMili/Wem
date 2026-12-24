@@ -12,7 +12,6 @@ import '../../test/storeHarness.ts'
 import {
   DEFAULT_KNOWLEDGE_FOLDER,
   basesContaining,
-  basesForCollect,
   basesInWorkbench,
   checkKnowledgeFolderName,
   openOrInit,
@@ -138,24 +137,6 @@ test('工作台区块的相对位置：嵌套写相对路径，不在工作台�
   assert.equal(workbenchRelativeLabel(make('L:\\proj\\WemNotes', 'WemNotes'), 'L:\\proj'), 'WemNotes')
   assert.equal(workbenchRelativeLabel(make('L:\\proj\\docs\\notes', 'notes'), 'L:\\proj'), 'docs/notes')
   assert.equal(workbenchRelativeLabel(make('L:\\elsewhere', 'elsewhere'), 'L:\\proj'), 'L:\\elsewhere')
-})
-
-test('收录弹框的目标：全局加上当前工作台里的全部知识库，别的工作台不列', () => {
-  const global: KnowledgeBase = { id: 'g', root: 'L:\\me\\.wem\\space', name: 'space', scope: { kind: 'global' } }
-  const mine: KnowledgeBase = {
-    id: 'w',
-    root: 'L:\\proj\\WemNotes',
-    name: 'WemNotes',
-    scope: { kind: 'workbench', folder: 'L:\\proj' },
-  }
-  const other: KnowledgeBase = {
-    id: 'o',
-    root: 'L:\\other\\WemNotes',
-    name: 'WemNotes',
-    scope: { kind: 'workbench', folder: 'L:\\other' },
-  }
-  assert.deepEqual(basesForCollect([mine, other, global], 'L:\\proj').map((base) => base.id), ['g', 'w'])
-  assert.deepEqual(basesForCollect([mine, other, global], null).map((base) => base.id), ['g'])
 })
 
 test('哪些知识库的根包住这个文件：嵌套时最深的排最前；文件不在它里面、或者就是根自己不算', () => {

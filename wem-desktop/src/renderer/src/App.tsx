@@ -23,8 +23,10 @@ import { ThemeProvider } from '@/theme'
 import { useMenuActions } from '@/appMenu'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useFolderStore } from '@/stores/folderStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { closeActiveTab } from '@/components/shell/closeTab'
+import { openTerminalTab } from '@/components/terminal/openTerminalTab'
 
 
 function AppInner() {
@@ -41,7 +43,8 @@ function AppInner() {
   }, [hydrate])
 
 
-  // Cmd/Ctrl+K → 命令面板（浮层，不属于任何区）；Cmd/Ctrl+W → 关当前标签（门规里那条快捷键）
+  // Cmd/Ctrl+K → 命令面板（浮层，不属于任何区）；Cmd/Ctrl+W → 关当前标签（门规里那条快捷键）；
+  // Ctrl+` → 在工作台开一个终端标签
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return
@@ -51,6 +54,14 @@ function AppInner() {
       } else if (event.key === 'w' && !event.shiftKey) {
         event.preventDefault()
         closeActiveTab()
+      } else if (event.code === 'Backquote' && !event.shiftKey) {
+        event.preventDefault()
+        // 没有工作台时终端无处落 cwd：切到工作台文件视图，那里写着要先打开文件夹
+        if (useFolderStore.getState().dir === null) {
+          useWindowStore.getState().setSidebarView('files')
+        } else {
+          void openTerminalTab().catch((cause: unknown) => console.warn('[terminal] 新建终端失败：', cause))
+        }
       }
     }
     window.addEventListener('keydown', handler)

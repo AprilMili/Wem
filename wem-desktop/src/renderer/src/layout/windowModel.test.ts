@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  ACTIVITY_DEFAULT_WIDTH,
   MAX_PANES,
   PANE_MIN_SIZE,
   RIGHT_SIDEBAR_DEFAULT_WIDTH,
@@ -36,8 +35,6 @@ import {
   retitleTab,
   resizeSplit,
   serializeLayout,
-  setActivityWidth,
-  setRightActivityWidth,
   setRightSidebarView,
   setRightSidebarWidth,
   setSidebarView,
@@ -104,8 +101,6 @@ test('默认：一块空窗格、焦点在它；右侧边栏收着、侧边栏�
   const layout = defaultLayout()
   assert.deepEqual(layout.pane, defaultPaneLayout())
   assert.deepEqual(layout.right, defaultRightSidebar())
-  assert.equal(layout.activityWidth, ACTIVITY_DEFAULT_WIDTH)
-  assert.equal(layout.rightActivityWidth, ACTIVITY_DEFAULT_WIDTH)
   assert.deepEqual(layout.sidebar, { view: 'personal', collapsed: false, width: SIDEBAR_DEFAULT_WIDTH })
   assert.equal(layout.rightSidebarWidth, RIGHT_SIDEBAR_DEFAULT_WIDTH)
   assert.deepEqual(paneIds(defaultPaneLayout()), ['pane-1'])
@@ -291,9 +286,13 @@ test('窗口区与右侧边栏各改各的：只换窗口区右侧边栏不动�
 test('持久化往返一致；旧的 left/right、main/secondary、按上下文分套的（contexts）与坏数据整份回默认', () => {
   let doc = withPaneLayout(defaultLayout(), openTab(defaultPaneLayout(), CHAT_TAB))
   doc = setRightSidebarView(doc, 'knowledge')
-  doc = setRightActivityWidth(doc, 168)
   doc = setRightSidebarWidth(doc, 400)
   assert.deepEqual(deserializeLayout(serializeLayout(doc)), doc)
+  // 旧布局里多出来的活动栏宽度键按不兼容、不迁移处理：读时忽略，别的字段照常读回来
+  assert.deepEqual(
+    deserializeLayout(JSON.stringify({ ...doc, activityWidth: 200, rightActivityWidth: 200 })),
+    doc,
+  )
   // 窗口区坏了整份回默认：布局坏了宁可空着，也不画一棵半截的树
   assert.deepEqual(deserializeLayout(JSON.stringify({ ...doc, pane: { nodes: 'nope' } })), defaultLayout())
 
@@ -351,14 +350,12 @@ test('改标签标题：只动那一个，不认识的 id 原样返回', () => {
   assert.equal(retitleTab(layout, 'nope', '新'), layout)
 })
 
-test('左右侧边栏与两条活动栏：宽度夹在各自范围内，切视图顺手拉开', () => {
+test('左右侧边栏：宽度夹在各自范围内，切视图顺手拉开', () => {
   const layout = defaultLayout()
   const shown = setSidebarView(toggleSidebar(layout), 'files')
   assert.equal(shown.sidebar.collapsed, false)
   assert.equal(setSidebarWidth(shown, 9999).sidebar.width, SIDEBAR_MAX_WIDTH)
   assert.equal(setSidebarWidth(shown, 10).sidebar.width, SIDEBAR_MIN_WIDTH)
-  assert.equal(setActivityWidth(shown, 9999).activityWidth, 280)
-  assert.equal(setRightActivityWidth(shown, 10).rightActivityWidth, 48)
   assert.equal(setRightSidebarWidth(shown, 9999).rightSidebarWidth, RIGHT_SIDEBAR_MAX_WIDTH)
   assert.equal(setRightSidebarWidth(shown, 10).rightSidebarWidth, RIGHT_SIDEBAR_MIN_WIDTH)
   assert.equal(setRightSidebarWidth(shown, Number.NaN).rightSidebarWidth, RIGHT_SIDEBAR_DEFAULT_WIDTH)
@@ -430,4 +427,32 @@ test('笔记标签记着它属于哪个知识库（根的路径）：跟着布�
   const doc = defaultLayout()
   const withNote = withPaneLayout(doc, openTab(doc.pane, note))
   assert.deepEqual(deserializeLayout(serializeLayout(withNote)).pane.tabs['d1'], note)
+})
+
+test('终端标签不落盘：序列化滤掉终端标签、激活位回落，读回来也没有它', () => {
+  const terminal: LayoutTab = { id: 'terminal:term-1', kind: 'terminal', title: '终端', terminalId: 'term-1' }
+  const layout = openTab(openTab(defaultPaneLayout(), CHAT_TAB), terminal)
+  const doc = withPaneLayout(defaultLayout(), layout)
+  const raw = serializeLayout(doc)
+  assert.equal(raw.includes('terminal'), false, '持久化文档里不该有终端标签或 terminalId')
+  const back = deserializeLayout(raw)
+  assert.deepEqual(Object.keys(back.pane.tabs), ['chat'])
+  assert.deepEqual(pane(back.pane, 'pane-1').tabs, ['chat'])
+  assert.equal(activeTab(back.pane)?.id, 'chat', '激活位从终端标签回落到剩下的标签')
+
+  const onlyTerminal = withPaneLayout(defaultLayout(), openTab(defaultPaneLayout(), terminal))
+  const empty = deserializeLayout(serializeLayout(onlyTerminal))
+  assert.deepEqual(pane(empty.pane, 'pane-1').tabs, [], '根窗格只剩终端时存成空窗格，读回来也是空窗格')
+  assertInvariants(empty.pane)
+})
+
+test('手改或旧版本配置里带着终端标签：反序列化按关标签忽略掉，别的标签都在', () => {
+  const terminal: LayoutTab = { id: 'terminal:term-1', kind: 'terminal', title: '终端', terminalId: 'term-1' }
+  const paneDoc = openTab(openTab(defaultPaneLayout(), CHAT_TAB), terminal)
+  // 绕过 serializeLayout，直接模拟一份带终端标签的配置
+  const raw = JSON.stringify({ ...defaultLayout(), pane: paneDoc })
+  const back = deserializeLayout(raw)
+  assert.deepEqual(Object.keys(back.pane.tabs), ['chat'])
+  assert.equal(activeTab(back.pane)?.id, 'chat')
+  assertInvariants(back.pane)
 })

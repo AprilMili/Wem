@@ -2,8 +2,9 @@
  * EditorPage — 文档编辑页（笔记标签的内容）
  *
  * 标题、正文都归 WemEditor：它打开文档、改标题、改正文，走同一条带版本号的提交队列。
- * 这里只做两件事：左右的停靠面板（读的是同一份 session），以及把编辑器报上来的标题
- * 同步到标签上。标签记文档 id 和它属于哪个知识库（根路径）；句柄只在一回 daemon 进程里
+ * 这里做三件事：左右的停靠面板（读的是同一份 session）、把编辑器报上来的标题同步到标签上，
+ * 以及文档页顶部那条路径面包屑（知识库 › 文件夹 › 标题，像普通文档那样常驻在最上面）。
+ * 标签记文档 id 和它属于哪个知识库（根路径）；句柄只在一回 daemon 进程里
  * 有效，不随布局持久化，按根从 workspaceStore 找；切换工作台把关掉旧工作台的知识库后，
  * 活动标签按根 workspaces.open 懒重开（只读、幂等），重开失败才显示「知识库打不开」。
  * 旧的持久化标签没记根，用右侧那个全局知识库。
@@ -15,6 +16,8 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { EditorDock, useEditorDock } from './dock'
 import { WemEditor } from './WemEditor'
 import { useEditorSession } from './core/session'
+import { DocumentBreadcrumb } from './DocumentBreadcrumb'
+import { CONTENT_COLUMN_INSET, CONTENT_COLUMN_SCROLL_INSET } from '@/lib/contentColumn'
 
 type Props =
   | {
@@ -90,36 +93,51 @@ export default function EditorPage(props: Props) {
 
   return (
     <EditorDock items={dock.items} layout={dock.layout} onLayoutChange={dock.setLayout}>
-      <main className="flex-1 min-h-0 overflow-y-auto min-w-0">
-        {props.filePath !== undefined ? (
-          <div className="max-w-3xl mx-auto px-8 py-12">
-            <WemEditor key={`file:${props.filePath}`} filePath={props.filePath} active={active} placeholder="输入内容，或输入 / 插入块…" />
-          </div>
-        ) : workspace === null ? (
-          // 知识库没开着：活动标签按根懒重开；重开失败才报错，未激活或正在开先给一句话
-          active && missingRoot !== null ? (
-            reopenError !== null ? (
-              <p role="alert" className="px-3 py-4 text-center text-xs text-danger">
-                知识库打不开：{reopenError}
-              </p>
-            ) : (
-              <p className="px-3 py-4 text-center text-xs text-muted-foreground">正在打开知识库…</p>
-            )
-          ) : (
-            <p className="px-3 py-4 text-center text-xs text-muted-foreground">知识库还没打开，文档稍后才能显示</p>
-          )
-        ) : (
-          <div className="max-w-3xl mx-auto px-8 py-12">
-            <WemEditor
-              key={`doc:${workspace}:${props.documentId}`}
-              workspace={workspace}
-              documentId={props.documentId}
-              active={active}
-              placeholder="输入内容，或输入 / 插入块…"
-            />
+      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* 面包屑在滚动区外的顶栏，滚动时不跟着走，像普通文档的路径栏 */}
+        {props.filePath === undefined && workspace !== null && (
+          <div className={`flex h-12 shrink-0 items-center ${CONTENT_COLUMN_INSET}`}>
+            <DocumentBreadcrumb workspace={workspace} documentId={props.documentId} title={title} />
           </div>
         )}
-      </main>
+        {/* 滚动区留 8px 稳定槽；水平内边距按窗格分档（与对话列同一套，见 lib/contentColumn） */}
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+          {props.filePath !== undefined ? (
+            <div className={`py-12 ${CONTENT_COLUMN_SCROLL_INSET}`}>
+              <WemEditor key={`file:${props.filePath}`} filePath={props.filePath} active={active} placeholder="输入内容，或输入 / 插入块…" />
+            </div>
+          ) : workspace === null ? (
+            // 知识库没开着：活动标签按根懒重开；重开失败才报错，未激活或正在开先给一句话
+            active && missingRoot !== null ? (
+              reopenError !== null ? (
+                <div className={CONTENT_COLUMN_SCROLL_INSET}>
+                  <p role="alert" className="py-4 text-center text-xs text-danger">
+                    知识库打不开：{reopenError}
+                  </p>
+                </div>
+              ) : (
+                <div className={CONTENT_COLUMN_SCROLL_INSET}>
+                  <p className="py-4 text-center text-xs text-muted-foreground">正在打开知识库…</p>
+                </div>
+              )
+            ) : (
+              <div className={CONTENT_COLUMN_SCROLL_INSET}>
+                <p className="py-4 text-center text-xs text-muted-foreground">知识库还没打开，文档稍后才能显示</p>
+              </div>
+            )
+          ) : (
+            <div className={`pt-8 pb-12 ${CONTENT_COLUMN_SCROLL_INSET}`}>
+              <WemEditor
+                key={`doc:${workspace}:${props.documentId}`}
+                workspace={workspace}
+                documentId={props.documentId}
+                active={active}
+                placeholder="输入内容，或输入 / 插入块…"
+              />
+            </div>
+          )}
+        </main>
+      </div>
     </EditorDock>
   )
 }

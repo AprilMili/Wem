@@ -24,17 +24,10 @@ import { isDirty, useFileEditorStore } from '@/stores/fileEditorStore'
 import { useFolderStore } from '@/stores/folderStore'
 import { useTheme } from '@/theme'
 import { Breadcrumb } from './Breadcrumb'
+import { formatBytes } from './fileSize'
 import { SkeletonList } from '@/components/ui/skeleton'
 
 type Loaded = { path: string; file: FileContentView } | { path: string; error: string }
-
-/** 大小显示：KB 以下按字节，再往上按 KB/MB（协议里是 u64，ts-rs 生成的是 bigint） */
-function formatBytes(bytes: bigint | number): string {
-  const value = Number(bytes)
-  if (value < 1024) return `${value} B`
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
-  return `${(value / 1024 / 1024).toFixed(1)} MB`
-}
 
 export function FileEditor({ filePath }: { filePath: string }) {
   const workingFolder = useFolderStore((s) => s.dir)
@@ -256,7 +249,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
       )}
 
       <div className="flex h-6 shrink-0 items-center gap-3 bg-muted/30 px-2 text-xs text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate" title={filePath}>
+        <span className="min-w-0 flex-1 truncate">
           {filePath}
         </span>
         <span>

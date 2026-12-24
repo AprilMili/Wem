@@ -10,8 +10,8 @@
  *   - 一个标签只在一个窗格里；activeTabId 要么是 null 要么在自己窗格的 tabs 里；
  *   - 根窗格可以空着（默认状态）；非根窗格至少一个标签。
  *
- * Layout 是整份持久化文档：窗格树 + 右侧边栏的开合与选中 + 左右两条活动栏的宽度 + 左侧边栏 +
- * 右侧边栏的宽度。标签只有一套：侧边栏里点开什么都开到窗口区的标签里，窗口区不随任何东西整体换。
+ * Layout 是整份持久化文档：窗格树 + 右侧边栏的开合与选中 + 左侧边栏 + 右侧边栏的宽度。
+ * 标签只有一套：侧边栏里点开什么都开到窗口区的标签里，窗口区不随任何东西整体换。
  * 读回来的文档先校验，认不出的整份回默认（见 deserializeLayout）。
  */
 
@@ -23,10 +23,11 @@ export type PaneId = string
 
 /**
  * 标签种类：只有「看得见内容」的几种。对话列表与文件树是侧边栏视图、设置是弹窗，都不是标签。
+ * 终端也在这张表里，但它是本机的进程：标签不落盘（见 serializeLayout / readPaneLayout）。
  */
-export type TabKind = 'chat' | 'assistant' | 'note' | 'code'
+export type TabKind = 'chat' | 'assistant' | 'note' | 'code' | 'terminal'
 
-export const TAB_KINDS: readonly TabKind[] = ['chat', 'assistant', 'note', 'code']
+export const TAB_KINDS: readonly TabKind[] = ['chat', 'assistant', 'note', 'code', 'terminal']
 
 export interface LayoutTab {
   id: string
@@ -41,6 +42,8 @@ export interface LayoutTab {
   workspaceRoot?: string
   /** 对话标签开的是哪条会话（还没建会话的空白对话没有这个字段，id 是 chat:new:…） */
   sessionId?: string
+  /** 终端标签的本地会话 id（api/terminal）；终端不持久化，这个字段也不落盘 */
+  terminalId?: string
 }
 
 export type SplitDirection = 'row' | 'column'
@@ -100,9 +103,7 @@ export interface SidebarState {
 export interface Layout {
   pane: PaneLayout
   right: RightSidebarState
-  activityWidth: number
   sidebar: SidebarState
-  rightActivityWidth: number
   /** 右侧边栏的宽度（开合与选中见 right） */
   rightSidebarWidth: number
 }
@@ -111,17 +112,6 @@ export interface Layout {
 export const MAX_PANES = 4
 /** 每份比例的下限：再窄连标签名都放不下 */
 export const PANE_MIN_SIZE = 0.12
-
-export const ACTIVITY_DEFAULT_WIDTH = 48
-export const ACTIVITY_MIN_WIDTH = 48
-export const ACTIVITY_MAX_WIDTH = 280
-/** 拉过这个宽度才显示「图标 + 文字」：图标格 32 + 内边距 + 四字标签约 48 才放得下 */
-export const ACTIVITY_LABEL_THRESHOLD = 120
-
-export function clampActivityWidth(width: number): number {
-  if (!Number.isFinite(width)) return ACTIVITY_DEFAULT_WIDTH
-  return Math.min(ACTIVITY_MAX_WIDTH, Math.max(ACTIVITY_MIN_WIDTH, Math.round(width)))
-}
 
 export const SIDEBAR_DEFAULT_WIDTH = 260
 export const SIDEBAR_MIN_WIDTH = 180
@@ -185,9 +175,7 @@ export function defaultLayout(): Layout {
   return {
     pane: defaultPaneLayout(),
     right: defaultRightSidebar(),
-    activityWidth: ACTIVITY_DEFAULT_WIDTH,
     sidebar: defaultSidebar(),
-    rightActivityWidth: ACTIVITY_DEFAULT_WIDTH,
     rightSidebarWidth: RIGHT_SIDEBAR_DEFAULT_WIDTH,
   }
 }
@@ -378,15 +366,7 @@ export function bindTab(layout: PaneLayout, tabId: TabId, sessionId: string, tit
   return { ...layout, tabs: { ...layout.tabs, [tabId]: { ...tab, sessionId, title } } }
 }
 
-// ─── 文档级变更（侧边栏、活动栏）─────────────────────────────────
-
-export function setActivityWidth(layout: Layout, width: number): Layout {
-  return { ...layout, activityWidth: clampActivityWidth(width) }
-}
-
-export function setRightActivityWidth(layout: Layout, width: number): Layout {
-  return { ...layout, rightActivityWidth: clampActivityWidth(width) }
-}
+// ─── 文档级变更（侧边栏）───────────────────────────────────────
 
 /** 切侧边栏视图：点活动栏入口或切换按钮都是打开抽屉看那个列表，折叠着的顺手拉开 */
 export function setSidebarView(layout: Layout, view: SidebarView): Layout {
@@ -417,11 +397,13 @@ export function setRightSidebarWidth(layout: Layout, width: number): Layout {
 // ─── 持久化 ───────────────────────────────────────────────────
 
 export function serializeLayout(layout: Layout): string {
-  return JSON.stringify(layout)
+  // 终端是本机的进程，重启不会恢复：落盘前按关标签处理掉，读回来才能原样接上
+  return JSON.stringify({ ...layout, pane: withoutTerminalTabs(layout.pane) })
 }
 
 /**
  * 认不出或坏了的整份回默认，不做迁移：没有人在用旧形态的布局，坏一个字段也不值得猜。
+ * 认得的字段之外多出来的键（旧版本留下的，如早已退场的活动栏宽度）读时忽略，不迁移也不报错。
  */
 export function deserializeLayout(raw: string | null): Layout {
   if (raw === null) return defaultLayout()
@@ -437,20 +419,12 @@ export function deserializeLayout(raw: string | null): Layout {
   const pane = readPaneLayout(parsed.pane)
   if (pane === null) return defaultLayout()
   const right = readRightSidebar(parsed.right)
-  const activityWidth =
-    'activityWidth' in parsed && typeof parsed.activityWidth === 'number'
-      ? clampActivityWidth(parsed.activityWidth)
-      : ACTIVITY_DEFAULT_WIDTH
   const sidebar = 'sidebar' in parsed ? readSidebar(parsed.sidebar) : defaultSidebar()
-  const rightActivityWidth =
-    'rightActivityWidth' in parsed && typeof parsed.rightActivityWidth === 'number'
-      ? clampActivityWidth(parsed.rightActivityWidth)
-      : ACTIVITY_DEFAULT_WIDTH
   const rightSidebarWidth =
     'rightSidebarWidth' in parsed && typeof parsed.rightSidebarWidth === 'number'
       ? clampRightSidebarWidth(parsed.rightSidebarWidth)
       : RIGHT_SIDEBAR_DEFAULT_WIDTH
-  return { pane, right, activityWidth, sidebar, rightActivityWidth, rightSidebarWidth }
+  return { pane, right, sidebar, rightSidebarWidth }
 }
 
 /** 两个字段各认各的：坏一个回那一个的默认 */
@@ -529,7 +503,17 @@ function readPaneLayout(value: unknown): PaneLayout | null {
       node.activeTabId !== null && kept.includes(node.activeTabId) ? node.activeTabId : (kept[kept.length - 1] ?? null)
     normalized[id] = { id: node.id, tabs: kept, activeTabId }
   }
-  return { nodes: normalized, rootId: raw.rootId, activePaneId: raw.activePaneId, tabs }
+  // 终端标签即使被写进了配置（手改、旧版本）也不恢复：本机进程早没了，留下死标签没意义
+  return withoutTerminalTabs({ nodes: normalized, rootId: raw.rootId, activePaneId: raw.activePaneId, tabs })
+}
+
+/** 把窗格表里的终端标签逐个按「关标签」摘掉：窗格空了按模型收起，激活位跟着回落 */
+function withoutTerminalTabs(layout: PaneLayout): PaneLayout {
+  let next = layout
+  for (const tab of Object.values(layout.tabs)) {
+    if (tab.kind === 'terminal') next = closeTab(next, tab.id)
+  }
+  return next
 }
 
 function readNode(id: NodeId, value: unknown): SplitTreeNode | null {

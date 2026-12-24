@@ -43,7 +43,6 @@ export const rpcMethods = {
   documents_rename: "documents.rename",
   documents_open_file: "documents.open_file",
   documents_save_file: "documents.save_file",
-  documents_collect: "documents.collect",
   folders_create: "folders.create",
   folders_delete: "folders.delete",
   blocks_insert: "blocks.insert",
@@ -66,6 +65,9 @@ export const rpcMethods = {
   fs_list: "fs.list",
   fs_read: "fs.read",
   fs_write: "fs.write",
+  fs_create: "fs.create",
+  fs_rename: "fs.rename",
+  fs_delete: "fs.delete",
   daemon_activity: "daemon.activity",
 } as const;
 export const rpcNotifications = {
@@ -74,4 +76,5 @@ export const rpcNotifications = {
   session_metadata: "session.metadata",
   document_changed: "document.changed",
   document_deleted: "document.deleted",
+  fs_changed: "fs.changed",
 } as const;

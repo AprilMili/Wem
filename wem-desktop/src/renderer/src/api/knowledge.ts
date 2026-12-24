@@ -7,7 +7,7 @@
  * 打开一篇文档拿到整棵树和版本号。每一次改动都可以带上版本号，交回改完的树和新的
  * 版本号。文档在调用方读过之后被别人改过，带上旧版本号的改动会被拒绝，见 isStale。
  *
- * 不在知识库里的单文件文档没有句柄：按路径打开、按路径整棵树存回去，收录之后才进工作空间。
+ * 不在知识库里的单文件文档没有句柄：按路径打开、按路径整棵树存回去。
  */
 import type { BlockLookupView } from './generated/BlockLookupView'
 import type { BlockSearchView } from './generated/BlockSearchView'
@@ -144,18 +144,6 @@ export function saveDocumentFile(
   version: string,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_save_file, { path, document, version })
-}
-
-/**
- * 把一篇不在知识库里的文档移进工作空间的一个文件夹，文件名按标题定；交回收录之后的这一篇。
- * folder 是相对工作空间根的文件夹，空串就是根。
- */
-export function collectDocument(
-  workspace: string,
-  folder: string,
-  path: string,
-): Promise<DocumentSnapshot> {
-  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_collect, { workspace, folder, path })
 }
 
 // ─── 块 ─────────────────────────────────────────────────────────

@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Plus, Trash2, Save, Loader2, CloudDownload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -122,6 +123,9 @@ export function ModelSettings() {
       <SettingsPanelHeader title="Agent">
         {!loading && (
           <>
+            <Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={addProvider}>
+              <Plus /> 添加服务商
+            </Button>
             {dirty && !saving && <span className="text-xs text-muted-foreground">有未保存的修改</span>}
             <Button onClick={() => void handleSave()} disabled={saving} size="sm" className="gap-2">
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
@@ -158,15 +162,6 @@ export function ModelSettings() {
               onRemove={() => removeProvider(idx)}
             />
           ))}
-
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full text-xs text-muted-foreground"
-            onClick={addProvider}
-          >
-            <Plus /> 添加服务商
-          </Button>
 
           {/* 全局：默认模型 + max_tokens */}
           <div className="space-y-3 rounded-md bg-muted/30 p-3">
@@ -269,6 +264,14 @@ function ProviderCard({
 
   return (
     <div className="space-y-3 rounded-md bg-muted/30 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="min-w-0 truncate text-xs font-medium text-foreground">
+          {provider.name?.trim() || provider.id.trim() || '（未命名服务商）'}
+        </p>
+        <IconButton aria-label="删除此服务商" title="删除此服务商" onClick={onRemove} className="shrink-0 hover:text-danger">
+          <Trash2 aria-hidden="true" />
+        </IconButton>
+      </div>
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label htmlFor={`${uid}-id`} className="text-xs">标识（id）</Label>
@@ -353,20 +356,28 @@ function ProviderCard({
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <Label className="text-xs">模型列表</Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => void handleFetch()}
-            disabled={fetching || !provider.id || !provider.base_url}
-            title="调服务商的模型列表接口自动填充（同时验证地址和 key）"
-            className="text-muted-foreground"
-          >
-            {fetching
-              ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              : <CloudDownload className="h-3.5 w-3.5" />}
-            从服务商拉取
-          </Button>
+          <div className="flex items-center gap-1">
+            <IconButton
+              aria-label="添加模型"
+              title="添加模型"
+              onClick={() => onModels([...rows, { id: '', vision: false }])}
+            >
+              <Plus aria-hidden="true" />
+            </IconButton>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => void handleFetch()}
+              disabled={fetching || !provider.id || !provider.base_url}
+              className="text-muted-foreground"
+            >
+              {fetching
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : <CloudDownload className="h-3.5 w-3.5" />}
+              从服务商拉取
+            </Button>
+          </div>
         </div>
         {fetchMsg !== null && (
           <p
@@ -425,27 +436,6 @@ function ProviderCard({
             </Button>
           </div>
         ))}
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={() => onModels([...rows, { id: '', vision: false }])}
-          className="text-muted-foreground"
-        >
-          <Plus /> 添加模型
-        </Button>
-      </div>
-
-      <div className="flex justify-end">
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={onRemove}
-          className="text-muted-foreground hover:text-danger"
-        >
-          <Trash2 /> 删除此服务商
-        </Button>
       </div>
     </div>
   )

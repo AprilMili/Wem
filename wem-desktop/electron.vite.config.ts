@@ -60,6 +60,8 @@ export default defineConfig({
     resolve: {
       alias: { '@': path.resolve(__dirname, 'src/renderer/src') },
     },
+    // pdfjs-dist 只在打开 PDF 标签时懒加载：先让 Vite 预打包，免得首次打开时优化中途把整页重载掉
+    optimizeDeps: { include: ['pdfjs-dist'] },
     server: {
       // 显式 IPv4：默认行为下 vite 只绑 ::1（IPv6），而 Chromium 解析
       // localhost 优先 127.0.0.1——页面 HTTP 有栈回退能加载，JS WebSocket
@@ -68,6 +70,8 @@ export default defineConfig({
       proxy: {
         // dev：renderer 同源请求代理到本地 daemon（prod 由 daemon 直接监听）
         '/api': { target: `http://127.0.0.1:${DEV_DAEMON_PORT}`, changeOrigin: true },
+        // 本地文件字节（图片、PDF）：浏览器模式没有 preload 报端口，同源走代理到 daemon
+        '/file': { target: `http://127.0.0.1:${DEV_DAEMON_PORT}`, changeOrigin: true },
         '/ws': { target: `ws://127.0.0.1:${DEV_DAEMON_PORT}`, ws: true, changeOrigin: true },
       },
     },

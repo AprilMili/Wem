@@ -95,7 +95,7 @@ fn block_view(block: &wem_agent_core::model::vocabulary::ContentBlock) -> Option
             artifact: artifact.as_ref().map(artifact_view),
             task_id: task_id.clone(),
         },
-        wem_agent_core::model::vocabulary::ContentBlock::Image { path } => {
+        wem_agent_core::model::vocabulary::ContentBlock::Image { path, .. } => {
             ContentBlockView::Image { path: path.clone() }
         }
         // 工具变化块只进模型投影，不出线

@@ -22,6 +22,7 @@ export const IPC_CHANNELS = {
   windowOnTrayToggle: 'window.onTrayToggle',
   menuPopup: 'menu.popup',
   menuOnAction: 'menu.onAction',
+  menuEditableTrace: 'menu.editableTrace',
   dialogOpenPath: 'dialog.openPath',
   appEnsureDir: 'app.ensureDir',
   layoutRead: 'layout.read',
@@ -29,6 +30,13 @@ export const IPC_CHANNELS = {
   themeRead: 'theme.read',
   themeWrite: 'theme.write',
   themeBootstrap: 'theme.bootstrap',
+  terminalCreate: 'terminal.create',
+  terminalWrite: 'terminal.write',
+  terminalResize: 'terminal.resize',
+  terminalClose: 'terminal.close',
+  terminalOnOutput: 'terminal.onOutput',
+  terminalOnExited: 'terminal.onExited',
+  terminalDebugCount: 'terminal.debugCount',
 } as const
 
 /** 选文件/目录的参数：只要路径，不返回内容 */
@@ -49,6 +57,34 @@ export type MenuKind = 'app' | 'window'
 
 /** 菜单里要界面来做的动作；主进程只认识这些名字 */
 export type MenuAction = 'session.new' | 'folder.open' | 'settings.open'
+
+/** 可编辑目标上的原生右键菜单一项：role 决定动作（Chromium 对当前焦点目标执行） */
+export interface EditableContextMenuEntry {
+  role: 'cut' | 'copy' | 'paste' | 'selectAll'
+  label: string
+  /** 显示用的快捷键（Electron 按平台格式化成 Ctrl+X / ⌘X） */
+  accelerator: string
+  enabled: boolean
+}
+
+/** 开一个终端：cwd 是工作台文件夹的绝对路径（省略落在用户家目录）；cols / rows 是初始尺寸 */
+export interface TerminalCreateOptions {
+  cwd?: string
+  cols: number
+  rows: number
+}
+
+/** 终端输出：一段原始 UTF-8 字节。跨块的半个汉字交给 xterm 自己拼 */
+export interface TerminalOutputEvent {
+  id: string
+  data: Uint8Array
+}
+
+/** 终端进程退出（自然退出或被人关掉），exitCode 是进程退出码 */
+export interface TerminalExitEvent {
+  id: string
+  exitCode: number
+}
 
 /** preload 交给界面的全部能力（contextBridge 暴露为 window.wem） */
 export interface WemBridge {
@@ -71,6 +107,8 @@ export interface WemBridge {
     /** 弹一份菜单；at 是窗口内容区坐标（汉堡按钮正下方），不传就弹在鼠标处。菜单关掉时 resolve */
     popup(kind: MenuKind, at?: { x: number; y: number }): Promise<void>
     onAction(handler: (action: MenuAction) => void): () => void
+    /** 只读的测试钩子：最近一次可编辑目标上弹出的原生菜单条目（e2e 用），没有写入能力 */
+    editableTrace(): Promise<EditableContextMenuEntry[] | null>
   }
   dialog: {
     openPath(options?: OpenPathOptions): Promise<string | null>
@@ -94,5 +132,24 @@ export interface WemBridge {
     write(setting: ThemeSetting): Promise<void>
     /** 首屏同步引导：页面 <head> 在首次绘制前调用，拿到当前主题与模式 */
     bootstrap(): ThemeSetting
+  }
+  /**
+   * 本地终端（node-pty 跑在 Electron 主进程，xterm.js 在渲染端）：与 daemon 无关，
+   * 不经过 RPC，也不和 agent 的后台命令工具共享任何状态。
+   */
+  terminal: {
+    /** 起一个伪终端，返回它的 id（终端归调用它的窗口所有） */
+    create(options: TerminalCreateOptions): Promise<string>
+    /** 写输入：普通键入传字符串，二进制（onBinary）传字节 */
+    write(id: string, data: string | Uint8Array): Promise<void>
+    resize(id: string, cols: number, rows: number): Promise<void>
+    /** kill 并等进程退出；已经退出或不存在是 no-op */
+    close(id: string): Promise<void>
+    /** 输出推送，返回退订函数 */
+    onOutput(handler: (event: TerminalOutputEvent) => void): () => void
+    /** 进程退出推送，返回退订函数 */
+    onExited(handler: (event: TerminalExitEvent) => void): () => void
+    /** 只读的存活终端数：e2e 验证关标签 / 重载后没有残留终端 */
+    debugCount(): Promise<number>
   }
 }

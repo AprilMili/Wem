@@ -589,6 +589,8 @@ mod tests {
                 },
                 ContentBlock::Image {
                     path: "x.png".into(),
+                    width: None,
+                    height: None,
                 },
             ],
             is_error: false,

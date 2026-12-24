@@ -49,6 +49,7 @@ impl ToolGate {
         calls: &[PendingToolCall],
         scope_id: &str,
         tool_set: &AgentToolSet,
+        has_vision: bool,
     ) -> Vec<ToolCallOutcome> {
         let (working_dir, agent) = {
             let rt = self.runtime.lock().await;
@@ -58,8 +59,16 @@ impl ToolGate {
         let scheduled = self
             .schedule_calls(calls, scope_id, tool_set, working_dir)
             .await;
-        self.run_scheduled(&scheduled, calls, tool_set, working_dir, scope_id, &agent)
-            .await
+        self.run_scheduled(
+            &scheduled,
+            calls,
+            tool_set,
+            working_dir,
+            scope_id,
+            &agent,
+            has_vision,
+        )
+        .await
     }
 
     async fn run_scheduled(
@@ -70,9 +79,10 @@ impl ToolGate {
         working_dir: &std::path::Path,
         scope_id: &str,
         agent: &str,
+        has_vision: bool,
     ) -> Vec<ToolCallOutcome> {
         let mut results = self
-            .run_calls(scheduled, tool_set, working_dir, scope_id)
+            .run_calls(scheduled, tool_set, working_dir, scope_id, has_vision)
             .await;
         results.extend(refusal_outcomes(scheduled));
         fill_cancelled(
@@ -367,13 +377,13 @@ mod tests {
         gate.context_manager.append(vec![read]).await;
 
         let outcomes = gate
-            .run(&[pending("c1", "fact_probe")], &session, &tool_set)
+            .run(&[pending("c1", "fact_probe")], &session, &tool_set, true)
             .await;
         assert_eq!(outcomes[0].result.content, "1", "账上的标签进快照");
 
         gate.context_manager.replace_all(Vec::new()).await;
         let outcomes = gate
-            .run(&[pending("c2", "fact_probe")], &session, &tool_set)
+            .run(&[pending("c2", "fact_probe")], &session, &tool_set, true)
             .await;
         assert_eq!(
             outcomes[0].result.content, "0",
@@ -430,7 +440,7 @@ mod tests {
             pending("call-shell", "probe_shell"),
             pending("call-time", "current_time"),
         ];
-        let outcomes = gate.run(&calls, &session, &tool_set).await;
+        let outcomes = gate.run(&calls, &session, &tool_set, true).await;
 
         assert_eq!(
             writes.load(Ordering::SeqCst),
@@ -488,7 +498,12 @@ mod tests {
         )
         .await;
         let outcomes = gate
-            .run(&[pending("call-rule", "probe_shell")], &session, &tool_set)
+            .run(
+                &[pending("call-rule", "probe_shell")],
+                &session,
+                &tool_set,
+                true,
+            )
             .await;
         assert_eq!(outcomes[0].result.content, "probe_shell 被 deny 规则拒绝");
         assert_eq!(
@@ -526,6 +541,7 @@ mod tests {
                 &[pending("call-forbid", "probe_external")],
                 &session,
                 &tool_set,
+                true,
             )
             .await;
         assert_eq!(outcomes[0].result.content, "外部来源禁止");
@@ -555,6 +571,7 @@ mod tests {
                 &[pending("call-config", "current_time")],
                 &session,
                 &tool_set,
+                true,
             )
             .await;
         assert_eq!(
@@ -607,7 +624,7 @@ mod tests {
             })
             .collect();
 
-        let outcomes = gate.run(&calls, &session, &tool_set).await;
+        let outcomes = gate.run(&calls, &session, &tool_set, true).await;
 
         let blocked: Vec<&str> = outcomes
             .iter()
@@ -650,7 +667,7 @@ mod tests {
                 serde_json::json!({"path": "shared.txt"}),
             ),
         ];
-        let outcomes = gate.run(&calls, &session, &tool_set).await;
+        let outcomes = gate.run(&calls, &session, &tool_set, true).await;
 
         let by_id = |id: &str| {
             outcomes
@@ -684,7 +701,12 @@ mod tests {
         )
         .await;
         let outcomes = gate
-            .run(&[pending("call-miss", "read_fil")], &session, &tool_set)
+            .run(
+                &[pending("call-miss", "read_fil")],
+                &session,
+                &tool_set,
+                true,
+            )
             .await;
 
         let available = tool_set
@@ -720,7 +742,7 @@ mod tests {
             serde_json::json!([1, 2]),
         )];
 
-        let outcomes = gate.run(&calls, &session, &tool_set).await;
+        let outcomes = gate.run(&calls, &session, &tool_set, true).await;
 
         assert_eq!(outcomes.len(), 1, "每个调用恰好一条产出");
         assert_eq!(
@@ -757,7 +779,7 @@ mod tests {
             serde_json::json!({"path": "a.txt"}),
         )];
 
-        let run = gate.run(&calls, &session, &tool_set);
+        let run = gate.run(&calls, &session, &tool_set, true);
         let interrupt = async {
             permission_required_within(&mut events, std::time::Duration::from_secs(5))
                 .await
@@ -807,7 +829,7 @@ mod tests {
             ),
         ];
 
-        let run = gate.run(&calls, &session, &tool_set);
+        let run = gate.run(&calls, &session, &tool_set, true);
         let approve = async {
             let (approval_id, _) =
                 permission_required_within(&mut events, std::time::Duration::from_secs(5))
@@ -906,7 +928,7 @@ mod tests {
             ),
         ];
 
-        let run = gate.run(&calls, &session, &tool_set);
+        let run = gate.run(&calls, &session, &tool_set, true);
         let drive = async {
             tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
                 .await
@@ -966,7 +988,7 @@ mod tests {
             })
             .collect();
 
-        let run = gate.run(&calls, &session, &tool_set);
+        let run = gate.run(&calls, &session, &tool_set, true);
         let answer = async {
             let mut asked = Vec::new();
             for _ in 0..calls.len() {

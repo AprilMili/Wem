@@ -2,7 +2,9 @@
 
 ## 怎么连、说什么话
 
-**传输层是 WebSocket**，端点是 `ws://127.0.0.1:<port>/ws`；另外有两个 HTTP 地址：`GET /api/v1/health` 探活，`GET /assets/{workspace}/{doc_id}/{asset_id}` 取文档资源。两边说的话按 JSON-RPC 2.0 编解码。
+**传输层是 WebSocket**，端点是 `ws://127.0.0.1:<port>/ws`；另外有三个 HTTP 地址：`GET /api/v1/health` 探活，`GET /assets/{workspace}/{doc_id}/{asset_id}` 取文档资源，`GET /file?path=<绝对路径>` 取磁盘上任意一份文件的原始字节（图片、PDF 的查看通道）。WS 两边说的话按 JSON-RPC 2.0 编解码。
+
+`GET /file?path=`：绝对路径先 `canonicalize`，拒绝目录，过与 `fs.read` 同一个 `read_file` 权限门（没有文件夹参数，拿文件自己的父目录当引擎目录）；`Content-Type` 按扩展名（图片、PDF、常见音视频，认不出给 `application/octet-stream` + `X-Content-Type-Options: nosniff`），`Content-Length` 必给，`ETag: "<mtime>-<len>"` + `Cache-Control: no-cache`（带 `If-None-Match` 回 304，文件改了自然失效）；不做 `Range`。它和 `/assets` 共用一道来源闸门：不带 `Origin`（`<img>`、`<iframe>` 导航、本机工具）放行，带了的只放行回环 `http(s)`、`file://` 与 `null`，外部来源回 403；放行的回环来源回写 `Access-Control-Allow-Origin`（开发期渲染页在 vite 端口、daemon 在另一端口）。
 
 **能不能连由协议版本决定**：`health` 与 `server.info` 一起回 `protocol_version`（`wem-protocol` 的 `PROTOCOL_VERSION`）。协议版本相同就能连，不同才拒绝并提示重启 daemon；`version` 是构建哈希，只回答「你跑的是哪一版」，不参与判定——两边各自重编译过、构建哈希不同，协议没变就仍然兼容。
 
@@ -58,9 +60,9 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 | 码         | 什么时候出现                                   |
 | ---------- | ---------------------------------------------- |
 | `-32700` | 发过来的不是合法 JSON（认不出请求的 id，回包的 `id` 是 `null`） |
-| `-32602` | 参数错：字段缺失、类型不对、取值非法         |
-| `-32603` | 服务端内部错误                                 |
-| `-32001` | 引用的东西不存在（会话 id、文档 id、块 id 等） |
+| `-32602` | 参数错：字段缺失、类型不对、取值非法（`fs.*` 写操作的撞名、越界与权限门拒绝也走它） |
+| `-32603` | 服务端内部错误（含 `fs.delete` 回收站与直接删除都失败） |
+| `-32001` | 引用的东西不存在（会话 id、文档 id、块 id、`fs.*` 的父目录等） |
 | `-32002` | 要改的东西在调用方读过之后被别人改过。重读之后再改              |
 | `-32004` | 要打开的东西还没有初始化（文件夹在，但它还不是工作空间）       |
 
@@ -648,7 +650,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 ### 工作空间 — 初始化和打开
 
-这一组用两种寻址。`workspaces.init` / `workspaces.open` / `workspaces.discover` 带一个文件夹的 `path`；`documents.open_file` / `documents.save_file` 带一个 `.wemd` 文件的 `path`（它们管不在知识库里的单文件）；`blocks.to_markdown` / `blocks.from_markdown` 只做换算，什么都不带。其余方法带 `workspace`，值是打开工作空间时 daemon 给的句柄，形如 `s1`，`documents.collect` 同时带句柄和源文件的 `path`，`folders.*` 同时带句柄和相对工作空间根的 `path`；`workspaces.list` 不带参数。句柄只在这一个 daemon 进程里有效，重连之后重新列一遍。下面示例只在 `documents.list`、`documents.collect`、`folders.*` 和 `workspaces.close` 里写出 `workspace`，其余带句柄的方法省略它。
+这一组用两种寻址。`workspaces.init` / `workspaces.open` / `workspaces.discover` 带一个文件夹的 `path`；`documents.open_file` / `documents.save_file` 带一个 `.wemd` 文件的 `path`（它们管不在知识库里的单文件）；`blocks.to_markdown` / `blocks.from_markdown` 只做换算，什么都不带。其余方法带 `workspace`，值是打开工作空间时 daemon 给的句柄，形如 `s1`，`folders.*` 同时带句柄和相对工作空间根的 `path`；`workspaces.list` 不带参数。句柄只在这一个 daemon 进程里有效，重连之后重新列一遍。下面示例只在 `documents.list`、`folders.*` 和 `workspaces.close` 里写出 `workspace`，其余带句柄的方法省略它。
 
 **`workspaces.init`**：`{ "path": "L:\\笔记" }`，一个已经存在的文件夹。返回 `{ "workspace": { "id": "s1", "root": "L:\\笔记", "name": "笔记" } }`。Wem 在这个文件夹里建一个 `.wem` 目录，放索引和一条忽略规则，别的什么都不写。已经初始化过的文件夹什么都不写，直接打开，所以重复调用是安全的。`-32602` 文件夹不存在，或者不是一个文件夹。
 
@@ -710,16 +712,6 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 **返回体**：存完之后的 `DocumentSnapshot`。整棵树先过规则，再写回原文件，文件名不动。
 
 **错误**：`-32001` 路径上不是一篇文档；`-32002` 文件在读过之后被别处改过（`version` 对不上），文件不动；`-32602` 少了 `version`、路径在某个打开着的知识库里、树不合规则，或者根不是文档。
-
-### `documents.collect` — 收录到知识库
-
-把一篇不在知识库里的文档移进工作空间的一个文件夹。文件名按标题定，目标文件夹不在就建出来；源文件移走了。
-
-**请求参数**：`{ "workspace": "s1", "folder": "资料", "path": "D:\\草稿.wemd" }`（`folder` 可选，不给就是根）
-
-**返回体**：收录之后的 `DocumentSnapshot`。返回时索引已经扫过一遍，清单和搜索立刻找得到它。
-
-**错误**：`-32001` 句柄不对，或者路径上没有文件；`-32602` 文件夹不能用、源文件已经在知识库里（已经在打开的某个知识库根内，或者同一个文档 ID 已在库里）、树不合规则、块 ID 和库里别的文档撞了（点名撞的块和那篇）；`-32603` 包打不开、文件挪不过去，或者文件已移进知识库但扫描没进索引。同时踩两条时先判「源文件已经在知识库里」（`-32602`），再判句柄（`-32001`）。搬之前的失败源文件留在原处；最后一种源文件已经移走。
 
 ### `folders.create` — 新建文件夹
 
@@ -864,6 +856,93 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 ---
 
+## 文件树 — `fs.*`
+
+桌面端工作台的文件树与代码预览走这一组：列目录、读文件、按版本写，以及新建、改名 / 移动、删除。文件树是文件夹的属性，不需要先有会话。读数与写操作共用一条路径边界和同一个权限引擎：读视图过 `read_file` 规则、写操作过 `write_file` 规则（与 `/file`、`write_file` 工具同一道门）；没有审批窗口，`Ask` 与 `Deny` 一样按拒绝处理。线上形状以生成的 `DirectoryListingView`、`FileContentView`、`FileWriteOutcome`、`FsPathView`、`FsChangeNotification` 为准。
+
+**路径与允许范围**：`path` / `new_path` 一律绝对路径。`folder` 是允许范围（打开着的文件夹，绝对路径）：给了就要求每条触及的路径词法折叠后、以及 `canonicalize` 展开父目录后都落在 `folder` 之内（符号链接指到外面也拒），`folder` 自己不能当操作目标。`fs.list` / `fs.read` / `fs.write` 的 `folder` 必填；`fs.create` / `fs.rename` / `fs.delete` 的 `folder` 可省：省了就按绝对路径处理，权限引擎取路径自己的父目录（与 `GET /file` 同一条，该目录的 `.wem/permissions.json` 照常生效）。路径只展开**父目录**、文件名原样拼回去——不改写叶子上的符号链接。
+
+### `fs.list` / `fs.read` / `fs.write` — 读视图与按版本写
+
+- `fs.list { "folder", "path", "offset"?, "limit"? }` → `DirectoryListingView`：列一层目录，`path` 为空串是 folder 本身；一页最多 500 条（`has_more` 表示后面还有），顺序按名字稳定（大小写归一再按原名破平），翻页不重不漏。
+- `fs.read { "folder", "path" }` → `FileContentView`：`version` 是完整字节的 blake3 十六进制串（编辑器的 `baseVersion`，截断也按整份算）；一次最多 256 KB、4000 行，超限 `truncated`；二进制只给 `is_binary` 标记，正文空串。
+- `fs.write { "folder", "path", "content", "expected_version" }` → `FileWriteOutcome`：`expected_version = null` 只许新建，给了就必须等于磁盘当前版本；写成与版本冲突都走正常返回（冲突带磁盘现状 `conflict`，不是错误码），原子写盘（同目录临时文件 + rename）。错误只留给越界、权限与 IO 失败。
+
+### `fs.create` — 新建文件或文件夹
+
+**请求参数**
+
+```json
+{
+  "path": "L:/proj/src/new.txt",   // string，必填：绝对路径
+  "kind": "file",                   // "file" | "folder"，必填
+  "folder": "L:/proj"               // string，可选：允许范围（不在范围内或展开后跑出去都拒）
+}
+```
+
+**返回体**
+
+```json
+{ "path": "L:/proj/src/new.txt" }   // 规范化后的绝对路径（FsPathView）
+```
+
+- `kind = "file"`：建一个**空文件**（`create_new`，不覆盖）；目标已存在（文件、目录或符号链接）→ `-32602`「已经存在」。
+- `kind = "folder"`：**只建一层**（不 `create_dir_all`）；父目录不存在 → `-32001` 点名父目录；目标已存在 → `-32602`「已经存在」。
+- 成功向所有连接广播 `fs.changed`（`kind: "created"`）。
+
+### `fs.rename` — 移动或改名
+
+**请求参数**
+
+```json
+{
+  "path": "L:/proj/src/a.rs",       // string，必填：绝对路径，源（文件或文件夹）
+  "new_path": "L:/proj/lib/b.rs",   // string，必填：绝对路径，新位置；可在别的目录
+  "folder": "L:/proj"               // string，可选：允许范围，两条路径都要在范围内
+}
+```
+
+**返回体**
+
+```json
+{ "path": "L:/proj/lib/b.rs" }      // 新位置（规范化后的绝对路径）
+```
+
+- 文件或文件夹都可（文件夹整棵树跟着走）；跨目录、跨盘都行。
+- 目标是已存在的文件、目录或符号链接 → `-32602`「目标已经存在」，**绝不覆盖**，源留在原处。
+- `new_path` 跑出 `folder` 允许范围（或展开父目录后跑出去）→ `-32602`（消息以「路径不可写：」开头），两边都不动。
+- 同盘直接 `rename` 原子落位；跨盘先拷进目标目录里的临时文件，`persist_noclobber` 落位（存在就拒）再删源；删源失败回滚已落位的目标，错误文案写明两处状态。
+- 不能把文件夹移进它自己里面（`-32602` 点名）。成功向所有连接广播 `fs.changed`（`kind: "renamed"`，带 `old_path`）。
+
+### `fs.delete` — 送进系统回收站
+
+**请求参数**
+
+```json
+{ "path": "L:/proj/lib/b.rs", "folder": "L:/proj" }   // folder 可选，同 fs.rename
+```
+
+**返回体**：`{}`
+
+- 把文件或文件夹（递归整棵树）送进**系统回收站**（`trash` crate：Windows 回收站、macOS 废纸篓、freedesktop trash），不硬删。回收站给不出的环境（如 CI 容器、没有桌面会话的 Linux）退回直接删除并在日志里记一条 warn——两种情况下原路径都不留在原处。
+- 根目录 / 盘符根、用户主目录、`folder` 根自己 → `-32602` 点名拒绝。防的是误操作把整块盘或整个家目录送进回收站（Windows 回收站本来就拒收根目录；退回直接删除时会毁掉整机数据）。
+- 回收站不可用且直接删除也失败 → `-32603`，文案写明两边各报了什么。
+- 成功向所有连接广播 `fs.changed`（`kind: "deleted"`）。
+
+**错误码（三个写操作）**
+
+| 情形 | 码 |
+| --- | --- |
+| 参数不合法（非绝对路径、`kind` 非法、动根目录 / 主目录 / 文件夹根） | `-32602` |
+| 撞名（`fs.create` 目标已存在 / `fs.rename` 目标已存在） | `-32602` |
+| 越界（路径或展开后的父目录在 `folder` 之外）与权限门 `Ask` / `Deny` | `-32602`（消息以「路径不可写：」开头） |
+| 父目录缺失、`fs.rename` 源不在、`fs.delete` 目标不在 | `-32001`（父目录缺失点名父目录） |
+| 回收站不可用且直接删除也失败 | `-32603` |
+
+**变更事件 `fs.changed`**：三个写操作成功后向**所有已连接客户端**广播（与 `document.changed` 同一订阅模型，不需要先订阅）。`params` 是 `FsChangeNotification`：`{ "path": "L:/proj/lib/b.rs", "kind": "created" | "renamed" | "deleted", "old_path"?: "L:/proj/src/a.rs" }`；`old_path` 只在 `renamed` 时出现。daemon **不监听磁盘**：只报经 `fs.create` / `fs.rename` / `fs.delete` 做的改动，外部程序改的由客户端刷新树时自己发现。
+
+---
+
 ## 设置 / 语音 — `settings.*` / `audio.*`
 
 这两组和会话、agent 都无关：`settings.*` 管用户设置的读写，`audio.*` 管语音这块（看后端状态、把录音转成文字、读写语音配置）。
@@ -911,7 +990,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 ### `server.info` — 版本信息
 
-**请求参数**：`{}` · **返回体**：`{ "version": "abc1234", "protocol_version": 2 }`
+**请求参数**：`{}` · **返回体**：`{ "version": "abc1234", "protocol_version": 3 }`
 
 ### `folder.info` — 工作区信息
 
@@ -932,6 +1011,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 | `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [] }` | Session 元数据；收到就整体替换本地快照                                              |
 | `document.changed` | `{ "workspace":"s1", "doc_id":"doc-1" }` | 一个工作空间里的一篇文档变了：新建、改标题、换文件夹、改内容。列表刷新，开着它的界面重新拉这一篇 |
 | `document.deleted` | `{ "workspace":"s1", "doc_id":"doc-1" }` | 一个工作空间里的一篇文档被删了 |
+| `fs.changed` | `{ "path":"L:/proj/lib/b.rs", "kind":"created"\|"renamed"\|"deleted", "old_path"?:"L:/proj/src/a.rs" }` | 文件树变了：只报经 `fs.create` / `fs.rename` / `fs.delete` 做的改动，广播给所有连接；外部改动不推送 |
 
 
 ### `agent.event` 里的 `event`

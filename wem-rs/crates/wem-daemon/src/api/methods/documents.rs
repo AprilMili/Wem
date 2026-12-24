@@ -1,5 +1,5 @@
 //! documents.*：文档——工作空间里的列出、打开、新建、改标题；不在任何知识库里的单文件
-//! 文档按路径打开和保存；把单文件收进工作空间。
+//! 文档按路径打开和保存。
 //!
 //! 一篇文档是一棵块树。打开它拿整棵树；每个改动做完，把新的树和新的版本号一起
 //! 交回来，调用方不用自己算改动落在了哪里。
@@ -14,8 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use wem_protocol::wire::knowledge::{
-    DocumentList, DocumentsCollectParams, DocumentsOpenFileParams, DocumentsSaveFileParams,
-    FolderSummary,
+    DocumentList, DocumentsOpenFileParams, DocumentsSaveFileParams, FolderSummary,
 };
 
 use crate::api::error::AppError;
@@ -123,20 +122,6 @@ pub(crate) async fn save_file(
     let snapshot = crate::api::blocking(move || {
         knowledge
             .save_file(Path::new(&p.path), document, &p.version)
-            .map_err(AppError::from)
-    })
-    .await?;
-    to_value(outbound::document_snapshot_view(snapshot))
-}
-
-/// documents.collect：把一篇不在知识库里的文档移进工作空间的一个文件夹，扫一遍收进索引，
-/// 交回收录之后的这一篇
-pub(crate) async fn collect(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
-    let p: DocumentsCollectParams = decode(params)?;
-    let knowledge = knowledge.clone();
-    let snapshot = crate::api::blocking(move || {
-        knowledge
-            .collect_document(&p.workspace, &p.folder, Path::new(&p.path))
             .map_err(AppError::from)
     })
     .await?;
@@ -572,23 +557,6 @@ mod tests {
         path
     }
 
-    /// 一个给定文档 ID 与块 ID 的散装包：造冲突和重名用
-    fn loose_package_with(
-        dir: &std::path::Path,
-        name: &str,
-        doc_id: &str,
-        block_id: &str,
-        content: &str,
-    ) -> std::path::PathBuf {
-        let text = format!(
-            "{{\"id\":\"{doc_id}\",\"type\":\"doc\",\"title\":\"草稿\",\"children\":[\n  {{\"id\":\"{block_id}\",\"type\":\"paragraph\",\"content\":{}}}\n]}}",
-            serde_json::to_string(content).unwrap()
-        );
-        let path = dir.join(name);
-        Package::new(parse(&text).unwrap()).save(&path).unwrap();
-        path
-    }
-
     /// 按路径打开一篇不在知识库里的文档，改完存回原文件；版本旧了拒绝，别处改过撞冲突
     #[tokio::test]
     async fn a_file_outside_any_workspace_can_be_opened_and_saved_back() {
@@ -721,103 +689,6 @@ mod tests {
             opened,
             "被拒绝的保存没碰文件"
         );
-    }
-
-    /// 收录：把单文件移进工作空间的文件夹，返回时索引已经收进来，清单和搜索立刻能用
-    #[tokio::test]
-    async fn collecting_a_file_puts_it_into_the_workspace_and_the_index() {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(root.path());
-        let mut events = fixture.knowledge.subscribe();
-        let loose = tempfile::tempdir().unwrap();
-        let source = loose_package(loose.path(), "随便叫什么.wemd", "收录进来的这一段话");
-
-        let collected = collect(
-            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": source }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap();
-        assert_eq!(collected["document"]["id"], "d9");
-        assert!(!source.exists(), "源文件移走了");
-        assert!(
-            root.path().join("资料").join("草稿.wemd").is_file(),
-            "放进目标文件夹，文件名按标题"
-        );
-
-        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
-            .await
-            .unwrap();
-        assert_eq!(
-            listed["documents"],
-            json!([{ "doc_id": "d9", "title": "草稿", "folder": "资料", "path": "资料/草稿.wemd" }]),
-            "收录返回时清单里已经有它"
-        );
-        let hits = blocks::search(
-            &fixture.with_workspace(json!({ "query": "收录" })),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap();
-        assert_eq!(hits["hits"][0]["doc_id"], "d9", "搜索立刻搜得到: {hits}");
-        let opened = get(
-            &fixture.with_workspace(json!({ "doc_id": "d9" })),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap();
-        assert_eq!(opened, collected, "打开拿到的和收录交回的是同一版");
-
-        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .expect("收录进索引要发变更通知")
-            .unwrap();
-        assert!(
-            matches!(event, KnowledgeEvent::Changed { ref workspace, ref doc_id } if workspace == &fixture.workspace && doc_id == "d9"),
-            "{event:?}"
-        );
-    }
-
-    /// 收录失败时源文件留在原处：句柄不对、目标文件夹不合法、源文件不在
-    #[tokio::test]
-    async fn collecting_refuses_bad_inputs_and_leaves_the_source_alone() {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(root.path());
-        let loose = tempfile::tempdir().unwrap();
-        let source = loose_package(loose.path(), "草稿.wemd", "一段");
-
-        let bad_handle = collect(
-            &json!({ "workspace": "s99", "folder": "资料", "path": source }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(bad_handle, AppError::NotFound(_)), "{bad_handle}");
-        assert!(source.is_file(), "句柄不对，源文件不动");
-
-        let bad_folder = collect(
-            &json!({ "workspace": fixture.workspace, "folder": "..", "path": source }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(bad_folder, AppError::BadRequest(_)),
-            "{bad_folder}"
-        );
-        assert!(source.is_file(), "目标文件夹不合法，源文件不动");
-
-        let missing = collect(
-            &json!({ "workspace": fixture.workspace, "path": loose.path().join("没有.wemd") }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(missing, AppError::NotFound(_)), "{missing}");
-        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
-            .await
-            .unwrap();
-        assert_eq!(listed["documents"], json!([]), "失败的收录什么都没留下");
     }
 
     /// 在 Wem 外面把一个文档文件挪进工作空间：监听扫到，进索引，清单里能看到
@@ -979,95 +850,5 @@ mod tests {
             content == "甲改的" || content == "乙改的",
             "盘上是赢了那一份: {content}"
         );
-    }
-
-    /// 收录的单文件已经落在某个打开着的知识库根里：拒，文件留在原处
-    #[tokio::test]
-    async fn collecting_refuses_a_file_that_is_already_inside_a_knowledge_base() {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "笔记").await;
-        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
-        let path = root.path().join("笔记.wemd");
-
-        let error = collect(
-            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": path }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(error, AppError::BadRequest(ref message) if message.contains("已经在知识库")),
-            "{error}"
-        );
-        assert!(path.is_file(), "源文件留在原处");
-        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
-            .await
-            .unwrap();
-        assert_eq!(
-            listed["documents"],
-            json!([{ "doc_id": doc_id, "title": "笔记", "folder": "", "path": "笔记.wemd" }]),
-            "库里那一篇原样留着"
-        );
-    }
-
-    /// 收录在搬之前就查完：块 ID 撞了索引、同一篇已经收过，源文件都不动
-    #[tokio::test]
-    async fn collecting_refuses_conflicts_and_repeats_before_moving_the_file() {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(root.path());
-        let doc = new_document(&fixture, "笔记").await;
-        // 库里这篇占着块 ID p1
-        insert_block(&fixture, &doc, paragraph("p1", "占着的段落"), json!({})).await;
-
-        let loose = tempfile::tempdir().unwrap();
-        let conflicting = loose_package_with(loose.path(), "撞了.wemd", "d9", "p1", "撞 ID 的一段");
-        let error = collect(
-            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": conflicting }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(error, AppError::BadRequest(ref message)
-                if message.contains("p1") && message.contains("笔记.wemd")),
-            "拒的时候点名撞的块和占着它的那篇: {error}"
-        );
-        assert!(conflicting.is_file(), "被拒的收录不动源文件");
-        assert!(!root.path().join("资料").exists(), "目标文件夹都没建");
-
-        // 收一篇不撞的：进索引
-        let good = loose_package_with(
-            loose.path(),
-            "好的一篇.wemd",
-            "d8",
-            "d8-p",
-            "收进来的这一段",
-        );
-        let collected = collect(
-            &json!({ "workspace": fixture.workspace, "folder": "资料", "path": good }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap();
-        assert_eq!(collected["document"]["id"], "d8");
-
-        // 同一篇再从别处收一次：已经在库里了，不搬
-        let again_dir = tempfile::tempdir().unwrap();
-        let copy = again_dir.path().join("草稿.wemd");
-        std::fs::copy(root.path().join("资料").join("草稿.wemd"), &copy).unwrap();
-        let repeat = collect(
-            &json!({ "workspace": fixture.workspace, "folder": "资料2", "path": copy }),
-            &fixture.knowledge,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(repeat, AppError::BadRequest(ref message)
-                if message.contains("已经在知识库") && message.contains("d8")),
-            "{repeat}"
-        );
-        assert!(copy.is_file(), "被拒的重复收录不动源文件");
-        assert!(!root.path().join("资料2").exists(), "目标文件夹都没建");
     }
 }

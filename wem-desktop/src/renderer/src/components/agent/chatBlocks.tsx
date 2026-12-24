@@ -13,11 +13,13 @@ import { BlockActionLayer, type BlockAction as BlockLayerAction } from '@/compon
 import { BlockThemeProvider, type BlockTheme } from '@/components/block/BlockTheme'
 import { BlockTreeView, type BlockDecorator } from '@/components/block/BlockTreeView'
 import { blockSource, markdownToBlocks, rootBlockOf } from '@/components/block/markdownToBlocks'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { useFolderStore } from '@/stores/folderStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import type { Block } from '@/stores/chat'
 import { markdownOfSelection, selectedBlocks, type BlockSelection } from './blockSelection'
+import { ImageBlockMenuContent } from './messageContextMenu'
 
 /**
  * 文本按在哪说话分四种：
@@ -211,14 +213,22 @@ const Mono = memo(function Mono({ text }: { text: string }) {
 const ImageBlock = memo(function ImageBlock({ path }: { path: string }) {
   const name = path.split(/[\\/]/).pop() || path
   return (
-    <div
-      className="inline-flex items-center gap-2 rounded-md bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
-      title={path}
-    >
-      <FileImage className="h-3 w-3 shrink-0" />
-      <span className="max-w-56 truncate">{name}</span>
-      <span className="shrink-0 text-muted-foreground">图片</span>
-    </div>
+    <ContextMenu>
+      <ContextMenuTrigger
+        render={
+          <div
+            tabIndex={-1}
+            className="inline-flex items-center gap-2 rounded-md bg-muted/40 px-2 py-1 text-xs text-muted-foreground outline-none"
+            title={path}
+          />
+        }
+      >
+        <FileImage className="h-3 w-3 shrink-0" />
+        <span className="max-w-56 truncate">{name}</span>
+        <span className="shrink-0 text-muted-foreground">图片</span>
+      </ContextMenuTrigger>
+      <ImageBlockMenuContent path={path} />
+    </ContextMenu>
   )
 })
 

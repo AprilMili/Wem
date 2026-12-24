@@ -14,7 +14,7 @@ use wem_protocol::wire::agent::event::{
 };
 use wem_protocol::wire::agent::files::{
     DirectoryEntryView, DirectoryListingView, FileContentView, FileWriteConflictView,
-    FileWriteOutcome,
+    FileWriteOutcome, FsChangeKind, FsChangeNotification, FsPathView,
 };
 use wem_protocol::wire::agent::mcp::McpStatus;
 use wem_protocol::wire::agent::model::{ModelListView, ProviderModelsView};
@@ -73,6 +73,10 @@ fn main() {
         // fs.write 的返回：成功与冲突都走正常返回
         export::<FileWriteOutcome>(&dir);
         export::<FileWriteConflictView>(&dir);
+        // 文件树写操作：返回的新路径与变更广播
+        export::<FsPathView>(&dir);
+        export::<FsChangeKind>(&dir);
+        export::<FsChangeNotification>(&dir);
         // daemon.activity：桌面端退出前判断能不能收 daemon
         export::<DaemonActivityView>(&dir);
         // server.info：协议版本（能不能连）+ 构建哈希（只显示）

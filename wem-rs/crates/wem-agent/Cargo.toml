@@ -73,8 +73,6 @@ portable-pty = "0.9"
 
 # 图片 base64 编码（多模态 Image 块投影时物化）
 base64 = "0.22"
-# 超限图片缩放重编码（多模态投影统一防线；只带编解码器，不带 GUI 等默认特性）
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 regex = "1.12.3"
 # 内容版本（file.seen 事实的版本号、fs.read 的 baseVersion，blake3 全摘要）
 blake3 = "1"
@@ -84,9 +82,14 @@ similar = "2"
 # 原子写（storage::write_atomic，全仓唯一一份）：临时文件 + rename，落盘要么整份新的要么整份旧的
 tempfile = "3"
 
+# 文件树删除进系统回收站（跨平台：Windows 回收站、macOS 废纸篓、freedesktop trash）
+trash = "5"
+
 [dev-dependencies]
 # 测试落盘用独占临时目录：随作用域删除，不在系统临时目录里留固定名字的垃圾
 # 护栏用例要直连 sqlite 把配置行写坏 / 删掉：Db 只暴露具名方法，没有原样写入口
 rusqlite = { version = "0.32", features = ["bundled"] }
 # 用例直接驱动工具本体要放行凭据：打开内核的测试专用通道，正式依赖不开
 wem-agent-core = { path = "../wem-agent-core", features = ["test-support"] }
+# 读图链路测试写真图（只带编解码器，不带 GUI 等默认特性）
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

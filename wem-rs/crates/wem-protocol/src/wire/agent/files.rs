@@ -1,4 +1,4 @@
-//! 工作目录的只读视图：列目录、读文件、写回。
+//! 工作目录的文件树：列目录、读文件、写回，以及新建 / 改名 / 删除与变更通知。
 //!
 //! `fs.list` / `fs.read` / `fs.write` 是桌面端文件树与代码预览的数据源。条目要带
 //! 大小与修改时间（列表右侧那两列），以及「被上限截断了」这个事实——大目录、
@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-// ─── 文件系统只读视图（fs.list / fs.read / fs.write）────────────────
+// ─── 文件树（fs.list / fs.read / fs.write / fs.create / fs.rename / fs.delete）──
 
 /// fs.list 的一项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -69,4 +69,32 @@ pub struct FileWriteConflictView {
     pub current_version: Option<String>,
     /// 磁盘当前内容（不存在时空串）
     pub content: String,
+}
+
+/// fs.create 与 fs.rename 的返回：操作完成后那个条目的绝对路径（规范化过）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FsPathView {
+    pub path: String,
+}
+
+/// fs.changed 的 kind：经 RPC 做的三种改动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum FsChangeKind {
+    Created,
+    Renamed,
+    Deleted,
+}
+
+/// fs.changed 的参数，广播给所有连接。只报经 fs.create / fs.rename / fs.delete
+/// 做的改动；不监听磁盘，外部改动由客户端刷新树时自己发现。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FsChangeNotification {
+    /// 变更后的路径；删除时是被删的那个路径
+    pub path: String,
+    pub kind: FsChangeKind,
+    /// 只有 renamed 才带：变更前的路径
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub old_path: Option<String>,
 }

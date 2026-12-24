@@ -30,7 +30,6 @@ export function FolderPicker() {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         aria-label="切换工作台文件夹"
-        title={dir}
         className="flex min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
         <span className="truncate">{fileBaseName(dir)}</span>
@@ -51,7 +50,6 @@ export function FolderPicker() {
                   setOpen(false)
                   setDir(candidate)
                 }}
-                title={candidate}
                 className={`min-w-0 flex-1 justify-start px-2 text-sm font-normal ${
                   candidate === dir ? 'bg-accent text-foreground' : 'text-foreground'
                 }`}

@@ -457,6 +457,12 @@ fn overflow_message(
     })
 }
 
+/// 图片路径 → 磁盘字节数：每请求图片总量闸用它计总字节。读不到按 0，
+/// provider 物化时遇到同样情况会降级成文字占位
+pub(crate) fn image_file_bytes(path: &str) -> u64 {
+    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
 fn compose_current(
     cm: &ContextState,
     runtime_update: Option<&str>,
@@ -473,6 +479,7 @@ fn compose_current(
             runtime_updates: runtime_update.map(str::to_string).into_iter().collect(),
             tool_set: tool_set.clone(),
             context_budget_tokens,
+            image_bytes: image_file_bytes,
         },
         cm.prompt().as_ref(),
     )

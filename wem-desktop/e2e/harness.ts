@@ -425,6 +425,7 @@ async function openApp(origin: string): Promise<App> {
   try {
     const page = await browser.newPage()
     await page.setViewport(VIEWPORT)
+    pollByInterval(page)
     // 页面里的报错原样转出来：看不见屏幕时，这是画面之外唯一的线索
     page.on('pageerror', (error) => console.error(`[page] 未捕获异常: ${String(error)}`))
     page.on('console', (msg) => {
@@ -475,9 +476,12 @@ async function openElectronApp(origin: string, sandbox: Sandbox): Promise<App> {
   if (!existsSync(main)) throw new Error(`没有 ${main}：先跑一次 electron-vite build`)
   const debugPort = ELECTRON_DEBUG_PORT_BASE + Math.floor(Math.random() * ELECTRON_DEBUG_PORT_SPAN)
   // 用应用目录（.）而不是 main 文件路径：package.json 里 type=module、main 指向它，Electron 按它认 ESM 主进程
-  // 环境只换 daemon 相关的（WEM_PORT / WEM_DATA_ROOT）：USERPROFILE / HOME 不动——Electron 自己的用户数据
-  // 和 Chromium 的缓存要跟着真实家目录走，一刀换掉它起来就崩（0x80000003）
-  const child = spawn(electron, [`--remote-debugging-port=${debugPort}`, '.'], {
+  // 环境只换 daemon 相关的（WEM_PORT / WEM_DATA_ROOT）：USERPROFILE / HOME 不动——Chromium 的启动路径
+  // 跟着真实家目录走，一刀换掉它起来就崩（0x80000003）。Electron 自己的 profile 另用 --user-data-dir
+  // 指到沙箱里：单实例锁按 userData 算，和用户自己开着的 dev 桌面端互不干扰，跑完随沙箱删
+  const userDataDir = path.join(sandbox.root, 'electron-user-data')
+  await mkdir(userDataDir, { recursive: true })
+  const child = spawn(electron, [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${userDataDir}`, '.'], {
     cwd: WEB_ROOT,
     env: {
       ...process.env,
@@ -534,6 +538,7 @@ async function openElectronApp(origin: string, sandbox: Sandbox): Promise<App> {
         const candidate = await target.page()
         if (candidate !== null && candidate.url().startsWith(origin)) {
           page = candidate
+          pollByInterval(page)
           break
         }
       }
@@ -572,6 +577,34 @@ async function openElectronApp(origin: string, sandbox: Sandbox): Promise<App> {
     await close()
     throw error
   }
+}
+
+type WaitOptions = { polling?: number | 'raf' | 'mutation'; timeout?: number }
+
+/**
+ * 页面不在前台时 rAF 停摆，而 puppeteer 的 waitForFunction 默认靠 rAF 轮询：
+ * 谓词开始时不成立就永远不再评估，等到超时。这里把默认改成按 200ms 间隔轮询；调用方自己给了 polling 的照旧。
+ * waitForSelector 没有 polling 选项，一律改走 waitForFunction：语义照旧（在 DOM 里且看得见），交回元素句柄。
+ */
+function pollByInterval(page: Page): void {
+  const waitForFunction = page.waitForFunction.bind(page) as (
+    fn: never,
+    options: WaitOptions,
+    ...args: unknown[]
+  ) => Promise<unknown>
+  page.waitForFunction = ((fn: never, options: WaitOptions = {}, ...args: unknown[]) =>
+    waitForFunction(fn, { polling: 200, ...options }, ...args)) as unknown as typeof page.waitForFunction
+  page.waitForSelector = ((selector: string, options: { timeout?: number } = {}) =>
+    page
+      .waitForFunction(
+        (sel: string) => {
+          const element = document.querySelector(sel)
+          return element instanceof HTMLElement && element.getClientRects().length > 0 ? element : false
+        },
+        { timeout: options.timeout, polling: 200 },
+        selector,
+      )
+      .then((handle) => handle.asElement())) as unknown as typeof page.waitForSelector
 }
 
 /** 首屏超时要把人往对的地方引：界面代码没编译过时 vite 只会在上面打 [vite] 错误，页面上只剩它的错误浮层 */

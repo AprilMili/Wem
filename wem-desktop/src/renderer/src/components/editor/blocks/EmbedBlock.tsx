@@ -85,7 +85,7 @@ function Embedded({ target }: { target: string }) {
   }, [target, workspace])
 
   const icon = <LinkIcon className="h-8 w-8 text-muted-foreground/40" />
-  if (!workspace) return <Empty icon={icon} text="单文件不支持嵌入：收录进知识库之后才能用" />
+  if (!workspace) return <Empty icon={icon} text="单文件文档不支持嵌入" />
   if (!target) return <Empty icon={icon} text="嵌入块没有指向任何内容" />
   if (found === undefined) return <Empty icon={icon} text="正在读取嵌入的内容…" />
   if (!found || !found.block || !found.doc_id) {

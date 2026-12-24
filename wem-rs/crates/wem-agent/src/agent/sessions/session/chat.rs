@@ -137,7 +137,11 @@ impl Session {
             content.push(wem_agent_core::model::vocabulary::ContentBlock::Text { text: user_msg });
         }
         for p in paths {
-            content.push(wem_agent_core::model::vocabulary::ContentBlock::Image { path: p });
+            content.push(wem_agent_core::model::vocabulary::ContentBlock::Image {
+                path: p,
+                width: None,
+                height: None,
+            });
         }
         (!content.is_empty()).then_some(AgentMessage::user_blocks(content))
     }

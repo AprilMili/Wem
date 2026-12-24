@@ -95,6 +95,8 @@ pub enum PromptText<'a> {
     },
     /// 非 vision 模型的图片降级文案：模型收到的文字占位
     NoVisionSupport,
+    /// 每请求图片总量闸：超出的旧图在组装副本里换成文字占位
+    ImageOmittedTooMany,
     /// 压缩多次仍接近窗口上限的警告
     CompactStalled,
     /// 可选来源的工具声明超过 schema 预算、本步被推迟的说明（进上下文报告的警告）

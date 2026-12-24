@@ -134,16 +134,21 @@ pub struct FileReadResult {
     pub returned_bytes: u64,
 }
 
-/// 只读视图的失败。分开「不存在」与「不许看」：前者客户端刷新列表，
-/// 后者它要说清是被权限门拒了（换个路径没用，得改规则）
+/// fs.* 的失败（文件树的读写与新建 / 改名 / 删除）。分开「不存在」与「不许看」：
+/// 前者客户端刷新列表，后者它要说清是被权限门拒了（换个路径没用，得改规则）
 #[derive(Debug, thiserror::Error)]
 pub enum FileReadError {
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
     Denied(String),
+    /// 撞名：要新建 / 改到的目标已经存在（不覆盖）
+    #[error("{0}")]
+    AlreadyExists(String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Internal(String),
 }
 
 // ─── fs.write 的结果（成功与冲突都走正常返回）──────────────────

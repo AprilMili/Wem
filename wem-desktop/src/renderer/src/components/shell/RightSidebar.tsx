@@ -6,21 +6,22 @@
  */
 
 import { useState } from 'react'
-import { ChevronRight } from 'lucide-react'
 import { RIGHT_SIDEBAR_MAX_WIDTH, RIGHT_SIDEBAR_MIN_WIDTH } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useResize } from '@/hooks/useResize'
 import { cn } from '@/lib/cn'
-import { Button } from '@/components/ui/button'
 import { DocumentTree } from '@/components/knowledge/DocumentTree'
-
-const VIEW_TITLES = { knowledge: '知识库' } as const
+import { RightKnowledgeMenuContent } from '@/components/knowledge/knowledgeContextMenu'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 
 export function RightSidebar() {
   const right = useWindowStore((s) => s.right)
   const width = useWindowStore((s) => s.doc.rightSidebarWidth)
   const setRightSidebarWidth = useWindowStore((s) => s.setRightSidebarWidth)
-  const toggleRightSidebar = useWindowStore((s) => s.toggleRightSidebar)
+
+  /** 全局知识库的根目录：面板空白处右键「复制路径」复制它 */
+  const root = useWorkspaceStore((s) => s.root)
   /** 拖动过程中的实时宽度：拖完才落进 store（不每帧写盘） */
   const [draggingWidth, setDraggingWidth] = useState<number | null>(null)
   const current = draggingWidth ?? width
@@ -50,24 +51,27 @@ export function RightSidebar() {
     >
       {/* 内容按展开时的宽度排：外层收到 0 的过程里，这里一个字都不挪；收起时 inert，Tab 进不来 */}
       <div className="relative flex h-full flex-col" style={{ width: current }} inert={right.collapsed}>
-        <div className="flex h-9 shrink-0 items-center gap-1 px-2">
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
-            {VIEW_TITLES[right.view]}
-          </span>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={toggleRightSidebar}
-            title="收起右侧边栏"
-            className="shrink-0 text-muted-foreground"
+        {/* 面板空白处（文档行有自己的菜单）：刷新知识库列表、复制全局知识库路径 */}
+        <ContextMenu>
+          <ContextMenuTrigger
+            render={
+              <div
+                tabIndex={-1}
+                className="min-h-0 flex-1 overflow-y-auto outline-none [scrollbar-gutter:stable]"
+              />
+            }
           >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-          {right.view === 'knowledge' && <DocumentTree />}
-        </div>
+            {right.view === 'knowledge' && <DocumentTree />}
+          </ContextMenuTrigger>
+          <RightKnowledgeMenuContent
+            root={root}
+            onRefresh={() => {
+              void useWorkspaceStore.getState().refresh().catch((cause: unknown) => {
+                console.warn('[knowledge] 刷新知识库失败：', cause)
+              })
+            }}
+          />
+        </ContextMenu>
 
         {/* 左边缘：拖动改宽度，宽度记进布局配置 */}
         <div

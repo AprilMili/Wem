@@ -56,14 +56,3 @@ pub struct DocumentsSaveFileParams {
     /// 调用方读到的版本号。文件此后被别人改过，保存就被拒绝。
     pub version: String,
 }
-
-/// documents.collect 的参数：收进哪个工作空间的哪个文件夹，从哪个文件收。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct DocumentsCollectParams {
-    pub workspace: String,
-    /// 收进哪个文件夹，相对工作空间根。不给就是根。
-    #[serde(default)]
-    pub folder: String,
-    /// 这个 `.wemd` 文件现在在哪儿。收录把它移进工作空间。
-    pub path: String,
-}

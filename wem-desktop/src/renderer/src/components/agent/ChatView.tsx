@@ -5,7 +5,7 @@
  * （@ 引用 / ↑ 历史 / 命令浮层 + 底栏的模型与思考档位）。一条消息的渲染在
  * EntryView.tsx，审批卡、提问面板、上下文用量条各在自己的文件。
  * 会话生命周期的差异（单会话 vs 多会话）由容器组件（AssistantPanel /
- * FolderChatPanel）通过 header 与回调注入。
+ * FolderChatPanel）通过回调注入；头部不在这里重复标签已有的标题。
  *
  * 草稿在容器的分片里（draft，跟着会话走）；本组件只持浮层开合与滚动跟随这类瞬时态——
  * 切标签就是换一份面板，瞬时态不跨会话带。
@@ -28,6 +28,7 @@ import { ApprovalCard } from './ApprovalCard'
 import { ContextMeter } from './ContextMeter'
 import { EntryView } from './EntryView'
 import { QuestionPanel } from './QuestionPanel'
+import { CONTENT_COLUMN_INSET, CONTENT_COLUMN_SCROLL_INSET } from '@/lib/contentColumn'
 import { loadInputHistory, pushInputHistory, saveInputHistory } from './inputHistory'
 import type { ChatCommand } from './slashCommands'
 import type { ApprovalDecision } from '@/api/agent'
@@ -55,8 +56,6 @@ export interface ChatViewProps {
   ctx: SessionContext
   /** 空态图标与用户消息配色按形态微调（助手 ✦ / 文件夹 ●） */
   variant: 'assistant' | 'folder'
-  /** 头部（会话页壳已提供时不给，本组件就不画那一行） */
-  header?: ReactNode
   /** / 命令清单（助手无 /new；ChatView 自处理 /model） */
   commands: ChatCommand[]
   models: string[]
@@ -82,18 +81,11 @@ export interface ChatViewProps {
   entryExtra?: (entry: Entry) => ReactNode
 }
 
-/**
- * 消息列宽：正文 14px 一行放 38 个汉字（38 × 14 = 532），加上右侧 36px 的复制钮位。
- * 中文字典一行 22–38 字，再宽读起来就开始丢行
- */
-/** 一列 576px 减两侧 16px = 544px，14px 正文一行 38 个字（中文正文 22–38 字的范围里） */
-const COLUMN_WIDTH = 'max-w-xl'
-
 // ─── 主组件 ────────────────────────────────────────────────────
 
 export function ChatView(props: ChatViewProps) {
   const {
-    ctx, variant, header, commands, thinking, model, models, readiness, draft, onDraftChange,
+    ctx, variant, commands, thinking, model, models, readiness, draft, onDraftChange,
     placeholder, emptyTitle, onSend, onAbort, onApprove, onAnswerQuestions, onToggleEntry,
     onCommand, onSetModel, onSetThinking, entryExtra,
   } = props
@@ -359,16 +351,15 @@ export function ChatView(props: ChatViewProps) {
   }, [input, onDraftChange])
 
   return (
-    <div className="flex h-full flex-col bg-background">
-      {/* 头部（容器注入：文件夹 = 会话切换器；助手 = 标识） */}
-      <div className="flex shrink-0 items-center px-2 pt-2 pb-1">
-        {header}
-      </div>
-
+    <div className="@container flex h-full flex-col bg-background">
       {/* 消息流：跟随意图由用户决定；不跟随时浮出「回到底部」 */}
       <div className="relative flex-1 min-h-0">
-        {/* scrollbar-gutter: stable——滚动条出现时不挤掉 8px，消息列不左右跳 */}
-        <div ref={scrollRef} onScroll={onMessageScroll} className="h-full overflow-y-auto px-6 pt-4 pb-10 [scrollbar-gutter:stable]">
+        {/* scrollbar-gutter: stable——滚动条出现时不挤掉内容，消息列不左右跳；右内边距少 8px 给槽（见 contentColumn） */}
+        <div
+          ref={scrollRef}
+          onScroll={onMessageScroll}
+          className={`h-full overflow-y-auto pt-4 pb-10 [scrollbar-gutter:stable] ${CONTENT_COLUMN_SCROLL_INSET}`}
+        >
           {entries.length === 0 && !streaming && (
             <div className="flex flex-col items-center justify-center h-full text-center gap-3">
               <div className="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center">
@@ -382,7 +373,7 @@ export function ChatView(props: ChatViewProps) {
             </div>
           )}
           {/* 消息流是内容，整页默认不可选中（见 index.css），这里标回来 */}
-          <div className={`chat-entries select-text mx-auto w-full ${COLUMN_WIDTH}`}>
+          <div className="chat-entries select-text w-full">
             {entries.map((entry, index) => (
               <Fragment key={entry.id}>
                 <EntryView
@@ -412,7 +403,6 @@ export function ChatView(props: ChatViewProps) {
             variant="outline"
             size="xs"
             onClick={() => setFollowing(true)}
-            title="回到底部并继续跟随新消息"
             className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full text-muted-foreground shadow-sm hover:text-foreground"
           >
             <ArrowDown /> 回到底部
@@ -420,41 +410,42 @@ export function ChatView(props: ChatViewProps) {
         )}
       </div>
 
-      {/* 审批卡 */}
-      {pendingApproval && <ApprovalCard approval={pendingApproval} onApprove={onApprove} />}
+      {/* 底部：审批卡、提问面板、装配自检与输入区同宽同列，两侧内边距只留这一层 */}
+      <div className={`flex w-full shrink-0 flex-col gap-2 ${CONTENT_COLUMN_INSET} pt-2 pb-4`}>
+        {/* 审批卡 */}
+        {pendingApproval && <ApprovalCard approval={pendingApproval} onApprove={onApprove} />}
 
-      {pendingQuestions.length > 0 && (
-        <QuestionPanel
-          // 换了一组问题就整个重来：上一组勾的、填的不带过来
-          key={pendingQuestions.map((question) => question.id).join(',')}
-          questions={pendingQuestions}
-          onAnswer={onAnswerQuestions}
-        />
-      )}
+        {pendingQuestions.length > 0 && (
+          <QuestionPanel
+            // 换了一组问题就整个重来：上一组勾的、填的不带过来
+            key={pendingQuestions.map((question) => question.id).join(',')}
+            questions={pendingQuestions}
+            onAnswer={onAnswerQuestions}
+          />
+        )}
 
-      {/* 装配自检：跑不起来或第一次用到那一块才会碰壁的原因，挂在输入区上方 */}
-      {readiness.length > 0 && (
-        <div
-          role="status"
-          className="mx-3 mb-2 shrink-0 space-y-1 rounded-md bg-warning/10 px-3 py-2 text-xs"
-        >
-          <div className="flex items-center gap-1 text-warning">
-            <span aria-hidden>⚠</span>
-            <span>装配自检有发现</span>
+        {/* 装配自检：跑不起来或第一次用到那一块才会碰壁的原因，挂在输入区上方 */}
+        {readiness.length > 0 && (
+          <div
+            role="status"
+            className="shrink-0 space-y-1 rounded-md bg-warning/10 px-3 py-2 text-xs"
+          >
+            <div className="flex items-center gap-1 text-warning">
+              <span aria-hidden>⚠</span>
+              <span>装配自检有发现</span>
+            </div>
+            {readiness.map((finding, index) => (
+              <p
+                key={index}
+                className={finding.level === 'error' ? 'text-danger' : 'text-warning'}
+              >
+                {readinessLine(finding)}
+              </p>
+            ))}
           </div>
-          {readiness.map((finding, index) => (
-            <p
-              key={index}
-              className={finding.level === 'error' ? 'text-danger' : 'text-warning'}
-            >
-              {readinessLine(finding)}
-            </p>
-          ))}
-        </div>
-      )}
+        )}
 
-      {/* 输入区：与消息列同宽，两侧留白相等 */}
-      <div className={`shrink-0 space-y-1 px-6 pt-2 pb-4 mx-auto w-full ${COLUMN_WIDTH}`}>
+        {/* 输入区：与消息列同宽 */}
         {/* @ 引用浮层（贴输入框上方） */}
         {mentionQuery !== null && mentionItems.length > 0 && (
           <div className="overflow-hidden rounded-md border border-border-subtle bg-surface-raised shadow-md">
@@ -535,7 +526,7 @@ export function ChatView(props: ChatViewProps) {
               }}
               placeholder={placeholder}
               rows={1}
-              className="flex-1 rounded-sm bg-transparent text-sm outline-none resize-none placeholder:text-subtle-foreground max-h-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              className="flex-1 rounded-sm bg-transparent text-sm outline-none resize-none placeholder:text-subtle-foreground max-h-40 focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
 
@@ -566,7 +557,6 @@ export function ChatView(props: ChatViewProps) {
               {/* 模型：这句话会用哪个模型发出去；/model 也开这里 */}
               <Popover open={modelOpen} onOpenChange={setModelOpen}>
                 <PopoverTrigger
-                  title="切换模型"
                   className="flex max-w-40 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-muted/40 px-2 py-1 text-xs transition-colors hover:bg-muted/60"
                 >
                   <Cpu className="h-3 w-3 shrink-0 text-muted-foreground" />
@@ -598,7 +588,6 @@ export function ChatView(props: ChatViewProps) {
 
               <Popover open={thinkingOpen} onOpenChange={setThinkingOpen}>
                 <PopoverTrigger
-                  title="思考强度"
                   className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-muted/40 px-2 py-1 text-xs transition-colors hover:bg-muted/60"
                 >
                   <Brain className="h-3 w-3 text-muted-foreground" />

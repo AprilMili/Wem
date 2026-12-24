@@ -29,8 +29,6 @@ import {
   retitleTab as retitleTabIn,
   serializeLayout,
   bindTab as bindTabIn,
-  setActivityWidth as setActivityWidthIn,
-  setRightActivityWidth as setRightActivityWidthIn,
   setRightSidebarView as setRightSidebarViewIn,
   setRightSidebarWidth as setRightSidebarWidthIn,
   setSidebarView as setSidebarViewIn,
@@ -43,7 +41,7 @@ import {
 } from './windowModel'
 
 interface WindowStore {
-  /** 整份持久化文档：窗口区 + 右侧边栏 + 左右活动栏与侧边栏的宽度、左侧边栏 */
+  /** 整份持久化文档：窗口区 + 右侧边栏 + 左侧边栏、右侧边栏的宽度 */
   doc: Layout
   /** 窗口区：界面只读它 */
   panes: PaneLayout
@@ -71,11 +69,9 @@ interface WindowStore {
   setSidebarView(view: SidebarView): void
   toggleSidebar(): void
   setSidebarWidth(width: number): void
-  setActivityWidth(width: number): void
   setRightSidebarView(view: RightSidebarView): void
   toggleRightSidebar(): void
   setRightSidebarWidth(width: number): void
-  setRightActivityWidth(width: number): void
 }
 
 /** 写盘去抖：拖分隔条会连发几十次变更，攒 300ms 再落一次 */
@@ -141,10 +137,8 @@ export const useWindowStore = create<WindowStore>()((set, get) => {
     setSidebarView: (view) => commitDoc(setSidebarViewIn(get().doc, view)),
     toggleSidebar: () => commitDoc(toggleSidebarIn(get().doc)),
     setSidebarWidth: (width) => commitDoc(setSidebarWidthIn(get().doc, width)),
-    setActivityWidth: (width) => commitDoc(setActivityWidthIn(get().doc, width)),
     setRightSidebarView: (view) => commitDoc(setRightSidebarViewIn(get().doc, view)),
     toggleRightSidebar: () => commitDoc(toggleRightSidebarIn(get().doc)),
     setRightSidebarWidth: (width) => commitDoc(setRightSidebarWidthIn(get().doc, width)),
-    setRightActivityWidth: (width) => commitDoc(setRightActivityWidthIn(get().doc, width)),
   }
 })

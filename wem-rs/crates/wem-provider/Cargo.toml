@@ -17,6 +17,9 @@ eventsource-stream = "0.2.3"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
+# 超过服务商上限、降级成文字占位时留一条 warn 日志
+tracing = "0.1"
+
 # 流式读取的两个计时上限（tokio::time::timeout）
 tokio = { version = "1", features = ["time"] }
 

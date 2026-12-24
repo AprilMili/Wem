@@ -168,13 +168,9 @@ textarea {
 
 /* ─── Scrollbar ───────────────────────────────────────────────
    8px、圆角、默认半透明，悬停才显出来；两套色值在 tokens.css。
-   Firefox 走 scrollbar-width / scrollbar-color；WebKit 走 ::-webkit-scrollbar-*。 */
+   只在 WebKit 这条路上定尺寸与颜色：在 Chromium 上同时写 scrollbar-width / scrollbar-color
+   会盖掉 ::-webkit-scrollbar 的自定义，滚动条退回系统标准宽度（10/15px），列宽的滚动条槽就不再是 8px。 */
 @layer base {
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
-  }
-
   *::-webkit-scrollbar {
     width: 8px;
     height: 8px;

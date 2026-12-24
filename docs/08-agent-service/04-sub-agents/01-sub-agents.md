@@ -59,11 +59,11 @@ stateDiagram-v2
 配置默认值：
 
 ```text
-max_sub_agents = 10
+max_sub_agents = 20
 idle_timeout_secs = 300
 ```
 
-两个默认值在 `agent/sessions/settings.rs` 的 `SessionSettings` 里（`max_sub_agents`、`idle_timeout_secs`）。
+两个默认值在 `wem-protocol` 的 `WemConfig` 默认里（`SessionSettings::default` 与它保持一致）。
 
 池上限统计 Active、Idle 和 Hibernated。到达上限时，主 Agent 需要释放一个成员，或自己执行当前工作。
 

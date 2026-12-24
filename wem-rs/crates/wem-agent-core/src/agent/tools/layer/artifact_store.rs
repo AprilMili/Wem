@@ -25,6 +25,9 @@ pub trait ArtifactStore: Send + Sync {
     /// 二进制产出（图片、资源 blob）：同一目录按扩展名存，返回路径
     async fn put_binary(&self, bytes: &[u8], extension: &str) -> Result<PathBuf, ArtifactError>;
 
+    /// 图片快照：按内容哈希落进会话目录的 images/，同一份内容返回同一路径
+    async fn put_image(&self, bytes: &[u8], extension: &str) -> Result<PathBuf, ArtifactError>;
+
     /// 这个路径是不是你存过的产物。读到自己写的产物就不再落一次盘——
     /// 再落只会让模型在产物之间循环
     fn is_artifact(&self, path: &Path) -> bool;
@@ -78,6 +81,16 @@ impl ArtifactStore for MemoryArtifactStore {
 
     async fn put_binary(&self, bytes: &[u8], extension: &str) -> Result<PathBuf, ArtifactError> {
         Ok(self.put(extension, bytes.to_vec()))
+    }
+
+    async fn put_image(&self, bytes: &[u8], extension: &str) -> Result<PathBuf, ArtifactError> {
+        let hash = blake3::hash(bytes).to_hex();
+        let key = PathBuf::from(format!("{MEMORY_PREFIX}{hash}.{extension}"));
+        let mut files = self.files.lock().unwrap_or_else(|error| error.into_inner());
+        if !files.iter().any(|(existing, _)| existing == &key) {
+            files.push((key.clone(), bytes.to_vec()));
+        }
+        Ok(key)
     }
 
     fn is_artifact(&self, path: &Path) -> bool {

@@ -85,7 +85,7 @@ export function SearchPanel() {
 
   let body: ReactNode
   if (filePath !== null) {
-    body = <p className={HINT}>这篇文档不在知识库里：搜索只搜知识库里的文档，收录之后才能搜它</p>
+    body = <p className={HINT}>这篇文档不在知识库里：搜索只搜知识库里的文档</p>
   } else if (!workspace) {
     body = <p className={HINT}>没有打开的文档</p>
   } else if (!trimmed) {

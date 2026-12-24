@@ -1,15 +1,15 @@
 /**
  * SessionList — 对话列表：只列 folder 这一个文件夹下的对话（个人空间列表给个人空间的路径，工作台列表给工作台选的文件夹）
  *
- * 两边不混靠的就是会话记着自己的文件夹。顶上「新建对话」开一块空白对话，会话归当前文件夹，
- * 第一句话发出时才建（见 agentStore.send，归的那个文件夹就是这里的 folder）；点一条切过去。
- * 两者都把会话标签开在焦点窗格。
+ * 两边不混靠的就是会话记着自己的文件夹。「新建对话」在侧栏头部（Sidebar）：+ 图标钮开一块空白对话，
+ * 会话归当前文件夹，第一句话发出时才建（见 agentStore.send）；点一条切过去，标签开在焦点窗格。
  * 列表来自 agentStore.sessions（不含助手会话，全局一份）；挂载时拉一次全量，按当前文件夹过滤。
  */
 
 import { useEffect } from 'react'
-import { FolderOpen, MessagesSquare, Plus } from 'lucide-react'
+import { FolderOpen, MessagesSquare } from 'lucide-react'
 import { isElectron } from '@/api/fs'
+import type { SessionSummary } from '@/api/generated/SessionSummary'
 import { isStale } from '@/api/listCache'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { useAgentStore } from '@/stores/agentStore'
@@ -17,16 +17,15 @@ import { newChatIn, openSessionTab } from '@/lib/newChat'
 import { useWindowStore } from '@/layout/windowStore'
 import { useDelayed } from '@/hooks/useDelayed'
 import { Button } from '@/components/ui/button'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { SkeletonList } from '@/components/ui/skeleton'
+import { SessionListBlankMenuContent, SessionRowMenuContent } from './sessionListContextMenu'
 
-/** 开一块空白对话（归 folder；id 为 null）或切到已有会话的标签 */
-function openChat(id: string | null, folder: string): void {
-  if (id === null) newChatIn(folder)
-  else {
-    const session = useAgentStore.getState().sessions.find((candidate) => candidate.id === id)
-    openSessionTab(session ?? { id, title: '' })
-  }
+/** 切到已有会话的标签 */
+function openSession(id: string): void {
+  const session = useAgentStore.getState().sessions.find((candidate) => candidate.id === id)
+  openSessionTab(session ?? { id, title: '' })
 }
 
 export function SessionList({ folder }: { folder: string | null }) {
@@ -72,62 +71,54 @@ export function SessionList({ folder }: { folder: string | null }) {
   const mine = sessions.filter((session) => session.folder === folder)
   const sorted = [...mine].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 
+  /** 删除一条对话：不可撤销，先问一句；会话、它的标签与分片由 store 一起收掉 */
+  const removeSession = (session: SessionSummary): void => {
+    if (!window.confirm(`删除对话「${session.title || '未命名对话'}」？它的消息会一起删掉。`)) return
+    void useAgentStore.getState().destroySession(session.id)
+  }
+
   if (loading) {
     // 快的时候什么都不画（不闪骨架）；慢了才淡入骨架
     return <div className="flex min-h-0 flex-1 flex-col">{showSkeleton ? <SkeletonList rows={6} /> : null}</div>
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col p-2">
-      {sorted.length === 0 ? (
-        <EmptyState
-          icon={MessagesSquare}
-          title="这里还没有对话"
-          action={
-            // 次要入口：一屏只有一个主按钮（窗格空态里的那个），这里用链接样式
-            <Button
-              variant="link"
-              size="sm"
-              onClick={() => openChat(null, folder)}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              新建对话
-            </Button>
-          }
-        />
-      ) : (
-        <>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="mb-1 w-full text-foreground"
-            onClick={() => openChat(null, folder)}
-          >
-            <Plus /> 新建对话
-          </Button>
+    <ContextMenu>
+      {/* min-h-full：外层滚动容器是块布局（不是 flex），右栏「空白处」要算在这层上，点列表下面的空地才有新建对话 */}
+      <ContextMenuTrigger render={<div className="flex min-h-full flex-1 flex-col p-2 outline-none" tabIndex={-1} />}>
+        {sorted.length === 0 ? (
+          <EmptyState icon={MessagesSquare} title="这里还没有对话" />
+        ) : (
           <ul
             className={stale ? 'opacity-60' : undefined}
-          title={stale ? '这是缓存的旧列表，正在刷新' : undefined}
-        >
-          {sorted.map((session) => (
-            <li key={session.id}>
-              <Button
-                variant="ghost"
-                onClick={() => openChat(session.id, folder)}
-                title={session.title || '未命名对话'}
-                className={`h-auto w-full justify-start gap-2 rounded-sm px-2 py-2 text-left text-sm ${
-                  openIds.has(session.id)
-                    ? `bg-accent text-foreground ${session.id === activeSessionId ? 'font-medium' : 'font-normal'}`
-                    : 'font-normal text-muted-foreground'
-                }`}
-              >
-                <span className="min-w-0 flex-1 truncate">{session.title || '未命名对话'}</span>
-              </Button>
-            </li>
-          ))}
-        </ul>
-        </>
-      )}
-    </div>
+            title={stale ? '这是缓存的旧列表，正在刷新' : undefined}
+          >
+            {sorted.map((session) => (
+              <li key={session.id}>
+                <ContextMenu>
+                  <ContextMenuTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        onClick={() => openSession(session.id)}
+                        className={`h-9 w-full justify-start gap-2 rounded-sm px-2 py-0 text-left text-sm ${
+                          openIds.has(session.id)
+                            ? `bg-accent text-foreground ${session.id === activeSessionId ? 'font-medium' : 'font-normal'}`
+                            : 'font-normal text-muted-foreground'
+                        }`}
+                      />
+                    }
+                  >
+                    <span className="min-w-0 flex-1 truncate">{session.title || '未命名对话'}</span>
+                  </ContextMenuTrigger>
+                  <SessionRowMenuContent session={session} onDelete={removeSession} />
+                </ContextMenu>
+              </li>
+            ))}
+          </ul>
+        )}
+      </ContextMenuTrigger>
+      <SessionListBlankMenuContent onNewChat={() => newChatIn(folder)} />
+    </ContextMenu>
   )
 }

@@ -26,8 +26,8 @@ pub use blocks::{
 pub use change::{BlockChange, Position};
 pub use document_change::DocumentChangeNotification;
 pub use documents::{
-    DocumentList, DocumentSnapshot, DocumentSummary, DocumentsCollectParams,
-    DocumentsOpenFileParams, DocumentsSaveFileParams, FolderSummary,
+    DocumentList, DocumentSnapshot, DocumentSummary, DocumentsOpenFileParams,
+    DocumentsSaveFileParams, FolderSummary,
 };
 pub use tree::{BlockNodeView, DocTreeView};
 pub use workspaces::{

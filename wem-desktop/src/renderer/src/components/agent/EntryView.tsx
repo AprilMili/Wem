@@ -11,7 +11,9 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Brain, Check, ChevronDown, ChevronRight, Copy, Loader2 } from 'lucide-react'
 import { blocksText, thinkingText, type Entry } from '@/stores/chat'
 import { Button } from '@/components/ui/button'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { BlockView } from './chatBlocks'
+import { MessageMenuContent, ToolMenuContent } from './messageContextMenu'
 import { toolCardFor } from './toolCards'
 
 export const EntryView = memo(function EntryViewImpl({
@@ -27,11 +29,21 @@ export const EntryView = memo(function EntryViewImpl({
       // ZCode 桌面式：右对齐圆角气泡，hover 出复制
       return (
         <div className="group chat-user flex items-start justify-end gap-2">
-          <div className="max-w-md space-y-1 rounded-lg rounded-br-md bg-primary/10 px-4 py-2">
-            {entry.blocks.map((block, index) => (
-              <BlockView key={index} block={block} mode="plain" />
-            ))}
-          </div>
+          <ContextMenu>
+            <ContextMenuTrigger
+              render={
+                <div
+                  tabIndex={-1}
+                  className="max-w-md space-y-1 rounded-lg rounded-br-md bg-primary/10 px-4 py-2 outline-none"
+                />
+              }
+            >
+              {entry.blocks.map((block, index) => (
+                <BlockView key={index} block={block} mode="plain" />
+              ))}
+            </ContextMenuTrigger>
+            <MessageMenuContent text={text} />
+          </ContextMenu>
           {text && <CopyButton text={text} />}
         </div>
       )
@@ -40,8 +52,9 @@ export const EntryView = memo(function EntryViewImpl({
       const thinking = thinkingText(entry.blocks)
       const text = blocksText(entry.blocks)
       return (
-        <div className="group flex gap-3">
-          <div className="flex-1 min-w-0 pt-1">
+        <ContextMenu>
+          <ContextMenuTrigger render={<div className="group flex gap-3 outline-none" tabIndex={-1} />}>
+            <div className="flex-1 min-w-0 pt-1">
             {thinking && (
               <Button
                 variant="ghost"
@@ -74,17 +87,26 @@ export const EntryView = memo(function EntryViewImpl({
                 <span className="inline-block w-2 h-4 -mb-1 bg-primary animate-pulse rounded-sm" />
               )}
             </div>
-          </div>
-          {text && <CopyButton text={text} />}
-        </div>
+            </div>
+            {text && <CopyButton text={text} />}
+          </ContextMenuTrigger>
+          <MessageMenuContent text={text} />
+        </ContextMenu>
       )
     }
     case 'tool': {
       // 名字 → 卡片：表在 toolCards.tsx，没注册的工具名吃默认卡
       const ToolCard = toolCardFor(entry.name)
-      // 表里存的是模块级组件，引用恒定，remount 不会发生；规则看不见表的内容
-      // eslint-disable-next-line react-hooks/static-components
-      return <ToolCard tool={entry} onToggle={onToggle} />
+      return (
+        <ContextMenu>
+          <ContextMenuTrigger render={<div className="group outline-none" tabIndex={-1} />}>
+            {/* 表里存的是模块级组件，引用恒定，remount 不会发生；规则看不见表的内容 */}
+            {/* eslint-disable-next-line react-hooks/static-components */}
+            <ToolCard tool={entry} onToggle={onToggle} />
+          </ContextMenuTrigger>
+          <ToolMenuContent output={blocksText(entry.result)} argsJson={entry.argsJson} />
+        </ContextMenu>
+      )
     }
     case 'notice':
       return (

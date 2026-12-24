@@ -234,6 +234,10 @@ impl Prompt for DefaultPrompt {
                 "[image omitted: this model has no vision support]".into()
             }
 
+            PromptText::ImageOmittedTooMany => {
+                "[image omitted: too many images in this request]".into()
+            }
+
             PromptText::CompactStalled => {
                 "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话"
                     .to_string()
@@ -646,6 +650,15 @@ mod tests {
         let text = DefaultPrompt.text(PromptText::NoVisionSupport);
         assert!(text.contains("image omitted"), "{text}");
         assert!(text.contains("no vision"), "{text}");
+    }
+
+    /// 每请求图片总量闸的占位：说清是图片太多，而不是空内容或图坏了
+    #[test]
+    fn too_many_images_placeholder_names_the_request_budget() {
+        assert_eq!(
+            DefaultPrompt.text(PromptText::ImageOmittedTooMany),
+            "[image omitted: too many images in this request]"
+        );
     }
 
     /// 重复结果的占位指回上文那一条原文

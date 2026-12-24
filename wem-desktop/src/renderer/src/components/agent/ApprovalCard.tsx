@@ -15,13 +15,11 @@ export function ApprovalCard({
   onApprove(decision: ApprovalDecision): void
 }) {
   return (
-    <div className="mx-3 mb-2 shrink-0 rounded-md bg-surface p-3">
-      <div className="flex items-center gap-2 mb-1">
+    <div className="shrink-0 rounded-md bg-surface p-3">
+      {/* 决定并进标题行右侧：动作不另起一行 */}
+      <div className="flex items-center gap-2">
         <Wrench className="h-4 w-4 text-primary shrink-0" />
-        <span className="text-sm font-medium">{approval.toolName}</span>
-      </div>
-      <p className="text-xs text-muted-foreground mb-2 ml-6 max-h-40 overflow-y-auto whitespace-pre-wrap">{approval.message}</p>
-      <div className="flex gap-2 ml-6">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{approval.toolName}</span>
         <Button size="sm" onClick={() => onApprove({ action: 'allow_once' })}>
           <Check /> 允许
         </Button>
@@ -35,6 +33,7 @@ export function ApprovalCard({
           <X /> 拒绝
         </Button>
       </div>
+      <p className="mt-1 ml-6 max-h-40 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">{approval.message}</p>
     </div>
   )
 }

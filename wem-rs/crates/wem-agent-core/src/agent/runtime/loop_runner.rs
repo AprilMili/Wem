@@ -905,7 +905,12 @@ impl AgentLoop {
         let tool_set = &input.context.tool_set;
         let results = turn
             .tool_runner
-            .run(&output.tool_calls, &self.scope_id, tool_set)
+            .run(
+                &output.tool_calls,
+                &self.scope_id,
+                tool_set,
+                turn.model.has_vision,
+            )
             .await;
         // 并发执行的结果按完成先后返回；协议要求结果按调用的原始顺序排列
         let results = reorder_tool_results(results, &output.tool_calls);

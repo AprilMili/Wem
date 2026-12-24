@@ -83,6 +83,7 @@ import {
 import { useImageHandlers } from './hooks/useImageHandlers'
 import { useUndoRedo } from './hooks/useUndoRedo'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { INLINE_FORMATS, applyInlineFormat, canFormatBlock } from './core/inlineFormat'
 
 // 两次「别处改了」的同步开始之间至少隔这么久：一次存盘连着来几条通知，各走一遍打开整篇太贵；
 // 一收到就跑（不设尾防抖），这 50 ms 只用来把同一批通知合进来，写方一直不停手也饿不住
@@ -630,7 +631,7 @@ export function WemEditor(props: WemEditorProps) {
   const replaceImage = useCallback(
     async (blockId: string, file: File) => {
       if (isFile) {
-        setNotice('单文件文档还不能换图：收录进知识库之后再改。')
+        setNotice('单文件文档不支持换图。')
         return
       }
       let assetId = ''
@@ -832,7 +833,7 @@ export function WemEditor(props: WemEditorProps) {
   const insertImage = useCallback(
     async (file: File, afterBlockId: string | null) => {
       if (isFile) {
-        setNotice('单文件文档还不能插图：把这篇收录进知识库之后再插。')
+        setNotice('单文件文档不支持插图。')
         return
       }
       // 先存进包里拿到资源 ID，再插块。这一步也走队列，版本号不会乱
@@ -1043,6 +1044,22 @@ export function WemEditor(props: WemEditorProps) {
           })),
       },
       {
+        // 行内格式要这一块里有选中的文字才画：没有选区、跨块的选区都做不了，整项不出现
+        id: 'format',
+        label: '格式',
+        items: (block) =>
+          INLINE_FORMATS.map((format) => ({
+            id: `format-${format.id}`,
+            label: format.label,
+            shortcut: format.shortcut,
+            when: () => !readonly && canFormatBlock(block.id),
+            run: () => {
+              const markdown = applyInlineFormat(format, block.id)
+              if (markdown !== null) handleContentChange(block.id, markdown)
+            },
+          })),
+      },
+      {
         id: 'delete',
         label: '删除',
         shortcut: 'Del',
@@ -1050,7 +1067,7 @@ export function WemEditor(props: WemEditorProps) {
         run: (block) => handleAction({ type: 'delete', blockId: block.id }),
       },
     ],
-    [handleAction, runCommand],
+    [handleAction, runCommand, handleContentChange, readonly],
   )
 
   // ─── 斜杠菜单 ────────────────────────────────────────────────

@@ -97,7 +97,7 @@ impl OpenaiCompletions {
                             ContentBlock::Text { text } => {
                                 out.push(json!({ "role": "user", "content": text }));
                             }
-                            ContentBlock::Image { path } => {
+                            ContentBlock::Image { path, .. } => {
                                 deferred_images.push(chat_image_message(path, vision, no_vision));
                             }
                             ContentBlock::ToolResult {
@@ -123,7 +123,7 @@ impl OpenaiCompletions {
                                     "content": text,
                                 }));
                                 for sub in content {
-                                    if let ContentBlock::Image { path } = sub {
+                                    if let ContentBlock::Image { path, .. } = sub {
                                         deferred_images
                                             .push(chat_image_message(path, vision, no_vision));
                                     }
@@ -354,7 +354,7 @@ fn chat_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
     if !vision {
         return json!({ "role": "user", "content": no_vision });
     }
-    match super::image::read_image_data(path) {
+    match super::image::read_image_data(path, super::image::OPENAI_IMAGE_BASE64_LIMIT) {
         Ok(img) => json!({
             "role": "user",
             "content": [{
@@ -658,7 +658,11 @@ mod tests {
         let (_dir, path) = crate::tests::write_test_png("wem_test_chat.png");
         let msgs = vec![ModelMessage {
             role: Role::User,
-            content: vec![ContentBlock::Image { path: path.clone() }],
+            content: vec![ContentBlock::Image {
+                path: path.clone(),
+                width: None,
+                height: None,
+            }],
         }];
         let on = OpenaiCompletions::convert_messages(
             "sys",
@@ -697,7 +701,11 @@ mod tests {
                     ContentBlock::Text {
                         text: "(image: a.png, 0.1 KB)".into(),
                     },
-                    ContentBlock::Image { path: path.clone() },
+                    ContentBlock::Image {
+                        path: path.clone(),
+                        width: None,
+                        height: None,
+                    },
                 ],
                 is_error: false,
                 artifact: None,
@@ -736,7 +744,11 @@ mod tests {
                         ContentBlock::Text {
                             text: "read image".into(),
                         },
-                        ContentBlock::Image { path },
+                        ContentBlock::Image {
+                            path,
+                            width: None,
+                            height: None,
+                        },
                     ],
                     is_error: false,
                     artifact: None,

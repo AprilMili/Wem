@@ -4,7 +4,7 @@
  * 未保存看代码标签的编辑会话（isDirty）；运行中看会话分片的 streaming（与聊天面板同一份状态，
  * 两个 store 的订阅都只回布尔，别的会话变化不重画这个标签）。
  */
-import { FileCode, FileText, MessageSquare, Sparkles } from 'lucide-react'
+import { FileCode, FileText, MessageSquare, Sparkles, SquareTerminal } from 'lucide-react'
 import type { LayoutTab, TabKind } from '@/layout/windowModel'
 import { isDirty, useFileEditorStore } from '@/stores/fileEditorStore'
 import { useAgentStore } from '@/stores/agentStore'
@@ -16,6 +16,7 @@ export const TAB_ICONS: Record<TabKind, typeof FileText> = {
   assistant: Sparkles,
   note: FileText,
   code: FileCode,
+  terminal: SquareTerminal,
 }
 
 export function useTabState(tab: LayoutTab): { dirty: boolean; running: boolean } {

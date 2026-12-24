@@ -27,7 +27,7 @@
 版本号有两个，管的事不一样：
 
 - `GIT_VERSION` 是编译时取到的 git 哈希，标识「这是哪一次构建」。daemon 是常驻进程，你改了代码没重启，客户端连上的还是旧构建，靠它发现。
-- `PROTOCOL_VERSION` 是手写的数字，当前是 2，标识「协议本身改没改」。客户端和 daemon 各自升级之后版本可能差很远，靠它判断两边还能不能对话。做了不兼容的改动就把它加一。
+- `PROTOCOL_VERSION` 是手写的数字，当前是 3，标识「协议本身改没改」。客户端和 daemon 各自升级之后版本可能差很远，靠它判断两边还能不能对话。做了不兼容的改动就把它加一。
 
 方法名只有一个来源：`wire/rpc.rs` 里的常量表，daemon 的 match 分支按它分派。
 
@@ -46,7 +46,7 @@
 | agent/run | 排队输入、一轮的收尾信号与结局 |
 | agent/pending | 挂起的审批与提问快照 |
 | agent/rewind | 回退点（session.rewind_points） |
-| agent/files | 工作目录的只读视图（fs.list / fs.read / fs.write） |
+| agent/files | 工作目录的文件树：读视图、写操作与变更通知（fs.list / fs.read / fs.write / fs.create / fs.rename / fs.delete / fs.changed） |
 | agent/model | 模型清单（agent.model.list 与 agent.endpoint.models） |
 | agent/mcp | MCP 来源连不上的原因（agent.mcp.status） |
 | agent/snapshot | Agent 快照、历史分页、任务输出 |

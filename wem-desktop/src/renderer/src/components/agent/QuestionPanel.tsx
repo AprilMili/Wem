@@ -46,7 +46,7 @@ export function QuestionPanel({
   }
 
   return (
-    <div className="mx-3 mb-2 flex shrink-0 flex-col gap-3 rounded-md bg-surface p-3">
+    <div className="flex shrink-0 flex-col gap-3 rounded-md bg-surface p-3">
       {/* 问题多起来也不能把消息流挤没：题面自己滚，底下的提交永远是最后一格 */}
       <div className="flex max-h-64 flex-col gap-3 overflow-y-auto [scrollbar-gutter:stable]">
         {questions.map((question) => (

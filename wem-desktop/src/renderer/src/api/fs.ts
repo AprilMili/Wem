@@ -13,7 +13,8 @@
 import type { DirectoryListingView } from './generated/DirectoryListingView'
 import type { FileContentView } from './generated/FileContentView'
 import type { FileWriteOutcome } from './generated/FileWriteOutcome'
-import { rpcMethods } from './generated/rpcMethods'
+import type { FsChangeNotification } from './generated/FsChangeNotification'
+import { rpcMethods, rpcNotifications } from './generated/rpcMethods'
 import { wemBridge } from './wemBridge'
 import { wsClient } from './wsClient'
 
@@ -52,6 +53,40 @@ export function writeFile(
     .then((outcome) => ({ version: outcome.version ?? null, conflict: outcome.conflict ?? null }))
 }
 
+// ─── 新建 / 改名 / 删除（文件树与文档树共用） ─────────────────────
+
+export type FsCreateKind = 'file' | 'folder'
+
+/** 新建一个文件或文件夹；撞名、父目录不在由 daemon 按错误码点名。path 是绝对路径 */
+export function createEntry(path: string, kind: FsCreateKind): Promise<{ path: string }> {
+  return wsClient.rpc<{ path: string }>(rpcMethods.fs_create, { path, kind })
+}
+
+/** 改名或移动：newPath 是目标绝对路径；目标已存在不覆盖，越界拒绝 */
+export function renameEntry(path: string, newPath: string): Promise<{ path: string }> {
+  return wsClient.rpc<{ path: string }>(rpcMethods.fs_rename, { path, new_path: newPath })
+}
+
+/** 删除一个文件或文件夹（进系统回收站）；根与盘符根由 daemon 拒绝 */
+export function deleteEntry(path: string): Promise<void> {
+  return wsClient.rpc<Record<string, never>>(rpcMethods.fs_delete, { path }).then(() => undefined)
+}
+
+// ─── 变更推送 ────────────────────────────────────────────────────
+
+/** 经 RPC 的文件操作广播：收到后刷新包含该路径的树；外部工具改盘靠刷新钮发现 */
+export const FS_CHANGED = rpcNotifications.fs_changed
+export type FsChangedNotification = FsChangeNotification
+
+export function isFsChangedNotification(params: unknown): params is FsChangedNotification {
+  if (typeof params !== 'object' || params === null) return false
+  const { path, kind } = params as Record<string, unknown>
+  return (
+    typeof path === 'string' &&
+    (kind === 'created' || kind === 'renamed' || kind === 'deleted')
+  )
+}
+
 /** 桌面端（有 preload 白名单桥）才有下面这些位；纯浏览器调试没有 */
 export function isElectron(): boolean {
   return wemBridge() !== null
@@ -62,6 +97,29 @@ export function showOpenDialog(kind: 'file' | 'directory'): Promise<string | nul
   const bridge = wemBridge()
   if (bridge === null) throw new Error('只在桌面端可用')
   return bridge.dialog.openPath({ kind })
+}
+
+/**
+ * 用系统程序打开：preload 桥目前没有这条通道（docs/06-clients/desktop/05-editor.md），
+ * 这里只认桥将来可能给的 shell.openPath；没桥就不画菜单项，不摆假按钮。
+ */
+interface ShellBridge {
+  shell?: { openPath?: (path: string) => Promise<unknown> | unknown }
+}
+
+function shellOpenPath(): ((path: string) => Promise<unknown> | unknown) | null {
+  const shell = (wemBridge() as unknown as ShellBridge | null)?.shell
+  return typeof shell?.openPath === 'function' ? shell.openPath.bind(shell) : null
+}
+
+export function canOpenWithSystem(): boolean {
+  return shellOpenPath() !== null
+}
+
+export function openWithSystem(path: string): void {
+  const open = shellOpenPath()
+  if (open === null) return
+  void Promise.resolve(open(path)).catch(() => {})
 }
 
 

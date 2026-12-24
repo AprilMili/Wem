@@ -21,7 +21,7 @@ function MenuRow({ tab, active, onSelect }: { tab: LayoutTab; active: boolean; o
       aria-checked={active}
       title={tab.title}
       onClick={() => onSelect(tab.id)}
-      className={`flex h-7 w-full items-center gap-2 rounded-sm px-2 text-left text-sm outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:outline-2 focus-visible:outline-ring ${
+      className={`flex h-7 w-full items-center gap-2 rounded-sm px-2 text-left text-sm outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring ${
         active ? 'bg-accent font-medium text-foreground' : 'font-normal text-muted-foreground'
       }`}
     >
@@ -94,7 +94,7 @@ export function TabOverflowMenu({
         aria-expanded={open}
         aria-label={`全部标签（${tabs.length}）`}
         title="全部标签"
-        className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring aria-expanded:bg-accent aria-expanded:text-foreground"
+        className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent aria-expanded:text-foreground"
       >
         <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
       </PopoverTrigger>

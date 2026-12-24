@@ -44,8 +44,8 @@ impl From<wem_knowledge::workspace::WorkspaceError> for UseCaseError {
             S::FolderIsRoot => UseCaseError::BadRequest(text),
             S::UnknownFolder(path) => UseCaseError::NotFound(path),
             S::Op { .. } => UseCaseError::BadRequest(text),
-            // 收录被拒：这篇已经在知识库里，或者它的块 ID 和库里的文档撞了
-            S::AlreadyCollected { .. } | S::BlockConflict(_) => UseCaseError::BadRequest(text),
+            // 块 ID 和库里的文档撞了：换个块 ID 就好
+            S::BlockConflict(_) => UseCaseError::BadRequest(text),
             S::OpenRoot { .. } | S::NotAFolder { .. } => UseCaseError::BadRequest(text),
             S::Walk { .. } | S::Move { .. } | S::Package { .. } | S::Index(_) => {
                 UseCaseError::Internal(text)

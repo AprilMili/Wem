@@ -114,7 +114,7 @@ impl OpenaiResponses {
                                     "content": [{ "type": "input_text", "text": text }],
                                 }));
                             }
-                            ContentBlock::Image { path } => {
+                            ContentBlock::Image { path, .. } => {
                                 deferred_images
                                     .push(responses_image_message(path, vision, no_vision));
                             }
@@ -143,7 +143,7 @@ impl OpenaiResponses {
                                     "output": text,
                                 }));
                                 for sub in content {
-                                    if let ContentBlock::Image { path } = sub {
+                                    if let ContentBlock::Image { path, .. } = sub {
                                         deferred_images
                                             .push(responses_image_message(path, vision, no_vision));
                                     }
@@ -356,7 +356,7 @@ fn responses_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
             "content": [{ "type": "input_text", "text": no_vision }],
         });
     }
-    match super::image::read_image_data(path) {
+    match super::image::read_image_data(path, super::image::OPENAI_IMAGE_BASE64_LIMIT) {
         Ok(img) => json!({
             "role": "user",
             "content": [{
@@ -927,7 +927,11 @@ mod tests {
         let (_dir, path) = crate::tests::write_test_png("wem_test_responses.png");
         let msgs = vec![ModelMessage {
             role: Role::User,
-            content: vec![ContentBlock::Image { path: path.clone() }],
+            content: vec![ContentBlock::Image {
+                path: path.clone(),
+                width: None,
+                height: None,
+            }],
         }];
         // vision=true：input_image（data URL）
         let on = OpenaiResponses::convert_messages("sys", &msgs, true, "<no-vision>");
@@ -959,7 +963,11 @@ mod tests {
                 ContentBlock::Text {
                     text: "shot ok".into(),
                 },
-                ContentBlock::Image { path: path.clone() },
+                ContentBlock::Image {
+                    path: path.clone(),
+                    width: None,
+                    height: None,
+                },
             ],
             false,
         )];
@@ -983,7 +991,11 @@ mod tests {
                         ContentBlock::Text {
                             text: "shot".into(),
                         },
-                        ContentBlock::Image { path },
+                        ContentBlock::Image {
+                            path,
+                            width: None,
+                            height: None,
+                        },
                     ],
                     is_error: false,
                     artifact: None,

@@ -4,19 +4,27 @@
  * 视图（doc.sidebar.view）一次一个：个人空间只有「对话」（列的是个人空间路径下的对话）；工作台是
  * 「文件 / 对话」（列的是工作台选中的那个文件夹的），标题旁切换。条目点开是「在焦点窗格开对应标签」——
  * 那是各视图自己调 openTab 的事，本组件只管外壳：标题位（个人空间是名字，工作台是文件夹选择器）、
- * 视图切换、折叠、宽度与右边缘的拖动条。
+ * 视图切换、宽度与右边缘的拖动条。折叠不在这里给按钮：点活动栏的当前项就是切换。
  *
  * 折叠是宽度过渡到 0（200ms），不是卸载：里面的内容按展开时的宽度排好不动，收起过程里不重排。
  */
 
 import { useState } from 'react'
-import { ChevronLeft } from 'lucide-react'
-import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, WORKBENCH_VIEWS, type SidebarView } from '@/layout/windowModel'
+import { Plus } from 'lucide-react'
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  WORKBENCH_VIEWS,
+  type SidebarView,
+} from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { useFolderStore } from '@/stores/folderStore'
 import { useResize } from '@/hooks/useResize'
+import { newChatIn } from '@/lib/newChat'
 import { cn } from '@/lib/cn'
 import { Button } from '@/components/ui/button'
+import { IconButton } from '@/components/ui/icon-button'
 import { SessionList } from '@/components/agent/SessionList'
 import { FileTree } from '@/components/files/FileTree'
 import { FolderPicker } from '@/components/files/FolderPicker'
@@ -32,7 +40,7 @@ export function Sidebar() {
   const sidebar = useWindowStore((s) => s.doc.sidebar)
   const setSidebarView = useWindowStore((s) => s.setSidebarView)
   const setSidebarWidth = useWindowStore((s) => s.setSidebarWidth)
-  const toggleSidebar = useWindowStore((s) => s.toggleSidebar)
+
   const personalDir = useFolderStore((s) => s.personalDir)
   const workbenchDir = useFolderStore((s) => s.dir)
   /** 拖动过程中的实时宽度：拖完才落进 store（不每帧写盘） */
@@ -50,8 +58,16 @@ export function Sidebar() {
       setSidebarWidth(next)
     },
   })
+  /** 双击拖柄恢复默认宽度 */
+  const resetWidth = (): void => {
+    setDraggingWidth(null)
+    setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
+  }
 
   const view = sidebar.view
+  /** 侧栏头部「新建对话」的归属文件夹：个人空间是个人空间路径，工作台是选中的文件夹 */
+  const newChatFolder =
+    view === 'personal' ? (personalDir === '' ? null : personalDir) : view === 'sessions' ? workbenchDir : null
 
   return (
     <div
@@ -87,15 +103,15 @@ export function Sidebar() {
                 </Button>
               ))}
           </div>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={toggleSidebar}
-            title="收起侧边栏"
-            className="shrink-0 text-muted-foreground"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </Button>
+          {newChatFolder !== null && (
+            <IconButton
+              aria-label="新建对话"
+              title="新建对话"
+              onClick={() => newChatIn(newChatFolder)}
+            >
+              <Plus aria-hidden="true" />
+            </IconButton>
+          )}
         </div>
 
         <div
@@ -109,12 +125,32 @@ export function Sidebar() {
           {view === 'sessions' && <SessionList folder={workbenchDir} />}
         </div>
 
-        {/* 右边缘：拖动改宽度，宽度记进布局配置 */}
+        {/* 右缘：整条高度（标题栏下方到窗格底）都能拖，6px 命中区，悬停/拖动中亮 2px ring 引导线；
+            双击恢复默认宽度。这一列标 app-no-drag：标题栏那圈 app-region 拖拽区不能把顶部的拖柄吃掉 */}
         <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整侧边栏宽度，双击恢复默认宽度"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={Math.round(width)}
+          data-resize-handle="sidebar"
           onMouseDown={startResize}
+          onDoubleClick={(event) => {
+            event.preventDefault()
+            resetWidth()
+          }}
           title="拖动调整侧边栏宽度"
-          className="absolute inset-y-0 right-0 w-1 cursor-col-resize transition-colors hover:bg-primary/40"
-        />
+          className="app-no-drag group absolute inset-y-0 right-0 z-10 w-1.5 cursor-col-resize"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'pointer-events-none absolute inset-y-0 right-0 w-0.5 rounded-full bg-ring',
+              draggingWidth !== null ? 'opacity-100' : 'opacity-0 transition-opacity group-hover:opacity-100',
+            )}
+          />
+        </div>
       </div>
     </div>
   )

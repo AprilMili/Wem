@@ -22,6 +22,107 @@ pub(crate) fn write_test_png(name: &str) -> (tempfile::TempDir, String) {
     (dir, shown)
 }
 
+/// 把一份图片字节写进独占临时目录：预处理测试要真实文件路径。
+/// 目录必须绑到变量上活到测试结尾。
+pub(crate) fn write_test_bytes(name: &str, bytes: &[u8]) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().expect("系统临时目录不可用");
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).expect("临时目录不可写");
+    (dir, path.to_string_lossy().into_owned())
+}
+
+// ─── 预处理测试用的图片生成 ──────────────────────────────────
+
+use image::codecs::gif::{GifEncoder, Repeat};
+use image::{DynamicImage, Frame, ImageFormat, RgbImage, RgbaImage};
+
+pub(crate) fn encode_png(image: &DynamicImage) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut out, ImageFormat::Png)
+        .expect("测试 PNG 编码应成功");
+    out.into_inner()
+}
+
+pub(crate) fn encode_jpeg_quality(image: &DynamicImage, quality: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    encoder
+        .encode_image(&DynamicImage::ImageRgb8(image.to_rgb8()))
+        .expect("测试 JPEG 编码应成功");
+    out
+}
+
+pub(crate) fn encode_gif_frames(frames: &[RgbaImage]) -> Vec<u8> {
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut encoder = GifEncoder::new(&mut cursor);
+        encoder
+            .set_repeat(Repeat::Infinite)
+            .expect("GIF 循环设置应成功");
+        encoder
+            .encode_frames(frames.iter().map(|frame| Frame::new(frame.clone())))
+            .expect("测试 GIF 编码应成功");
+    }
+    cursor.into_inner()
+}
+
+/// 给 JPEG 塞一段 APP1 Exif（orientation 是 EXIF 1..=8 的取值）
+pub(crate) fn attach_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&orientation.to_le_bytes());
+    tiff.extend_from_slice(&0u16.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&tiff);
+    let length = (payload.len() + 2) as u16;
+    let mut out = Vec::with_capacity(jpeg.len() + payload.len() + 4);
+    out.extend_from_slice(&jpeg[..2]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(&payload);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+fn next_noise_byte(state: &mut u64) -> u8 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    (*state >> 56) as u8
+}
+
+/// 确定性随机像素：JPEG/PNG 压不小，用来造超过阈值的真实图片
+pub(crate) fn noise_rgb(width: u32, height: u32, seed: u64) -> RgbImage {
+    let mut state = seed;
+    RgbImage::from_fn(width, height, |_, _| {
+        image::Rgb([
+            next_noise_byte(&mut state),
+            next_noise_byte(&mut state),
+            next_noise_byte(&mut state),
+        ])
+    })
+}
+
+pub(crate) fn noise_rgba(width: u32, height: u32, seed: u64) -> RgbaImage {
+    let mut state = seed;
+    RgbaImage::from_fn(width, height, |_, _| {
+        image::Rgba([
+            next_noise_byte(&mut state),
+            next_noise_byte(&mut state),
+            next_noise_byte(&mut state),
+            next_noise_byte(&mut state),
+        ])
+    })
+}
+
 // ─── 假模型服务 ────────────────────────────────────────────────
 
 /// 起一个只应答一次的假模型服务：收下一条 HTTP 请求，按事件流回给定的正文，

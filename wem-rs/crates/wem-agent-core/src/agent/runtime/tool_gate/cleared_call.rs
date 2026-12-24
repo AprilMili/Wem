@@ -40,6 +40,7 @@ impl ToolGate {
         call_id: String,
         clearance: Clearance,
         tool_set: &AgentToolSet,
+        has_vision: bool,
     ) -> ToolContext {
         let report = self.context_manager.report().await;
         let (scope_cancel, agent_id) = {
@@ -55,6 +56,7 @@ impl ToolGate {
             },
             env: ToolEnv {
                 working_dir: working_dir.to_path_buf(),
+                has_vision,
                 cancel: self.cancel.clone(),
                 scope_cancel,
                 context_used: report.used.total,

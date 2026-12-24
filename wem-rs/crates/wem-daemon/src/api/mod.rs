@@ -8,6 +8,7 @@
 
 mod blocking;
 mod error;
+mod file;
 pub(crate) mod methods;
 pub(crate) mod server;
 pub(crate) mod wire;
@@ -114,9 +115,6 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::DOCUMENTS_SAVE_FILE => {
             reply::answer(id, documents::save_file(&params, &state.knowledge).await)
         }
-        m::DOCUMENTS_COLLECT => {
-            reply::answer(id, documents::collect(&params, &state.knowledge).await)
-        }
         m::FOLDERS_CREATE => reply::answer(id, folders::create(&params, &state.knowledge).await),
         m::FOLDERS_DELETE => reply::answer(id, folders::delete(&params, &state.knowledge).await),
         m::BLOCKS_INSERT => reply::answer(id, blocks::insert(&params, &state.knowledge).await),
@@ -143,10 +141,13 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::SERVER_INFO => reply::answer(id, info::server_info()),
         m::FOLDER_INFO => reply::answer(id, info::folder_info(&params).await),
         m::DAEMON_ACTIVITY => reply::answer(id, info::daemon_activity(state)),
-        // ─── 文件系统只读视图（fs.*）────────────────────────────
+        // ─── 文件树（fs.*）───────────────────────────────────────
         m::FS_LIST => reply::answer(id, fs::list(&params).await),
         m::FS_READ => reply::answer(id, fs::read(&params).await),
         m::FS_WRITE => reply::answer(id, fs::write(&params).await),
+        m::FS_CREATE => reply::answer(id, fs::create(&params, state).await),
+        m::FS_RENAME => reply::answer(id, fs::rename(&params, state).await),
+        m::FS_DELETE => reply::answer(id, fs::delete(&params, state).await),
         _ => error::to_response(
             id,
             AppError::MethodNotFound(format!("未知 method: {method}")),

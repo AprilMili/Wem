@@ -6,6 +6,7 @@
 //! 两句文案经文案出口取：折掉重复结果后顶上的那一行、配对修复后补的占位——措辞归
 //! 业务，内核不留产品文案。
 
+use crate::agent::context::image_budget::limit_request_images;
 use crate::agent::context::repeat_results::collapse_repeat_results;
 use crate::agent::message::AgentMessage;
 use crate::agent::runtime::{ContextEntry, ModelContext, Prompt};
@@ -19,6 +20,8 @@ pub struct CompositionInput {
     pub runtime_updates: Vec<String>,
     pub tool_set: AgentToolSet,
     pub context_budget_tokens: u32,
+    /// 图片路径 → 文件字节数（每请求图片总量闸用，业务注入）
+    pub image_bytes: fn(&str) -> u64,
 }
 
 /// 只产出条目，不算占用：占多少由计量那一处按这份条目重算（ContextUsage），
@@ -30,6 +33,7 @@ pub fn compose(input: CompositionInput, prompt: &dyn Prompt) -> ModelContext {
     collapse_repeat_results(&mut messages, prompt, &input.tool_set);
 
     sanitize_model_messages(&mut messages, input.context_budget_tokens, prompt);
+    limit_request_images(&mut messages, &input.image_bytes, prompt);
 
     let mut entries: Vec<ContextEntry> = Vec::new();
     if !input.runtime.is_empty() {
@@ -93,6 +97,7 @@ mod tests {
             runtime_updates: vec!["<environment-update>drift</environment-update>".into()],
             tool_set: tool_set_with_optional_source(&registry),
             context_budget_tokens: 100_000,
+            image_bytes: |_| 0,
         });
 
         let order: Vec<&str> = context
@@ -186,6 +191,7 @@ mod tests {
                 runtime_updates: Vec::new(),
                 tool_set: set.clone(),
                 context_budget_tokens: 100_000,
+                image_bytes: |_| 0,
             })
         };
 
@@ -240,6 +246,7 @@ mod tests {
             runtime_updates: Vec::new(),
             tool_set,
             context_budget_tokens: 100_000,
+            image_bytes: |_| 0,
         });
 
         let messages = ContextProjector.project(&context).messages;
@@ -279,6 +286,7 @@ mod tests {
             runtime_updates: Vec::new(),
             tool_set,
             context_budget_tokens: 100_000,
+            image_bytes: |_| 0,
         });
 
         let projected = ContextProjector.project(&context).messages;
@@ -300,5 +308,70 @@ mod tests {
         };
         assert!(text.contains("C:/tools/result.txt"));
         assert!(text.contains("50000 bytes"));
+    }
+
+    /// 每请求 20 张图的闸只在组装副本上换掉最旧的 5 张，传入的历史列表原样不变
+    #[test]
+    fn compose_replaces_old_images_over_budget_without_touching_history() {
+        let registry = ToolRegistry::new();
+        let tool_set =
+            AgentToolSet::resolve(&registry, Some(&registry.all_names()), &[], "", "", 0);
+        let history: Vec<AgentMessage> = (0..25)
+            .map(|index| {
+                AgentMessage::user_blocks(vec![crate::model::vocabulary::ContentBlock::Image {
+                    path: format!("shot-{index}.png"),
+                    width: Some(10),
+                    height: Some(10),
+                }])
+            })
+            .collect();
+        let context = compose_under_test(CompositionInput {
+            messages: history.clone(),
+            system: String::new(),
+            runtime: String::new(),
+            runtime_updates: Vec::new(),
+            tool_set,
+            context_budget_tokens: 100_000,
+            image_bytes: |_| 1024,
+        });
+
+        assert_eq!(
+            history
+                .iter()
+                .filter(|message| matches!(
+                    message.content()[0],
+                    crate::model::vocabulary::ContentBlock::Image { .. }
+                ))
+                .count(),
+            25,
+            "存储的历史不被总量闸改写"
+        );
+        let messages: Vec<&AgentMessage> = context
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ContextEntry::Message(message) => Some(message),
+                ContextEntry::Runtime { .. } => None,
+            })
+            .collect();
+        assert_eq!(messages.len(), 25);
+        assert_eq!(
+            messages[0].content()[0],
+            crate::model::vocabulary::ContentBlock::Text {
+                text: "<image-omitted-too-many>".into()
+            }
+        );
+        assert!(matches!(
+            messages[4].content()[0],
+            crate::model::vocabulary::ContentBlock::Text { .. }
+        ));
+        assert!(matches!(
+            messages[5].content()[0],
+            crate::model::vocabulary::ContentBlock::Image { .. }
+        ));
+        assert!(matches!(
+            messages[24].content()[0],
+            crate::model::vocabulary::ContentBlock::Image { .. }
+        ));
     }
 }

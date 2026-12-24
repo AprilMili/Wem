@@ -209,7 +209,7 @@ impl AnthropicMessages {
                                         "type": "text",
                                         "text": text,
                                     })),
-                                    ContentBlock::Image { path } => {
+                                    ContentBlock::Image { path, .. } => {
                                         Some(anthropic_image_block(path, vision, no_vision))
                                     }
                                     _ => None,
@@ -222,7 +222,7 @@ impl AnthropicMessages {
                                 "is_error": is_error,
                             }))
                         }
-                        ContentBlock::Image { path } => {
+                        ContentBlock::Image { path, .. } => {
                             Some(anthropic_image_block(path, vision, no_vision))
                         }
                         // None 档：工具表变化只留同消息的 Text 提醒，声明面按当前表发
@@ -363,7 +363,7 @@ fn anthropic_image_block(path: &str, vision: bool, no_vision: &str) -> serde_jso
             "text": no_vision,
         });
     }
-    match super::image::read_image_data(path) {
+    match super::image::read_image_data(path, super::image::ANTHROPIC_IMAGE_BASE64_LIMIT) {
         Ok(img) => serde_json::json!({
             "type": "image",
             "source": { "type": "base64", "media_type": img.mime, "data": img.base64 },
@@ -714,7 +714,11 @@ mod tests {
         let (_dir, path) = crate::tests::write_test_png("wem_test_anthropic.png");
         let msgs = vec![ModelMessage {
             role: Role::User,
-            content: vec![ContentBlock::Image { path: path.clone() }],
+            content: vec![ContentBlock::Image {
+                path: path.clone(),
+                width: None,
+                height: None,
+            }],
         }];
         // vision=true：image 块（base64 source，media_type 按扩展名推断）
         let on = AnthropicMessages::convert_messages(&msgs, true, true, false, "<no-vision>");
@@ -744,7 +748,11 @@ mod tests {
                     ContentBlock::Text {
                         text: "shot ok".into(),
                     },
-                    ContentBlock::Image { path: path.clone() },
+                    ContentBlock::Image {
+                        path: path.clone(),
+                        width: None,
+                        height: None,
+                    },
                 ],
                 is_error: false,
                 artifact: None,

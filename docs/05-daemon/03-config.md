@@ -45,7 +45,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `thinking_budget` | 思考预算 token 的全局默认（Anthropic 协议用；端点同名覆盖）。不写按档位取默认表，见 [模型这一层](../03-agent-core/02-model/01-模型这一层.md) | 按档位 | 热重载 |
 | `custom_headers` | 全局静态 HTTP 头；端点的 headers 先占位，同名时全局只补缺、不覆盖 | 空 | 热重载 |
 | `hooks` | 生命周期钩子（`event` / `command` / `matcher`） | 空 | 热重载（整个引擎替换） |
-| `max_sub_agents` | 子 agent 池上限 | 10 | 热重载 |
+| `max_sub_agents` | 子 agent 池上限 | 20 | 热重载 |
 | `idle_timeout_secs` | 空闲多久释放内存（秒）：子 agent 空闲休眠与会话闲置卸载共用 | 300 | 热重载 |
 | `shell` | shell 可执行文件（支持 powershell / pwsh / cmd / bash / sh） | 无（Windows 用 powershell、Unix 用 sh） | **要重启** |
 | `mcp_servers` | MCP 服务器列表（stdio：`name` + `command`/`args`/`env`；HTTP：`name` + `url` + `headers`，逐字段见下） | 空 | 热重载，但连接在后台对齐（新加的连上，删掉的断开，配置变了的按新配置重连）；保存不等连接完成 |

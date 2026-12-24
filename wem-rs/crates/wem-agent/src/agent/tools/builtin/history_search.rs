@@ -183,7 +183,7 @@ fn write_message_content(out: &mut String, message: &AgentMessage) {
                     out.push('\n');
                 }
             }
-            ContentBlock::Image { path } => {
+            ContentBlock::Image { path, .. } => {
                 out.push_str(&format!("[image {path}]\n"));
             }
             ContentBlock::ToolChange { added, removed } => {

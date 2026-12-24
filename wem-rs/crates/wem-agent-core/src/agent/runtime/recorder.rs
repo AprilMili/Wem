@@ -106,7 +106,7 @@ impl ModelOutputFact {
 
 impl ToolResultFact {
     /// 同一步的全部 tool_result 合成一条消息（与 assistant 的 tool_use 一一对应相邻）；
-    /// 事实里的产出（文字 + 图片路径 + 出错标记 + 标签）在此组装成内容块列表。
+    /// 事实里的产出（文字 + 图片块 + 出错标记 + 标签）在此组装成内容块列表。
     /// 标签跟着结果块走：账扫块里的标签，摘要顶替掉这条消息时事实随之消失
     pub fn to_message(facts: &[Self]) -> AgentMessage {
         let blocks = facts
@@ -115,12 +115,7 @@ impl ToolResultFact {
                 let mut blocks = vec![ContentBlock::Text {
                     text: fact.outcome.content.clone(),
                 }];
-                blocks.extend(
-                    fact.outcome
-                        .images
-                        .iter()
-                        .map(|path| ContentBlock::Image { path: path.clone() }),
-                );
+                blocks.extend(fact.outcome.images.iter().cloned());
                 ContentBlock::ToolResult {
                     tool_use_id: fact.call_id.clone(),
                     content: blocks,

@@ -29,8 +29,10 @@
 //! ## 多模态规矩
 //!
 //! 图片输入是 ContentBlock::Image，只存路径不存数据（DB/事件流轻、资产文件化、
-//! 可追溯）。媒体类型从扩展名推断（image_media_type），读取和 base64 编码
-//! 延迟到投影时（api/ 三个实现里）才做。三家报文的投影：
+//! 可追溯）。路径指向会话数据目录里的内容寻址快照；width/height 是读图时按
+//! EXIF 摆正后的显示尺寸，给 token 估算与摘要用，老记录没有这两项照读。
+//! 媒体类型从扩展名推断（image_media_type），读取和 base64 编码延迟到投影时
+//! （api/ 三个实现里）才做。三家报文的投影：
 //!
 //! - Chat：content 数组加 image_url 块（data: URL 内嵌 base64）
 //! - Responses：input_image 块；工具结果里的图片走不通（function_call_output
@@ -91,9 +93,14 @@ pub enum ContentBlock {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tags: Vec<Tag>,
     },
-    /// 图片输入（只存路径；投影时读文件转 base64，媒体类型按扩展名推断）
+    /// 图片输入（只存快照路径；投影时读文件转 base64，媒体类型按扩展名推断）。
+    /// width/height 是摆正后的显示尺寸；老记录没有（None）时 token 估算退回常量
     Image {
         path: String,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
     },
     /// 工具表变化。两侧都是完整定义：同名改定义记为 removed 旧 + added 新
     ToolChange {
@@ -169,6 +176,22 @@ mod tests {
         assert_eq!(ContentBlock::image_media_type("noext"), None);
         // bmp 不在协议通吃清单（Anthropic 400），明确不识别
         assert_eq!(ContentBlock::image_media_type("old.bmp"), None);
+    }
+
+    /// 老消息记录里的 Image 只有 path：两个尺寸字段缺省读成 None
+    #[test]
+    fn old_image_record_without_dimensions_still_decodes() {
+        let block: ContentBlock =
+            serde_json::from_value(serde_json::json!({ "type": "image", "path": "shot.png" }))
+                .unwrap();
+        assert_eq!(
+            block,
+            ContentBlock::Image {
+                path: "shot.png".into(),
+                width: None,
+                height: None,
+            }
+        );
     }
 
     #[test]

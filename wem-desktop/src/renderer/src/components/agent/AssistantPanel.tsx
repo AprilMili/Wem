@@ -3,10 +3,9 @@
  *
  * 分片与文件夹对话同一套形状：助手只有一块（键是助手标签的 id）。挂上时 attach（没会话就恢复
  * 最近一条全局会话，有就订阅），卸下时 detach。无切换、无新建、无删除——那一条长会话。
- * 渲染全部委托 ChatView；这里只做 store 接线与头部标识。
+ * 渲染全部委托 ChatView；这里只做 store 接线（标题与图标都在标签上，内容头部不再重复）。
  */
 import { useCallback, useEffect, useMemo } from 'react'
-import { Sparkles } from 'lucide-react'
 import { useAssistantStore } from '@/stores/assistantStore'
 import { useModelStore } from '@/stores/modelStore'
 import { ASSISTANT_TAB_ID } from '@/layout/windowModel'
@@ -71,13 +70,6 @@ export function AssistantPanel() {
       onDraftChange={onDraftChange}
       placeholder="和助手聊聊…（/ 命令 · @ 引用）"
       emptyTitle="和助手聊点什么"
-
-      header={
-        <div className="flex-1 flex items-center gap-2 text-sm px-2 py-1 min-w-0">
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
-          <span className="truncate">助手</span>
-        </div>
-      }
       onSend={onSend}
       onAbort={onAbort}
       onApprove={onApprove}

@@ -29,6 +29,7 @@ impl ToolGate {
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
+        has_vision: bool,
     ) -> Vec<ToolCallOutcome> {
         // 账上标签的快照整批取一次（见 ContextFacts）：同批并行与排队等审批的
         // 调用看到同一份事实
@@ -86,7 +87,7 @@ impl ToolGate {
                     let _ = gate.await;
                 }
                 Some(
-                    self.run_cleared(call, &context, tool_set, working_dir, scope_id)
+                    self.run_cleared(call, &context, tool_set, working_dir, scope_id, has_vision)
                         .await,
                 )
             });
@@ -99,8 +100,16 @@ impl ToolGate {
                 for gate in gates {
                     let _ = gate.await;
                 }
-                self.ask_then_run(call, ask, &context, tool_set, working_dir, scope_id)
-                    .await
+                self.ask_then_run(
+                    call,
+                    ask,
+                    &context,
+                    tool_set,
+                    working_dir,
+                    scope_id,
+                    has_vision,
+                )
+                .await
             });
         }
         let pool = futures::stream::iter(cleared_futs).buffer_unordered(MAX_TOOL_CONCURRENCY);
@@ -147,6 +156,7 @@ impl ToolGate {
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         scope_id: &str,
+        has_vision: bool,
     ) -> ToolCallOutcome {
         if self.cancel.is_cancelled() {
             return cancelled_outcome(
@@ -166,6 +176,7 @@ impl ToolGate {
                 cleared.id.clone(),
                 cleared.clearance.clone(),
                 tool_set,
+                has_vision,
             )
             .await;
         let name = cleared.name().to_string();

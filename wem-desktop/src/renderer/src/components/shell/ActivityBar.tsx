@@ -10,7 +10,7 @@
  */
 
 import { FolderTree, Settings, UserRound } from 'lucide-react'
-import { ACTIVITY_LABEL_THRESHOLD, type SidebarView } from '@/layout/windowModel'
+import type { SidebarView } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { ActivityRail, RailButton, type RailItem } from './ActivityRail'
 
@@ -28,10 +28,8 @@ export function ActivityBar({
   onOpenSettings(): void
 }) {
   const sidebar = useWindowStore((s) => s.doc.sidebar)
-  const activityWidth = useWindowStore((s) => s.doc.activityWidth)
-  const setActivityWidth = useWindowStore((s) => s.setActivityWidth)
   const setSidebarView = useWindowStore((s) => s.setSidebarView)
-  const showLabels = activityWidth >= ACTIVITY_LABEL_THRESHOLD
+  const toggleSidebar = useWindowStore((s) => s.toggleSidebar)
 
   const items: RailItem[] = ENTRIES.map((entry) => ({
     id: entry.id,
@@ -39,19 +37,15 @@ export function ActivityBar({
     icon: entry.icon,
     lit: !sidebar.collapsed && entry.owns(sidebar.view),
     hint: sidebar.collapsed ? '展开侧边栏' : undefined,
-    // setSidebarView 自己会把收着的展开；窗口区不碰
-    onClick: () => setSidebarView(entry.view),
+    // 点当前项切换折叠，点别的项换视图；收着的时候点哪一项都只是展开（侧栏头部没有收起钮，靠这里）
+    onClick: () => (sidebar.collapsed || !entry.owns(sidebar.view) ? setSidebarView(entry.view) : toggleSidebar()),
   }))
 
   return (
     <ActivityRail
-      side="left"
       items={items}
-      width={activityWidth}
-      onWidthChange={setActivityWidth}
       footer={
         <RailButton
-          showLabels={showLabels}
           item={{ id: 'settings', label: '设置', icon: Settings, lit: settingsOpen, onClick: onOpenSettings }}
         />
       }

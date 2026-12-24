@@ -115,10 +115,8 @@ await withWem(async (w) => {
 
   // ─── 7. 折叠的侧边栏不该能被 Tab 进去 ───
   await page.evaluate(() => {
-    const collapse = Array.from(document.querySelectorAll<HTMLElement>('button')).find(
-      (button) => button.getAttribute('title') === '收起侧边栏',
-    )
-    collapse?.click()
+    // 折叠靠点活动栏的当前项（个人空间或工作台），侧栏头部没有收起钮
+    document.querySelector<HTMLElement>('button[title="个人空间"], button[title="工作台"]')?.click()
   })
   await sleep(400)
   const walk = await tabWalk(page, 14)
@@ -189,16 +187,27 @@ await withWem(async (w) => {
   await page.evaluate(() => {
     document.querySelector<HTMLElement>('[title^="工作台"]')?.click()
   })
-  await page.waitForFunction(() => document.body.innerText.includes('库甲'), { timeout: 10_000 })
+  // 默认靠 rAF 轮询，这个页面的 rAF 会停摆：按间隔轮询
+  await page.waitForFunction(() => document.body.innerText.includes('库甲'), { timeout: 10_000, polling: 200 })
   const headerName = await page.evaluate(() => {
     const trigger = document.querySelector<HTMLElement>('button[aria-label="切换工作台文件夹"]')
     return trigger === null ? null : { text: trigger.innerText.trim(), title: trigger.getAttribute('title') }
   })
   assert.ok(headerName !== null, '工作台头部要有可访问名「切换工作台文件夹」的按钮')
   assert.equal(headerName.text, 'workspace', `头部显示工作台名字（不是路径）：${headerName.text}`)
-  const sidebarText = async (): Promise<string> => {
-    return await page.evaluate(() => (document.querySelector('[data-sidebar="left"]') as HTMLElement | null)?.innerText ?? '')
-  }
+  // 树行把词干和扩展名拆成两个块级子元素，innerText 中间有换行：读 textContent
+  const sidebarText = async (): Promise<string> =>
+    (
+      await page.evaluate(
+        () => document.querySelector<HTMLElement>('[data-sidebar="left"]')?.textContent ?? '',
+      )
+    ).replace(/\s+/g, ' ')
+  // 文件树是异步列目录的：知识库区块先出，文件行晚一拍
+  await page.waitForFunction(
+    () => (document.querySelector<HTMLElement>('[data-sidebar="left"]')?.textContent ?? '').includes('only-in-a.txt'),
+    // 默认靠 rAF 轮询，页面不在前台时只评一次；按间隔轮询
+    { timeout: 10_000, polling: 200 },
+  )
   const sideA = await sidebarText()
   assert.ok(sideA.includes('only-in-a.txt'), '文件树应列出 A 里的文件')
   assert.ok(sideA.includes('库甲') && !sideA.includes('库乙'), '知识库区块应只列 A 的库')
@@ -212,7 +221,7 @@ await withWem(async (w) => {
       Array.from(document.querySelectorAll('ul > li > button')).some(
         (button) => button.textContent?.trim() === 'workspace-b',
       ),
-    { timeout: 5_000 },
+    { timeout: 5_000, polling: 200 },
   )
   await page.evaluate(() => {
     const pick = Array.from(document.querySelectorAll<HTMLElement>('ul > li > button')).find(
@@ -222,9 +231,12 @@ await withWem(async (w) => {
   })
   await page.waitForFunction(
     () => document.querySelector('button[aria-label="切换工作台文件夹"]')?.textContent?.trim() === 'workspace-b',
-    { timeout: 5_000 },
+    { timeout: 5_000, polling: 200 },
   )
-  await page.waitForFunction(() => document.body.innerText.includes('only-in-b.txt'), { timeout: 10_000 })
+  await page.waitForFunction(
+    () => (document.querySelector<HTMLElement>('[data-sidebar="left"]')?.textContent ?? '').includes('only-in-b.txt'),
+    { timeout: 10_000, polling: 200 },
+  )
   const sideB = await sidebarText()
   assert.ok(sideB.includes('only-in-b.txt') && !sideB.includes('only-in-a.txt'), '文件树应换成 B 的文件')
   assert.ok(sideB.includes('库乙') && !sideB.includes('库甲'), '知识库区块应换成 B 的库')

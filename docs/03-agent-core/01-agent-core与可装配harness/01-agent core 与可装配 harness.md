@@ -110,7 +110,7 @@ pub enum ContentBlock {
         task_id: Option<String>,            // 这次调用转成的后台任务
         tags: Vec<Tag>,                     // 这次结果带回来的事实
     },
-    Image { path: String },                 // 只存路径，发的时候才读
+    Image { path: String, width: Option<u32>, height: Option<u32> },  // 快照路径 + 显示尺寸；老记录没有尺寸
 }
 
 pub struct Tag { pub kind: String, pub key: String, pub data: Value }
@@ -118,7 +118,7 @@ pub struct Tag { pub kind: String, pub key: String, pub data: Value }
 
 - **站哪边**（`role`）：`User` 或 `Assistant`。它就是发给模型时的角色，别处不再推一遍。
 - **算哪一档**（`kind`）：`Conversation` 是对话——用户输入、模型回复、工具结果都在这档，靠 `role` 和内容块区分；`Compact` 是压缩后顶替旧消息的摘要；`Notice` 是内核塞给模型的机器提示；其余是业务自己的类别，标签由业务给（子 agent 汇报是 `sub_agent`，任务通知是 `task`，进度是 `task_progress`，定时器到点是 `timer`），内核把它当一条用户侧的文本消息看，不判断标签。
-- **内容**（`content`）：一组块，见上面。思考块带签名（Anthropic 系要原样回传）；图片只存路径，发的时候才读。
+- **内容**（`content`）：一组块，见上面。思考块带签名（Anthropic 系要原样回传）；图片只存会话快照路径与显示尺寸，发的时候才物化。
 - **事实**（`ToolResult` 上的 `tags`）：`kind` 说哪一类事实（如 `file.seen`），`key` 说落在谁身上（如文件路径），`data` 是这类事实自己的形状，只有约定它的那一方解释。就说「模型读过某个文件的哪几行」这件事。
 
 一条消息可以混着几种块：模型一次回复通常是「思考 + 正文 + 几个工具调用」；同一轮的工具结果合成一条。

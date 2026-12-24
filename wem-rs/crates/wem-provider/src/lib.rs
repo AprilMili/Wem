@@ -12,6 +12,7 @@
 pub mod endpoint_config;
 pub mod factory;
 pub mod http;
+pub mod image_probe;
 pub mod model_api;
 pub mod model_api_kind;
 

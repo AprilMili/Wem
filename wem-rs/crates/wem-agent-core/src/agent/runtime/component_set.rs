@@ -105,6 +105,8 @@ pub struct RoutedModel {
     pub model: String,
     pub api: Arc<dyn crate::model::ModelApi>,
     pub context_budget_tokens: u32,
+    /// 当前步模型是否接受图片输入（工具层据此分流 read_file 的图片通道）
+    pub has_vision: bool,
 }
 
 impl ComponentSet {
@@ -127,13 +129,15 @@ impl ComponentSet {
                 return Err(failure.message);
             }
         };
+        let context_budget_tokens = effective_context_budget_tokens(
+            Some(route.capabilities.context_window),
+            context_max_tokens,
+        );
         Ok(RoutedModel {
             model: route.name,
             api: route.api,
-            context_budget_tokens: effective_context_budget_tokens(
-                Some(route.capabilities.context_window),
-                context_max_tokens,
-            ),
+            context_budget_tokens,
+            has_vision: route.capabilities.input.image,
         })
     }
 }

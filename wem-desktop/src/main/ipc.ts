@@ -18,12 +18,18 @@ import { readConfig, writeConfig } from './config'
 import { normalizeThemeSetting, readThemeSetting } from '../shared/themeDocument'
 import type { Menus } from './menu'
 import type { DaemonSupervisor } from './supervisor'
+import type { TerminalManager, TerminalRequest } from './terminal'
 import { toggleMaximize, windowStateOf } from './windowState'
 
 /** 布局是一段 JSON；上限只防界面把配置文件撑爆，正常布局不到 2KB */
 const MAX_LAYOUT_BYTES = 64 * 1024
+/** 终端初始尺寸上限：再大也没有屏幕画得下，只防离谱数字把 ConPTY 撑坏 */
+const TERMINAL_COLS_MAX = 1000
+const TERMINAL_ROWS_MAX = 500
+/** 一次写入的上限（字节）：防一次 IPC 把主进程内存撑爆；正常键入与粘贴远小于它 */
+const MAX_TERMINAL_WRITE_BYTES = 1024 * 1024
 
-export function registerIpc(supervisor: DaemonSupervisor, menus: Menus): void {
+export function registerIpc(supervisor: DaemonSupervisor, menus: Menus, terminals: TerminalManager): void {
   // ─── daemon ────────────────────────────────────────────────
   ipcMain.handle(IPC_CHANNELS.daemonStatus, () => supervisor.status())
   ipcMain.handle(IPC_CHANNELS.daemonEnsure, () => supervisor.ensureStarted())
@@ -39,6 +45,8 @@ export function registerIpc(supervisor: DaemonSupervisor, menus: Menus): void {
   ipcMain.handle(IPC_CHANNELS.menuPopup, (event, kind: unknown, at: unknown) =>
     menus.popup(windowOf(event), readMenuKind(kind), readPoint(at)),
   )
+  // 只读的测试钩子：最近一次输入框/可编辑区右键弹出的原生菜单条目，没有写入能力
+  ipcMain.handle(IPC_CHANNELS.menuEditableTrace, () => menus.lastEditableMenu())
 
   // ─── 对话框与系统默认应用（只传路径，不传文件内容）────────────
   ipcMain.handle(IPC_CHANNELS.dialogOpenPath, async (_event, options: unknown) => {
@@ -80,6 +88,27 @@ export function registerIpc(supervisor: DaemonSupervisor, menus: Menus): void {
   ipcMain.on(IPC_CHANNELS.themeBootstrap, (event) => {
     event.returnValue = normalizeThemeSetting(readConfig().theme)
   })
+
+  // ─── 终端（本地 pty，归窗口所有；只收形状合法的参数，操作别的窗口的终端会被拒）────
+  ipcMain.handle(IPC_CHANNELS.terminalCreate, (event, options: unknown) =>
+    terminals.create(event.sender, readTerminalOptions(options)),
+  )
+  ipcMain.handle(IPC_CHANNELS.terminalWrite, (event, id: unknown, data: unknown) => {
+    terminals.write(event.sender.id, readTerminalId(id), readTerminalInput(data))
+  })
+  ipcMain.handle(IPC_CHANNELS.terminalResize, (event, id: unknown, cols: unknown, rows: unknown) => {
+    terminals.resize(
+      event.sender.id,
+      readTerminalId(id),
+      readTerminalDimension(cols, 'cols', TERMINAL_COLS_MAX),
+      readTerminalDimension(rows, 'rows', TERMINAL_ROWS_MAX),
+    )
+  })
+  ipcMain.handle(IPC_CHANNELS.terminalClose, (event, id: unknown) =>
+    terminals.close(event.sender.id, readTerminalId(id)),
+  )
+  // 只读的测试钩子：e2e 验关标签 / 重载后主进程没有残留终端，没有写入能力
+  ipcMain.handle(IPC_CHANNELS.terminalDebugCount, () => terminals.count())
 }
 
 /** 发请求的 webContents 属于哪个窗口。preload 只装在主窗口里，拿不到就是接线错了，直接抛 */
@@ -116,4 +145,49 @@ function readPoint(value: unknown): { x: number; y: number } | undefined {
     throw new Error(`${IPC_CHANNELS.menuPopup} 的位置只接受两个有限数字 { x, y }`)
   }
   return { x, y }
+}
+
+function readTerminalOptions(value: unknown): TerminalRequest {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error(`${IPC_CHANNELS.terminalCreate} 只接受 { cwd?, cols, rows }`)
+  }
+  const { cwd, cols, rows } = value as { cwd?: unknown; cols?: unknown; rows?: unknown }
+  if (cwd !== undefined && (typeof cwd !== 'string' || !path.isAbsolute(cwd))) {
+    throw new Error(`${IPC_CHANNELS.terminalCreate} 的 cwd 只接受绝对路径`)
+  }
+  return {
+    cwd: cwd as string | undefined,
+    cols: readTerminalDimension(cols, 'cols', TERMINAL_COLS_MAX),
+    rows: readTerminalDimension(rows, 'rows', TERMINAL_ROWS_MAX),
+  }
+}
+
+function readTerminalDimension(value: unknown, name: string, max: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`${IPC_CHANNELS.terminalCreate} 的 ${name} 只接受 1 到 ${max} 的整数`)
+  }
+  return value
+}
+
+function readTerminalId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) {
+    throw new Error('终端 id 只接受非空短字符串')
+  }
+  return value
+}
+
+function readTerminalInput(value: unknown): string | Uint8Array {
+  if (typeof value === 'string') {
+    if (Buffer.byteLength(value, 'utf8') > MAX_TERMINAL_WRITE_BYTES) {
+      throw new Error(`终端一次写入不能超过 ${MAX_TERMINAL_WRITE_BYTES} 字节`)
+    }
+    return value
+  }
+  if (value instanceof Uint8Array) {
+    if (value.byteLength > MAX_TERMINAL_WRITE_BYTES) {
+      throw new Error(`终端一次写入不能超过 ${MAX_TERMINAL_WRITE_BYTES} 字节`)
+    }
+    return value
+  }
+  throw new Error('终端写入只接受字符串或字节')
 }
