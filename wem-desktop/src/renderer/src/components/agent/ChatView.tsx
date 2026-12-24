@@ -7,7 +7,8 @@
  * 会话生命周期的差异（单会话 vs 多会话）由容器组件（AssistantPanel /
  * FolderChatPanel）通过 header 与回调注入。
  *
- * 状态全部在容器侧的 store（卸载/切 tab 不丢）；本组件只持输入态。
+ * 草稿在容器的分片里（draft，跟着会话走）；本组件只持浮层开合与滚动跟随这类瞬时态——
+ * 切标签就是换一份面板，瞬时态不跨会话带。
  */
 import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
 import type { ReactNode } from 'react'
@@ -27,10 +28,12 @@ import { ApprovalCard } from './ApprovalCard'
 import { ContextMeter } from './ContextMeter'
 import { EntryView } from './EntryView'
 import { QuestionPanel } from './QuestionPanel'
+import { loadInputHistory, pushInputHistory, saveInputHistory } from './inputHistory'
 import type { ChatCommand } from './slashCommands'
 import type { ApprovalDecision } from '@/api/agent'
 import type { QuestionAnswerView } from '@/api/generated/QuestionAnswerView'
 import type { ReadinessFindingView } from '@/api/generated/ReadinessFindingView'
+import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 import { useFolderStore } from '@/stores/folderStore'
@@ -61,6 +64,9 @@ export interface ChatViewProps {
   thinking: ThinkingLevel
   /** 当前观察成员的装配自检发现：非空时在输入区上方列出「档位 + 原因」 */
   readiness: ReadinessFindingView[]
+  /** 输入框草稿：存在分片的 draft 里，切到别的标签再切回来还在 */
+  draft: string
+  onDraftChange(text: string): void
   placeholder: string
   emptyTitle: string
   onSend(text: string): void
@@ -76,13 +82,24 @@ export interface ChatViewProps {
   entryExtra?: (entry: Entry) => ReactNode
 }
 
+/**
+ * 消息列宽：正文 14px 一行放 38 个汉字（38 × 14 = 532），加上右侧 36px 的复制钮位。
+ * 中文字典一行 22–38 字，再宽读起来就开始丢行
+ */
+/** 一列 576px 减两侧 16px = 544px，14px 正文一行 38 个字（中文正文 22–38 字的范围里） */
+const COLUMN_WIDTH = 'max-w-xl'
+
 // ─── 主组件 ────────────────────────────────────────────────────
 
 export function ChatView(props: ChatViewProps) {
-  const { ctx, variant, header, commands, thinking, model, models, readiness } = props
+  const {
+    ctx, variant, header, commands, thinking, model, models, readiness, draft, onDraftChange,
+    placeholder, emptyTitle, onSend, onAbort, onApprove, onAnswerQuestions, onToggleEntry,
+    onCommand, onSetModel, onSetThinking, entryExtra,
+  } = props
   const { entries, streaming, pendingApproval, pendingQuestions, activity, lastNotice, usage } = ctx
+  const input = draft
   const currentModelEntry = models.find((entry) => modelMatches(entry, model)) ?? ''
-  const [input, setInput] = useState('')
 
   const [thinkingOpen, setThinkingOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
@@ -132,18 +149,17 @@ export function ChatView(props: ChatViewProps) {
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`
   }, [input])
 
-  // ── 输入历史：↑ 在光标首行翻；localStorage 持久 ──
-  const historyRef = useRef<string[]>(
-    (() => { try { return JSON.parse(localStorage.getItem('wem-input-history') ?? '[]') } catch { return [] } })(),
-  )
+  // ── 输入历史：↑ 在光标首行翻；localStorage 持久（形状校验与写入保护在 inputHistory.ts）──
+  const [history, setHistory] = useState<string[]>(() => loadInputHistory(localStorage))
   const [historyIdx, setHistoryIdx] = useState(-1)
-  const pushHistory = useCallback((text: string) => {
-    const h = historyRef.current.filter((t) => t !== text)
-    h.push(text)
-    if (h.length > 50) h.shift()
-    historyRef.current = h
-    localStorage.setItem('wem-input-history', JSON.stringify(h))
-  }, [])
+  const pushHistory = useCallback(
+    (text: string) => {
+      const next = pushInputHistory(history, text)
+      setHistory(next)
+      saveInputHistory(localStorage, next)
+    },
+    [history],
+  )
 
   // ── 命令浮层（/ 前缀）──
   const cmdCandidates = useMemo(() => {
@@ -151,14 +167,14 @@ export function ChatView(props: ChatViewProps) {
     return commands.filter((c) => c.name.startsWith(input))
   }, [input, commands])
   const [cmdSelected, setCmdSelected] = useState(0)
-  useEffect(() => setCmdSelected(0), [cmdCandidates.length])
+  /** 打了一个认不出的 / 命令：给一句提示，别让回车静默无反应 */
+  const unknownCommand = input.startsWith('/') && !input.includes(' ') && cmdCandidates.length === 0
 
   // ── @ 引用浮层：检测光标前 @token；候选 = 知识库文档 + 文件夹文件 ──
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [mentionSelected, setMentionSelected] = useState(0)
   const [docCandidates, setDocCandidates] = useState<{ workspace: string | null; docs: DocumentSummary[] } | null>(null)
   const [fileCandidates, setFileCandidates] = useState<string[]>([])
-  useEffect(() => setMentionSelected(0), [mentionQuery])
 
   // 这份候选不是当前工作空间的就当还没有，等着拉
   const workspaceDocs = useMemo(
@@ -203,6 +219,8 @@ export function ChatView(props: ChatViewProps) {
     const before = text.slice(0, caret)
     const m = before.match(/(^|\s)@([^\s@]*)$/)
     if (m) {
+      // 候选列表跟着 query 变：选中项回到第一条（在事件里改，不用 effect 追状态）
+      setMentionSelected(0)
       setMentionQuery(m[2])
       return caret - m[2].length - 1
     }
@@ -213,8 +231,7 @@ export function ChatView(props: ChatViewProps) {
   const pickMention = useCallback((insert: string, tokenStart: number) => {
     const el = textareaRef.current
     const caret = el?.selectionStart ?? input.length
-    const next = input.slice(0, tokenStart) + insert + input.slice(caret)
-    setInput(next)
+    onDraftChange(input.slice(0, tokenStart) + insert + input.slice(caret))
     setMentionQuery(null)
     // 光标落在插入后
     requestAnimationFrame(() => {
@@ -222,46 +239,51 @@ export function ChatView(props: ChatViewProps) {
       el?.focus()
       el?.setSelectionRange(pos, pos)
     })
-  }, [input])
+  }, [input, onDraftChange])
+
+  /** 浮层里选中的那条引用插进输入框：Enter / Tab / 点一下都走这里 */
+  const acceptMention = useCallback(() => {
+    if (mentionQuery === null) return
+    const item = mentionItems[Math.min(mentionSelected, mentionItems.length - 1)]
+    if (item === undefined) return
+    const caret = textareaRef.current?.selectionStart ?? input.length
+    const start = detectMention(input, caret) ?? Math.max(0, caret - mentionQuery.length - 1)
+    pickMention(item.insert, start)
+  }, [mentionQuery, mentionItems, mentionSelected, input, detectMention, pickMention])
 
   const runCommand = useCallback(
     (name: string) => {
-      setInput('')
+      onDraftChange('')
       // /model 打开输入栏里的模型选择；其余命令交给容器处理
       if (name === '/model') setModelOpen(true)
-      else props.onCommand(name)
+      else onCommand(name)
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [onCommand, onDraftChange],
   )
 
-  const handleSend = useCallback(async () => {
+  const handleSend = useCallback(() => {
     const text = input.trim()
     if (!text || streaming) return
     if (text.startsWith('/')) {
-      const known = commands.some((c) => c.name === text)
-      if (known) {
+      if (commands.some((c) => c.name === text)) {
         runCommand(text)
       } else if (cmdCandidates.length > 0) {
-        runCommand(cmdCandidates[Math.min(cmdSelected, cmdCandidates.length - 1)].name)
+        const hit = cmdCandidates[Math.min(cmdSelected, cmdCandidates.length - 1)]
+        if (hit !== undefined) runCommand(hit.name)
       }
       return
     }
     if (mentionQuery !== null && mentionItems.length > 0) {
       // @ 浮层开着：Enter 是选引用而非发送
-      const item = mentionItems[Math.min(mentionSelected, mentionItems.length - 1)]
-      const caret = textareaRef.current?.selectionStart ?? input.length
-      const start = detectMention(input, caret) ?? Math.max(0, caret - mentionQuery.length - 1)
-      pickMention(item.insert, start)
+      acceptMention()
       return
     }
-    setInput('')
+    onDraftChange('')
     setHistoryIdx(-1)
     pushHistory(text)
-    props.onSend(text)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    onSend(text)
   }, [input, streaming, commands, cmdCandidates, cmdSelected, runCommand,
-    mentionQuery, mentionItems, mentionSelected, detectMention, pickMention, pushHistory])
+    mentionQuery, mentionItems, acceptMention, onDraftChange, pushHistory, onSend])
 
   const onTextareaKey = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -269,10 +291,11 @@ export function ChatView(props: ChatViewProps) {
       const caret = el.selectionStart
       const atFirstLine = !input.slice(0, caret).includes('\n')
 
-      // @ 引用浮层激活：↑↓ 选择、Enter/Tab 确认、Esc 关闭
+      // @ 引用浮层激活：↑↓ 选择、Enter / Tab 确认、Esc 关闭
       if (mentionQuery !== null && mentionItems.length > 0) {
         if (e.key === 'ArrowUp') { e.preventDefault(); setMentionSelected((i) => Math.max(0, i - 1)); return }
         if (e.key === 'ArrowDown') { e.preventDefault(); setMentionSelected((i) => Math.min(mentionItems.length - 1, i + 1)); return }
+        if (e.key === 'Tab') { e.preventDefault(); acceptMention(); return }
         if (e.key === 'Escape') { e.preventDefault(); setMentionQuery(null); return }
       }
 
@@ -282,35 +305,36 @@ export function ChatView(props: ChatViewProps) {
         if (e.key === 'ArrowDown') { e.preventDefault(); setCmdSelected((i) => Math.min(cmdCandidates.length - 1, i + 1)); return }
         if (e.key === 'Tab') {
           e.preventDefault()
-          setInput(cmdCandidates[Math.min(cmdSelected, cmdCandidates.length - 1)].name + ' ')
+          onDraftChange((cmdCandidates[Math.min(cmdSelected, cmdCandidates.length - 1)]?.name ?? '') + ' ')
           return
         }
       }
 
       // 输入历史：光标在首行时 ↑↓ 翻
-      if (e.key === 'ArrowUp' && atFirstLine && historyRef.current.length > 0) {
+      if (e.key === 'ArrowUp' && atFirstLine && history.length > 0) {
         e.preventDefault()
-        const next = Math.min(historyIdx + 1, historyRef.current.length - 1)
+        const next = Math.min(historyIdx + 1, history.length - 1)
         setHistoryIdx(next)
-        setInput(historyRef.current[historyRef.current.length - 1 - next] ?? '')
+        onDraftChange(history[history.length - 1 - next] ?? '')
         return
       }
       if (e.key === 'ArrowDown' && historyIdx >= 0) {
         e.preventDefault()
         const next = historyIdx - 1
         setHistoryIdx(next)
-        setInput(next < 0 ? '' : historyRef.current[historyRef.current.length - 1 - next] ?? '')
+        onDraftChange(next < 0 ? '' : (history[history.length - 1 - next] ?? ''))
       }
     },
-    [input, cmdCandidates, cmdSelected, mentionQuery, mentionItems, historyIdx],
+    [input, cmdCandidates, cmdSelected, mentionQuery, mentionItems, historyIdx, history, acceptMention, onDraftChange],
   )
 
   const onTextareaChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      setInput(e.target.value)
+      setCmdSelected(0)
+      onDraftChange(e.target.value)
       detectMention(e.target.value, e.target.selectionStart)
     },
-    [detectMention],
+    [detectMention, onDraftChange],
   )
 
   /** 「+」引用文件：系统对话框选文件路径，光标处插入 @引用 */
@@ -326,24 +350,25 @@ export function ChatView(props: ChatViewProps) {
     const el = textareaRef.current
     const caret = el?.selectionStart ?? input.length
     const token = `@${picked} `
-    setInput(input.slice(0, caret) + token + input.slice(caret))
+    onDraftChange(input.slice(0, caret) + token + input.slice(caret))
     setMentionQuery(null)
     requestAnimationFrame(() => {
       el?.focus()
       el?.setSelectionRange(caret + token.length, caret + token.length)
     })
-  }, [input])
+  }, [input, onDraftChange])
 
   return (
     <div className="flex h-full flex-col bg-background">
       {/* 头部（容器注入：文件夹 = 会话切换器；助手 = 标识） */}
-      <div className="shrink-0 flex items-center px-2 py-2 border-b border-border">
+      <div className="flex shrink-0 items-center px-2 pt-2 pb-1">
         {header}
       </div>
 
       {/* 消息流：跟随意图由用户决定；不跟随时浮出「回到底部」 */}
       <div className="relative flex-1 min-h-0">
-        <div ref={scrollRef} onScroll={onMessageScroll} className="h-full overflow-y-auto px-6 pt-4 pb-10">
+        {/* scrollbar-gutter: stable——滚动条出现时不挤掉 8px，消息列不左右跳 */}
+        <div ref={scrollRef} onScroll={onMessageScroll} className="h-full overflow-y-auto px-6 pt-4 pb-10 [scrollbar-gutter:stable]">
           {entries.length === 0 && !streaming && (
             <div className="flex flex-col items-center justify-center h-full text-center gap-3">
               <div className="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center">
@@ -352,24 +377,24 @@ export function ChatView(props: ChatViewProps) {
                   : <History className="h-6 w-6 text-primary" />}
               </div>
               <div>
-                <p className="text-sm font-medium text-foreground">{props.emptyTitle}</p>
+                <p className="text-sm font-medium text-foreground">{emptyTitle}</p>
               </div>
             </div>
           )}
           {/* 消息流是内容，整页默认不可选中（见 index.css），这里标回来 */}
-          <div className="chat-entries select-text mx-auto w-full max-w-[680px]">
+          <div className={`chat-entries select-text mx-auto w-full ${COLUMN_WIDTH}`}>
             {entries.map((entry, index) => (
               <Fragment key={entry.id}>
                 <EntryView
                   entry={entry}
                   active={streaming && index === entries.length - 1 && entry.kind === 'assistant'}
-                  onToggle={props.onToggleEntry}
+                  onToggle={onToggleEntry}
                 />
-                {props.entryExtra?.(entry)}
+                {entryExtra?.(entry)}
               </Fragment>
             ))}
             {lastNotice && (
-              <div className="ml-6 text-xs text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
+              <div className="ml-6 text-xs text-muted-foreground whitespace-pre-wrap bg-muted/40 rounded-md p-2">
                 {lastNotice}
               </div>
             )}
@@ -383,25 +408,27 @@ export function ChatView(props: ChatViewProps) {
           </div>
         </div>
         {!following && (
-          <button
+          <Button
+            variant="outline"
+            size="xs"
             onClick={() => setFollowing(true)}
             title="回到底部并继续跟随新消息"
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border border-border bg-background/95 px-3 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground transition-colors cursor-pointer"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full text-muted-foreground shadow-sm hover:text-foreground"
           >
-            <ArrowDown className="h-3 w-3" /> 回到底部
-          </button>
+            <ArrowDown /> 回到底部
+          </Button>
         )}
       </div>
 
       {/* 审批卡 */}
-      {pendingApproval && <ApprovalCard approval={pendingApproval} onApprove={props.onApprove} />}
+      {pendingApproval && <ApprovalCard approval={pendingApproval} onApprove={onApprove} />}
 
       {pendingQuestions.length > 0 && (
         <QuestionPanel
           // 换了一组问题就整个重来：上一组勾的、填的不带过来
           key={pendingQuestions.map((question) => question.id).join(',')}
           questions={pendingQuestions}
-          onAnswer={props.onAnswerQuestions}
+          onAnswer={onAnswerQuestions}
         />
       )}
 
@@ -409,16 +436,16 @@ export function ChatView(props: ChatViewProps) {
       {readiness.length > 0 && (
         <div
           role="status"
-          className="shrink-0 border-t border-border px-6 py-2 text-xs space-y-1 bg-amber-500/10"
+          className="mx-3 mb-2 shrink-0 space-y-1 rounded-md bg-warning/10 px-3 py-2 text-xs"
         >
-          <div className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
+          <div className="flex items-center gap-1 text-warning">
             <span aria-hidden>⚠</span>
             <span>装配自检有发现</span>
           </div>
           {readiness.map((finding, index) => (
             <p
               key={index}
-              className={finding.level === 'error' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'}
+              className={finding.level === 'error' ? 'text-danger' : 'text-warning'}
             >
               {readinessLine(finding)}
             </p>
@@ -426,14 +453,16 @@ export function ChatView(props: ChatViewProps) {
         </div>
       )}
 
-      {/* 输入区 */}
-      <div className="shrink-0 space-y-1 px-6 pt-2 pb-4 mx-auto w-full max-w-[680px]">
+      {/* 输入区：与消息列同宽，两侧留白相等 */}
+      <div className={`shrink-0 space-y-1 px-6 pt-2 pb-4 mx-auto w-full ${COLUMN_WIDTH}`}>
         {/* @ 引用浮层（贴输入框上方） */}
         {mentionQuery !== null && mentionItems.length > 0 && (
-          <div className="rounded-md border border-border bg-background shadow-md overflow-hidden">
+          <div className="overflow-hidden rounded-md border border-border-subtle bg-surface-raised shadow-md">
             {mentionItems.map((item, i) => (
-              <button
+              <Button
                 key={`${item.kind}-${item.label}`}
+                variant="ghost"
+                size="xs"
                 onMouseDown={(e) => {
                   e.preventDefault()
                   const caret = textareaRef.current?.selectionStart ?? input.length
@@ -442,8 +471,8 @@ export function ChatView(props: ChatViewProps) {
                   pickMention(item.insert, start)
                 }}
                 onMouseEnter={() => setMentionSelected(i)}
-                className={`w-full flex items-center gap-2 text-left text-xs px-3 py-2 cursor-pointer ${
-                  i === mentionSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40'
+                className={`w-full h-auto justify-start gap-2 rounded-none px-3 py-2 text-left text-xs font-normal ${
+                  i === mentionSelected ? 'bg-accent text-foreground' : ''
                 }`}
               >
                 {item.kind === 'doc'
@@ -453,64 +482,78 @@ export function ChatView(props: ChatViewProps) {
                 <span className="ml-auto text-xs text-muted-foreground shrink-0">
                   {item.kind === 'doc' ? '文档' : '文件'}
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
         )}
 
         {/* 命令浮层 */}
         {cmdCandidates.length > 0 && (
-          <div className="rounded-md border border-border bg-background shadow-md overflow-hidden">
+          <div className="overflow-hidden rounded-md border border-border-subtle bg-surface-raised shadow-md">
             {cmdCandidates.map((c, i) => (
-              <button
+              <Button
                 key={c.name}
+                variant="ghost"
+                size="xs"
                 onMouseDown={(e) => { e.preventDefault(); runCommand(c.name) }}
                 onMouseEnter={() => setCmdSelected(i)}
-                className={`w-full flex items-center gap-3 text-left text-xs px-3 py-2 cursor-pointer ${
-                  i === cmdSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40'
+                className={`w-full h-auto justify-start gap-3 rounded-none px-3 py-2 text-left text-xs font-normal ${
+                  i === cmdSelected ? 'bg-accent text-foreground' : ''
                 }`}
               >
                 <span className="w-24 shrink-0 font-mono">{c.name}</span>
                 <span className="text-muted-foreground truncate">{c.desc}</span>
-              </button>
+              </Button>
             ))}
           </div>
         )}
 
-        {/* 一体输入卡：textarea + 底栏（ZCode 式：+ 引用 / 完全访问 · 模型 / 思考 / 用量 / ↑ 发送） */}
-        <div className="rounded-lg border border-border bg-muted/20 focus-within:border-primary/40 focus-within:bg-background transition-colors px-3 pt-3 pb-2">
+        {/* 认不出的 / 命令：说清楚，不让回车石沉大海 */}
+        {unknownCommand && (
+          <div role="status" className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            没有这个命令。可用：{commands.map((c) => c.name).join('、')}
+          </div>
+        )}
+
+        {/* 一体输入卡：textarea + 底栏（+ 引用 / 完全访问 · 模型 / 思考 / 用量 / ↑ 发送）。
+            边界只在输入框上留一圈低对比的线，聚焦态靠底色与 ring，不加粗描边 */}
+        <div className="rounded-lg border border-border-subtle bg-muted/20 px-3 pt-3 pb-2 transition-colors focus-within:bg-background focus-within:ring-2 focus-within:ring-ring/20">
           <div className="flex items-end gap-2">
             <textarea
               ref={textareaRef}
               value={input}
               onChange={onTextareaChange}
               onKeyDown={(e) => {
+                // 输入法组合态里的按键（回车确认候选词、方向键挑候选）不是给输入框的
+                if (e.nativeEvent.isComposing) return
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault()
-                  void handleSend()
+                  handleSend()
                   return
                 }
                 onTextareaKey(e)
               }}
-              placeholder={props.placeholder}
+              placeholder={placeholder}
               rows={1}
-              className="flex-1 bg-transparent text-sm outline-none resize-none placeholder:text-muted-foreground/60 max-h-40"
+              className="flex-1 rounded-sm bg-transparent text-sm outline-none resize-none placeholder:text-subtle-foreground max-h-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
             />
           </div>
 
-          {/* 底栏：左 = 引用与权限态；右 = 用量 + 模型/思考 + 发送 */}
-          <div className="flex items-center gap-2 pt-2 mt-2 border-t border-border/60">
+          {/* 底栏：左 = 引用与权限态；右 = 用量 + 模型/思考 + 发送（与输入区之间只留间距，不画线） */}
+          <div className="flex items-center gap-2 pt-2 mt-1">
             {isElectron() && (
-              <button
+              <Button
+                variant="ghost"
+                size="icon-sm"
                 onClick={() => void pickFileToMention()}
                 title="引用文件"
-                className="shrink-0 w-7 h-7 flex items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
+                className="text-muted-foreground"
               >
                 <Plus className="h-4 w-4" />
-              </button>
+              </Button>
             )}
             <span
-              className="flex items-center gap-1 text-xs text-amber-500/90 bg-amber-500/10 rounded-md px-2 py-1 shrink-0"
+              className="flex shrink-0 items-center gap-1 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning"
               title="Bypass 模式：跳过 ask 规则，deny 与 Forbid 仍生效"
             >
               <ShieldCheck className="h-3 w-3" />
@@ -523,33 +566,31 @@ export function ChatView(props: ChatViewProps) {
               {/* 模型：这句话会用哪个模型发出去；/model 也开这里 */}
               <Popover open={modelOpen} onOpenChange={setModelOpen}>
                 <PopoverTrigger
-                  render={
-                    <button
-                      className="flex max-w-[160px] items-center gap-1 bg-muted/40 rounded-md px-2 py-1 text-xs outline-none cursor-pointer hover:bg-muted/60 transition-colors shrink-0"
-                      title="切换模型"
-                    />
-                  }
+                  title="切换模型"
+                  className="flex max-w-40 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-muted/40 px-2 py-1 text-xs transition-colors hover:bg-muted/60"
                 >
                   <Cpu className="h-3 w-3 shrink-0 text-muted-foreground" />
                   <span className="truncate">{currentModelEntry || model || '未配置模型'}</span>
                 </PopoverTrigger>
-                <PopoverContent align="end" className="max-h-48 w-56 overflow-y-auto p-1">
+                <PopoverContent align="end" className="max-h-48 w-56 gap-0 overflow-y-auto p-1">
                   {models.length === 0 ? (
                     <p className="px-2 py-2 text-xs text-muted-foreground">没有可用模型</p>
                   ) : (
                     models.map((candidate) => (
-                      <button
+                      <Button
                         key={candidate}
+                        variant="ghost"
+                        size="xs"
                         onClick={() => {
                           setModelOpen(false)
-                          props.onSetModel(candidate)
+                          onSetModel(candidate)
                         }}
-                        className={`w-full rounded px-2 py-2 text-left text-xs cursor-pointer hover:bg-accent/40 ${
+                        className={`w-full h-auto justify-start rounded-md px-2 py-2 text-left text-xs font-normal ${
                           modelMatches(candidate, model) ? 'font-medium text-primary' : 'text-foreground'
                         }`}
                       >
                         {candidate}
-                      </button>
+                      </Button>
                     ))
                   )}
                 </PopoverContent>
@@ -557,55 +598,58 @@ export function ChatView(props: ChatViewProps) {
 
               <Popover open={thinkingOpen} onOpenChange={setThinkingOpen}>
                 <PopoverTrigger
-                  render={
-                    <button
-                      className="flex items-center gap-1 text-xs bg-muted/40 rounded-md px-2 py-1 outline-none cursor-pointer hover:bg-muted/60 transition-colors shrink-0"
-                      title="思考强度"
-                    />
-                  }
+                  title="思考强度"
+                  className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-muted/40 px-2 py-1 text-xs transition-colors hover:bg-muted/60"
                 >
                   <Brain className="h-3 w-3 text-muted-foreground" />
                   {THINKING_OPTIONS.find((o) => o.value === thinking)?.label ?? '默认'}
                 </PopoverTrigger>
-                <PopoverContent align="end" className="w-32 p-1">
+                <PopoverContent align="end" className="w-32 gap-0 p-1">
                   {THINKING_OPTIONS.map((o) => (
-                    <button
+                    <Button
                       key={o.value}
-                      onClick={() => { setThinkingOpen(false); props.onSetThinking(o.value) }}
-                      className={`w-full text-left text-xs px-2 py-2 rounded cursor-pointer hover:bg-accent/40 flex items-center justify-between ${o.value === thinking ? 'text-primary font-medium' : 'text-foreground'}`}
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => { setThinkingOpen(false); onSetThinking(o.value) }}
+                      className={`w-full h-auto justify-between rounded-md px-2 py-2 text-left text-xs font-normal ${
+                        o.value === thinking ? 'font-medium text-primary' : 'text-foreground'
+                      }`}
                     >
                       {o.label}
                       {o.value === thinking && <Check className="h-3 w-3" />}
-                    </button>
+                    </Button>
                   ))}
                 </PopoverContent>
               </Popover>
 
-              {/* 圆形发送/停止（ZCode 式 ↑） */}
+              {/* 圆形发送/停止（↑） */}
               {streaming ? (
-                <button
-                  onClick={props.onAbort}
+                <Button
+                  onClick={onAbort}
+                  variant="destructive"
+                  size="icon"
                   title="停止"
-                  className="shrink-0 w-8 h-8 rounded-full bg-destructive/15 text-destructive flex items-center justify-center cursor-pointer hover:bg-destructive/25 transition-colors"
+                  className="rounded-full"
                 >
-                  <Square className="h-3 w-3 fill-current" />
-                </button>
+                  <Square className="size-3 fill-current" />
+                </Button>
               ) : (
-                <button
-                  onClick={() => void handleSend()}
+                <Button
+                  onClick={handleSend}
                   disabled={!input.trim()}
+                  size="icon"
                   title="发送"
-                  className="shrink-0 w-8 h-8 rounded-full bg-primary text-primary-foreground disabled:opacity-25 flex items-center justify-center cursor-pointer hover:opacity-90 transition-all"
+                  className="rounded-full"
                 >
                   <ArrowUp className="h-4 w-4" />
-                </button>
+                </Button>
               )}
             </div>
           </div>
         </div>
 
         {/* 快捷键提示行 */}
-        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground/70">
+        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
           <span>Enter 发送</span>
           <span>·</span>
           <span>Shift+Enter 换行</span>

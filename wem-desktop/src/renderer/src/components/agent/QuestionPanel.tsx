@@ -6,6 +6,8 @@ import { useState } from 'react'
 import { Brain, Check } from 'lucide-react'
 import type { QuestionAnswerView } from '@/api/generated/QuestionAnswerView'
 import type { UserQuestionView } from '@/api/generated/UserQuestionView'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 
 export function QuestionPanel({
   questions,
@@ -44,62 +46,57 @@ export function QuestionPanel({
   }
 
   return (
-    <div className="shrink-0 border-t border-border p-3 bg-muted/30 space-y-3">
-      {questions.map((question) => (
-        <div key={question.id} className="space-y-2">
-          <div className="flex items-center gap-2">
-            <Brain className="h-4 w-4 text-primary shrink-0" />
-            <span className="text-sm font-medium">{question.header}</span>
-            <span className="text-xs text-muted-foreground">{question.question}</span>
+    <div className="mx-3 mb-2 flex shrink-0 flex-col gap-3 rounded-md bg-surface p-3">
+      {/* 问题多起来也不能把消息流挤没：题面自己滚，底下的提交永远是最后一格 */}
+      <div className="flex max-h-64 flex-col gap-3 overflow-y-auto [scrollbar-gutter:stable]">
+        {questions.map((question) => (
+          <div key={question.id} className="space-y-2">
+            <div className="flex items-center gap-2">
+              <Brain className="h-4 w-4 shrink-0 text-primary" />
+              <span className="text-sm font-medium">{question.header}</span>
+              <span className="text-xs text-muted-foreground">{question.question}</span>
+            </div>
+            {question.detail && <p className="ml-6 text-xs text-muted-foreground">{question.detail}</p>}
+            <div className="ml-6 flex flex-col gap-2">
+              {question.options.map((option, index) => {
+                const active = selected[question.id]?.includes(index) ?? false
+                return (
+                  <Button
+                    key={`${question.id}-${index}`}
+                    variant="secondary"
+                    onClick={() => choose(question, index)}
+                    className={`h-auto w-full flex-col items-start gap-0.5 whitespace-normal rounded-md px-3 py-2 text-left text-xs font-normal ${
+                      active
+                        ? 'bg-primary/10 text-foreground ring-1 ring-inset ring-primary/30'
+                        : 'bg-background text-muted-foreground'
+                    }`}
+                  >
+                    <span className="font-medium">{option.label}</span>
+                    {option.description && (
+                      <span className="block text-xs font-normal text-muted-foreground">{option.description}</span>
+                    )}
+                  </Button>
+                )
+              })}
+              <Input
+                value={custom[question.id] ?? ''}
+                onChange={(event) =>
+                  setCustom((current) => ({ ...current, [question.id]: event.target.value }))
+                }
+                placeholder="其它答案（可选）"
+                className="text-xs"
+              />
+            </div>
           </div>
-          {question.detail && (
-            <p className="text-xs text-muted-foreground ml-6">{question.detail}</p>
-          )}
-          <div className="ml-6 flex flex-col gap-2">
-            {question.options.map((option, index) => {
-              const active = selected[question.id]?.includes(index) ?? false
-              return (
-                <button
-                  key={`${question.id}-${index}`}
-                  onClick={() => choose(question, index)}
-                  className={`text-left px-3 py-2 rounded-md border text-xs transition-colors cursor-pointer ${
-                    active
-                      ? 'border-primary/60 bg-primary/10 text-foreground'
-                      : 'border-border bg-background text-muted-foreground hover:bg-accent/40'
-                  }`}
-                >
-                  <span className="font-medium">{option.label}</span>
-                  {option.description && (
-                    <span className="block text-xs text-muted-foreground">{option.description}</span>
-                  )}
-                </button>
-              )
-            })}
-            <input
-              value={custom[question.id] ?? ''}
-              onChange={(event) =>
-                setCustom((current) => ({ ...current, [question.id]: event.target.value }))
-              }
-              placeholder="其它答案（可选）"
-              className="px-3 py-2 rounded-md border border-border bg-background text-xs outline-none focus:border-primary/60"
-            />
-          </div>
-        </div>
-      ))}
+        ))}
+      </div>
       <div className="flex justify-end gap-2">
-        <button
-          onClick={() => onAnswer(null)}
-          className="px-3 py-1 rounded-md text-xs text-muted-foreground hover:bg-accent cursor-pointer"
-        >
+        <Button variant="ghost" size="sm" onClick={() => onAnswer(null)} className="text-muted-foreground">
           跳过
-        </button>
-        <button
-          disabled={!complete}
-          onClick={submit}
-          className="flex items-center gap-1 px-3 py-1 rounded-md bg-primary text-primary-foreground text-xs cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          <Check className="h-3 w-3" /> 提交
-        </button>
+        </Button>
+        <Button size="sm" disabled={!complete} onClick={submit}>
+          <Check /> 提交
+        </Button>
       </div>
     </div>
   )

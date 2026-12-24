@@ -10,6 +10,8 @@ import { ChevronRight } from 'lucide-react'
 import { RIGHT_SIDEBAR_MAX_WIDTH, RIGHT_SIDEBAR_MIN_WIDTH } from '@/layout/windowModel'
 import { useWindowStore } from '@/layout/windowStore'
 import { useResize } from '@/hooks/useResize'
+import { cn } from '@/lib/cn'
+import { Button } from '@/components/ui/button'
 import { DocumentTree } from '@/components/knowledge/DocumentTree'
 
 const VIEW_TITLES = { knowledge: '知识库' } as const
@@ -38,25 +40,32 @@ export function RightSidebar() {
 
   return (
     <div
-      className="relative shrink-0 overflow-hidden border-l border-border-subtle bg-surface-2 transition-[width] duration-200"
+      data-sidebar="right"
+      // 拖动改宽度时不带过渡：边缘要跟着指针走
+      className={cn(
+        'relative shrink-0 overflow-hidden bg-surface',
+        draggingWidth === null && 'transition-[width] duration-(--motion-slow)',
+      )}
       style={{ width: right.collapsed ? 0 : current }}
     >
-      {/* 内容按展开时的宽度排：外层收到 0 的过程里，这里一个字都不挪 */}
-      <div className="relative flex h-full flex-col" style={{ width: current }}>
-        <div className="flex shrink-0 items-center gap-1 border-b border-border-subtle px-2 py-1">
+      {/* 内容按展开时的宽度排：外层收到 0 的过程里，这里一个字都不挪；收起时 inert，Tab 进不来 */}
+      <div className="relative flex h-full flex-col" style={{ width: current }} inert={right.collapsed}>
+        <div className="flex h-9 shrink-0 items-center gap-1 px-2">
           <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
             {VIEW_TITLES[right.view]}
           </span>
-          <button
+          <Button
+            variant="ghost"
+            size="icon-xs"
             onClick={toggleRightSidebar}
             title="收起右侧边栏"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer"
+            className="shrink-0 text-muted-foreground"
           >
             <ChevronRight className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           {right.view === 'knowledge' && <DocumentTree />}
         </div>
 

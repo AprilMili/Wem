@@ -9,10 +9,13 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import type { ThemeSetting } from '../shared/themeDocument'
 
 export interface DesktopConfig {
   /** 界面布局（窗口区的标签、两条活动栏与侧边栏的宽度），由界面序列化后交过来（主进程不解释它的形状） */
   layout?: unknown
+  /** 主题与模式（主题是这一端的显示偏好，不进 daemon 的 settings.json） */
+  theme?: ThemeSetting
 }
 
 function configFile(): string {

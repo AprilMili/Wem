@@ -19,7 +19,7 @@ import { isWithin, parentDir } from '@/lib/paths'
 import { useWindowStore } from '@/layout/windowStore'
 import { saveFile } from './fileSave'
 import { editLimit } from './fileEditPolicy'
-import { applyMonacoTheme, languageForPath } from './monaco'
+import { applyMonacoTheme, languageForPath, monacoThemeName } from './monaco'
 import { isDirty, useFileEditorStore } from '@/stores/fileEditorStore'
 import { useFolderStore } from '@/stores/folderStore'
 import { useTheme } from '@/theme'
@@ -50,8 +50,8 @@ export function FileEditor({ filePath }: { filePath: string }) {
   const [comparing, setComparing] = useState(false)
   /** Ctrl+S 的 onMount 只挂一次，命令里读这个 ref 拿最新这一版的保存（锁随视图变） */
   const saveRef = useRef<(expected?: string | null) => Promise<void>>(async () => {})
-  const resolved = useTheme().resolved
-  const themeName = `wem-${resolved}`
+  const { themeId, resolved } = useTheme()
+  const themeName = monacoThemeName(themeId, resolved)
 
   useEffect(() => {
     if (folder === null) return
@@ -83,10 +83,10 @@ export function FileEditor({ filePath }: { filePath: string }) {
   }, [failure])
 
   useEffect(() => {
-    // 等 ThemeProvider 把 .dark 挂到 <html> 上之后再取令牌：它的 effect 在父层，晚于这里执行
-    const frame = requestAnimationFrame(() => applyMonacoTheme(resolved))
+    // 等 applyTheme 把属性与变量写到 <html> 上之后再取令牌：它在状态变更里同步执行
+    const frame = requestAnimationFrame(() => applyMonacoTheme(themeId, resolved))
     return () => cancelAnimationFrame(frame)
-  }, [resolved])
+  }, [themeId, resolved])
 
   /** 用它的：丢掉我的改动，按磁盘现状重读 */
   const takeTheirs = async (): Promise<void> => {
@@ -159,7 +159,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
   if (comparing && session !== undefined && session.conflict !== null) {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 bg-muted/30 px-3 py-1 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1 truncate">
             左：磁盘上现在的 · 右：我的（{fileBaseName(filePath)}）
           </span>
@@ -184,17 +184,17 @@ export function FileEditor({ filePath }: { filePath: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {locked && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 py-1 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 bg-muted/40 px-3 py-1 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1 truncate">{lockedReason}</span>
           {viewingReadOnly && (
-            <button onClick={() => setReadOnly(null)} className="shrink-0 underline cursor-pointer hover:text-foreground">
+            <Button variant="ghost" size="xs" className="shrink-0" onClick={() => setReadOnly(null)}>
               恢复
-            </button>
+            </Button>
           )}
         </div>
       )}
       {conflict !== null && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+        <div className="flex shrink-0 items-center gap-2 bg-primary/5 px-3 py-2 text-xs text-foreground">
           <span className="min-w-0 flex-1 truncate">
             磁盘上的文件在你读过之后被改过（agent 或别的工具）。先对比，再决定留哪一份。
           </span>
@@ -210,15 +210,15 @@ export function FileEditor({ filePath }: { filePath: string }) {
         </div>
       )}
       {session !== undefined && session.error !== null && (
-        <div className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div className="shrink-0 bg-danger/10 px-3 py-2 text-xs text-danger">
           保存失败：{session.error}
         </div>
       )}
 
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
         <Breadcrumb key={filePath} folder={folder} filePath={filePath} />
         {fileExtension(filePath) === 'wemd' && (
-          <span className="shrink-0 text-amber-600">未对上知识库文档，显示原始内容</span>
+          <span className="shrink-0 text-muted-foreground">未对上知识库文档，显示原始内容</span>
         )}
       </div>
 
@@ -229,7 +229,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
       ) : (
         <>
           {file.truncated && (
-            <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs text-amber-700">
+            <div className="shrink-0 bg-muted/40 px-3 py-1 text-xs text-foreground">
               文件超过预览上限：共 {formatBytes(file.size_bytes)}，这里只给出前 {formatBytes(file.returned_bytes)}（{lines} 行），只读、不能保存（Ctrl+S 也不会写盘）。
             </div>
           )}
@@ -255,7 +255,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
         </>
       )}
 
-      <div className="flex h-6 shrink-0 items-center gap-3 border-t border-border px-2 text-xs text-muted-foreground">
+      <div className="flex h-6 shrink-0 items-center gap-3 bg-muted/30 px-2 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={filePath}>
           {filePath}
         </span>
@@ -263,7 +263,7 @@ export function FileEditor({ filePath }: { filePath: string }) {
           行 {cursor.line}，列 {cursor.column}
         </span>
         <span>UTF-8</span>
-        {dirty && <span className="text-primary">● 未保存</span>}
+        {dirty && <span className="text-foreground">● 未保存</span>}
         {!locked && (
           <Button variant="ghost" size="xs" disabled={!dirty || session?.saving === true} onClick={() => void saveRef.current()}>
             {session?.saving === true ? '保存中…' : '保存'}

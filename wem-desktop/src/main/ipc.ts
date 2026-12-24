@@ -15,6 +15,7 @@ import path from 'node:path'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
 import type { MenuKind } from '../shared/ipcChannels'
 import { readConfig, writeConfig } from './config'
+import { normalizeThemeSetting, readThemeSetting } from '../shared/themeDocument'
 import type { Menus } from './menu'
 import type { DaemonSupervisor } from './supervisor'
 import { toggleMaximize, windowStateOf } from './windowState'
@@ -64,6 +65,20 @@ export function registerIpc(supervisor: DaemonSupervisor, menus: Menus): void {
     // 解析失败直接抛回界面：布局坏了要让人知道，不能静默丢掉用户排好的位置
     const layout: unknown = JSON.parse(raw)
     writeConfig({ ...readConfig(), layout })
+  })
+
+  // ─── 主题（与布局同一份本地配置；只收 { id, mode }，照白名单校验）────
+  ipcMain.handle(IPC_CHANNELS.themeRead, () => normalizeThemeSetting(readConfig().theme))
+  ipcMain.handle(IPC_CHANNELS.themeWrite, (_event, value: unknown) => {
+    const setting = readThemeSetting(value)
+    if (setting === null) {
+      throw new Error(`${IPC_CHANNELS.themeWrite} 只接受 { id: 'wem', mode: 'system' | 'light' | 'dark' }`)
+    }
+    writeConfig({ ...readConfig(), theme: setting })
+  })
+  // 首屏同步读：页面 <head> 的脚本在首次绘制前拿当前主题与模式（sendSync，不走 handle）
+  ipcMain.on(IPC_CHANNELS.themeBootstrap, (event) => {
+    event.returnValue = normalizeThemeSetting(readConfig().theme)
   })
 }
 

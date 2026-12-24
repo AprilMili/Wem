@@ -30,8 +30,8 @@ use wem_protocol::wire::knowledge::{
     AssetsPutParams, AssetsPutResult, BlockChange, BlockLookupView, BlockSearchView,
     BlocksFromMarkdownParams, BlocksFromMarkdownResult, BlocksLookupParams, BlocksLookupResult,
     BlocksToMarkdownParams, BlocksToMarkdownResult, DiscoveredWorkspaceView,
-    DocumentChangeNotification, DocumentList, DocumentSnapshot, DocumentSummary, Position,
-    SearchHitView, WorkspaceInfoView,
+    DocumentChangeNotification, DocumentList, DocumentSnapshot, DocumentSummary, FolderSummary,
+    Position, SearchHitView, WorkspaceInfoView,
 };
 use wem_protocol::wire::rpc::{methods, notifications};
 
@@ -86,6 +86,7 @@ fn main() {
         export::<DocumentList>(&dir);
         export::<DocumentChangeNotification>(&dir);
         export::<DocumentSummary>(&dir);
+        export::<FolderSummary>(&dir);
         export::<SearchHitView>(&dir);
         export::<BlockSearchView>(&dir);
         export::<Position>(&dir);

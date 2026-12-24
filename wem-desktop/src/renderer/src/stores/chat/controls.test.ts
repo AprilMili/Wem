@@ -33,7 +33,7 @@ test('审批送达失败：pendingApproval 放回原处，可以再点一次', a
     if (method === 'session.resolve_permission') throw new Error('连接已关闭')
     throw new Error(`没配的 rpc: ${method}`)
   }
-  const pending = { approvalId: 'ap1', toolName: 'shell', message: '要跑命令', suggestions: [] }
+  const pending = { approvalId: 'ap1', toolName: 'shell', message: '要跑命令' }
   const { host, ctx } = hostWith({
     ...emptyShard(null),
     ctx: { ...emptyContext(), sessionId: 's1', pendingApproval: pending },
@@ -66,9 +66,28 @@ test('审批送达成功：pendingApproval 清掉', async () => {
     ctx: {
       ...emptyContext(),
       sessionId: 's2',
-      pendingApproval: { approvalId: 'ap2', toolName: 'shell', message: '要跑命令', suggestions: [] },
+      pendingApproval: { approvalId: 'ap2', toolName: 'shell', message: '要跑命令' },
     },
   })
   await chatControls(host).approve('k', { action: 'allow_once' })
   assert.equal(ctx().pendingApproval, null)
+})
+
+test('草稿存在分片里：换一块分片的草稿互不相干，别的分片原样不动', () => {
+  resetPort()
+  let chats: Record<string, Shard> = {
+    a: { ...emptyShard('/w/a'), draft: '写给 A 的' },
+    b: emptyShard('/w/b'),
+  }
+  const controls = chatControls({
+    shard: (key) => chats[key],
+    patch: (key, next) => {
+      chats = patchShard(chats, key, () => next)
+    },
+  })
+  controls.setDraft('b', '写给 B 的')
+  assert.equal(chats.a?.draft, '写给 A 的', 'A 的草稿不动')
+  assert.equal(chats.b?.draft, '写给 B 的')
+  controls.setDraft('没有这块', '丢掉')
+  assert.deepEqual(Object.keys(chats).sort(), ['a', 'b'])
 })

@@ -91,7 +91,7 @@ export function SearchPanel() {
   } else if (!trimmed) {
     body = <p className={HINT}>输入关键词，搜所有文档的正文</p>
   } else if (!outcome) {
-    body = <p className={cn(HINT, error && 'text-destructive')}>{error ? `搜索失败：${error}` : '搜索中…'}</p>
+    body = <p className={cn(HINT, error && 'text-danger')}>{error ? `搜索失败：${error}` : '搜索中…'}</p>
   } else if (outcome.groups.length === 0) {
     body = <p className={HINT}>没有找到包含「{trimmed}」的块</p>
   } else {

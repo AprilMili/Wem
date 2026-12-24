@@ -141,8 +141,13 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
     async init() {
       if (initialized) return
       initialized = true
-      // rpc 在 WS 未 OPEN 时立即拒绝：先等建连（main.tsx 的 connect 不等待）
-      await wsClient.connect().catch(() => {})
+      // 连接上的事先定好再去等建连：连接可能早于这里被建起来，登记晚了就收不到那次 onOpen
+      let opened = false
+      // 每次连上（含第一次与断线重连）都重订挂着的会话、重找还没定下来的会话：唯一入口
+      wsClient.onOpen(() => {
+        opened = true
+        void get().resubscribe()
+      })
       // 事件只投给订阅过的连接；按事件自带的 session_id 写进助手分片（别的会话没有它的分片，丢）
       wsClient.onNotification(rpcNotifications.agent_event, (raw) => {
         const n = raw as AgentStreamEvent
@@ -166,10 +171,10 @@ export const useAssistantStore = create<AssistantStore>((set, get) => {
           })),
         })
       })
-      // 每次连上（含第一次与断线重连）都重订挂着的会话、重找还没定下来的会话：唯一入口
-      wsClient.onOpen(() => {
-        void get().resubscribe()
-      })
+      // rpc 在 WS 未 OPEN 时立即拒绝：先等建连（main.tsx 的 connect 不等待）
+      await wsClient.connect().catch(() => {})
+      // 已经开着的连接不会再发一次打开：自己补一遍
+      if (!opened) void get().resubscribe()
       await useModelStore.getState().init()
       set({ chats: fillEmptyModel(get().chats, useModelStore.getState().defaultModel) })
     },

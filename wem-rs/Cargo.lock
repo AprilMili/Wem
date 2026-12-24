@@ -4534,6 +4534,7 @@ dependencies = [
  "tracing",
  "wem-db",
  "wem-doc",
+ "wem-layout",
  "zip",
 ]
 

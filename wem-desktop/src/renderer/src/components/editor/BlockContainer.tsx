@@ -26,7 +26,7 @@ import { HeavyBlockSlot } from './HeavyBlockSlot'
 // ─── BlockNodeView Type → Component 路由 ───
 
 /** 代码块和表格走 BlockView：按能力选实现，这里要的是可编辑；两者是重块，经 HeavyBlockSlot 按需挂载 */
-const EDITING: BlockFeatures = { editing: true, streaming: false }
+const EDITING: BlockFeatures = { editing: true }
 
 interface ContentRouterProps extends BlockRendererProps {
   block: BlockNodeView

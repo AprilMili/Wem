@@ -41,6 +41,7 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
   const model = shard?.model ?? ''
   const thinking = shard?.thinking ?? 'default'
   const tasks = shard?.tasks ?? EMPTY_TASKS
+  const draft = shard?.draft ?? ''
   const selectedAgent = shard?.selectedAgent ?? 'main'
   const readiness =
     shard?.agents.find((agent) => agent.id === selectedAgent)?.readiness ?? NO_READINESS
@@ -73,6 +74,7 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
   )
   const onToggleEntry = useCallback((id: string) => actions.toggleEntry(tabKey, id), [actions, tabKey])
   const onSetModel = useCallback((next: string) => void actions.setModel(tabKey, next), [actions, tabKey])
+  const onDraftChange = useCallback((text: string) => actions.setDraft(tabKey, text), [actions, tabKey])
   const onSetThinking = useCallback(
     (level: ThinkingLevel) => void actions.setThinking(tabKey, level),
     [actions, tabKey],
@@ -118,7 +120,7 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 bg-background">
         <div className="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center">
-          <Sparkles className="h-6 w-6 text-primary/40" />
+          <Sparkles className="h-6 w-6 text-subtle-foreground" />
         </div>
         <div>
           <p className="text-sm font-medium text-foreground">对话要归一个文件夹</p>
@@ -145,6 +147,8 @@ export function FolderChatPanel({ tabKey, sessionId }: { tabKey: string; session
       thinking={thinking}
       readiness={readiness}
       commands={FOLDER_COMMANDS}
+      draft={draft}
+      onDraftChange={onDraftChange}
       placeholder="发送消息…（/ 命令 · @ 引用）"
       emptyTitle="开始对话"
       onSend={onSend}

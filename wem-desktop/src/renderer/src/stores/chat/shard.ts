@@ -30,6 +30,8 @@ export interface ChatShard {
   blankRequested: boolean
   /** 空白对话要归的文件夹：第一句话发出时建会话就用它 */
   pendingFolder: string | null
+  /** 输入框里还没发出去的草稿：跟着会话走，切走到别的标签再切回来还在 */
+  draft: string
 }
 
 export function emptyShard(folder: string | null = null, blank = false): ChatShard {
@@ -43,6 +45,7 @@ export function emptyShard(folder: string | null = null, blank = false): ChatSha
     selectedAgent: 'main',
     blankRequested: blank,
     pendingFolder: folder,
+    draft: '',
   }
 }
 
@@ -158,7 +161,6 @@ export function shardFromSnapshot(
             approvalId: agent.pending_approval.approval_id,
             toolName: agent.pending_approval.tool_name,
             message: agent.pending_approval.message,
-            suggestions: agent.pending_approval.suggestions,
           }
         : null,
       pendingQuestions: agent.pending_question?.questions ?? [],

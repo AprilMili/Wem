@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import { callsOf, flush, port, resetPort } from '../../test/storeHarness.ts'
+import { callsOf, fireOpen, flush, port, resetPort } from '../../test/storeHarness.ts'
 
 const { useSettingsStore } = await import('@/stores/settingsStore.ts')
 
@@ -65,4 +65,78 @@ test('loadRemote 后 updateEditor：只换 editor 子树，其余顶层键（the
     theme: 'dark',
     font_size: 15,
   })
+})
+
+test('updateEditor 回写失败：错误留在 saveError 里给人看，下一次成功就清掉', async () => {
+  resetPort()
+  let fail = true
+  port.rpc = async (method) => {
+    if (method === 'settings.get') return { editor: { headingNumbering: false, codeBlockWrap: false } }
+    if (method === 'settings.set') {
+      if (fail) throw new Error('daemon 拒了这次写入')
+      return null
+    }
+    throw new Error(`没配的 rpc: ${method}`)
+  }
+
+  await useSettingsStore.getState().loadRemote()
+  useSettingsStore.getState().updateEditor('codeBlockWrap', true)
+  await flush()
+  assert.match(useSettingsStore.getState().saveError ?? '', /daemon 拒了这次写入/)
+  // 本地仍显示用户要的值：失败是「没存上」，不是把开关弹回来
+  assert.equal(useSettingsStore.getState().settings.editor.codeBlockWrap, true)
+
+  fail = false
+  useSettingsStore.getState().updateEditor('codeBlockWrap', false)
+  await flush()
+  assert.equal(useSettingsStore.getState().saveError, null)
+})
+
+test('启动时 WS 没连上不算读失败：不显示错误，连上后 onOpen 自动补读；没读到原文时的本地改动明说不会回写', async () => {
+  resetPort()
+  let connected = false
+  port.rpc = async (method) => {
+    if (method === 'settings.get') {
+      if (!connected) throw new Error('WS 未连接')
+      return { editor: { headingNumbering: false, codeBlockWrap: false } }
+    }
+    if (method === 'settings.set') return null
+    throw new Error(`没配的 rpc: ${method}`)
+  }
+
+  await useSettingsStore.getState().loadRemote()
+  assert.equal(useSettingsStore.getState().loadError, null)
+  assert.equal(useSettingsStore.getState().remoteRaw, null)
+  useSettingsStore.getState().updateEditor('headingNumbering', true)
+  assert.match(useSettingsStore.getState().saveError ?? '', /不会保存|不会回写/)
+
+  connected = true
+  fireOpen()
+  await flush()
+  assert.equal(useSettingsStore.getState().loadError, null)
+  assert.notEqual(useSettingsStore.getState().remoteRaw, null)
+  assert.equal(useSettingsStore.getState().saveError, null)
+})
+
+test('settings.get 真正失败（已连上但报错）：loadError 记着原因，下一次读成功清掉', async () => {
+  resetPort()
+  let fail = true
+  port.rpc = async (method) => {
+    if (method === 'settings.get') {
+      if (fail) throw new Error('daemon 挂了')
+      return { editor: { headingNumbering: false, codeBlockWrap: false } }
+    }
+    if (method === 'settings.set') return null
+    throw new Error(`没配的 rpc: ${method}`)
+  }
+
+  await useSettingsStore.getState().loadRemote()
+  assert.match(useSettingsStore.getState().loadError ?? '', /读取设置失败：daemon 挂了/)
+  useSettingsStore.getState().updateEditor('headingNumbering', true)
+  assert.match(useSettingsStore.getState().saveError ?? '', /不会保存|不会回写/)
+
+  fail = false
+  await useSettingsStore.getState().loadRemote()
+  assert.equal(useSettingsStore.getState().loadError, null)
+  assert.equal(useSettingsStore.getState().saveError, null)
 })

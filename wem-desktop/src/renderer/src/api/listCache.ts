@@ -11,6 +11,17 @@
 
 export const LIST_CACHE_TTL_MS = 5 * 60_000
 
+/** 缓存键都在这个前缀下：清理只扫这一类，别的 localStorage 键（布局偏好、文件夹列表）不动 */
+export const LIST_CACHE_PREFIX = 'wem-cache:'
+
+/**
+ * 缓存总量上限。每次展开目录、换文件夹、切知识库都写一条，只增不减会把
+ * localStorage 配额撑满；配额满了以后所有写都静默失败，SWR 的「立刻画出来」整条失效。
+ * 2 MiB 给目录、文档、会话列表共用，剩下的配额留给别的本地偏好。
+ * 量按 UTF-16 码元（每个字符 2 字节）算，与浏览器给 localStorage 记账的口径一致。
+ */
+export const LIST_CACHE_MAX_BYTES = 2 * 1024 * 1024
+
 export interface CachedList<T> {
   /** 写入时刻（Date.now()） */
   at: number
@@ -26,6 +37,8 @@ export interface CacheStorage {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
   removeItem(key: string): void
+  /** 能枚举全部键时，写后按总量收掉最旧的；没有枚举能力的存储口就只增（测试替身可不给） */
+  keys?(): string[]
 }
 
 interface BigIntMarker {
@@ -54,7 +67,10 @@ export interface ListCache {
   remove(key: string): void
 }
 
-export function createListCache(storage: CacheStorage | null): ListCache {
+export function createListCache(
+  storage: CacheStorage | null,
+  maxBytes: number = LIST_CACHE_MAX_BYTES,
+): ListCache {
   return {
     read<T>(key: string): CachedList<T> | null {
       if (storage === null) return null
@@ -83,7 +99,9 @@ export function createListCache(storage: CacheStorage | null): ListCache {
         storage.setItem(key, encode({ at: now, value }))
       } catch {
         // 存不进去（配额满、隐私模式）不影响当前这一屏：这次只是不缓存
+        return
       }
+      prune(storage, key, maxBytes)
     },
 
     remove(key: string): void {
@@ -97,6 +115,52 @@ export function createListCache(storage: CacheStorage | null): ListCache {
   }
 }
 
+/** 写后按总量收旧：只扫缓存前缀，刚写入的那条留着不动 */
+function prune(storage: CacheStorage, keep: string, maxBytes: number): void {
+  if (storage.keys === undefined) return
+  const entries: Array<{ key: string; at: number; bytes: number }> = []
+  let total = 0
+  for (const name of storage.keys()) {
+    if (!name.startsWith(LIST_CACHE_PREFIX)) continue
+    let raw: string | null
+    try {
+      raw = storage.getItem(name)
+    } catch {
+      continue
+    }
+    if (raw === null) continue
+    const bytes = (raw.length + name.length) * 2
+    total += bytes
+    entries.push({ key: name, at: storedAt(raw), bytes })
+  }
+  if (total <= maxBytes) return
+  // 解不开的（at=0）先清，其余从最旧的清起；刚写入的那条留到最后也不动
+  entries.sort((a, b) => a.at - b.at)
+  for (const entry of entries) {
+    if (total <= maxBytes) break
+    if (entry.key === keep) continue
+    try {
+      storage.removeItem(entry.key)
+    } catch {
+      continue
+    }
+    total -= entry.bytes
+  }
+}
+
+function storedAt(raw: string): number {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed === 'object' && parsed !== null && 'at' in parsed) {
+      const at = (parsed as { at?: unknown }).at
+      if (typeof at === 'number' && Number.isFinite(at)) return at
+    }
+  } catch {
+    // 坏数据：当最旧
+  }
+  return 0
+}
+
 /** 应用里用的那个：localStorage；node 测试里没有就是空壳 */
 const browserStorage: CacheStorage | null =
   typeof localStorage === 'undefined'
@@ -105,6 +169,14 @@ const browserStorage: CacheStorage | null =
         getItem: (key) => localStorage.getItem(key),
         setItem: (key, value) => localStorage.setItem(key, value),
         removeItem: (key) => localStorage.removeItem(key),
+        keys: () => {
+          const keys: string[] = []
+          for (let index = 0; index < localStorage.length; index++) {
+            const key = localStorage.key(index)
+            if (key !== null) keys.push(key)
+          }
+          return keys
+        },
       }
 
 export const listCache = createListCache(browserStorage)

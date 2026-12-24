@@ -16,6 +16,12 @@ pub struct DocumentSummary {
     pub path: String,
 }
 
+/// 文档树里的一个文件夹：相对工作空间根，用斜杠分隔。可以是空的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FolderSummary {
+    pub path: String,
+}
+
 /// 打开一篇文档，或者改完它之后拿到的：整棵树，和这一版的版本号。
 ///
 /// 知识库的工作空间交回的也是它，线上和内部是同一个类型。
@@ -31,6 +37,8 @@ pub struct DocumentSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DocumentList {
     pub documents: Vec<DocumentSummary>,
+    /// 工作空间里的全部文件夹，含空目录，按路径排。
+    pub folders: Vec<FolderSummary>,
 }
 
 /// documents.open_file 的参数：一个 `.wemd` 文件的路径。不在任何知识库里也行。

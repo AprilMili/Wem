@@ -85,9 +85,8 @@ impl Package {
         Self::from_document(Document::open(path).map_err(read_error)?)
     }
 
-    /// 测试里看一个包写出来的字节，先过一遍块树校验。生产写盘只走 save。
-    #[cfg(test)]
-    fn write(&self) -> Result<Vec<u8>, PackageError> {
+    /// 这篇文档的包字节。写盘走 save；挪文件时先写进目标目录的临时文件再落位。
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, PackageError> {
         self.to_document()?.to_bytes().map_err(write_error)
     }
 
@@ -214,11 +213,11 @@ mod tests {
     #[test]
     fn a_package_round_trips_byte_for_byte() {
         let package = sample(AssetId::of(PNG));
-        let bytes = package.write().unwrap();
+        let bytes = package.to_bytes().unwrap();
         let read_back = Package::read(&bytes).unwrap();
         assert_eq!(read_back, package);
         assert_eq!(
-            read_back.write().unwrap(),
+            read_back.to_bytes().unwrap(),
             bytes,
             "读出来再写回去，字节不变"
         );
@@ -247,7 +246,7 @@ mod tests {
         let package = Package::read(&bytes).expect("认不出的东西不该让包读不出来");
         assert_eq!(package.assets.len(), 1, "按名字认得出的只有一份资源");
 
-        let written = entries(&package.write().unwrap());
+        let written = entries(&package.to_bytes().unwrap());
         let names: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
@@ -268,7 +267,7 @@ mod tests {
             "清单上多出来的键写回时还在；版本原来写在清单上，现在在正文根上，清单上的不再带"
         );
         assert_eq!(
-            Package::read(&package.write().unwrap()).unwrap(),
+            Package::read(&package.to_bytes().unwrap()).unwrap(),
             package,
             "写回再读，认不出的部分还在"
         );
@@ -386,7 +385,7 @@ mod tests {
         let again = package.doc.children[0].clone();
         package.doc.children.push(again);
         assert!(matches!(
-            package.write(),
+            package.to_bytes(),
             Err(PackageError::Body(BodyError::DuplicateId { .. }))
         ));
     }

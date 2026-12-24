@@ -15,9 +15,12 @@ import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, WORKBENCH_VIEWS, type SidebarView
 import { useWindowStore } from '@/layout/windowStore'
 import { useFolderStore } from '@/stores/folderStore'
 import { useResize } from '@/hooks/useResize'
+import { cn } from '@/lib/cn'
+import { Button } from '@/components/ui/button'
 import { SessionList } from '@/components/agent/SessionList'
 import { FileTree } from '@/components/files/FileTree'
 import { FolderPicker } from '@/components/files/FolderPicker'
+import { WorkspaceKnowledgeSection } from '@/components/knowledge/WorkspaceKnowledgeSection'
 
 const VIEW_TITLES: Record<SidebarView, string> = {
   personal: '对话',
@@ -52,12 +55,19 @@ export function Sidebar() {
 
   return (
     <div
-      className="relative shrink-0 overflow-hidden border-r border-border-subtle bg-surface-2 transition-[width] duration-200"
+      data-sidebar="left"
+      // 拖动改宽度时不带过渡：200ms 的缓动会让边缘追不上指针
+      // 与主区的分界靠背景色差（外壳是 surface，窗口区是 background），不描线
+      className={cn(
+        'relative shrink-0 overflow-hidden bg-surface',
+        draggingWidth === null && 'transition-[width] duration-(--motion-slow)',
+      )}
       style={{ width: sidebar.collapsed ? 0 : width }}
     >
-      {/* 内容按展开时的宽度排：外层收到 0 的过程里，这里一个字都不挪 */}
-      <div className="relative flex h-full flex-col" style={{ width }}>
-        <div className="flex shrink-0 items-center gap-1 border-b border-border-subtle px-2 py-1">
+      {/* 内容按展开时的宽度排：外层收到 0 的过程里，这里一个字都不挪。
+          收起时整块 inert：宽 0 的容器里按 Tab 还能摸到看不见的按钮 */}
+      <div className="relative flex h-full flex-col" style={{ width }} inert={sidebar.collapsed}>
+        <div className="flex h-9 shrink-0 items-center gap-1 px-2">
           {view === 'personal' ? (
             <span className="min-w-0 shrink-0 truncate text-xs font-medium text-muted-foreground">个人空间</span>
           ) : (
@@ -66,30 +76,35 @@ export function Sidebar() {
           <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
             {view !== 'personal' &&
               WORKBENCH_VIEWS.map((candidate) => (
-                <button
+                <Button
                   key={candidate}
+                  variant="ghost"
+                  size="xs"
                   onClick={() => setSidebarView(candidate)}
-                  className={`shrink-0 rounded-sm px-2 py-1 text-xs transition-colors cursor-pointer ${
-                    candidate === view
-                      ? 'bg-accent text-foreground'
-                      : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
-                  }`}
+                  className={`shrink-0 ${candidate === view ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
                 >
                   {VIEW_TITLES[candidate]}
-                </button>
+                </Button>
               ))}
           </div>
-          <button
+          <Button
+            variant="ghost"
+            size="icon-xs"
             onClick={toggleSidebar}
             title="收起侧边栏"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer"
+            className="shrink-0 text-muted-foreground"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          className={`min-h-0 flex-1 [scrollbar-gutter:stable] ${
+            view === 'files' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'
+          }`}
+        >
           {view === 'personal' && <SessionList folder={personalDir === '' ? null : personalDir} />}
+          {view === 'files' && <WorkspaceKnowledgeSection />}
           {view === 'files' && <FileTree />}
           {view === 'sessions' && <SessionList folder={workbenchDir} />}
         </div>

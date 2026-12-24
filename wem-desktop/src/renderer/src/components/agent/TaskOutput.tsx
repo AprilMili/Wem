@@ -119,18 +119,18 @@ export function TaskOutput({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {trimmed && (
-        <p className="shrink-0 bg-amber-500/10 px-2 py-1 text-xs text-amber-700">
+        <p className="shrink-0 bg-warning/10 px-2 py-1 text-xs text-warning">
           只显示最近 {TAIL_LINES} 行（更早的输出在 daemon 的任务输出里，界面暂不支持读全文）
         </p>
       )}
       {failure !== null ? (
-        <p className={`${HINT} text-destructive`}>读输出失败：{failure}</p>
+        <p className={`${HINT} text-danger`}>读输出失败：{failure}</p>
       ) : output === '' ? (
         <p className={HINT}>还没有输出</p>
       ) : (
         <pre
           ref={outputRef}
-          className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all px-2 py-1 font-mono text-xs text-foreground"
+          className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all px-2 py-1 font-mono text-xs text-foreground [scrollbar-gutter:stable]"
         >
           {output}
         </pre>

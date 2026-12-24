@@ -11,6 +11,7 @@
 
 mod discover;
 mod documents;
+mod folders;
 mod naming;
 mod scan;
 mod types;

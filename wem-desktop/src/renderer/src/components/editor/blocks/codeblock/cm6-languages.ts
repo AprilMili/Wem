@@ -54,9 +54,17 @@ const languageMap: Record<string, () => Extension> = {
  * @param language 块的语言标识符（如 'rust', 'javascript'）
  * @returns 对应的 CM6 LanguageSupport Extension，未知语言返回空数组
  */
+// LanguageSupport 不可变、可以跨 EditorView 共用：按语言缓存一份，每挂一个代码块不用再排一遍补全表
+const languageCache = new Map<string, Extension>()
+
 export function getLanguageExtension(language: string): Extension {
-  const factory = languageMap[language.toLowerCase()]
-  return factory ? factory() : []
+  const key = language.toLowerCase()
+  const cached = languageCache.get(key)
+  if (cached !== undefined) return cached
+  const factory = languageMap[key]
+  const extension = factory ? factory() : []
+  languageCache.set(key, extension)
+  return extension
 }
 
 /**

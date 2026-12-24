@@ -21,8 +21,6 @@ export interface UseBlockDragOptions {
   getTree: () => BlockNodeView[];
   /** 拖拽完成时发出 action */
   onAction: (action: BlockAction) => void;
-  /** 判断块是否处于折叠状态（保留接口，当前未使用） */
-  isCollapsed: (blockId: string) => boolean;
 }
 
 // ─── Hook ───
@@ -33,8 +31,6 @@ export function useBlockDrag(options: UseBlockDragOptions) {
   getTreeRef.current = options.getTree
   const onActionRef = useRef(options.onAction)
   onActionRef.current = options.onAction
-  const isCollapsedRef = useRef(options.isCollapsed)
-  isCollapsedRef.current = options.isCollapsed
 
   const [dragState, setDragState] = useState<DragState>({
     draggingBlockId: null,

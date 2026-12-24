@@ -134,6 +134,27 @@ impl Knowledge {
         Ok(self.require(handle)?.read().index().docs()?)
     }
 
+    // ─── 文件夹 ───
+
+    /// 工作空间里的全部文件夹，含空目录。只读目录树，不等改文档的锁。
+    pub(crate) fn list_folders(&self, handle: &str) -> Result<Vec<String>, UseCaseError> {
+        Ok(self.require(handle)?.read().folders()?)
+    }
+
+    /// 在工作空间里建一个文件夹。
+    pub(crate) fn create_folder(&self, handle: &str, path: &str) -> Result<(), UseCaseError> {
+        self.require(handle)?
+            .edit(|workspace| workspace.create_folder(path))?;
+        Ok(())
+    }
+
+    /// 删一个空文件夹。
+    pub(crate) fn delete_folder(&self, handle: &str, path: &str) -> Result<(), UseCaseError> {
+        self.require(handle)?
+            .edit(|workspace| workspace.delete_folder(path))?;
+        Ok(())
+    }
+
     /// 打开一篇文档：整棵树和它此刻的版本号。
     pub(crate) fn document(
         &self,
@@ -162,17 +183,18 @@ impl Knowledge {
         Ok(created)
     }
 
-    /// 改一篇文档的标题。文件名跟着标题走，文档的 ID 不变。
+    /// 改一篇文档的标题，或者把它挪到另一个已经存在的文件夹。文档的 ID 不变。
     pub(crate) fn rename_document(
         &self,
         handle: &str,
         doc_id: &str,
         version: Option<&str>,
         title: &str,
+        folder: Option<&str>,
     ) -> Result<DocumentSnapshot, UseCaseError> {
         let opened = self
             .require(handle)?
-            .edit(|workspace| workspace.rename(doc_id, version, title))?;
+            .edit(|workspace| workspace.rename(doc_id, version, title, folder))?;
         self.announce(KnowledgeEvent::Changed {
             workspace: handle.to_string(),
             doc_id: doc_id.to_string(),

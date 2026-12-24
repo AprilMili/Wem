@@ -11,7 +11,7 @@ export function Skeleton({ className }: { className?: string }) {
       className={cn(
         'relative overflow-hidden rounded-sm bg-muted',
         // 微光：一道 2 倍宽的亮带从左往右扫，1.6 秒一轮
-        "after:absolute after:inset-0 after:-translate-x-full after:animate-[shimmer_1.6s_infinite] after:bg-gradient-to-r after:from-transparent after:via-foreground/[0.04] after:to-transparent",
+        "after:absolute after:inset-0 after:-translate-x-full after:animate-shimmer after:bg-linear-to-r after:from-transparent after:via-foreground/[0.04] after:to-transparent",
         className,
       )}
     />

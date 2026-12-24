@@ -9,7 +9,7 @@
  * 别人（TUI 起的）那一个。
  */
 
-import { app, BrowserWindow, Notification, session, shell } from 'electron'
+import { app, BrowserWindow, nativeTheme, Notification, session, shell } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,15 +18,18 @@ import { waitForDaemonIdle } from './daemonActivity'
 import { resolveDaemonPort } from './daemonPort'
 import { daemonDiscoveryFile, daemonLogDir, daemonSidecarLog, desktopLog, repoRoot } from './daemonPaths'
 import { registerIpc } from './ipc'
+import { readConfig } from './config'
 import { createMenus } from './menu'
 import { shutdownForExit } from './shutdown'
 import { DaemonSupervisor } from './supervisor'
 import type { SidecarSpec } from './supervisor/process'
+import { windowBackground } from './theme'
 import { createTray } from './tray'
 import type { AppTray } from './tray'
 import { TRAFFIC_LIGHT_POSITION, windowStateOf } from './windowState'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
 import { describeProtocolVersion } from '../shared/daemonStatus'
+import { normalizeThemeSetting } from '../shared/themeDocument'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -146,6 +149,8 @@ function notifyHiddenToTray(): void {
 const isMac = process.platform === 'darwin'
 
 function createWindow(): void {
+  // 窗口底色按当前主题与模式算（不等渲染端）：深色模式重启时第一帧就不是白的
+  const theme = normalizeThemeSetting(readConfig().theme)
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 832,
@@ -157,7 +162,7 @@ function createWindow(): void {
       ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: TRAFFIC_LIGHT_POSITION }
       : { frame: false }),
 
-    backgroundColor: '#ffffff',
+    backgroundColor: windowBackground(theme, nativeTheme.shouldUseDarkColors),
     show: false,
     webPreferences: {
       contextIsolation: true,

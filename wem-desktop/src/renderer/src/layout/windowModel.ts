@@ -519,7 +519,7 @@ function readPaneLayout(value: unknown): PaneLayout | null {
     }
     const kept: TabId[] = []
     for (const tabId of node.tabs) {
-      const tab = readTab(raw.tabs[tabId])
+      const tab = readTab(raw.tabs[tabId], tabId)
       if (tab === null || referenced.has(tabId)) continue
       referenced.add(tabId)
       tabs[tabId] = tab
@@ -548,10 +548,15 @@ function readNode(id: NodeId, value: unknown): SplitTreeNode | null {
   return { id, tabs: [...value.tabs], activeTabId: value.activeTabId }
 }
 
-function readTab(value: unknown): LayoutTab | null {
+/**
+ * 读一个标签。id 必须和标签表里的键一致：后面关标签、切标签、挪标签都是按 tab.id 去表里找，
+ * 键与 id 对不上（手改坏的配置）就成一枚关不掉的标签，宁可丢掉它。
+ */
+function readTab(value: unknown, expectedId: TabId): LayoutTab | null {
   if (typeof value !== 'object' || value === null) return null
   const { id, kind, title } = value as { id?: unknown; kind?: unknown; title?: unknown }
   if (typeof id !== 'string' || typeof kind !== 'string' || typeof title !== 'string') return null
+  if (id !== expectedId) return null
   if (!(TAB_KINDS as readonly string[]).includes(kind)) return null
   return { ...(value as LayoutTab), id, kind: kind as TabKind, title }
 }

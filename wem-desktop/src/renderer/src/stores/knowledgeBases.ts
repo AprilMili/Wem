@@ -1,12 +1,12 @@
 /**
- * 知识库的纯逻辑：把 daemon 列出的已打开工作空间分成全局与工作台两类、定下选中项，
+ * 知识库的纯逻辑：把 daemon 列出的已打开工作空间分成全局与工作台两类、定下右侧显示的全局知识库，
  * 打开个人空间那个全局知识库（没初始化过就当场初始化），以及初始化新知识库时的默认名字与名字校验。
  *
  * 不碰网络也不碰 store，node --test 直接跑；workspaceStore 把真实 RPC 接上。
  */
 
 import type { WorkspaceInfoView } from '@/api/generated/WorkspaceInfoView'
-import { parentDir, relativeSegments } from '../lib/paths.ts'
+import { parentDir, relativeSegments, sameFolder } from '../lib/paths.ts'
 
 /** 一个打开着的知识库（界面上叫知识库，接口里叫工作空间） */
 export interface KnowledgeBase {
@@ -14,7 +14,7 @@ export interface KnowledgeBase {
   id: string
   /** 根目录的规范路径（daemon 给的） */
   root: string
-  /** 文件夹的名字，切换列表里显示 */
+  /** 文件夹的名字，左侧工作台区块里显示 */
   name: string
   /** 归属：个人空间那条路径下的是全局，其余在工作台的某个文件夹里 */
   scope: KnowledgeScope
@@ -60,19 +60,41 @@ function isPersonalRoot(root: string, personalDir: string): boolean {
 }
 
 export interface Selection {
-  /** 选中的知识库句柄；一个都没有时是 null */
+  /** 全局知识库的句柄；没有全局时是 null */
   current: string | null
-  /** 选中那个的根目录；同上 */
+  /** 全局知识库的根目录；同上 */
   root: string | null
 }
 
-/** 列表变了以后选中哪个：要的那个还在就是它；不在了回到全局；没有全局就是第一个 */
-export function pickSelection(list: KnowledgeBase[], wanted: string | null): Selection {
-  const chosen =
-    list.find((base) => base.id === wanted) ??
-    list.find((base) => base.scope.kind === 'global') ??
-    list[0]
+/** 右侧面板只认全局知识库：列表里有它就用它，没有就是 null */
+export function pickGlobal(list: KnowledgeBase[]): Selection {
+  const chosen = list.find((base) => base.scope.kind === 'global')
   return chosen === undefined ? { current: null, root: null } : { current: chosen.id, root: chosen.root }
+}
+
+/** 当前工作台里的知识库：只认 scope 归这个工作台的；全局那个永不进这个区块。 */
+export function basesInWorkbench(list: KnowledgeBase[], workbench: string | null): KnowledgeBase[] {
+  if (workbench === null) return []
+  return list.filter(
+    (base) =>
+      base.scope.kind === 'workbench' &&
+      sameFolder(base.scope.folder, workbench) &&
+      !sameFolder(base.root, workbench),
+  )
+}
+
+/** 一块知识库在左侧区块里显示在哪个相对位置：相对工作台的子路径（工作台根自身不算知识库） */
+export function workbenchRelativeLabel(base: KnowledgeBase, workbench: string): string {
+  const rel = relativeSegments(workbench, base.root)
+  if (rel === null || rel.length === 0) return base.root
+  return rel.join('/')
+}
+
+/** 收录弹框能选的目标：全局那个，加上当前工作台里的全部知识库 */
+export function basesForCollect(list: KnowledgeBase[], workbench: string | null): KnowledgeBase[] {
+  const globals = list.filter((base) => base.scope.kind === 'global')
+  const inWorkbench = basesInWorkbench(list, workbench).filter((base) => base.scope.kind !== 'global')
+  return [...globals, ...inWorkbench]
 }
 
 /** 根目录包住这个文件的那些知识库，嵌套时最深的（离文件最近的）排最前；一篇文档属于离它最近的那个 */

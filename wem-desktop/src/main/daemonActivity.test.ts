@@ -8,11 +8,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { waitForIdle } from './daemonActivity.ts'
-import type { DaemonActivity } from './daemonActivity.ts'
+import type { DaemonActivityView } from '../renderer/src/api/generated/DaemonActivityView.ts'
 
-const IDLE: DaemonActivity = { running_sessions: 0, running_tasks: 0 }
-const BUSY: DaemonActivity = { running_sessions: 1, running_tasks: 2 }
-const ONLY_TASKS: DaemonActivity = { running_sessions: 0, running_tasks: 1 }
+const IDLE: DaemonActivityView = { running_sessions: 0, running_tasks: 0 }
+const BUSY: DaemonActivityView = { running_sessions: 1, running_tasks: 2 }
+const ONLY_TASKS: DaemonActivityView = { running_sessions: 0, running_tasks: 1 }
 
 test('两个计数都归零才算落定', async () => {
   let calls = 0

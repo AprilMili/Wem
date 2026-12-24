@@ -6,7 +6,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use wem_protocol::wire::knowledge::{
     DiscoveredWorkspaceView, WorkspacesDiscoverParams, WorkspacesDiscoverResult,
@@ -17,6 +18,12 @@ use wem_protocol::wire::knowledge::{
 use crate::api::error::AppError;
 use crate::api::wire::reply::{decode, to_value};
 use crate::knowledge::Knowledge;
+
+/// 只带工作空间句柄的方法。
+#[derive(Deserialize)]
+struct WorkspaceHandleParams {
+    workspace: String,
+}
 
 /// workspaces.init：在一个文件夹里建 .wem，把它初始化成工作空间，然后打开它。
 /// 已经初始化过就直接打开，重复调用是安全的
@@ -47,8 +54,8 @@ pub(crate) async fn list(knowledge: &Arc<Knowledge>) -> Result<Value, AppError> 
     })
 }
 
-/// workspaces.discover：在一个文件夹的树里找出全部带 .wem 的子文件夹，找到几个算几个，
-/// 按路径排。只找，不打开它们
+/// workspaces.discover：在一个文件夹的树里找出全部带 .wem 的子文件夹，根自己不算，
+/// 找到几个算几个，按路径排。只找，不打开它们
 pub(crate) async fn discover(
     params: &Value,
     knowledge: &Arc<Knowledge>,
@@ -70,6 +77,15 @@ pub(crate) async fn discover(
             })
             .collect(),
     })
+}
+
+/// workspaces.close：关掉一个打开着的工作空间——停监听、关索引、清单里同步去掉；
+/// 句柄对不上回 -32001
+pub(crate) async fn close(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
+    let p: WorkspaceHandleParams = decode(params)?;
+    let knowledge = knowledge.clone();
+    crate::api::blocking(move || knowledge.close(&p.workspace).map_err(AppError::from)).await?;
+    Ok(json!({}))
 }
 
 #[cfg(test)]
@@ -222,8 +238,8 @@ mod tests {
         }
     }
 
-    /// 在一个文件夹的树里找知识库：根自己、子文件夹、再下一层都算；点开头的和 node_modules
-    /// 里的不算。只找，不打开
+    /// 在一个文件夹的树里找知识库：子文件夹、再下一层都算，根自己不算；
+    /// 点开头的和 node_modules 里的不算。只找，不打开
     #[tokio::test]
     async fn discover_finds_every_workspace_under_the_folder() {
         let home = tempfile::tempdir().unwrap();
@@ -249,8 +265,8 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["工作台", "笔记", "项目"],
-            "找到三个，按路径排；node_modules 和点开头的不列"
+            vec!["笔记", "项目"],
+            "找到两个，按路径排；根自己、node_modules 和点开头的不列"
         );
         assert!(
             found.iter().all(|workspace| workspace["path"]
@@ -259,6 +275,18 @@ mod tests {
             "路径给到界面直接能打开: {found:?}"
         );
         assert!(knowledge.list().is_empty(), "发现只找，不打开它们");
+
+        // 只有根自己带着 .wem：一个都不算
+        let only_root = home.path().join("只有根");
+        std::fs::create_dir_all(only_root.join(".wem")).unwrap();
+        let none_in_root = discover(&json!({ "path": only_root }), &knowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            none_in_root["workspaces"],
+            json!([]),
+            "根本身不算知识库: {none_in_root}"
+        );
 
         // 一个知识库都没有的文件夹：交回空的
         let empty = home.path().join("空文件夹");
@@ -273,5 +301,31 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, AppError::BadRequest(_)), "{error}");
+    }
+
+    /// 关闭一个工作空间：列表里不再有它，再关一次回找不到
+    #[tokio::test]
+    async fn closing_a_workspace_removes_it_and_a_second_close_is_not_found() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("甲");
+        std::fs::create_dir_all(&folder).unwrap();
+        let knowledge = Knowledge::load(&home.path().join("workspaces.json"));
+        let opened = init(&json!({ "path": folder }), &knowledge).await.unwrap();
+        let handle = opened["workspace"]["id"].as_str().unwrap().to_string();
+
+        let closed = close(&json!({ "workspace": handle }), &knowledge)
+            .await
+            .unwrap();
+        assert_eq!(closed, json!({}));
+        let listed = list(&knowledge).await.unwrap();
+        assert!(
+            listed["workspaces"].as_array().unwrap().is_empty(),
+            "关闭后列表里没有它: {listed}"
+        );
+
+        let again = close(&json!({ "workspace": handle }), &knowledge)
+            .await
+            .unwrap_err();
+        assert!(matches!(again, AppError::NotFound(_)), "{again}");
     }
 }

@@ -120,6 +120,11 @@ export function chatControls(host: ChatShardHost) {
     patchCtx(key, (ctx) => ({ ...ctx, entries: [] }))
   }
 
+  /** 输入框草稿存进这块分片：切标签、换窗格都不丢，切回来接着写 */
+  function setDraft(key: string, draft: string): void {
+    host.patch(key, { draft })
+  }
+
   /** 两个对话面板共有的命令分发：/model 由 ChatView 自己开模型浮层，/new 只有文件夹对话有 */
   function runCommand(key: string, name: string): void {
     if (name === '/compact') void compact(key)
@@ -136,6 +141,7 @@ export function chatControls(host: ChatShardHost) {
     showPermissions,
     toggleEntry,
     clearEntries,
+    setDraft,
     runCommand,
   }
 }

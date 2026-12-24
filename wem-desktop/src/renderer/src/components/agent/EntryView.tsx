@@ -10,6 +10,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Brain, Check, ChevronDown, ChevronRight, Copy, Loader2 } from 'lucide-react'
 import { blocksText, thinkingText, type Entry } from '@/stores/chat'
+import { Button } from '@/components/ui/button'
 import { BlockView } from './chatBlocks'
 import { toolCardFor } from './toolCards'
 
@@ -26,7 +27,7 @@ export const EntryView = memo(function EntryViewImpl({
       // ZCode 桌面式：右对齐圆角气泡，hover 出复制
       return (
         <div className="group chat-user flex items-start justify-end gap-2">
-          <div className="max-w-[78%] rounded-lg rounded-br-md border border-primary/15 bg-primary/10 px-4 py-2 space-y-1">
+          <div className="max-w-md space-y-1 rounded-lg rounded-br-md bg-primary/10 px-4 py-2">
             {entry.blocks.map((block, index) => (
               <BlockView key={index} block={block} mode="plain" />
             ))}
@@ -42,9 +43,11 @@ export const EntryView = memo(function EntryViewImpl({
         <div className="group flex gap-3">
           <div className="flex-1 min-w-0 pt-1">
             {thinking && (
-              <button
+              <Button
+                variant="ghost"
+                size="xs"
                 onClick={() => onToggle(entry.id)}
-                className="flex items-center gap-2 text-xs text-muted-foreground/80 hover:text-foreground cursor-pointer mb-1"
+                className="mb-1 -ml-1 h-6 gap-2 px-1 text-muted-foreground"
               >
                 {entry.thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
                 {active ? (
@@ -53,12 +56,13 @@ export const EntryView = memo(function EntryViewImpl({
                   <Brain className="h-3 w-3" />
                 )}
                 <span>{active ? '思考中…' : '思考'}</span>
-              </button>
+              </Button>
             )}
             {entry.thinkingOpen && thinking && (
               <ThinkingBody text={thinking} active={active} />
             )}
-            <div className="text-sm text-foreground leading-relaxed space-y-1">
+            {/* 正文 14px：和流式那一段（chatBlocks 的 Prose）同一档，落定时不跳行 */}
+            <div className="text-base text-foreground leading-relaxed space-y-1">
               {/* 思考已抽到上面统一折叠，这里按块顺序排剩下的内容 */}
               {entry.blocks.map((block, index) =>
                 block.kind === 'thinking' ? null : (
@@ -84,13 +88,13 @@ export const EntryView = memo(function EntryViewImpl({
     }
     case 'notice':
       return (
-        <div className="ml-6 text-xs text-muted-foreground whitespace-pre-wrap bg-muted/30 rounded-md p-2 border border-border/50">
+        <div className="ml-6 text-xs text-muted-foreground whitespace-pre-wrap bg-muted/40 rounded-md p-2">
           {entry.text}
         </div>
       )
     case 'error':
       return (
-        <div className="ml-6 rounded-md px-3 py-2 text-xs bg-destructive/10 text-destructive border border-destructive/20">
+        <div className="ml-6 rounded-md bg-danger/10 px-3 py-2 text-xs text-danger">
           {entry.message}
         </div>
       )
@@ -106,13 +110,15 @@ function CopyButton({ text }: { text: string }) {
     setTimeout(() => setCopied(false), 1200)
   }, [text])
   return (
-    <button
+    <Button
+      variant="ghost"
+      size="icon-xs"
       onClick={onCopy}
       title="复制"
-      className="self-start mt-1 opacity-0 group-hover:opacity-100 shrink-0 w-6 h-6 flex items-center justify-center rounded text-muted-foreground hover:text-foreground transition-all cursor-pointer"
+      className="mt-1 self-start text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
     >
-      {copied ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
-    </button>
+      {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+    </Button>
   )
 }
 

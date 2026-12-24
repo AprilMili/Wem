@@ -5,6 +5,29 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>wem-desktop</title>
+    <script>
+      // 首屏不闪：首次绘制前按本地配置挂上主题与模式（theme.tsx 从同一份 bootstrap 起状态）
+      ;(function () {
+        var setting = null
+        try {
+          setting = window.wem && window.wem.theme ? window.wem.theme.bootstrap() : null
+        } catch (error) {
+          setting = null
+        }
+        var id = setting && typeof setting.id === 'string' ? setting.id : 'wem'
+        var mode =
+          setting && (setting.mode === 'light' || setting.mode === 'dark' || setting.mode === 'system')
+            ? setting.mode
+            : 'system'
+        var dark =
+          mode === 'dark' ||
+          (mode === 'system' &&
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.dataset.theme = id
+        document.documentElement.dataset.mode = dark ? 'dark' : 'light'
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

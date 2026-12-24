@@ -1,82 +1,44 @@
 /**
- * ThemeProvider — 主题切换管理
+ * ThemeProvider — 主题上下文：当前主题、模式偏好、生效的亮暗半边与切换入口。
  *
- * - 在 <html> 上设置 / 移除 .dark class
- * - 偏好持久化到 localStorage
- * - 支持 system / light / dark 三种模式
+ * 状态与落盘在 theme/themeStore.ts，写 <html> 属性与变量在 theme/applyTheme.ts；
+ * 这里只负责把 store 包成 React context，并监听系统配色变化（mode 为 system 时跟着换）。
  */
 
-import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react'
+import type { Mode, ThemeMode } from '../../shared/themeDocument'
+import { useThemeStore } from './theme/themeStore'
 
-export type ThemeMode = 'system' | 'light' | 'dark'
-
-/** 实际生效的那一套：system 模式按系统偏好落到这里 */
-export type ResolvedTheme = 'light' | 'dark'
+export type { ThemeMode } from '../../shared/themeDocument'
+/** 实际生效的那一半：system 模式按系统偏好落到这里 */
+export type ResolvedTheme = Mode
 
 interface ThemeContextValue {
+  /** 当前主题的 id（内置是 wem） */
+  themeId: string
   mode: ThemeMode
   resolved: ResolvedTheme
-  setMode: (mode: ThemeMode) => void
+  setMode(mode: ThemeMode): void
 }
-
-const STORAGE_KEY = 'wem-theme'
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
-function getSystemPreference(): 'light' | 'dark' {
-  if (typeof window === 'undefined') return 'light'
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
-
-function resolveMode(mode: ThemeMode): ResolvedTheme {
-  return mode === 'system' ? getSystemPreference() : mode
-}
-
-function applyTheme(resolved: ResolvedTheme) {
-  document.documentElement.classList.toggle('dark', resolved === 'dark')
-}
-
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [mode, setModeState] = useState<ThemeMode>(() => {
-    try {
-      return (localStorage.getItem(STORAGE_KEY) as ThemeMode) || 'system'
-    } catch {
-      return 'system'
-    }
-  })
+  const themeId = useThemeStore((state) => state.id)
+  const mode = useThemeStore((state) => state.mode)
+  const resolved = useThemeStore((state) => state.resolved)
+  const setMode = useThemeStore((state) => state.setMode)
 
-  const resolved = resolveMode(mode)
-
-  // 同步 class 和 system 变化
   useEffect(() => {
-    applyTheme(resolved)
-  }, [resolved])
-
-  // 监听 system 偏好变化
-  useEffect(() => {
-    if (mode !== 'system') return
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const handler = () => applyTheme(getSystemPreference())
-    mq.addEventListener('change', handler)
-    return () => mq.removeEventListener('change', handler)
-  }, [mode])
-
-  const setMode = useCallback((next: ThemeMode) => {
-    setModeState(next)
-    try {
-      localStorage.setItem(STORAGE_KEY, next)
-    } catch {
-      // ignore
-    }
+    const query = window.matchMedia('(prefers-color-scheme: dark)')
+    const handler = (): void => useThemeStore.getState().syncSystem()
+    query.addEventListener('change', handler)
+    return () => query.removeEventListener('change', handler)
   }, [])
 
-  const value = useMemo(() => ({ mode, resolved, setMode }), [mode, resolved, setMode])
+  const value = useMemo(() => ({ themeId, mode, resolved, setMode }), [themeId, mode, resolved, setMode])
 
-  return (
-    <ThemeContext.Provider value={value}>
-      {children}
-    </ThemeContext.Provider>
-  )
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }
 
 export function useTheme(): ThemeContextValue {

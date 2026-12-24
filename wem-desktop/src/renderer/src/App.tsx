@@ -17,12 +17,14 @@ import { WindowArea } from '@/components/shell/WindowArea'
 import { RightSidebar } from '@/components/shell/RightSidebar'
 import { RightActivityBar } from '@/components/shell/RightActivityBar'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
+import { DaemonStatusBar } from '@/components/daemon/DaemonStatusBar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
 import { useMenuActions } from '@/appMenu'
 import { useWindowStore } from '@/layout/windowStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { closeActiveTab } from '@/components/shell/closeTab'
 
 
 function AppInner() {
@@ -39,12 +41,16 @@ function AppInner() {
   }, [hydrate])
 
 
-  // Cmd/Ctrl+K → 命令面板（浮层，不属于任何区）
+  // Cmd/Ctrl+K → 命令面板（浮层，不属于任何区）；Cmd/Ctrl+W → 关当前标签（门规里那条快捷键）
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === 'k') {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return
+      if (event.key === 'k') {
         event.preventDefault()
         setCmdOpen((open) => !open)
+      } else if (event.key === 'w' && !event.shiftKey) {
+        event.preventDefault()
+        closeActiveTab()
       }
     }
     window.addEventListener('keydown', handler)
@@ -74,6 +80,7 @@ function AppInner() {
       </div>
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <DaemonStatusBar />
     </div>
   )
 }

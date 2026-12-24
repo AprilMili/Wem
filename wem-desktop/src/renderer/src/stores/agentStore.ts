@@ -141,7 +141,6 @@ function withAgentSnapshot(
               approvalId: snapshot.pending_approval.approval_id,
               toolName: snapshot.pending_approval.tool_name,
               message: snapshot.pending_approval.message,
-              suggestions: snapshot.pending_approval.suggestions,
             }
           : null,
         pendingQuestions: snapshot.pending_question?.questions ?? [],
@@ -222,11 +221,15 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       }
       if (initialized) return
       initialized = true
-      // rpc 在 WS 未 OPEN 时立即拒绝：先等建连（main.tsx 的 connect 不等待）
-      await wsClient.connect().catch(() => {})
-      // 连上之前发出的 sessions.list 会被「WS 未连接」拒掉：每次连上都补拉一遍
+      // 连接上的事先定好再去等建连：连接可能是 main.tsx 先建起来的，
+      // 等到 await 回来才登记就收不到那一次 onOpen（补拉与重订会永远不跑）
+      let opened = false
       wsClient.onOpen(() => {
+        opened = true
+        // 连上之前发出的 sessions.list 会被「WS 未连接」拒掉：每次连上都补拉一遍
         void get().refreshSessions()
+        // 每次连上（含第一次与断线重连）都把挂着的会话补订一遍：旧的订阅跟着旧连接销毁
+        void get().resubscribe()
       })
       // 事件只投给订阅过的连接；按事件自带的 session_id 写进装着那条会话的分片
       wsClient.onNotification(rpcNotifications.agent_event, (raw) => {
@@ -251,11 +254,13 @@ export const useAgentStore = create<AgentStore>((set, get) => {
           })),
         })
       })
-      // 每次连上（含第一次与断线重连）都把挂着的会话补订一遍：旧的订阅跟着旧连接销毁，
-      // 第一次连上之前 attach 的订阅也会被「WS 未连接」拒掉——只有 onOpen 这一个入口
-      wsClient.onOpen(() => {
+      // rpc 在 WS 未 OPEN 时立即拒绝：先等建连（main.tsx 的 connect 不等待）
+      await wsClient.connect().catch(() => {})
+      // 已经开着的连接不会再发一次打开（我们登记晚于那次打开）：自己补一遍，失败就等下一次 onOpen
+      if (!opened) {
+        void get().refreshSessions()
         void get().resubscribe()
-      })
+      }
       await useModelStore.getState().init()
       // 还没定模型的分片（空白对话）用默认模型
       set({ chats: fillEmptyModel(get().chats, useModelStore.getState().defaultModel) })

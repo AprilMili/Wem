@@ -539,13 +539,146 @@ fn folders_are_checked_before_anything_is_written() {
 }
 
 #[test]
+fn creating_folders_makes_real_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+
+    workspace.create_folder("资料").unwrap();
+    assert!(root.path().join("资料").is_dir(), "单级：真建目录");
+    workspace.create_folder("资料\\读书/更深").unwrap();
+    assert!(
+        root.path().join("资料").join("读书").join("更深").is_dir(),
+        "多级：父目录一起建，反斜杠当分隔符"
+    );
+
+    let exists = workspace.create_folder("资料/读书").unwrap_err();
+    assert_eq!(exists.to_string(), "文件夹 资料/读书 已经存在");
+    assert!(matches!(exists, WorkspaceError::FolderExists { .. }));
+
+    for folder in [
+        ".",
+        "./x",
+        "a/./b",
+        "..",
+        "../外面",
+        "/根下",
+        ".隐藏",
+        "资料/.隐藏",
+    ] {
+        assert!(
+            matches!(
+                workspace.create_folder(folder),
+                Err(WorkspaceError::BadFolder { .. })
+            ),
+            "{folder} 应被拒绝"
+        );
+    }
+    assert!(matches!(
+        workspace.create_folder(""),
+        Err(WorkspaceError::FolderIsRoot)
+    ));
+    assert!(matches!(
+        workspace.create_folder(".wem"),
+        Err(WorkspaceError::BadFolder { .. })
+    ));
+    assert!(root.path().join(".wem").is_dir(), ".wem 还在");
+
+    // 同名的位置上是个文件：建不出来，回参数不对而不是磁盘失败
+    std::fs::write(root.path().join("占位"), "x").unwrap();
+    assert!(matches!(
+        workspace.create_folder("占位"),
+        Err(WorkspaceError::BadFolder { .. })
+    ));
+    assert!(matches!(
+        workspace.create_folder("占位/子"),
+        Err(WorkspaceError::BadFolder { .. })
+    ));
+}
+
+#[test]
+fn deleting_a_folder_needs_it_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+
+    workspace.create_folder("空").unwrap();
+    workspace.delete_folder("空").unwrap();
+    assert!(!root.path().join("空").exists(), "空文件夹删掉了");
+
+    let missing = workspace.delete_folder("没有这个").unwrap_err();
+    assert!(
+        matches!(missing, WorkspaceError::UnknownFolder(_)),
+        "{missing}"
+    );
+    assert_eq!(missing.to_string(), "工作空间里没有 没有这个 这个文件夹");
+
+    workspace.create("资料", "一").unwrap();
+    workspace.create("资料", "二").unwrap();
+    workspace.create("资料", "三").unwrap();
+    workspace.create_folder("资料/子").unwrap();
+    let not_empty = workspace.delete_folder("资料").unwrap_err();
+    assert!(matches!(not_empty, WorkspaceError::FolderNotEmpty { .. }));
+    assert_eq!(
+        not_empty.to_string(),
+        "文件夹 资料 里有 3 篇文档、1 个子文件夹，只能删空文件夹"
+    );
+    assert!(root.path().join("资料").is_dir(), "非空文件夹没删");
+
+    workspace.create_folder("隐藏").unwrap();
+    std::fs::write(root.path().join("隐藏").join(".keep"), "x").unwrap();
+    let hidden = workspace.delete_folder("隐藏").unwrap_err();
+    assert_eq!(
+        hidden.to_string(),
+        "文件夹 隐藏 里有 1 个文件，只能删空文件夹",
+        "点开头的文件也算内容"
+    );
+
+    assert!(matches!(
+        workspace.delete_folder(""),
+        Err(WorkspaceError::FolderIsRoot)
+    ));
+    assert!(matches!(
+        workspace.delete_folder("."),
+        Err(WorkspaceError::BadFolder { .. })
+    ));
+    assert!(matches!(
+        workspace.delete_folder(".wem"),
+        Err(WorkspaceError::BadFolder { .. })
+    ));
+    assert!(root.path().join(".wem").is_dir(), ".wem 留着");
+}
+
+#[test]
+fn listing_folders_includes_empty_directories_and_skips_hidden_ones() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+
+    workspace.create("资料", "甲").unwrap();
+    workspace.create_folder("资料/空的").unwrap();
+    workspace.create_folder("资料/读书/更深").unwrap();
+    workspace.create_folder("封面").unwrap();
+    std::fs::create_dir_all(root.path().join(".隐藏").join("里面")).unwrap();
+    std::fs::create_dir_all(root.path().join("资料").join(".藏")).unwrap();
+
+    let found = workspace.folders().unwrap();
+    assert_eq!(
+        found,
+        vec!["封面", "资料", "资料/空的", "资料/读书", "资料/读书/更深"],
+        "含空目录、按路径排；点开头的目录和 .wem 不列"
+    );
+    assert!(
+        found.iter().all(|path| !path.contains('\\')),
+        "路径口径和文档一样用正斜杠: {found:?}"
+    );
+}
+
+#[test]
 fn renaming_a_document_renames_its_file_and_keeps_its_id() {
     let root = tempfile::tempdir().unwrap();
     save(root.path(), "甲.wemd", &package("d-a", "甲", "正文"));
     let workspace = workspace(root.path());
     workspace.scan().unwrap();
 
-    let opened = workspace.rename("d-a", None, "乙").unwrap();
+    let opened = workspace.rename("d-a", None, "乙", None).unwrap();
     assert_eq!(opened.document.title, "乙");
     assert_eq!(opened.document.id, "d-a", "ID 不变，引用它的链接不会断");
     assert!(root.path().join("乙.wemd").exists());
@@ -559,9 +692,186 @@ fn renaming_a_document_renames_its_file_and_keeps_its_id() {
     );
 
     let same = workspace
-        .rename("d-a", Some(&opened.version), "乙")
+        .rename("d-a", Some(&opened.version), "乙", None)
         .unwrap();
     assert_eq!(same, opened, "标题没变，什么都没动");
+}
+
+/// 换文件夹：文件按标题落到目标文件夹，索引路径跟着改，扫描认得没变
+#[test]
+fn moving_a_document_into_an_existing_folder_keeps_its_content_and_index() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+    workspace.create_folder("资料/读书").unwrap();
+    let created = workspace.create("归档", "甲").unwrap();
+    let doc_id = created.document.id.clone();
+
+    let moved = workspace
+        .rename(&doc_id, Some(&created.version), "甲", Some("资料/读书"))
+        .unwrap();
+    assert_eq!(moved, created, "标题和正文都没动，版本号不变");
+    assert!(root.path().join("资料/读书/甲.wemd").is_file());
+    assert!(!root.path().join("归档/甲.wemd").exists(), "旧文件挪走了");
+    assert_eq!(
+        workspace.index().doc_by_id(&doc_id).unwrap().unwrap().path,
+        "资料/读书/甲.wemd"
+    );
+    assert_eq!(workspace.open_document(&doc_id).unwrap(), moved);
+    assert_eq!(
+        workspace.scan().unwrap(),
+        Scan {
+            unchanged: 1,
+            ..Scan::default()
+        },
+        "索引已经跟上，扫描无事可做"
+    );
+
+    // 空串是根
+    let home = workspace.rename(&doc_id, None, "甲", Some("")).unwrap();
+    assert_eq!(home, created);
+    assert!(root.path().join("甲.wemd").is_file());
+    assert!(!root.path().join("资料/读书/甲.wemd").exists());
+    assert_eq!(
+        workspace.index().doc_by_id(&doc_id).unwrap().unwrap().path,
+        "甲.wemd"
+    );
+    assert_eq!(
+        workspace.scan().unwrap(),
+        Scan {
+            unchanged: 1,
+            ..Scan::default()
+        }
+    );
+}
+
+/// 换文件夹被拒的几种：目标文件夹不存在、路径不合法、目标里已经有同名的另一篇。
+/// 被拒时源文件一个字节不动，不替用户建文件夹，也不自动加 (2)
+#[test]
+fn moving_refuses_missing_folders_taken_names_and_bad_paths_without_touching_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "资料/甲.wemd", &package("d-a", "甲", "这一篇"));
+    save(root.path(), "归档/甲.wemd", &package("d-b", "甲", "先来的"));
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+    let before = std::fs::read(root.path().join("资料/甲.wemd")).unwrap();
+
+    let missing = workspace
+        .rename("d-a", None, "甲", Some("没有这个文件夹"))
+        .unwrap_err();
+    assert!(
+        matches!(missing, WorkspaceError::UnknownFolder(_)),
+        "{missing}"
+    );
+    assert!(
+        !root.path().join("没有这个文件夹").exists(),
+        "不替用户建文件夹"
+    );
+
+    for bad in ["..", "资料/./读书", ".隐藏", "资料/../归档"] {
+        let error = workspace.rename("d-a", None, "甲", Some(bad)).unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::BadFolder { .. }),
+            "{bad}: {error}"
+        );
+    }
+
+    let taken = workspace
+        .rename("d-a", None, "甲", Some("归档"))
+        .unwrap_err();
+    assert!(matches!(taken, WorkspaceError::NameTaken { .. }), "{taken}");
+    assert_eq!(taken.to_string(), "文件夹 归档 里已经有同名的文档了");
+    assert!(
+        !root.path().join("归档/甲 (2).wemd").exists(),
+        "不自动加 (2)"
+    );
+    assert_eq!(
+        Package::open(&root.path().join("归档/甲.wemd"))
+            .unwrap()
+            .doc
+            .id,
+        "d-b",
+        "先来的那篇没被盖掉"
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("资料/甲.wemd")).unwrap(),
+        before,
+        "被拒的移动没碰源文件"
+    );
+    assert_eq!(paths(&workspace), vec!["归档/甲.wemd", "资料/甲.wemd"]);
+    assert_eq!(
+        workspace.scan().unwrap(),
+        Scan {
+            unchanged: 2,
+            ..Scan::default()
+        }
+    );
+
+    // 根也算目标文件夹：根上已经有同名文档一样拒
+    save(root.path(), "甲.wemd", &package("d-c", "甲", "根上那篇"));
+    workspace.scan().unwrap();
+    let root_taken = workspace.rename("d-a", None, "甲", Some("")).unwrap_err();
+    assert!(
+        matches!(root_taken, WorkspaceError::NameTaken { .. }),
+        "{root_taken}"
+    );
+    assert_eq!(root_taken.to_string(), "根目录里已经有同名的文档了");
+    assert!(root.path().join("资料/甲.wemd").is_file());
+}
+
+/// 标题和文件夹一起改：新标题落到目标文件夹，旧路径删掉，索引和扫描都跟上
+#[test]
+fn renaming_and_moving_at_once_lands_the_new_name_under_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = workspace(root.path());
+    workspace.create_folder("资料/读书").unwrap();
+    let created = workspace.create("", "甲").unwrap();
+    let doc_id = created.document.id.clone();
+
+    let moved = workspace
+        .rename(&doc_id, Some(&created.version), "乙", Some("资料/读书"))
+        .unwrap();
+    assert_eq!(moved.document.title, "乙");
+    assert_eq!(moved.document.id, doc_id);
+    assert!(root.path().join("资料/读书/乙.wemd").is_file());
+    assert!(!root.path().join("甲.wemd").exists(), "旧文件删掉了");
+    assert_eq!(
+        workspace.index().doc_by_id(&doc_id).unwrap().unwrap().path,
+        "资料/读书/乙.wemd"
+    );
+    assert_eq!(workspace.open_document(&doc_id).unwrap(), moved);
+    assert_eq!(
+        workspace.scan().unwrap(),
+        Scan {
+            unchanged: 1,
+            ..Scan::default()
+        }
+    );
+
+    // 新标题在目标文件夹里也撞名：一样拒绝，源文件不动
+    workspace.create_folder("归档").unwrap();
+    workspace.create("归档", "乙").unwrap();
+    let taken = workspace
+        .rename(&doc_id, None, "乙", Some("归档"))
+        .unwrap_err();
+    assert!(matches!(taken, WorkspaceError::NameTaken { .. }), "{taken}");
+    assert!(root.path().join("资料/读书/乙.wemd").is_file());
+}
+
+/// 版本旧了：换文件夹也按同一道版本核对拒绝，文件还在原处
+#[test]
+fn a_stale_version_refuses_a_move_and_leaves_the_file_alone() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "资料/甲.wemd", &package("d-a", "甲", "这一段"));
+    let workspace = workspace(root.path());
+    workspace.scan().unwrap();
+
+    let error = workspace
+        .rename("d-a", Some("不是这一版的哈希"), "甲", Some(""))
+        .unwrap_err();
+    assert!(matches!(error, WorkspaceError::Stale { .. }), "{error}");
+    assert!(root.path().join("资料/甲.wemd").is_file());
+    assert!(!root.path().join("甲.wemd").exists());
+    assert_eq!(paths(&workspace), vec!["资料/甲.wemd"]);
 }
 
 #[test]
@@ -725,7 +1035,7 @@ fn an_undeletable_old_file_after_a_rename_is_a_copy_not_the_document() {
         .unwrap();
 
     let renamed = workspace
-        .rename(&doc_id, Some(&created.version), "乙")
+        .rename(&doc_id, Some(&created.version), "乙", None)
         .unwrap();
     assert!(root.path().join("甲.wemd").exists(), "旧文件删不掉，还在");
     assert!(root.path().join("乙.wemd").exists());
@@ -758,7 +1068,7 @@ fn renaming_with_a_different_case_keeps_the_document() {
     let doc_id = created.document.id.clone();
 
     let renamed = workspace
-        .rename(&doc_id, Some(&created.version), "Note")
+        .rename(&doc_id, Some(&created.version), "Note", None)
         .unwrap();
     assert_eq!(renamed.document.title, "Note");
     assert_eq!(

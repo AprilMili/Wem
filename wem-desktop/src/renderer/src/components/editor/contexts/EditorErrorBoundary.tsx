@@ -34,9 +34,7 @@ export class EditorErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="wem-error-boundary" style={{ padding: '8px 12px', color: 'var(--color-text-3, #999)', fontSize: '0.85em', fontStyle: 'italic' }}>
-          此块渲染出错
-        </div>
+        <div className="wem-error-boundary">此块渲染出错</div>
       )
     }
     return this.props.children

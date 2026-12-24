@@ -27,8 +27,6 @@ import { ThematicBreakView } from './views/ThematicBreakView'
 export interface BlockFeatures {
   /** 可编辑：代码块用 CodeMirror，表格可改格子。需要外面有 EditableLayer */
   editing: boolean
-  /** 流式中：只有尾块在变。渲染器据此只给尾块换 key（二期接流式时用，现在没有调用方开它） */
-  streaming: boolean
 }
 
 export const BlockView = memo(function BlockView({

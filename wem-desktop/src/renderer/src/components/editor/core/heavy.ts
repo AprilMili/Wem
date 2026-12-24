@@ -13,19 +13,13 @@
  * - activated：这一篇文档里挂过的重块 id。编辑器实例卸载（换文档）时 resetHeavyBlocks 清空。
  * - activators：占位还挂着时的激活回调。占位卸载时由 onActivateHeavy 返回的撤销删，跟占位同寿。
  * - nearHandlers：占位元素 → 进视口回调。observeNear 返回的撤销删；WeakMap 不拦 GC。
+ * - visibleHandlers / settleWaiters：见下面「滚动停稳」一节，只挂不卸的那一段里一直有。
  * - measured：挂上后量到的真实高度，按块 id + 内容指纹。一篇文档一份，resetHeavyBlocks 清空。
  * - metric：按第一个真块校准的「每行多高、行以外多高」。整页共用、跨文档沿用（量的是这台机器的
  *   字体和样式）；metricEpoch/metricListeners 只让占位跟着新校准重排，订阅者在卸载时自己删。
  */
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
 import { DEFAULT_TABLE, parseCells } from './tableMarkdown'
-
-// ─── 哪些是重块 ────────────────────────────────────────────────────
-
-/** 单独挂载的块类型：code_block（CodeMirror 实例）、table（每格一个 textarea） */
-export function isHeavyBlockType(type: string): boolean {
-  return type === 'code_block' || type === 'table'
-}
 
 // ─── 挂上了没有、什么时候挂 ──────────────────────────────────────
 
@@ -61,6 +55,80 @@ export function observeNear(el: Element, onNear: () => void): () => void {
   return () => {
     nearHandlers.delete(el)
     observer?.unobserve(el)
+  }
+}
+
+// ─── 视口里、滚动停稳 ──────────────────────────────────────────────
+
+let visibleObserver: IntersectionObserver | null = null
+const visibleHandlers = new WeakMap<Element, (visible: boolean) => void>()
+
+/** 元素在视口里（不带上下各一屏的余量）时通知 true / false；返回撤销观察的函数 */
+export function observeVisible(el: Element, onChange: (visible: boolean) => void): () => void {
+  visibleHandlers.set(el, onChange)
+  if (visibleObserver === null) {
+    visibleObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) visibleHandlers.get(entry.target)?.(entry.isIntersecting)
+    })
+  }
+  visibleObserver.observe(el)
+  return () => {
+    visibleHandlers.delete(el)
+    visibleObserver?.unobserve(el)
+  }
+}
+
+/**
+ * 滚动停稳的静默时长：最后一次滚动事件之后这么久没有新滚动才算停稳。
+ * 连续滚动时每帧都有 scroll 事件；太短（滚轮一格格之间的空隙）会把滚动中的停顿当成停稳，
+ * 又把建 CodeMirror 的那几十毫秒塞回滚动帧里。
+ */
+const SETTLE_MS = 120
+
+let lastScrollAt = -Infinity
+let settleTimer: ReturnType<typeof setTimeout> | null = null
+let scrollWatcherInstalled = false
+const settleWaiters: Array<() => void> = []
+
+function installScrollWatcher(): void {
+  if (scrollWatcherInstalled) return
+  scrollWatcherInstalled = true
+  // capture 才收得到内层滚动容器（编辑器自己的滚动区）的 scroll；passive 不拖慢滚动
+  window.addEventListener(
+    'scroll',
+    () => {
+      lastScrollAt = performance.now()
+      if (settleTimer !== null) clearTimeout(settleTimer)
+      settleTimer = setTimeout(fireSettle, SETTLE_MS)
+    },
+    { capture: true, passive: true },
+  )
+}
+
+/** 一轮只叫醒一个：同时停稳的几块错开成几拍挂，不挤在同一帧里 */
+function fireSettle(): void {
+  settleTimer = null
+  if (performance.now() - lastScrollAt < SETTLE_MS) return
+  const next = settleWaiters.shift()
+  if (next === undefined) return
+  next()
+  if (settleWaiters.length > 0) settleTimer = setTimeout(fireSettle, 0)
+}
+
+/**
+ * 滚动停稳之后叫一次（已经静着——刚打开文档、没人滚过——下一拍就叫）。返回撤销：
+ * 预览在滚动里又离开视口时调用方撤掉，免得滚到别处还把它挂上。
+ */
+export function whenScrollSettled(callback: () => void): () => void {
+  installScrollWatcher()
+  if (performance.now() - lastScrollAt >= SETTLE_MS) {
+    const id = setTimeout(callback, 0)
+    return () => clearTimeout(id)
+  }
+  settleWaiters.push(callback)
+  return () => {
+    const index = settleWaiters.indexOf(callback)
+    if (index >= 0) settleWaiters.splice(index, 1)
   }
 }
 

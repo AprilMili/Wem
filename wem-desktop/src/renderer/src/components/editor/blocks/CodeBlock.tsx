@@ -21,7 +21,8 @@ import { EditorState, Compartment } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
 import { EditorView, keymap, placeholder as cmPlaceholder, lineNumbers } from '@codemirror/view'
 import { indentWithTab } from '@codemirror/commands'
-import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language'
+import { syntaxHighlighting, bracketMatching } from '@codemirror/language'
+import { classHighlighter } from '@lezer/highlight'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
@@ -39,6 +40,21 @@ const wrapCompartment = new Compartment()
 
 // ── 实例级同步标记：避免 updateListener 回调与外部同步形成循环 ──
 const syncingViews = new WeakSet<EditorView>()
+
+// ── 所有实例共用的静态扩展：扩展对象不可变，可以跨 EditorView 共用，每建一个实例不必重建一遍 ──
+const sharedExtensions: Extension[] = [
+  // ── 语言感知 ──
+  bracketMatching(),
+  closeBrackets(),
+
+  // ── 行号 ──
+  lineNumbers(),
+
+  // ── 主题与高亮 ──
+  wemCmTheme,
+  wemCmHighlight,
+  syntaxHighlighting(classHighlighter),
+]
 
 // ── Props ──
 
@@ -279,17 +295,7 @@ function buildState({
   lastReportedRef,
 }: BuildStateOptions): EditorState {
   const extensions: Extension[] = [
-    // ── 语言感知 ──
-    bracketMatching(),
-    closeBrackets(),
-
-    // ── 行号 ──
-    lineNumbers(),
-
-    // ── 主题与高亮 ──
-    wemCmTheme,
-    wemCmHighlight,
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    ...sharedExtensions,
 
     // ── Compartments（运行时可替换） ──
     languageCompartment.of(getLanguageExtension(language)),

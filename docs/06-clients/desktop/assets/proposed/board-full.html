@@ -1,0 +1,33 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+  *{box-sizing:border-box} body{margin:0;padding:28px 32px;background:#e9e7e3;font-family:'Microsoft YaHei',sans-serif;color:#1f1a15;width:1520px}
+  h1{margin:0 0 4px;font-size:18px;font-weight:600} p{margin:0 0 20px;font-size:12px;color:#5a544e}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:22px}
+  .cell{background:#fff;border:1px solid #d4d0cb;border-radius:8px;overflow:hidden;box-shadow:0 2px 10px rgba(0,0,0,.06)}
+  .cell img{display:block;width:100%;height:auto}
+  .cap{padding:8px 12px;font-size:12px;display:flex;justify-content:space-between;border-bottom:1px solid #e6e3de}
+  .cap b{font-weight:600}
+  .cap span{color:#6b655f}
+  .row.tabs img{width:100%}
+  .row.tabs .cell img{object-fit:cover}
+  h2{font-size:14px;margin:18px 0 8px;font-weight:600}
+</style></head><body>
+  <h1>会话标签页与主题：现状 vs 提案</h1>
+  <p>上排亮色、下排暗色；左为现状（e2e 沙箱 7 个会话标签，右侧栏收着，1440×900，条宽 1084），右为提案样张（同分辨率、同布局骨架，右侧知识库展开，中心 844）。</p>
+  <div class="row">
+    <div class="cell"><div class="cap"><b>现状 · 亮色</b><span>surface-2 条 / 下划线激活 / 12px 字</span></div><img src="../current/current-tabs-light.png"></div>
+    <div class="cell"><div class="cap"><b>提案 · 亮色</b><span>浮起 28px 药丸 / 底色+字重 / 13px 字</span></div><img src="proposed-light.png"></div>
+  </div>
+  <div class="row">
+    <div class="cell"><div class="cap"><b>现状 · 暗色</b><span>近纯黑底 / 白下划线 / 无层级</span></div><img src="../current/current-tabs-dark.png"></div>
+    <div class="cell"><div class="cap"><b>提案 · 暗色</b><span>暖黑 #161310 / 层级越高越亮 / 弱强调</span></div><img src="proposed-dark.png"></div>
+  </div>
+  <h2>标签栏特写（现状右侧栏收着、条宽 1084，7 标签仍溢出 1173；双侧栏展开时中心 844，问题更重）</h2>
+  <div class="row">
+    <div class="cell"><div class="cap"><b>现状 · 亮色</b><span>左端被裁，无溢出提示</span></div><img src="../current/current-tabstrip-light.png"></div>
+    <div class="cell"><div class="cap"><b>提案 · 亮色</b><span>右缘渐隐 + 常驻「全部标签」按钮</span></div><img src="proposed-tabstrip-light.png"></div>
+  </div>
+  <div class="row">
+    <div class="cell"><div class="cap"><b>现状 · 暗色</b><span>激活标签与内容同黑</span></div><img src="../current/current-tabstrip-dark.png"></div>
+    <div class="cell"><div class="cap"><b>提案 · 暗色</b><span>活跃标签从条上浮起 1 级</span></div><img src="proposed-tabstrip-dark.png"></div>
+  </div>
+</body></html>

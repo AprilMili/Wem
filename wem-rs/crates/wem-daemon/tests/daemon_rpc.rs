@@ -233,6 +233,96 @@ async fn a_client_drives_the_rpc_entry_to_disk_and_is_notified_back() {
         "经同一条连接读回的就是刚落盘那一版"
     );
 
+    // ─── 文件夹：建空目录、清单看得到、只删空的 ─────────────
+    let created_folder = client
+        .rpc(
+            m::FOLDERS_CREATE,
+            json!({ "workspace": workspace, "path": "资料/空的" }),
+        )
+        .await;
+    assert_eq!(
+        created_folder["result"],
+        json!({}),
+        "建文件夹回空对象: {created_folder}"
+    );
+    assert!(
+        project.join("资料").join("空的").is_dir(),
+        "真建目录，父级一起建出来"
+    );
+    let duplicate = client
+        .rpc(
+            m::FOLDERS_CREATE,
+            json!({ "workspace": workspace, "path": "资料/空的" }),
+        )
+        .await;
+    assert_eq!(
+        duplicate["error"]["code"],
+        json!(wem_protocol::wire::jsonrpc::INVALID_PARAMS),
+        "已经存在回 -32602: {duplicate}"
+    );
+    assert!(
+        duplicate["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("已经存在"),
+        "{duplicate}"
+    );
+
+    let listed = client
+        .rpc(m::DOCUMENTS_LIST, json!({ "workspace": workspace }))
+        .await;
+    assert_eq!(
+        listed["result"]["folders"],
+        json!([{ "path": "资料" }, { "path": "资料/空的" }]),
+        "文档树列出空文件夹: {listed}"
+    );
+
+    let missing_folder = client
+        .rpc(
+            m::FOLDERS_DELETE,
+            json!({ "workspace": workspace, "path": "没有这个" }),
+        )
+        .await;
+    assert_eq!(
+        missing_folder["error"]["code"],
+        json!(wem_protocol::wire::jsonrpc::NOT_FOUND),
+        "删不存在的文件夹回 -32001: {missing_folder}"
+    );
+
+    let not_empty = client
+        .rpc(
+            m::FOLDERS_DELETE,
+            json!({ "workspace": workspace, "path": "资料" }),
+        )
+        .await;
+    assert_eq!(
+        not_empty["error"]["code"],
+        json!(wem_protocol::wire::jsonrpc::INVALID_PARAMS),
+        "非空文件夹删不掉，回 -32602: {not_empty}"
+    );
+    assert!(
+        not_empty["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("1 个子文件夹"),
+        "点名里面有什么: {not_empty}"
+    );
+
+    for path in ["资料/空的", "资料"] {
+        let removed = client
+            .rpc(
+                m::FOLDERS_DELETE,
+                json!({ "workspace": workspace, "path": path }),
+            )
+            .await;
+        assert_eq!(
+            removed["result"],
+            json!({}),
+            "删空文件夹回空对象: {removed}"
+        );
+    }
+    assert!(!project.join("资料").exists(), "空目录删掉了");
+
     // 另一篇文档里用一个别的文档已经占着的块 ID：edit 的预检（与 collect 同一道检查）
     // 拦下，回 -32602（参数问题，换个块 ID 就好），报错点名两篇文档和块 ID，不是 SQLite
     // 的原始报错
@@ -313,6 +403,55 @@ async fn a_client_drives_the_rpc_entry_to_disk_and_is_notified_back() {
         "一批排在同一个位置: {batch}"
     );
     assert!(batch["result"]["version"].as_str().is_some());
+
+    // ─── 关闭工作空间：清单同步去掉，再打开是新句柄、重新扫 ───
+    let closed = client
+        .rpc(m::WORKSPACES_CLOSE, json!({ "workspace": workspace }))
+        .await;
+    assert_eq!(closed["result"], json!({}), "关工作空间回空对象: {closed}");
+    let listed_after = client.rpc(m::WORKSPACES_LIST, json!({})).await;
+    assert_eq!(
+        listed_after["result"],
+        json!({ "workspaces": [] }),
+        "关闭后列表里没有它: {listed_after}"
+    );
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(home.path().join("workspaces.json")).expect("清单应还在"),
+    )
+    .expect("清单是 JSON");
+    assert_eq!(
+        manifest,
+        json!({ "workspaces": [] }),
+        "清单同步去掉，下次启动不再恢复"
+    );
+    let closed_again = client
+        .rpc(m::WORKSPACES_CLOSE, json!({ "workspace": workspace }))
+        .await;
+    assert_eq!(
+        closed_again["error"]["code"],
+        json!(wem_protocol::wire::jsonrpc::NOT_FOUND),
+        "已经关了再关回 -32001: {closed_again}"
+    );
+
+    let reopened = client
+        .rpc(m::WORKSPACES_OPEN, json!({ "path": project }))
+        .await;
+    let new_workspace = reopened["result"]["workspace"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("应发回新句柄: {reopened}"))
+        .to_string();
+    assert_ne!(new_workspace, workspace, "再打开是新句柄");
+    let listed_again = client
+        .rpc(m::DOCUMENTS_LIST, json!({ "workspace": new_workspace }))
+        .await;
+    assert_eq!(
+        listed_again["result"]["documents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "再开重新扫，两篇文档都在: {listed_again}"
+    );
 
     client.close().await;
     tokio::time::timeout(Duration::from_secs(10), daemon.stop())

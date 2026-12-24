@@ -111,7 +111,6 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
           approvalId: ev.approval_id,
           toolName: ev.tool_name,
           message: ev.message,
-          suggestions: ev.suggestions,
         },
       }
     case 'user_question_required':

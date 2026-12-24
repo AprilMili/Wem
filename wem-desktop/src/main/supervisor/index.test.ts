@@ -218,6 +218,38 @@ test('中途崩溃的 sidecar：回到 starting 后重新拉起并再次 ready',
   await supervisor.stop()
 })
 
+test('starting 时 restart：旧尝试作废，restart 自己拉起重启后的 daemon，不停在 stopped', async () => {
+  const dir = workDir()
+  const port = await freePort()
+  const options = supervisorOptions(dir, port, fakeDaemonArgs('resident', port))
+  const supervisor = new DaemonSupervisor(options)
+  let restarting: Promise<DaemonStatus> | null = null
+  supervisor.onStatus((status) => {
+    if (status.kind === 'starting' && restarting === null) {
+      // 走异步任务再调用（界面经 IPC 调 restart 也发生在另一条任务上，不在状态回调的同步栈里重入）
+      restarting = new Promise((resolve) => {
+        setTimeout(() => resolve(supervisor.restart()), 0)
+      })
+    }
+  })
+
+  const first = await supervisor.ensureStarted()
+  assert.notEqual(restarting, null, '应当经历过 starting 状态')
+  try {
+    const restarted = await restarting
+
+    assert.deepEqual(restarted, { kind: 'ready', version: BUILD, owned: true, port })
+    // 被作废的那次 ensureStarted 也要收敛（stopped 或这一轮的结果），不能永远挂着
+    assert.ok(first.kind === 'stopped' || first.kind === 'ready', `旧调用停在 ${first.kind}`)
+    assert.deepEqual(supervisor.status(), restarted)
+    // 端口上真的有一个应答的 daemon：收掉旧的、拉起新的这两步都完成了
+    assert.notEqual(await probeDaemon(LOOPBACK_HOST, port), null)
+  } finally {
+    // 断言失败也要把 sidecar 收走，否则子进程让测试进程退不出去
+    await supervisor.stop()
+  }
+})
+
 test('协议版本不同：返回 version_mismatch 带两边的协议版本号，绝不另起一个 sidecar', async () => {
   const dir = workDir()
   const port = await freePort()

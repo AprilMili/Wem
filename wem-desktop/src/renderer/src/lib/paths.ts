@@ -37,6 +37,11 @@ export function relativeSegments(folder: string, file: string): string[] | null 
   return segments(file).slice(segments(folder).length)
 }
 
+/** 两个路径说的是不是同一个文件夹：按路径段比，Windows 不分大小写、两种分隔符都认 */
+export function sameFolder(a: string, b: string): boolean {
+  return relativeSegments(a, b)?.length === 0
+}
+
 /** 把几段接回基准路径后面，用基准路径自己那种分隔符 */
 export function joinSegments(base: string, tail: string[]): string {
   const separator = base.includes('\\') ? '\\' : '/'
@@ -47,6 +52,15 @@ export function joinSegments(base: string, tail: string[]): string {
 export function fileBaseName(path: string): string {
   const parts = segments(path)
   return parts[parts.length - 1] ?? path
+}
+
+/**
+ * 是不是绝对路径的写法：盘符根（C:\ / C:/）、UNC（\\server\share）或 POSIX 根（/home/…）。
+ * 只用在界面校验（个人空间路径先拦下相对路径再去调用 daemon），最终边界仍在 daemon。
+ */
+export function isAbsolutePath(path: string): boolean {
+  const trimmed = path.trim()
+  return /^[a-zA-Z]:[\\/]/.test(trimmed) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(trimmed) || trimmed.startsWith('/')
 }
 
 /** 小写的扩展名（不带点）；没有扩展名返回空串。点开头的文件名（.gitignore）不算有扩展名 */

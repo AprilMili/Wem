@@ -1,6 +1,8 @@
 //! 发现知识库：在一个文件夹的树里找带 `.wem` 的子文件夹。
 //!
-//! 找到几个算几个，不只认最浅的那一个。只跳过点开头的文件夹（`.git`、`.wem`、`.venv`
+//! 根自己不算：工作空间就是工作空间，知识库是它里面的子文件夹。根上遗留了 .wem
+//! 也不删不动，只是不当成知识库。找到几个算几个，不只认最浅的那一个。
+//! 只跳过点开头的文件夹（`.git`、`.wem`、`.venv`
 //! 这类）和 `node_modules`、`target` 这类装依赖、构建产物的文件夹：里面不会有知识库，
 //! 翻一遍却很慢。其余全翻——任何忽略规则都不看（`.gitignore`、`.ignore`、
 //! `.git/info/exclude`、全局 gitignore）：笔记文件夹常被顺手写进忽略，那是用户别的工具
@@ -26,8 +28,8 @@ pub struct DiscoveredWorkspace {
     pub name: String,
 }
 
-/// 一个文件夹的树里全部带 `.wem` 的文件夹，按路径排。传进去的那个文件夹自己带 `.wem`
-/// 也算一个。文件夹不存在或者不是文件夹时打不开它。
+/// 一个文件夹的树里全部带 .wem 的子文件夹，按路径排；传进去的根自己不算，
+/// 根上遗留的 .wem 也不当成知识库。文件夹不存在或者不是文件夹时打不开它。
 pub fn discover(root: &Path) -> Result<Vec<DiscoveredWorkspace>, WorkspaceError> {
     discover_up_to(root, MAX_VISITED_ENTRIES)
 }
@@ -61,6 +63,10 @@ fn discover_up_to(
             continue;
         }
         let dir = entry.path();
+        // 根就是工作空间，不当成知识库；遍历计数照算它这一条
+        if dir == root.as_path() {
+            continue;
+        }
         if !dir.join(META_DIR).is_dir() {
             continue;
         }
@@ -106,19 +112,24 @@ mod tests {
             .into_iter()
             .map(|workspace| workspace.path)
             .collect();
-        let mut expected: Vec<PathBuf> = [
-            dir.path().to_path_buf(),
-            dir.path().join("甲"),
-            dir.path().join("甲").join("乙"),
-        ]
-        .into_iter()
-        .map(|path| dunce::canonicalize(path).unwrap())
-        .collect();
+        let mut expected: Vec<PathBuf> = [dir.path().join("甲"), dir.path().join("甲").join("乙")]
+            .into_iter()
+            .map(|path| dunce::canonicalize(path).unwrap())
+            .collect();
         expected.sort();
         assert_eq!(
             found, expected,
-            "根自己、子文件夹、孙文件夹，找到几个算几个，按路径排"
+            "根自己不算，子文件夹与孙文件夹还在，按路径排"
         );
+    }
+
+    /// 根上带着 .wem、下面没有子库：一个都找不到；根上的 .wem 不删不动
+    #[test]
+    fn a_root_with_wem_and_no_child_workspace_finds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        init_workspace(dir.path());
+        assert!(discover(dir.path()).unwrap().is_empty(), "根本身不算知识库");
+        assert!(dir.path().join(META_DIR).is_dir(), "根上的 .wem 不删不动");
     }
 
     #[test]
@@ -200,17 +211,13 @@ mod tests {
     fn hitting_the_visit_limit_returns_what_was_found_so_far() {
         let dir = tempfile::tempdir().unwrap();
         init_workspace(dir.path());
-        for index in 0..50 {
-            std::fs::write(dir.path().join(format!("f{index:02}.txt")), "x").unwrap();
-        }
+        init_workspace(&dir.path().join("子"));
 
-        // 根自己是遍历器的第一个条目：只看一个条目就收手，找到的只有根
+        // 根自己是遍历器的第一个条目：只看一个条目就收手；根不算知识库，子文件夹还没翻到
         let found = discover_up_to(dir.path(), 1).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            found[0].path,
-            dunce::canonicalize(dir.path()).unwrap(),
-            "到上限不报错，交回已经找到的"
+        assert!(
+            found.is_empty(),
+            "根占掉唯一的名额，到上限不报错、交回还没找到的"
         );
     }
 

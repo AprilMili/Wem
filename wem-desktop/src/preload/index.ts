@@ -71,6 +71,11 @@ const bridge: WemBridge = {
     read: () => ipcRenderer.invoke(IPC_CHANNELS.layoutRead),
     write: (json: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutWrite, json),
   },
+  theme: {
+    read: () => ipcRenderer.invoke(IPC_CHANNELS.themeRead),
+    write: (setting) => ipcRenderer.invoke(IPC_CHANNELS.themeWrite, setting),
+    bootstrap: () => ipcRenderer.sendSync(IPC_CHANNELS.themeBootstrap),
+  },
 }
 
 contextBridge.exposeInMainWorld('wem', bridge)

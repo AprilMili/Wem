@@ -653,7 +653,6 @@ export function WemEditor(props: WemEditorProps) {
   const { dragState, dragHandlers } = useBlockDrag({
     getTree: () => treeRef.current,
     onAction: handleDragAction,
-    isCollapsed: (id) => collapsedIds.has(id),
   })
 
   const handleAction = useCallback(
@@ -1047,7 +1046,7 @@ export function WemEditor(props: WemEditorProps) {
         id: 'delete',
         label: '删除',
         shortcut: 'Del',
-        destructive: true,
+        danger: true,
         run: (block) => handleAction({ type: 'delete', blockId: block.id }),
       },
     ],

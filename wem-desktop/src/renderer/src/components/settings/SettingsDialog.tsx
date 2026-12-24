@@ -1,9 +1,12 @@
+/**
+ * SettingsDialog — 设置对话框：左侧分类导航 + 右侧当前分类面板
+ *
+ * 分类访问过就留在树上（hidden 切换），不卸载：模型 / MCP / 语音 / 个人空间各自拿着未保存的草稿，
+ * 切去看别的分类再回来不该丢。对话框关掉才整体卸载。
+ */
+
 import { useState } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Settings, Paintbrush, Bot, Mic, Info, Server, FolderOpen, UserRound } from 'lucide-react'
 import { showOpenDialog, isElectron } from '@/api/fs'
 import { defaultPersonalDir, useFolderStore } from '@/stores/folderStore'
@@ -13,9 +16,16 @@ import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
+import { isAbsolutePath } from '@/lib/paths'
 import { ModelSettings } from './ModelSettings'
 import { McpSettings } from './McpSettings'
 import { AudioSettings } from './AudioSettings'
+import { SettingsPanelHeader } from './SettingsPanelHeader'
+
+function describe(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
 
 // ─── 分类定义：名字、图标、面板就在这一条里 ──────────────────────
 
@@ -35,36 +45,52 @@ type Category = (typeof CATEGORIES)[number]['id']
 // ─── 分类面板 ───
 
 function EditorPanel() {
-  const settings = useSettingsStore(s => s.settings)
-  const updateEditor = useSettingsStore(s => s.updateEditor)
-  const resetEditor = useSettingsStore(s => s.resetEditor)
+  const settings = useSettingsStore((s) => s.settings)
+  const updateEditor = useSettingsStore((s) => s.updateEditor)
+  const resetEditor = useSettingsStore((s) => s.resetEditor)
+  const loadError = useSettingsStore((s) => s.loadError)
+  const saveError = useSettingsStore((s) => s.saveError)
+  const reload = useSettingsStore((s) => s.loadRemote)
   const { editor } = settings
+  const problem = loadError ?? saveError
 
   return (
-    <div className="space-y-6">
-      <SettingSection title="编辑行为">
-        <SettingRow label="标题自动编号" description="形如 1.1、1.1.1">
-          <Switch
-            checked={editor.headingNumbering}
-            onCheckedChange={(v) => updateEditor('headingNumbering', v)}
-          />
-        </SettingRow>
-        <SettingRow label="代码块自动换行">
-          <Switch
-            checked={editor.codeBlockWrap}
-            onCheckedChange={(v) => updateEditor('codeBlockWrap', v)}
-          />
-        </SettingRow>
-      </SettingSection>
-
-      <div className="pt-2">
-        <button
-          type="button"
-          onClick={resetEditor}
-          className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-        >
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <SettingsPanelHeader title="编辑器">
+        <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={resetEditor}>
           恢复默认设置
-        </button>
+        </Button>
+      </SettingsPanelHeader>
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pr-1 pb-1">
+        {problem !== null && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-md bg-danger/10 px-3 py-2 text-xs text-danger"
+          >
+            <span className="min-w-0 flex-1 select-text">{problem}</span>
+            {loadError !== null && (
+              <Button variant="outline" size="xs" className="shrink-0" onClick={() => void reload()}>
+                重试读取
+              </Button>
+            )}
+          </div>
+        )}
+        <SettingSection title="编辑行为">
+          <SettingRow label="标题自动编号" description="形如 1.1、1.1.1">
+            <Switch
+              aria-label="标题自动编号"
+              checked={editor.headingNumbering}
+              onCheckedChange={(v) => updateEditor('headingNumbering', v)}
+            />
+          </SettingRow>
+          <SettingRow label="代码块自动换行">
+            <Switch
+              aria-label="代码块自动换行"
+              checked={editor.codeBlockWrap}
+              onCheckedChange={(v) => updateEditor('codeBlockWrap', v)}
+            />
+          </SettingRow>
+        </SettingSection>
       </div>
     </div>
   )
@@ -80,113 +106,154 @@ function AppearancePanel() {
   ]
 
   return (
-    <div className="space-y-6">
-      <SettingSection title="主题">
-        <div className="flex gap-2">
-          {themes.map((t) => (
-            <button
-              key={t.value}
-              type="button"
-              onClick={() => setMode(t.value)}
-              className={`
-                flex-1 py-2 rounded-md text-sm transition-colors border cursor-pointer
-                ${mode === t.value
-                  ? 'border-primary bg-accent text-foreground'
-                  : 'border-border text-muted-foreground hover:bg-accent/30 hover:text-foreground'
-                }
-              `}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </SettingSection>
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <SettingsPanelHeader title="外观" />
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pr-1 pb-1">
+        <SettingSection title="主题">
+          <div className="flex gap-2" role="group" aria-label="主题">
+            {themes.map((t) => (
+              <Button
+                key={t.value}
+                type="button"
+                variant={mode === t.value ? 'secondary' : 'outline'}
+                aria-pressed={mode === t.value}
+                className="flex-1"
+                onClick={() => setMode(t.value)}
+              >
+                {t.label}
+              </Button>
+            ))}
+          </div>
+        </SettingSection>
+      </div>
     </div>
   )
 }
 
 function AboutPanel() {
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-3">
-        <div className="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center text-2xl">
-          📝
-        </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <SettingsPanelHeader title="关于" />
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 pb-1">
         <div>
-          <p className="font-semibold text-foreground">Wem</p>
+          <p className="text-base font-medium text-foreground">Wem</p>
           <p className="text-xs text-muted-foreground">v0.1.0</p>
         </div>
+        <p className="max-w-prose text-sm leading-relaxed text-muted-foreground">
+          Wem 是本地 agent 工作台：会话、笔记与文件在同一个窗口里，数据都在本机。
+        </p>
       </div>
-      <p className="text-sm text-muted-foreground leading-relaxed">
-        Wem 是一个基于块编辑器的知识管理工具，采用 Rust 后端 + React 前端架构，
-        内置 AI Copilot 能力，支持块级编辑、文档树管理、标签分类和全文搜索。
-      </p>
     </div>
   )
 }
 
 /**
  * 个人空间的数据路径：对话以它为工作目录，知识库是它下面的 .wem/。
- * 默认 ~/.wem/space；改了之后知识库立刻按新路径重开。
+ * 默认 ~/.wem/space；改了之后知识库立刻按新路径重开，打不开的原因就显示在这里。
  */
 function PersonalSpacePanel() {
   const personalDir = useFolderStore((s) => s.personalDir)
   const [draft, setDraft] = useState(personalDir)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
   const next = draft.trim()
+  const absolute = isAbsolutePath(next)
+  const dirty = next !== personalDir
+  const canSave = !busy && next !== '' && absolute && dirty
 
-  const save = (): void => {
+  const edit = (value: string): void => {
+    setDraft(value)
+    setError(null)
+    setSaved(false)
+  }
+
+  const save = async (): Promise<void> => {
+    if (!canSave) return
+    setBusy(true)
+    setError(null)
+    setSaved(false)
+    const previous = useFolderStore.getState().personalDir
     useFolderStore.getState().setPersonalDir(next)
-    // 知识库跟着路径走：按新路径重开，开不了记在 workspaceStore.error（右侧知识库视图会显示）
-    void useWorkspaceStore.getState().open(next).catch(() => undefined)
+    try {
+      await useWorkspaceStore.getState().open(next)
+      setSaved(true)
+    } catch (cause) {
+      // 打不开就退回原来的路径：草稿还留着，改对或 daemon 回来后能再点保存，不把坏的路径写死在设置里
+      useFolderStore.getState().setPersonalDir(previous)
+      useWorkspaceStore.setState({ error: null })
+      setError(describe(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const browse = (): void => {
+    void showOpenDialog('directory')
+      .then((picked) => {
+        if (picked !== null) edit(picked)
+      })
+      .catch((cause: unknown) => setError(`打开文件夹对话框失败：${describe(cause)}`))
   }
 
   return (
-    <div className="space-y-6">
-      <SettingSection title="数据路径">
-        <Label className="text-sm font-normal">个人空间文件夹</Label>
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <SettingsPanelHeader title="个人空间">
+        {dirty && next !== '' && absolute && !busy && (
+          <span className="text-xs text-muted-foreground">有未保存的修改</span>
+        )}
+        <Button
+          variant="ghost"
+          size="xs"
+          className="text-muted-foreground"
+          onClick={() => edit(defaultPersonalDir())}
+        >
+          恢复默认
+        </Button>
+        <Button size="sm" disabled={!canSave} onClick={() => void save()}>
+          {busy ? '保存中…' : '保存'}
+        </Button>
+      </SettingsPanelHeader>
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pr-1 pb-1">
+        <SettingSection title="数据路径">
+        <Label htmlFor="personal-dir" className="text-sm font-normal">
+          个人空间文件夹
+        </Label>
         <p className="mt-1 text-xs text-muted-foreground">
           个人空间的对话以它为工作目录，知识库是它下面的 .wem/；默认是家目录下的 .wem/space。
         </p>
         <div className="mt-2 flex items-center gap-2">
           <Input
+            id="personal-dir"
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            aria-invalid={next !== '' && !absolute}
+            placeholder={defaultPersonalDir()}
+            onChange={(event) => edit(event.target.value)}
             className="font-mono text-xs"
           />
           {isElectron() && (
-            <button
-              type="button"
-              onClick={() =>
-                void showOpenDialog('directory')
-                  .then((picked) => {
-                    if (picked !== null) setDraft(picked)
-                  })
-                  .catch(() => undefined)
-              }
-              className="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent cursor-pointer"
-            >
-              <FolderOpen className="h-3.5 w-3.5" /> 浏览…
-            </button>
+            <Button variant="outline" size="sm" className="shrink-0" onClick={browse}>
+              <FolderOpen /> 浏览…
+            </Button>
           )}
         </div>
-        <div className="flex items-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={save}
-            disabled={next === '' || next === personalDir}
-            className="rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50 cursor-pointer"
-          >
-            保存
-          </button>
-          <button
-            type="button"
-            onClick={() => setDraft(defaultPersonalDir())}
-            className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            恢复默认
-          </button>
-        </div>
-      </SettingSection>
+        {next !== '' && !absolute && (
+          <p className="mt-1 text-xs text-danger">
+            要写绝对路径（盘符根如 C:\Users\你\.wem\space，或 /home/你/.wem/space）
+          </p>
+        )}
+        {error !== null && (
+          <p role="alert" className="mt-1 text-xs text-danger select-text">
+            {error}
+          </p>
+        )}
+        {saved && error === null && (
+          <p role="status" className="mt-1 text-xs text-muted-foreground">
+            已保存，知识库已按新路径重开
+          </p>
+        )}
+        </SettingSection>
+      </div>
     </div>
   )
 }
@@ -196,7 +263,7 @@ function PersonalSpacePanel() {
 function SettingSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div>
-      <h3 className="text-sm font-medium text-foreground/80 mb-3">{title}</h3>
+      <h3 className="mb-3 text-sm font-medium text-foreground">{title}</h3>
       <div className="space-y-3">{children}</div>
     </div>
   )
@@ -214,10 +281,8 @@ function SettingRow({
   return (
     <div className="flex items-center justify-between gap-4 py-1">
       <div className="min-w-0">
-        <Label className="text-sm font-normal">{label}</Label>
-        {description && (
-          <p className="text-xs text-muted-foreground mt-1">{description}</p>
-        )}
+        <span className="block text-sm text-foreground">{label}</span>
+        {description && <p className="mt-1 text-xs text-muted-foreground">{description}</p>}
       </div>
       <div className="shrink-0">{children}</div>
     </div>
@@ -234,39 +299,51 @@ interface SettingsDialogProps {
 /** 设置的内容本体：分类导航 + 当前分类 */
 function SettingsBody() {
   const [active, setActive] = useState<Category>('editor')
-  const shown = CATEGORIES.find((category) => category.id === active) ?? CATEGORIES[0]
+  const [visited, setVisited] = useState<ReadonlySet<Category>>(() => new Set<Category>(['editor']))
+
+  const show = (id: Category): void => {
+    setActive(id)
+    setVisited((previous) => (previous.has(id) ? previous : new Set(previous).add(id)))
+  }
 
   return (
     <div className="flex h-full min-h-0">
       {/* 左侧分类导航 */}
-      <nav className="w-44 shrink-0 border-r border-border/50 bg-muted/20 py-4 px-2">
+      <nav
+        aria-label="设置分类"
+        className="flex w-44 shrink-0 flex-col gap-0.5 bg-muted/40 p-2"
+      >
         {CATEGORIES.map((cat) => {
           const Icon = cat.icon
           const isActive = active === cat.id
           return (
-            <button
+            <Button
               key={cat.id}
               type="button"
-              onClick={() => setActive(cat.id)}
-              className={`
-                w-full flex items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors cursor-pointer
-                ${isActive
-                  ? 'bg-accent text-foreground'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
-                }
-              `}
+              variant="ghost"
+              size="sm"
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => show(cat.id)}
+              className={`w-full justify-start gap-2 px-3 text-sm font-normal ${
+                isActive ? 'bg-accent text-foreground' : 'text-muted-foreground'
+              }`}
             >
-              <Icon className="h-4 w-4" />
+              <Icon className="size-4" />
               {cat.label}
-            </button>
+            </Button>
           )
         })}
       </nav>
 
-      {/* 右侧设置内容 */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        <h2 className="text-lg font-semibold mb-4">{shown.label}</h2>
-        {shown.panel}
+      {/* 右侧设置内容：访问过的面板留在树上（hidden），切换分类不丢草稿 */}
+      <div className="flex min-h-0 flex-1 flex-col p-6">
+        {CATEGORIES.map((cat) =>
+          visited.has(cat.id) ? (
+            <section key={cat.id} hidden={cat.id !== active} className="flex min-h-0 flex-1 flex-col">
+              {cat.panel}
+            </section>
+          ) : null,
+        )}
       </div>
     </div>
   )
@@ -275,7 +352,7 @@ function SettingsBody() {
 export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl h-[520px] p-0 gap-0 overflow-hidden">
+      <DialogContent className="flex h-130 flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogTitle className="sr-only">设置</DialogTitle>
         <SettingsBody />
       </DialogContent>

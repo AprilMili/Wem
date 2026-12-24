@@ -14,7 +14,7 @@ export function ImageView({ block }: { block: BlockNodeView }) {
   if (source.kind === 'unsupported') {
     return (
       <div className="wem-imageblock wem-imageblock-empty">
-        <ImageIcon className="h-8 w-8 text-muted-foreground/40" />
+        <ImageIcon className="h-8 w-8 text-subtle-foreground" />
         <span className="text-sm text-muted-foreground">{source.reason}</span>
       </div>
     )

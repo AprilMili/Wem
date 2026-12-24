@@ -28,6 +28,7 @@ export function AssistantPanel() {
   const ctx = shard?.ctx ?? NO_CTX
   const model = shard?.model ?? ''
   const thinking = shard?.thinking ?? 'default'
+  const draft = shard?.draft ?? ''
   const readiness = shard?.agents.find((agent) => agent.id === 'main')?.readiness ?? NO_READINESS
   const models = useModelStore((s) => s.models)
 
@@ -54,6 +55,7 @@ export function AssistantPanel() {
   const onToggleEntry = useCallback((id: string) => actions.toggleEntry(KEY, id), [actions])
   const onSetModel = useCallback((next: string) => void actions.setModel(KEY, next), [actions])
   const onSetThinking = useCallback((level: ThinkingLevel) => void actions.setThinking(KEY, level), [actions])
+  const onDraftChange = useCallback((text: string) => actions.setDraft(KEY, text), [actions])
   const onCommand = useCallback((name: string) => actions.runCommand(KEY, name), [actions])
 
   return (
@@ -65,6 +67,8 @@ export function AssistantPanel() {
       thinking={thinking}
       readiness={readiness}
       commands={COMMON_COMMANDS}
+      draft={draft}
+      onDraftChange={onDraftChange}
       placeholder="和助手聊聊…（/ 命令 · @ 引用）"
       emptyTitle="和助手聊点什么"
 

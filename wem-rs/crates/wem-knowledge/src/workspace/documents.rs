@@ -2,6 +2,7 @@
 //! 都落在这一篇的包上：存盘、换文件名、重建这一篇的索引。
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 use std::sync::PoisonError;
 
@@ -15,7 +16,7 @@ use crate::tree::DocTree;
 use crate::wemd::{Asset, AssetId, BodyError, Package, PackageError, new_id, validate};
 
 use super::WorkspaceError;
-use super::naming::{file_name, folder_of, folder_path};
+use super::naming::{base_file_name, file_name, folder_of, folder_path};
 use super::scan::{file_facts, relative_string};
 use super::types::{AssetsPutResult, BlockLookup, DocumentSnapshot, MissingDocument};
 use super::workspace::Workspace;
@@ -245,20 +246,71 @@ impl Workspace {
         Ok(())
     }
 
-    /// 改标题。文件名跟着标题走，所以文件可能被改名。
+    /// 改标题，或者换文件夹。
+    ///
+    /// folder 不给就留在原文件夹；给了就挪到那个已经存在的文件夹（空串是根），
+    /// 不自动建文件夹。换文件夹时文件名按标题定、只换目录；目标位置已经有别的文件
+    /// 就拒绝，不自动加序号：加不加、改成什么名由用户决定。
     pub fn rename(
         &self,
         doc_id: &str,
         expected_hash: Option<&str>,
         title: &str,
+        folder: Option<&str>,
     ) -> Result<DocumentSnapshot, WorkspaceError> {
         let (known, mut package) = self.open_checked(doc_id, expected_hash)?;
+        let current = folder_of(&known.path);
+        let target_folder = match folder {
+            Some(folder) => folder_path(folder)?,
+            None => current.clone(),
+        };
+        if target_folder == current {
+            if package.doc.title == title {
+                return opened(&package, &known.path);
+            }
+            package.doc.title = title.to_string();
+            return self.write(&package, &current, Some(&known.path));
+        }
+        let directory = self.root.join(&target_folder);
+        if !directory.is_dir() {
+            return Err(WorkspaceError::UnknownFolder(relative_string(
+                &target_folder,
+            )));
+        }
+        let path = relative_string(&target_folder.join(base_file_name(title)));
+        let target = self.root.join(&path);
+        if target.exists() {
+            return Err(name_taken(&target_folder));
+        }
+        let source = self.root.join(&known.path);
         if package.doc.title == title {
-            return opened(&package, &known.path);
+            move_file(&source, &target).map_err(|error| WorkspaceError::Move {
+                from: source,
+                to: target.clone(),
+                source: error,
+            })?;
+            self.index.relocate(doc_id, &path, file_facts(&target)?)?;
+            return opened(&package, &path);
         }
         package.doc.title = title.to_string();
-        let folder = folder_of(&known.path);
-        self.write(&package, &folder, Some(&known.path))
+        let temp =
+            package_to_temp(&package, &directory).map_err(|source| WorkspaceError::Package {
+                path: path.clone(),
+                source,
+            })?;
+        temp.persist_noclobber(&target).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                name_taken(&target_folder)
+            } else {
+                WorkspaceError::Package {
+                    path: path.clone(),
+                    source: PackageError::Io(error.error),
+                }
+            }
+        })?;
+        let snapshot = self.reindex(&package, &path, &target)?;
+        self.drop_previous(&known.path, &target);
+        Ok(snapshot)
     }
 
     /// 把一个包写进一个文件夹，文件名按标题定，再记进索引。previous 是它原来所在的
@@ -358,12 +410,36 @@ impl Workspace {
 /// 成功之前不动。
 fn copy_to_temp(directory: &Path, source: &Path) -> std::io::Result<NamedTempFile> {
     let mut temp = tempfile::Builder::new()
-        .prefix(".collect-")
+        .prefix(".move-")
         .tempfile_in(directory)?;
     let mut input = std::fs::File::open(source)?;
     std::io::copy(&mut input, temp.as_file_mut())?;
     temp.as_file().sync_all()?;
     Ok(temp)
+}
+
+/// 把改过的包写进目标目录里的唯一临时文件并刷盘，等着不可覆盖地落位。
+fn package_to_temp(package: &Package, directory: &Path) -> Result<NamedTempFile, PackageError> {
+    let bytes = package.to_bytes()?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".rename-")
+        .tempfile_in(directory)
+        .map_err(PackageError::Io)?;
+    temp.write_all(&bytes).map_err(PackageError::Io)?;
+    temp.as_file().sync_all().map_err(PackageError::Io)?;
+    Ok(temp)
+}
+
+/// 撞名时报出的位置：子文件夹带路径，根上叫根目录。
+fn name_taken(folder: &Path) -> WorkspaceError {
+    let text = relative_string(folder);
+    WorkspaceError::NameTaken {
+        place: if text.is_empty() {
+            "根目录".to_string()
+        } else {
+            format!("文件夹 {text} ")
+        },
+    }
 }
 
 /// 建目标文件夹，交回这一趟新建出来的那些目录（叶子在前）：中途失败时按它把
@@ -396,6 +472,35 @@ fn cleanup_created(created: &[std::path::PathBuf]) {
 /// 库里没留副本）；连目标也拆不掉时两处各一份（同一内容），错误文案写明两处路径。
 fn land(temp: NamedTempFile, source: &Path, target: &Path) -> std::io::Result<()> {
     land_with(temp, source, target, |path| std::fs::remove_file(path))
+}
+
+/// 把一个文件挪到新路径。同盘直接改名；跨盘时拷进目标目录里的临时文件，再按
+/// collect 落地那一套不可覆盖地落位并删源，删源失败回滚目标。
+fn move_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    move_file_with(
+        source,
+        target,
+        |from, to| std::fs::rename(from, to),
+        |path| std::fs::remove_file(path),
+    )
+}
+
+/// 同 move_file，改名和删源由调用方给：测试用它们注入跨盘与删源失败
+fn move_file_with(
+    source: &Path,
+    target: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    remove_source: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match rename(source, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            let directory = target.parent().unwrap_or_else(|| Path::new("."));
+            let temp = copy_to_temp(directory, source)?;
+            land_with(temp, source, target, remove_source)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// 同 land，删源走调用方给的函数：生产是 std::fs::remove_file，测试换掉它验回滚
@@ -530,5 +635,87 @@ mod tests {
         );
         assert!(text.contains(&source.display().to_string()), "{text}");
         assert!(text.contains(&target.display().to_string()), "{text}");
+    }
+
+    /// 跨盘：改名跨不了盘，拷进目标目录的临时文件再不可覆盖地落位，删源后旧文件不在
+    #[test]
+    fn a_cross_device_move_copies_to_the_target_and_removes_the_source() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let source = dir.path().join("源.wemd");
+        let target = dir.path().join("目标.wemd");
+        std::fs::write(&source, b"content").expect("写源文件");
+
+        move_file_with(
+            &source,
+            &target,
+            |_, _| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::CrossesDevices,
+                    "跨盘",
+                ))
+            },
+            |path| std::fs::remove_file(path),
+        )
+        .expect("跨盘拷贝、落位、删源");
+        assert!(!source.exists(), "源删掉了");
+        assert_eq!(std::fs::read(&target).expect("读目标"), b"content");
+    }
+
+    /// 跨盘落位之后删源失败：拆掉刚落位的目标回滚，源还在原处，错误写明没移成
+    #[test]
+    fn a_cross_device_move_whose_source_cannot_be_removed_rolls_back() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let source = dir.path().join("源.wemd");
+        let target = dir.path().join("目标.wemd");
+        std::fs::write(&source, b"content").expect("写源文件");
+
+        let error = move_file_with(
+            &source,
+            &target,
+            |_, _| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::CrossesDevices,
+                    "跨盘",
+                ))
+            },
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "被占用",
+                ))
+            },
+        )
+        .expect_err("删源失败不算移成");
+        assert!(
+            error.to_string().contains("源文件被占用，没移成"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&source).expect("读源"), b"content");
+        assert!(!target.exists(), "刚落位的目标被拆掉");
+    }
+
+    /// 同盘改名以外的失败不当作跨盘：不拷副本，源留在原处
+    #[test]
+    fn a_move_that_fails_for_another_reason_leaves_the_source_alone() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let source = dir.path().join("源.wemd");
+        let target = dir.path().join("目标.wemd");
+        std::fs::write(&source, b"content").expect("写源文件");
+
+        let error = move_file_with(
+            &source,
+            &target,
+            |_, _| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "无权限",
+                ))
+            },
+            |_| panic!("不该走到删源"),
+        )
+        .expect_err("改名失败");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(source.is_file(), "源还在原处");
+        assert!(!target.exists());
     }
 }

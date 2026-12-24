@@ -1,6 +1,6 @@
 /**
  * 收录一篇不在知识库里的 .wemd：documents.collect 把文件移进知识库的文件夹、索引进上，
- * 开着的单文件标签换成知识库里的文档标签，再把这个知识库选中（面板列它的文档）。
+ * 开着的单文件标签换成知识库里的文档标签。
  *
  * 目标文件夹不在就由 daemon 建出来；收录失败（文件已经不在、重名、连不上）原样抛给调用方。
  */
@@ -8,11 +8,9 @@
 import type { DocumentSnapshot } from '@/api/generated/DocumentSnapshot'
 import { collectDocument } from '@/api/knowledge'
 import { useWindowStore } from '@/layout/windowStore'
-import type { KnowledgeBase } from '@/stores/knowledgeBases'
-import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export async function collectToKnowledge(
-  workspace: KnowledgeBase,
+  workspace: { id: string; root: string },
   folder: string,
   path: string,
 ): Promise<DocumentSnapshot> {
@@ -31,6 +29,5 @@ export async function collectToKnowledge(
     workspaceRoot: workspace.root,
   })
   if (looseTab !== undefined) closeTab(looseTab.id)
-  useWorkspaceStore.getState().select(workspace.id)
   return snapshot
 }

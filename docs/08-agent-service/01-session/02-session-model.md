@@ -197,7 +197,7 @@ sequenceDiagram
 
 `SessionRegistry::create_session` 分配会话 id，写入主 Agent 配置，建立会话级取消令牌、事件通道、`ExecutionResources` 和主 AgentRuntime。主 Agent 从这一刻起属于 Session。新会话的事件通道是全新的纪元；从库重建的会话则认领停泊的通道（见 2.7）。
 
-新会话只有在第一条用户消息写入消息历史后才写入 `sessions` 列表行。空会话的 id 和主 Agent 配置会保留，但不会出现在正常的历史列表里。
+新会话只有在第一条用户消息写入消息历史后才写入 `sessions` 列表行（索引行随第一条消息建立）。空会话的 id 和主 Agent 配置会保留，但不会出现在 `sessions.list` 的结果里——列表只列有内容的会话；客户端「空白对话在第一次发送时才建会话」的流程与此一致，每开一个空白标签不会在列表里堆一行空记录。
 
 ### 2.6 活跃与关闭门
 

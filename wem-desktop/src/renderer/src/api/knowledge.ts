@@ -63,13 +63,36 @@ export function discoverWorkspaces(path: string): Promise<DiscoveredWorkspaceVie
     .then((result) => result.workspaces)
 }
 
+/**
+ * 关掉一个打开着的工作空间（只放句柄，不删磁盘）。切换工作台时关掉旧工作台里的那些；
+ * 全局那个不关。
+ */
+export function closeWorkspace(workspace: string): Promise<void> {
+  return wsClient.rpc<void>(rpcMethods.workspaces_close, { workspace })
+}
+
 // ─── 文档 ────────────────────────────────────────────────────────
 
-/** 工作空间里的全部文档，按所在的路径排。 */
+/** 工作空间里的全部文档，按所在的路径排（只要文档、不要文件夹清单时用这个薄的）。 */
 export function listDocuments(workspace: string): Promise<DocumentSummary[]> {
   return wsClient
     .rpc<DocumentList>(rpcMethods.documents_list, { workspace })
     .then((result) => result.documents)
+}
+
+/** 工作空间里的文档与文件夹（含空文件夹）：文档树按这两份合出树。 */
+export function listDocumentsAndFolders(workspace: string): Promise<DocumentList> {
+  return wsClient.rpc<DocumentList>(rpcMethods.documents_list, { workspace })
+}
+
+/** 在工作空间里建一个文件夹（可多级，父目录一起建）；已存在或路径不合法回 -32602。 */
+export function createFolder(workspace: string, path: string): Promise<void> {
+  return wsClient.rpc<void>(rpcMethods.folders_create, { workspace, path })
+}
+
+/** 删一个空文件夹；里面有文档或子文件夹回 -32602，并点名有什么。 */
+export function deleteFolder(workspace: string, path: string): Promise<void> {
+  return wsClient.rpc<void>(rpcMethods.folders_delete, { workspace, path })
 }
 
 /** 打开一篇文档。 */
@@ -88,18 +111,20 @@ export function createDocument(
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_create, { workspace, title, folder })
 }
 
-/** 改标题。文件名跟着标题走。 */
+/** 改标题（带 folder 时顺带换文件夹；文件名跟着标题走）。 */
 export function renameDocument(
   workspace: string,
   docId: string,
   title: string,
   version?: string | null,
+  folder?: string,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_rename, {
     workspace,
     doc_id: docId,
     title,
     version,
+    folder,
   })
 }
 

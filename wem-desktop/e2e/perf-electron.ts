@@ -11,10 +11,10 @@
  * 报错里会原样带上 Electron 自己的输出。
  */
 import { withWem } from './harness.ts'
-import { LONG_DOC_KINDS } from './longDoc.ts'
-import { measureLongDoc, preparePerfWorkspace } from './perfScenario.ts'
+import { measureLongDoc, preparePerfWorkspace, selectedKinds } from './perfScenario.ts'
 
 const t0 = performance.now()
+const VIEWPORT = { width: 1440, height: 900 }
 
 await withWem(
   async (w) => {
@@ -29,22 +29,33 @@ await withWem(
         gpu: gl !== null && info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '(拿不到 WebGL 渲染器)',
       }
     })
-    // 窗口调成和浏览器里一样大（1440×900），三套测法的数字才对得上；调不动就按它现在的窗口记下
+    // 窗口调成和浏览器里一样大（1440×900），测法的数字才对得上。
+    // Browser.setWindowBounds 在 Electron 上不生效（窗口原样 800×600），再让渲染视口走 CDP 的
+    // Emulation 定成 1440×900；不固定等多久，轮询到页面自己报的视口对了为止（最多 3 秒），
+    // 调不动就按它现在的视口记下
     await w.page
       .createCDPSession()
       .then(async (cdp) => {
         const { windowId } = await cdp.send('Browser.getWindowForTarget')
-        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { width: 1440, height: 900, windowState: 'normal' } })
+        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { ...VIEWPORT, windowState: 'normal' } })
         await cdp.detach()
       })
       .catch(() => {})
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await w.page.setViewport(VIEWPORT).catch(() => {})
+    await w.page
+      .waitForFunction(
+        (width, height) => window.innerWidth === width && window.innerHeight === height,
+        { timeout: 3_000 },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      )
+      .catch(() => {})
     const viewport = await w.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
     console.log(`\nElectron 真机：视口 ${host.width}×${host.height}，GPU ${host.gpu}`)
-    console.log(`           调过窗口之后视口 ${viewport.width}×${viewport.height}`)
+    console.log(`           调过窗口与视口之后 innerWidth×innerHeight ${viewport.width}×${viewport.height}`)
     console.log(`           UA ${host.ua}`)
     const { workspace } = await preparePerfWorkspace(w)
-    for (const kind of LONG_DOC_KINDS) {
+    for (const kind of selectedKinds()) {
       await measureLongDoc(w, workspace, kind)
     }
   },

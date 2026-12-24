@@ -2,10 +2,10 @@
  * InitKnowledgeDialog — 在工作台文件夹底下建一个子文件夹并把它初始化成知识库
  *
  * 名字默认 WemNotes，可以改。那个位置已经是一个知识库就直接打开它；已经存在但不是知识库的
- * 文件夹不往里写 .wem，报清楚让用户换个名字。
+ * 文件夹不往里写 .wem，报清楚让用户换个名字。空名字与非法名字由 initIn 统一校验，错误就地显示。
  */
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { DEFAULT_KNOWLEDGE_FOLDER } from '@/stores/knowledgeBases'
 import { fileBaseName } from '@/lib/paths'
@@ -33,15 +33,24 @@ interface Props {
 
 export function InitKnowledgeDialog({ folder, onClose }: Props) {
   const initIn = useWorkspaceStore((s) => s.initIn)
+  /** 打开它的那个按钮：输入框 autoFocus 会先抢走焦点，关掉时得把焦点还回打开的控件 */
+  const opener = useRef<HTMLElement | null>(
+    typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+      ? document.activeElement
+      : null,
+  )
   const [name, setName] = useState(DEFAULT_KNOWLEDGE_FOLDER)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const trimmed = name.trim()
 
   const submit = (): void => {
-    if (busy || trimmed === '') return
+    if (busy) return
     setBusy(true)
     setError(null)
+    // 空名字、点开头、带斜杠都由 initIn 的 checkKnowledgeFolderName 给一句人话
     void initIn(folder, trimmed)
       .then(onClose)
       .catch((cause: unknown) => {
@@ -57,7 +66,7 @@ export function InitKnowledgeDialog({ folder, onClose }: Props) {
         if (!next && !busy) onClose()
       }}
     >
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-sm" finalFocus={() => opener.current}>
         <form
           className="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -80,19 +89,24 @@ export function InitKnowledgeDialog({ folder, onClose }: Props) {
               autoFocus
               value={name}
               disabled={busy}
+              aria-invalid={error !== null}
               onChange={(event) => {
                 setName(event.target.value)
                 setError(null)
               }}
             />
           </div>
-          {error !== null && <p className="text-xs text-destructive">{error}</p>}
+          {error !== null && (
+            <p role="alert" className="text-xs text-danger select-text">
+              {error}
+            </p>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
               取消
             </Button>
-            <Button type="submit" disabled={busy || trimmed === ''}>
-              {busy ? '正在初始化…' : '初始化'}
+            <Button type="submit" disabled={busy}>
+              {busy ? '正在初始化…' : trimmed === '' ? '初始化' : `初始化「${trimmed}」`}
             </Button>
           </DialogFooter>
         </form>

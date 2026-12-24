@@ -73,7 +73,7 @@ fn is_device_name(name: &str) -> bool {
 /// 不会多出副本。同名但是别的文档，或者根本不是文档包，就不碰它，加序号往后排。
 pub(crate) fn file_name(root: &Path, folder: &Path, title: &str, doc_id: &str) -> String {
     let stem = file_stem(title);
-    let mut name = format!("{stem}.{EXTENSION}");
+    let mut name = base_file_name(title);
     let mut serial = 2;
     loop {
         let absolute = root.join(folder).join(&name);
@@ -87,9 +87,15 @@ pub(crate) fn file_name(root: &Path, folder: &Path, title: &str, doc_id: &str) -
     name
 }
 
+/// 标题对应的文件名，不带重名序号：移动撞名由调用方拒绝，加序号只属于新建和改标题。
+pub(crate) fn base_file_name(title: &str) -> String {
+    format!("{}.{EXTENSION}", file_stem(title))
+}
+
 /// 调用方给的文件夹，换成相对工作空间根的路径。
 ///
-/// 只接受工作空间里的相对路径：不能往上走，不能是绝对路径，也不能以点开头。
+/// 只接受工作空间里的相对路径：反斜杠一律当分隔符；. 段和往上走的段都拒，
+/// 不能是绝对路径，也不能以点开头。
 /// 以点开头的目录扫描时不扫，放进去的文档没有人看得见，所以也不收。
 /// 每一段都不能是 Windows 的设备名，那种文件夹在 Windows 上建不出来。
 /// 也不能以点和空格结尾：Windows 建出来的目录会把结尾这几位去掉，索引里记的路径就和
@@ -99,8 +105,14 @@ pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, WorkspaceError> {
         folder: folder.to_string(),
         reason,
     };
+    // Windows 上反斜杠是分隔符；到了别的系统上不该变成名字里的普通字符，两边归一
+    let unified = folder.replace('\\', "/");
+    // Path::components 会把中间的 . 段折掉，先按原始分隔看一遍
+    if unified.split('/').any(|segment| segment == ".") {
+        return Err(bad("不能有 . 段，直接写文件夹名"));
+    }
     let mut path = PathBuf::new();
-    for component in Path::new(folder).components() {
+    for component in Path::new(&unified).components() {
         match component {
             Component::Normal(name) => {
                 let Some(name) = name.to_str() else {
@@ -108,6 +120,10 @@ pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, WorkspaceError> {
                 };
                 if name.starts_with('.') {
                     return Err(bad("以点开头的目录不扫"));
+                }
+                // Windows 的路径传到底层是补零的宽字符串：控制字符会把名字截断，指到另一个目录
+                if name.chars().any(char::is_control) {
+                    return Err(bad("不能含控制字符"));
                 }
                 if name.ends_with(['.', ' ']) {
                     return Err(bad("名字不能以点或空格结尾，Windows 会悄悄把它去掉"));
@@ -117,7 +133,7 @@ pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, WorkspaceError> {
                 }
                 path.push(name);
             }
-            Component::CurDir => {}
+            Component::CurDir => return Err(bad("不能有 . 段，直接写文件夹名")),
             Component::ParentDir => return Err(bad("不能往上走")),
             Component::RootDir | Component::Prefix(_) => {
                 return Err(bad("必须是工作空间里的相对路径"));
@@ -203,6 +219,26 @@ mod tests {
             );
         }
         assert!(folder_path("资料").is_ok());
+    }
+
+    /// . 段、往上走的段、控制字符都拒；反斜杠当分隔符，和正斜杠写出同一个路径
+    #[test]
+    fn folder_paths_refuse_dot_segments_and_control_chars_and_share_one_slash_rule() {
+        for folder in [".", "./x", "a/./b", "..", "a/../b", "a\0b"] {
+            assert!(
+                matches!(folder_path(folder), Err(WorkspaceError::BadFolder { .. })),
+                "{folder} 应被拒绝"
+            );
+        }
+        assert_eq!(
+            folder_path("资料\\读书").unwrap(),
+            PathBuf::from("资料").join("读书")
+        );
+        assert_eq!(
+            folder_path("资料/读书").unwrap(),
+            PathBuf::from("资料").join("读书")
+        );
+        assert_eq!(folder_path("").unwrap(), PathBuf::new());
     }
 
     /// 同名的文件是这一篇自己（改名只改大小写时会碰到）：还是这个名字。

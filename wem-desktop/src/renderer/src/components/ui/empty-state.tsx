@@ -2,8 +2,8 @@ import type { ComponentType, ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 
 /**
- * 空状态：32px 的图标（muted）+ 一句话（13px）+ 一个主按钮，在容器里垂直居中。
- * 文案说清「这里会有什么」或「下一步做什么」，按钮只放一个。
+ * 空状态：图标（16px muted）贴着一句话，下面一句补充 + 一个主按钮，在容器里垂直居中。
+ * 不垫灰底图标方块；文案说清「这里会有什么」或「下一步做什么」，按钮只放一个。
  */
 export function EmptyState({
   icon: Icon,
@@ -21,11 +21,11 @@ export function EmptyState({
 }) {
   return (
     <div className={cn('flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center', className)}>
-      <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-muted">
-        <Icon className="h-8 w-8 text-muted-foreground/70" />
+      <div className="flex items-center justify-center gap-1.5">
+        <Icon className="size-4 shrink-0 text-muted-foreground" />
+        <p className="text-sm text-foreground">{title}</p>
       </div>
-      <p className="text-sm text-foreground">{title}</p>
-      {hint !== undefined && <p className="max-w-[280px] text-xs leading-relaxed text-muted-foreground">{hint}</p>}
+      {hint !== undefined && <p className="max-w-72 text-xs leading-relaxed text-muted-foreground">{hint}</p>}
       {action !== undefined && <div className="pt-2">{action}</div>}
     </div>
   )

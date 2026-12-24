@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronRight, GripVertical } from 'lucide-react'
 import type { BlockNodeView } from '@/api/generated/BlockNodeView'
+import { Button } from '@/components/ui/button'
 import { headingLevel } from '../editor/core/node'
 
 export interface BlockActionItem {
@@ -22,7 +23,7 @@ export interface BlockActionItem {
   /** 菜单右边显示的快捷键提示 */
   shortcut?: string
   /** 危险动作（删除）在菜单里标红 */
-  destructive?: boolean
+  danger?: boolean
 }
 
 /** 一个动作：要么自己能跑，要么是按块算出来的子菜单（「转换为…」要看这块现在是什么） */
@@ -182,12 +183,12 @@ function ActionMenu({
   return (
     <div
       ref={ref}
-      className="fixed z-[9999] bg-popover border border-border rounded-lg shadow-md py-1 min-w-[180px]"
+      className="fixed z-50 bg-surface-raised border border-border-subtle rounded-lg shadow-md py-1 min-w-44"
       style={{ left: Math.min(at.x, window.innerWidth - 200), top: Math.min(at.y, window.innerHeight - 56 * (actions.length + 1)) }}
     >
-      <div className="px-3 py-2 border-b border-border text-xs text-muted-foreground">
+      <div className="px-3 py-2 text-xs text-muted-foreground">
         <span className="font-medium text-foreground">{label}</span>
-        <span className="ml-2 text-muted-foreground/60">{block.id.slice(0, 8)}…</span>
+        <span className="ml-2 text-subtle-foreground">{block.id.slice(0, 8)}…</span>
       </div>
       {actions.map((action) =>
         action.items ? (
@@ -214,7 +215,7 @@ function SubMenu({
     <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
       <MenuItem action={action} block={block} onClose={onClose} hasSubmenu />
       {open && (
-        <div className="absolute left-full top-0 bg-popover border border-border rounded-lg shadow-md py-1 min-w-[140px]">
+        <div className="absolute left-full top-0 bg-surface-raised border border-border-subtle rounded-lg shadow-md py-1 min-w-36">
           {action.items(block).map((item) => (
             <MenuItem key={item.id} action={item} block={block} onClose={onClose} />
           ))}
@@ -239,10 +240,10 @@ function MenuItem({
   hasSubmenu?: boolean
 }) {
   return (
-    <button
-      type="button"
-      className={`w-full flex items-center gap-2 px-3 py-2 text-sm transition-colors cursor-pointer ${
-        action.destructive ? 'text-destructive hover:bg-destructive/10' : 'text-popover-foreground hover:bg-accent'
+    <Button
+      variant="ghost"
+      className={`h-auto w-full justify-start gap-2 rounded-none px-3 py-2 text-sm font-normal ${
+        action.danger ? 'text-danger hover:bg-danger/10 hover:text-danger' : 'text-foreground'
       }`}
       onClick={() => {
         if (hasSubmenu) return
@@ -252,8 +253,8 @@ function MenuItem({
     >
       {action.icon && <span className="wem-block-action-icon">{action.icon}</span>}
       <span className="flex-1 text-left">{action.label}</span>
-      {action.shortcut && <span className="text-xs text-muted-foreground ml-4">{action.shortcut}</span>}
-      {hasSubmenu && <ChevronRight className="h-3 w-3 text-muted-foreground ml-2" />}
-    </button>
+      {action.shortcut && <span className="ml-4 text-xs text-muted-foreground">{action.shortcut}</span>}
+      {hasSubmenu && <ChevronRight className="ml-2 size-3 text-muted-foreground" />}
+    </Button>
   )
 }

@@ -1,9 +1,10 @@
 /* ═══════════════════════════════════════════════════
-   Wem Editor — Notion-inspired
+   Wem Editor
    内容优先、极低干扰、清晰的排版层级
+   颜色一律走 tokens.css 的 31 个角色与 code-bg/syntax-*；圆角、阴影、动效、字体栈也只取令牌。
    ═══════════════════════════════════════════════════ */
 
-/* ─── Breadcrumb Bar（SiYuan notion-theme 风格） ─── */
+/* ─── Breadcrumb Bar ─── */
 
 .wem-breadcrumb-bar {
   flex-shrink: 0;
@@ -36,9 +37,9 @@
   padding: 3px 5px;
   color: inherit;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   opacity: 0.6;
-  transition: opacity 0.15s ease, background-color 0.15s ease;
+  transition: opacity var(--motion-fast) ease-in-out, background-color var(--motion-fast) ease-in-out;
 }
 
 .wem-breadcrumb-item:hover {
@@ -58,12 +59,12 @@
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   border: none;
   background: none;
   color: var(--muted-foreground);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-fast) ease-in-out;
   flex-shrink: 0;
 }
 
@@ -76,12 +77,12 @@
 
 .wem-doc-menu {
   min-width: 170px;
-  background: var(--popover);
+  background: var(--surface-raised);
   border: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
   padding: 4px;
-  animation: wem-slash-appear 0.12s ease-out;
+  animation: wem-slash-appear var(--motion-fast) ease-in-out;
   outline: none;
   transform-origin: var(--transform-origin);
 }
@@ -93,13 +94,13 @@
   width: 100%;
   padding: 6px 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--foreground);
   font-size: 13px;
   cursor: default;
   text-align: left;
-  transition: background-color 0.08s ease;
+  transition: background-color var(--motion-fast) ease-in-out;
   outline: none;
   user-select: none;
 }
@@ -147,11 +148,10 @@
   --wem-editor-text: var(--foreground);
   --wem-editor-muted: var(--muted-foreground);
   --wem-editor-border: var(--border);
-  --wem-editor-soft: color-mix(in oklab, var(--muted) 60%, transparent);
-  --wem-editor-hover: color-mix(in oklab, var(--muted) 80%, transparent);
-  --wem-editor-selected: color-mix(in oklab, var(--primary) 8%, transparent);
+  --wem-editor-soft: var(--muted);
+  --wem-editor-selected: var(--accent);
   --wem-editor-accent: var(--primary);
-  --wem-editor-radius: 6px;
+  --wem-editor-radius: var(--radius-md);
   --wem-gutter-width: 36px;
 }
 
@@ -203,7 +203,7 @@
 
 /* 字符级选区的高亮和笔记里同一层（文字上拖出来的是浏览器自己的选区） */
 .wem-blocks ::selection {
-  background: color-mix(in oklab, var(--wem-editor-accent) 16%, transparent);
+  background: var(--selection);
 }
 
 /* ─── Block 外壳 ─── */
@@ -254,7 +254,7 @@
   caret-color: currentColor;
   white-space: pre-wrap;
   word-break: break-word;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
 }
 
 .wem-block-content [contenteditable]:focus {
@@ -263,7 +263,7 @@
 
 /* 非文本块焦点（键盘导航 — BlockContainer 设置 tabIndex） */
 .wem-block-content[tabindex]:focus-visible {
-  outline: 2px solid var(--wem-editor-accent);
+  outline: 2px solid var(--ring);
   outline-offset: -2px;
   border-radius: var(--wem-editor-radius);
 }
@@ -274,11 +274,11 @@
 
 .wem-block-content [contenteditable]:empty::before {
   content: attr(data-placeholder);
-  color: color-mix(in oklab, var(--wem-editor-muted) 70%, transparent);
+  color: var(--subtle-foreground);
   pointer-events: none;
 }
 
-/* 聚焦态 — 极淡底色，Notion 风格 */
+/* 聚焦态 — 极淡底色 */
 .wem-block-container:not(.wem-block-selected):focus-within > .wem-block-content {
   background: color-mix(in oklab, var(--muted) 30%, transparent);
 }
@@ -316,7 +316,7 @@
   cursor: pointer;
   user-select: none;
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--motion-fast) ease-in-out;
 }
 
 .wem-block-hover:hover:not(:has(.wem-block-hover:hover)) > .wem-block-handle {
@@ -348,7 +348,7 @@
   z-index: 1;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--motion-fast) ease-in-out;
 }
 
 .wem-block-hover:hover:not(:has(.wem-block-hover:hover)) > .wem-block-actions {
@@ -374,7 +374,7 @@
   padding: 3px 0;
 }
 
-/* ─── 标题 — Notion 风格：适度分隔，紧凑节奏 ─── */
+/* ─── 标题：适度分隔，紧凑节奏 ─── */
 
 .wem-heading {
   margin: 0;
@@ -445,7 +445,7 @@
 
 .wem-callout-body:empty::before {
   content: attr(data-placeholder);
-  color: color-mix(in oklab, var(--wem-editor-muted) 70%, transparent);
+  color: var(--subtle-foreground);
   pointer-events: none;
 }
 
@@ -462,24 +462,27 @@
   margin: 6px 0;
   border: 1px solid color-mix(in oklab, var(--wem-editor-border) 80%, transparent);
   border-radius: var(--wem-editor-radius);
-  background: color-mix(in oklab, var(--muted) 50%, var(--background));
+  background: var(--code-bg);
 }
 
 .wem-heavy-placeholder-table {
   margin: 8px 0;
 }
 
-/* ─── 代码块 — Notion 风格更轻 ─── */
+/* ─── 代码块 ─── */
 
-.wem-codeblock {
+/* 代码块的静态预览（HeavyPreview）和真块共用同一套外框、头部和编辑区：选择器并在一起，尺寸只有一份 */
+.wem-codeblock,
+.wem-heavy-preview-code {
   position: relative;
   margin: 6px 0;
   border: 1px solid color-mix(in oklab, var(--wem-editor-border) 80%, transparent);
   border-radius: var(--wem-editor-radius);
-  background: color-mix(in oklab, var(--muted) 50%, var(--background));
+  background: var(--code-bg);
 }
 
-.wem-codeblock-header {
+.wem-codeblock-header,
+.wem-heavy-preview-header {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -493,7 +496,7 @@
   height: 22px;
   padding: 0 22px 0 8px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   outline: none;
   background: transparent;
   color: var(--wem-editor-muted);
@@ -509,7 +512,7 @@
 }
 
 .wem-codeblock-lang-select:focus-visible {
-  border-color: var(--wem-editor-accent);
+  border-color: var(--ring);
 }
 
 .wem-codeblock-lang-label {
@@ -529,13 +532,13 @@
   padding: 0;
   margin-left: auto;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--wem-editor-muted);
   cursor: pointer;
   font-size: 10px;
   line-height: 1;
-  transition: background-color 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+  transition: background-color var(--motion-fast) ease-in-out, color var(--motion-fast) ease-in-out, border-color var(--motion-fast) ease-in-out;
 }
 
 .wem-codeblock-collapse-btn:hover {
@@ -561,7 +564,8 @@
   display: none;
 }
 
-.wem-codeblock-editor {
+.wem-codeblock-editor,
+.wem-heavy-preview-editor {
   padding: 8px 0;
   min-height: 1.6em;
 }
@@ -569,6 +573,21 @@
 .wem-codeblock-editor .cm-editor {
   height: auto;
   background: transparent;
+}
+
+/* 预览正文：字体、字号、行高跟 CodeMirror 的 .cm-content（cm6-theme.ts）一致，高度才贴得住占位估计 */
+.wem-heavy-preview-text {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  line-height: 1.6;
+  white-space: pre;
+  overflow: hidden;
+}
+
+.wem-heavy-preview-wrap {
+  white-space: pre-wrap;
 }
 
 /* ─── 列表 ─── */
@@ -629,7 +648,7 @@
   bottom: 0;
   width: 1px;
   background: color-mix(in oklab, var(--wem-editor-border) 60%, transparent);
-  transition: background-color 0.15s ease;
+  transition: background-color var(--motion-fast) ease-in-out;
 }
 
 .wem-block-container[data-block-type="list_item"]:hover > .wem-block-children-wrapper > .wem-block-children::before {
@@ -671,7 +690,7 @@
   text-align: right;
 }
 
-/* ─── Gutter — Notion-style hover reveal ─── */
+/* ─── Gutter — hover reveal ─── */
 
 .wem-block-gutter {
   position: absolute;
@@ -684,14 +703,14 @@
   opacity: 0;
   pointer-events: none;
   transform: translateX(2px);
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity var(--motion-fast) ease-in-out, transform var(--motion-fast) ease-in-out;
   z-index: 3;
 }
 
 /* "+" 按钮默认不显示，hover 整行时显示 */
 .wem-add-btn {
   opacity: 0;
-  transition: opacity 0.1s ease;
+  transition: opacity var(--motion-fast) ease-in-out;
 }
 
 .wem-block-editable:hover > .wem-block-gutter .wem-add-btn,
@@ -716,11 +735,11 @@
   height: 20px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--wem-editor-muted);
   cursor: pointer;
-  transition: background-color 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+  transition: background-color var(--motion-fast) ease-in-out, color var(--motion-fast) ease-in-out, border-color var(--motion-fast) ease-in-out;
 }
 
 .wem-gutter-btn:hover {
@@ -737,7 +756,7 @@
   display: inline-block;
   flex-shrink: 0;
   transform: rotate(90deg);
-  transition: transform 0.15s ease;
+  transition: transform var(--motion-fast) ease-in-out;
 }
 
 .wem-collapse-arrow.collapsed {
@@ -758,7 +777,7 @@
 .wem-block-children-wrapper {
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows 0.25s ease;
+  transition: grid-template-rows var(--motion-slow) ease-in-out;
 }
 
 .wem-block-collapsed > .wem-block-children-wrapper {
@@ -798,7 +817,7 @@
   padding: 8px 12px;
   border-radius: var(--wem-editor-radius);
   cursor: pointer;
-  transition: background-color 0.1s ease;
+  transition: background-color var(--motion-fast) ease-in-out;
   min-height: 2em;
 }
 
@@ -820,11 +839,11 @@
   width: 100%;
   min-height: 60px;
   padding: 8px 10px;
-  border: 1px solid var(--wem-editor-accent);
-  border-radius: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: var(--background);
   color: var(--wem-editor-text);
-  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: 14px;
   line-height: 1.5;
   resize: vertical;
@@ -832,7 +851,7 @@
 }
 
 .wem-mathblock-placeholder {
-  color: color-mix(in oklab, var(--wem-editor-muted) 70%, transparent);
+  color: var(--subtle-foreground);
   font-size: 14px;
 }
 
@@ -896,7 +915,7 @@
   border: 2px solid color-mix(in oklab, var(--wem-editor-border) 50%, transparent);
   border-top-color: var(--wem-editor-accent);
   border-radius: 50%;
-  animation: wem-spin 0.8s linear infinite;
+  animation: wem-spin calc(var(--motion-slow) * 4) linear infinite;
 }
 
 @keyframes wem-spin {
@@ -911,7 +930,7 @@
   width: 6px;
   cursor: col-resize;
   opacity: 0;
-  transition: opacity 0.15s;
+  transition: opacity var(--motion-fast) ease-in-out;
   z-index: 2;
 }
 .wem-imageblock-resize-handle.left { left: -3px; }
@@ -924,7 +943,7 @@
   transform: translate(-50%, -50%);
   width: 3px;
   height: 32px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: var(--wem-editor-accent);
 }
 
@@ -937,7 +956,7 @@
   min-height: 0;
   max-height: 0;
   overflow: hidden;
-  transition: max-height 0.15s ease, min-height 0.15s ease;
+  transition: max-height var(--motion-fast) ease-in-out, min-height var(--motion-fast) ease-in-out;
 }
 
 .wem-imageblock-caption.visible,
@@ -948,7 +967,7 @@
 
 .wem-imageblock-caption:empty::before {
   content: attr(data-placeholder);
-  color: color-mix(in oklab, var(--wem-editor-muted) 50%, transparent);
+  color: var(--subtle-foreground);
 }
 
 /* ─── 视频块 ─── */
@@ -1047,7 +1066,7 @@
   display: block;
   width: 100%;
   height: 40px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .wem-audioblock-empty,
@@ -1074,7 +1093,7 @@
 
 .wem-block-dragging {
   opacity: 0.35;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--motion-fast) ease-in-out;
 }
 
 .wem-drop-indicator {
@@ -1090,9 +1109,9 @@
   left: 0;
   right: 0;
   height: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--wem-editor-accent);
-  transition: opacity 0.15s ease;
+  transition: opacity var(--motion-fast) ease-in-out;
 }
 
 .wem-drop-indicator::after {
@@ -1103,7 +1122,7 @@
   height: 8px;
   border-radius: 50%;
   background: var(--wem-editor-accent);
-  transition: opacity 0.15s ease;
+  transition: opacity var(--motion-fast) ease-in-out;
 }
 
 .wem-drop-indicator-before::before { top: -1px; }
@@ -1114,7 +1133,7 @@
 /* ─── 文本选区 ─── */
 
 .wem-editor-root ::selection {
-  background: color-mix(in oklab, var(--wem-editor-accent) 16%, transparent);
+  background: var(--selection);
 }
 
 /* ─── Inline Marks ─── */
@@ -1127,16 +1146,16 @@
 /* pre 里的 code 是代码块，不吃行内代码的底色和内衬 */
 :is(.wem-editor-root, .wem-blocks) :not(pre) > code {
   padding: 0.1em 0.3em;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: var(--wem-editor-soft);
-  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: 0.88em;
   color: var(--wem-editor-text);
 }
 
 :is(.wem-editor-root, .wem-blocks) mark {
-  background: color-mix(in oklab, #f59e0b 30%, transparent);
-  border-radius: 2px;
+  background: color-mix(in oklab, var(--warning) 30%, transparent);
+  border-radius: var(--radius-sm);
   padding: 0.05em 0.1em;
 }
 
@@ -1145,13 +1164,13 @@
 }
 
 :is(.wem-editor-root, .wem-blocks) .inline-math:not([data-render="true"]) {
-  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: 0.92em;
-  color: var(--wem-editor-accent, #7c3aed);
+  color: var(--primary);
 }
 
 :is(.wem-editor-root, .wem-blocks) .inline-math .katex-error {
-  color: #e74c3c;
+  color: var(--danger);
   font-size: 0.88em;
 }
 
@@ -1169,12 +1188,12 @@
   display: flex;
   align-items: center;
   padding: 3px 5px;
-  background: var(--popover, #fff);
-  border: 1px solid color-mix(in oklab, var(--border, #e2e5e9) 70%, transparent);
-  border-radius: 8px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 6px 16px rgba(0, 0, 0, 0.06);
+  background: var(--surface-raised);
+  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
   user-select: none;
-  animation: wem-toolbar-in 0.12s ease-out;
+  animation: wem-toolbar-in var(--motion-fast) ease-in-out;
 }
 
 .wem-inline-toolbar::after {
@@ -1185,14 +1204,14 @@
   transform: translateX(-50%);
   border-left: 5px solid transparent;
   border-right: 5px solid transparent;
-  border-top: 5px solid var(--popover, #fff);
+  border-top: 5px solid var(--surface-raised);
 }
 
 .wem-inline-toolbar.flip-down::after {
   bottom: auto;
   top: -4px;
   border-top: none;
-  border-bottom: 5px solid var(--popover, #fff);
+  border-bottom: 5px solid var(--surface-raised);
 }
 
 @keyframes wem-toolbar-in {
@@ -1209,7 +1228,7 @@
   width: 1px;
   height: 16px;
   margin: 0 3px;
-  background: color-mix(in oklab, var(--border, #d1d5db) 50%, transparent);
+  background: color-mix(in oklab, var(--border) 50%, transparent);
 }
 
 .wem-inline-toolbar-btn {
@@ -1218,21 +1237,21 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   border: none;
   background: transparent;
-  color: var(--foreground, #374151);
+  color: var(--foreground);
   cursor: pointer;
-  transition: background 0.08s, color 0.08s;
+  transition: background var(--motion-fast) ease-in-out, color var(--motion-fast) ease-in-out;
 }
 
 .wem-inline-toolbar-btn:hover {
-  background: color-mix(in oklab, var(--foreground, #374151) 8%, transparent);
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
 }
 
 .wem-inline-toolbar-btn.active {
-  background: color-mix(in oklab, var(--primary, #3575f0) 12%, transparent);
-  color: var(--primary, #3575f0);
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  color: var(--primary);
 }
 
 /* 链接是带属性的 span，不是 a，原因见 InlineParser */
@@ -1243,7 +1262,7 @@
   text-decoration-color: color-mix(in oklab, var(--wem-editor-text) 30%, transparent);
   text-underline-offset: 2px;
   cursor: pointer;
-  transition: text-decoration-color 0.1s ease;
+  transition: text-decoration-color var(--motion-fast) ease-in-out;
 }
 
 .wem-editor-root [data-type="link"]:hover,
@@ -1305,7 +1324,7 @@
   vertical-align: top;
 }
 
-/* 代码块的静态实现：底色和字色跟着 highlight.js 的主题（github-dark），框和头部与编辑器同一套 */
+/* 代码块的静态实现：底色 code-bg，九类语法色由 highlight.js 的类名映射过来，框和头部与编辑器同一套 */
 .wem-codeblock-source {
   margin: 0;
   padding: 0;
@@ -1317,7 +1336,9 @@
   overflow-x: auto;
   padding: 8px 12px;
   border-radius: 0 0 var(--wem-editor-radius) var(--wem-editor-radius);
-  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-mono);
   font-size: 0.9em;
   line-height: 1.6;
   tab-size: 2;
@@ -1326,6 +1347,58 @@
 .wem-codeblock-wrap code.hljs {
   white-space: pre-wrap;
 }
+
+/* ─── 静态代码高亮：highlight.js 的类名映到九类语法角色 ─── */
+
+pre code.hljs {
+  background: transparent;
+  color: var(--foreground);
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-template-tag { color: var(--syntax-keyword); }
+
+.hljs-string,
+.hljs-regexp,
+.hljs-meta .hljs-string { color: var(--syntax-string); }
+
+.hljs-number,
+.hljs-bullet,
+.hljs-symbol { color: var(--syntax-number); }
+
+.hljs-comment,
+.hljs-quote { color: var(--syntax-comment); }
+
+.hljs-variable,
+.hljs-template-variable,
+.hljs-title.function_,
+.hljs-title.function,
+.hljs-function .hljs-title { color: var(--syntax-variable); }
+
+.hljs-type,
+.hljs-built_in,
+.hljs-title.class_,
+.hljs-title.class,
+.hljs-class .hljs-title { color: var(--syntax-type); }
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-selector-class,
+.hljs-selector-id,
+.hljs-name { color: var(--syntax-property); }
+
+.hljs-operator,
+.hljs-punctuation,
+.hljs-subst,
+.hljs-tag { color: var(--syntax-operator); }
+
+.hljs-meta,
+.hljs-section,
+.hljs-link { color: var(--syntax-meta); }
 
 /* 公式块只读时不可点（编辑器里点了进入编辑） */
 .wem-blocks .wem-mathblock {
@@ -1343,18 +1416,18 @@
 
 /* 指向块和文档的引用用强调色，和普通网页链接分得开 */
 .wem-editor-root [data-type="link"][data-href^="wem://"] {
-  color: var(--wem-editor-accent, #7c3aed);
+  color: var(--primary);
 }
 
 /* 点引用跳过来之后，目标块闪一下，告诉人落在了哪 */
 .wem-editor-root .wem-ref-flash {
-  animation: wem-ref-flash 1.2s ease-out;
+  animation: wem-ref-flash calc(var(--motion-slow) * 6) ease-in-out;
 }
 
 @keyframes wem-ref-flash {
   0%,
   35% {
-    background: color-mix(in oklab, var(--wem-editor-accent, #7c3aed) 22%, transparent);
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
   }
   100% {
     background: transparent;
@@ -1368,12 +1441,12 @@
   min-width: 280px;
   max-height: 320px;
   overflow-y: auto;
-  background: var(--popover);
+  background: var(--surface-raised);
   border: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
   padding: 4px;
-  animation: wem-slash-appear 0.12s ease-out;
+  animation: wem-slash-appear var(--motion-fast) ease-in-out;
 }
 
 @keyframes wem-slash-appear {
@@ -1397,13 +1470,13 @@
   width: 100%;
   padding: 6px 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--foreground);
   font-size: 14px;
   cursor: pointer;
   text-align: left;
-  transition: background-color 0.08s ease;
+  transition: background-color var(--motion-fast) ease-in-out;
 }
 
 .wem-slash-menu-item:hover,
@@ -1417,11 +1490,11 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--muted) 50%, transparent);
   font-size: 12px;
   font-weight: 600;
-  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   color: var(--muted-foreground);
   flex-shrink: 0;
 }
@@ -1447,57 +1520,6 @@
   line-height: 1.3;
 }
 
-/* ─── Dark mode overrides ─── */
-
-.dark :is(.wem-editor-root, .wem-blocks) {
-  --wem-editor-soft: color-mix(in oklab, var(--muted) 65%, transparent);
-  --wem-editor-hover: color-mix(in oklab, var(--muted) 85%, transparent);
-  --wem-editor-selected: color-mix(in oklab, var(--primary) 10%, transparent);
-}
-
-.dark .wem-codeblock {
-  background: color-mix(in oklab, var(--muted) 55%, var(--background));
-}
-
-.dark .wem-codeblock-editor .cm-gutters {
-  background: color-mix(in oklab, var(--muted) 55%, var(--background));
-}
-
-.dark .wem-gutter-btn,
-.dark .wem-codeblock-lang-select:hover {
-  background: color-mix(in oklab, var(--background) 70%, transparent);
-}
-
-.dark .wem-block-container[data-block-type="list_item"] > .wem-block-children-wrapper > .wem-block-children::before {
-  background: color-mix(in oklab, var(--border) 50%, transparent);
-}
-
-.dark .wem-codeblock-editor .cm-editor {
-  color: var(--foreground);
-}
-
-.dark .wem-codeblock-editor .cm-gutters {
-  border-color: color-mix(in oklab, var(--border) 40%, transparent);
-  color: var(--muted-foreground);
-}
-
-.dark .wem-codeblock-editor .cm-activeLineGutter {
-  background: color-mix(in oklab, var(--muted) 50%, transparent);
-}
-
-.dark .wem-codeblock-editor .cm-activeLine {
-  background: color-mix(in oklab, var(--muted) 25%, transparent);
-}
-
-.dark .wem-mathblock-editor {
-  border-color: color-mix(in oklab, var(--primary) 60%, transparent);
-}
-
-.dark .wem-videoblock-wrapper,
-.dark .wem-embedblock-wrapper {
-  background: color-mix(in oklab, var(--muted) 45%, transparent);
-}
-
 /* ─── Math Edit Popup ─── */
 
 .wem-math-popup {
@@ -1505,12 +1527,12 @@
   position: fixed;
   transform: translateX(-50%);
   width: 360px;
-  background: var(--popover, #fff);
-  border: 1px solid color-mix(in oklab, var(--border, #e2e5e9) 70%, transparent);
-  border-radius: 8px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 6px 16px rgba(0, 0, 0, 0.06);
+  background: var(--surface-raised);
+  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
   overflow: hidden;
-  animation: wem-toolbar-in 0.12s ease-out;
+  animation: wem-toolbar-in var(--motion-fast) ease-in-out;
 }
 
 .wem-math-popup-header {
@@ -1545,7 +1567,7 @@
   border: none;
   background: transparent;
   color: var(--foreground);
-  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.5;
   resize: vertical;
@@ -1562,8 +1584,13 @@
   font-size: 0.95em;
 }
 
-.dark .wem-math-popup {
-  background: color-mix(in oklab, var(--popover) 95%, #000);
+/* ─── 块渲染出错时的替身 ─── */
+
+.wem-error-boundary {
+  padding: 8px 12px;
+  color: var(--subtle-foreground);
+  font-size: 0.85em;
+  font-style: italic;
 }
 
 /* ─── 打印样式 ─── */
@@ -1608,7 +1635,7 @@
    ═══════════════════════════════════════════════════ */
 
 /*
- * TableBlock — 飞书风格骑跨线悬浮插入指示器
+ * TableBlock — 骑跨线悬浮插入指示器
  *
  *  .wem-tableblock             ← flex column layout
  *    .wem-tableblock-outer     ← position: relative (T区域三角形 / 抓手定位)
@@ -1641,8 +1668,8 @@
 .wem-tableblock-table {
   border-collapse: separate;
   border-spacing: 0;
-  border: 1px solid var(--border, #e5e5e5);
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   font-size: 0.9em;
   line-height: 1.5;
   table-layout: fixed;
@@ -1650,8 +1677,8 @@
 
 .wem-tableblock-table th,
 .wem-tableblock-table td {
-  border-right: 1px solid var(--border, #e5e5e5);
-  border-bottom: 1px solid var(--border, #e5e5e5);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   padding: 0;
   min-width: 50px;
 }
@@ -1666,12 +1693,12 @@
 }
 
 .wem-tableblock-header {
-  background: color-mix(in oklab, var(--muted, #f5f5f5) 60%, var(--background, #fff));
+  background: color-mix(in oklab, var(--muted) 60%, var(--background));
   font-weight: 500;
 }
 
 .wem-tableblock-selected {
-  background: color-mix(in oklab, var(--primary) 12%, transparent) !important;
+  background: var(--selection) !important;
 }
 
 .wem-tableblock-selected .wem-tableblock-cell-input {
@@ -1693,10 +1720,13 @@
   resize: none;
   overflow: hidden;
   display: block;
+  /* 高度跟着内容走（Chromium 123+ 的 field-sizing）：挂载和每次输入都不用先写 height 再读 scrollHeight，
+     那是每格一次强制布局。旧浏览器不认这行就按 rows=1 一行高 */
+  field-sizing: content;
 }
 
 .wem-tableblock-cell-input:focus {
-  background: color-mix(in oklab, var(--accent, rgba(0,0,0,0.04)) 50%, transparent);
+  background: color-mix(in oklab, var(--accent) 50%, transparent);
 }
 
 .wem-tableblock-cell-input::placeholder { color: transparent; }
@@ -1708,10 +1738,10 @@
 
 .wem-tableblock-ctx {
   z-index: 9999;
-  background: var(--popover, #fff);
-  border: 1px solid var(--border, #e5e5e5);
-  border-radius: 6px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
   padding: 4px 0;
   min-width: 170px;
   max-height: calc(100vh - 20px);
@@ -1726,17 +1756,17 @@
   padding: 5px 12px;
   border: none;
   background: transparent;
-  color: var(--popover-foreground, #333);
+  color: var(--foreground);
   font-size: 0.85em;
   cursor: pointer;
   text-align: left;
   line-height: 1.4;
 }
 
-.wem-tableblock-ctx-item:hover { background: var(--accent, rgba(0,0,0,0.06)); }
-.wem-tableblock-ctx-item.destructive { color: var(--destructive, #dc3545); }
-.wem-tableblock-ctx-item.destructive:hover { background: color-mix(in oklab, var(--destructive, #dc3545) 10%, transparent); }
-.wem-tableblock-ctx-sep { height: 1px; background: var(--border, #e5e5e5); margin: 4px 0; }
+.wem-tableblock-ctx-item:hover { background: var(--accent); }
+.wem-tableblock-ctx-item.danger { color: var(--danger); }
+.wem-tableblock-ctx-item.danger:hover { background: color-mix(in oklab, var(--danger) 10%, transparent); }
+.wem-tableblock-ctx-sep { height: 1px; background: var(--border); margin: 4px 0; }
 
 .wem-tableblock-delete {
   display: block;
@@ -1747,11 +1777,11 @@
   font-size: 0.8em;
   cursor: pointer;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .wem-tableblock-delete:hover {
-  background: var(--accent, rgba(0,0,0,0.06));
+  background: var(--accent);
   color: var(--foreground);
 }
 
@@ -1769,9 +1799,9 @@
   cursor: grab;
   padding: 0;
   opacity: 0;
-  transition: opacity 0.15s, background 0.12s;
+  transition: opacity var(--motion-fast) ease-in-out, background var(--motion-fast) ease-in-out;
   z-index: 5;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .wem-tableblock-row-handle {
@@ -1785,7 +1815,7 @@
 .wem-tableblock-row-handle:hover,
 .wem-tableblock-col-handle:hover {
   opacity: 1;
-  background: var(--accent, rgba(0,0,0,0.06));
+  background: var(--accent);
   color: var(--muted-foreground);
 }
 
@@ -1800,7 +1830,7 @@
   position: absolute;
   height: 2px;
   background: var(--primary);
-  border-radius: 1px;
+  border-radius: var(--radius-sm);
   z-index: 15;
   pointer-events: none;
 }
@@ -1809,7 +1839,7 @@
   position: absolute;
   width: 2px;
   background: var(--primary);
-  border-radius: 1px;
+  border-radius: var(--radius-sm);
   z-index: 15;
   pointer-events: none;
 }
@@ -1825,7 +1855,7 @@
   cursor: pointer;
   padding: 0;
   z-index: 11;
-  transition: filter 0.12s;
+  transition: filter var(--motion-fast) ease-in-out;
 }
 .wem-tableblock-insert:hover {
   filter: brightness(1.15);
@@ -1886,13 +1916,13 @@
   gap: 2px;
   z-index: 10;
   padding: 4px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   min-width: 28px;
   min-height: 28px;
   background: color-mix(in oklab, var(--background) 70%, transparent);
   backdrop-filter: blur(8px);
   border: 1px solid color-mix(in oklab, var(--border) 40%, transparent);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+  transition: border-color var(--motion-slow) ease-in-out, background var(--motion-slow) ease-in-out;
 }
 
 .wem-dock-bar-left { left: 8px; }
@@ -1901,13 +1931,12 @@
 .wem-dock-bar.drop-target {
   border-color: color-mix(in oklab, var(--primary) 50%, transparent);
   background: color-mix(in oklab, var(--background) 85%, transparent);
-  box-shadow: 0 0 16px color-mix(in oklab, var(--primary) 15%, transparent);
 }
 
 .wem-dock-toggle {
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1915,7 +1944,7 @@
   border: none;
   color: var(--muted-foreground);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-fast) ease-in-out;
   opacity: 0.6;
 }
 
@@ -1932,14 +1961,14 @@
   z-index: 10000;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--accent);
   color: var(--foreground);
   opacity: 0.9;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-sm);
 }
 
 /* Panel */
@@ -1967,7 +1996,7 @@
   width: 3px;
   cursor: col-resize;
   z-index: 10;
-  transition: background 0.15s;
+  transition: background var(--motion-fast) ease-in-out;
 }
 
 .wem-dock-panel-left .wem-dock-resize-handle {
@@ -2002,7 +2031,7 @@
 .wem-dock-tab {
   width: 26px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2010,7 +2039,7 @@
   border: none;
   color: var(--muted-foreground);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-fast) ease-in-out;
 }
 
 .wem-dock-tab:hover {
@@ -2035,7 +2064,7 @@
 .wem-dock-panel-close {
   width: 22px;
   height: 22px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2043,7 +2072,7 @@
   border: none;
   color: var(--muted-foreground);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-fast) ease-in-out;
   flex-shrink: 0;
 }
 
@@ -2077,7 +2106,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: all 0.15s ease;
+  transition: all var(--motion-fast) ease-in-out;
   box-sizing: border-box;
 }
 
@@ -2105,7 +2134,7 @@
   vertical-align: -2px;
   padding: 0;
   border: 1px solid var(--wem-editor-border);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--primary-foreground);
   cursor: pointer;

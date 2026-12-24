@@ -9,6 +9,7 @@
 import { useState, type ComponentType, type ReactNode } from 'react'
 import { ACTIVITY_LABEL_THRESHOLD, ACTIVITY_MAX_WIDTH, ACTIVITY_MIN_WIDTH } from '@/layout/windowModel'
 import { useResize } from '@/hooks/useResize'
+import { Button } from '@/components/ui/button'
 
 export interface RailItem {
   id: string
@@ -22,10 +23,10 @@ export interface RailItem {
 
 /** 轨上每一个按钮的样子：高亮是背景，过阈值显示文字。轨顶的切换器与视图按钮共用这一份 */
 export function railButtonClasses(lit: boolean, showLabels: boolean): string {
-  return `flex h-8 w-full items-center gap-2 rounded-sm px-2 transition-colors cursor-pointer ${
+  return `h-8 w-full gap-2 px-2 text-xs font-normal ${
     showLabels ? 'justify-start' : 'justify-center'
   } ${
-    lit ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
+    lit ? 'bg-accent text-foreground' : 'text-muted-foreground'
   }`
 }
 
@@ -39,7 +40,7 @@ export function ActivityRail({
 }: {
   side: 'left' | 'right'
   items: RailItem[]
-  /** 轨顶那一截（左轨放「我在哪」的上下文切换器）；没有就不画，也不画它底下那道分隔线 */
+  /** 轨顶那一截（功能区切换器之类的入口）；没有就不画，也不画它底下那道分隔线 */
   header?: ReactNode
   /** 轨底的那一截（左轨放设置） */
   footer?: ReactNode
@@ -66,9 +67,7 @@ export function ActivityRail({
 
   return (
     <div
-      className={`relative flex shrink-0 flex-col gap-1 bg-surface-2 py-2 ${
-        side === 'left' ? 'border-r border-border-subtle' : 'border-l border-border-subtle'
-      }`}
+      className="relative flex shrink-0 flex-col gap-1 bg-surface py-2"
       style={{ width: current }}
     >
       {/* 靠窗内侧的分隔条：拖它改宽度，宽度记进布局配置 */}
@@ -80,8 +79,8 @@ export function ActivityRail({
       {header !== undefined && (
         <>
           <div className="px-2">{header}</div>
-          {/* 「我在哪」与「这个上下文的视图」之间一道线：三段各管各的 */}
-          <div className="mx-2 border-t border-border-subtle" />
+          {/* 上一截与下面一组之间只留间距：两截都是轨底色，靠留白分段，不描线 */}
+          <div className="h-1" />
         </>
       )}
       {items.map((item) => (
@@ -97,13 +96,14 @@ export function ActivityRail({
 export function RailButton({ item, showLabels }: { item: RailItem; showLabels: boolean }) {
   const Icon = item.icon
   return (
-    <button
+    <Button
+      variant="ghost"
       title={item.hint === undefined ? item.label : `${item.label}（${item.hint}）`}
       onClick={item.onClick}
       className={railButtonClasses(item.lit, showLabels)}
     >
       <Icon className="h-4 w-4 shrink-0 transition-colors" />
       {showLabels && <span className="truncate text-xs">{item.label}</span>}
-    </button>
+    </Button>
   )
 }

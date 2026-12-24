@@ -32,15 +32,26 @@ const MIN_COL_WIDTH = 50
 const MAX_COL_WIDTH = 600
 const BORDER_CTX_THRESHOLD = 20
 
+/** 列数变了（新增 / 删除列）时把数组补齐或截齐：挂载时直接按列数初始化，省掉挂载后的两趟同步重渲染 */
+function fitColumnCount<T>(values: T[], count: number, fill: T): T[] {
+  if (values.length === count) return values
+  if (values.length > count) return values.slice(0, count)
+  return [...values, ...Array.from({ length: count - values.length }, () => fill)]
+}
+
 // ─── 组件 ───
 
 export function TableBlock({ block, readonly, onContentChange, onAction }: TableBlockProps) {
-  const [cells, setCells] = useState<string[][]>(() => parseCells(block.content?.trim() || DEFAULT_TABLE))
-  const [aligns, setAligns] = useState<ColumnAlign[]>(() => parseAlignment(block.content?.trim() || DEFAULT_TABLE))
+  const md = block.content?.trim() || DEFAULT_TABLE
+  const [cells, setCells] = useState<string[][]>(() => parseCells(md))
+  const columnCount = cells[0]?.length ?? 0
+  const [aligns, setAligns] = useState<ColumnAlign[]>(() => fitColumnCount(parseAlignment(md), columnCount, ''))
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; r: number; c: number } | null>(null)
   const [hoverPlus, setHoverPlus] = useState<{ type: 'row' | 'col'; afterIdx: number; side: 'left' | 'right' | 'top' | 'bottom' } | null>(null)
   const [colWidths, setColWidths] = useState<number[]>(() => {
-    try { return JSON.parse((block.props.colWidths as string | undefined) || '[]') } catch { return [] }
+    let parsed: number[] = []
+    try { parsed = JSON.parse((block.props.colWidths as string | undefined) || '[]') } catch { parsed = [] }
+    return fitColumnCount(parsed, columnCount, 0)
   })
   const [selection, setSelection] = useState<{ r1: number; c1: number; r2: number; c2: number } | null>(null)
 
@@ -52,7 +63,8 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
   const outerRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const ctxRef = useRef<HTMLDivElement>(null)
-  const lastSyncedMdRef = useRef<string | null>(null)
+  // 当下格子对应的 markdown：挂载时就认这一份，省掉挂载后那次「外部同步」把同样的格子再拆一遍、再整表重渲染一次
+  const lastSyncedMdRef = useRef<string | null>(block.content?.trim() || DEFAULT_TABLE)
   const cellsRef = useRef(cells)
   cellsRef.current = cells
   const alignsRef = useRef(aligns)
@@ -87,7 +99,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
   useEffect(() => {
     const md = (block.content?.trim() || DEFAULT_TABLE)
     if (md === lastSyncedMdRef.current) return
-    lastSyncedMdRef.current = null
+    lastSyncedMdRef.current = md
     setCells(parseCells(md))
     setAligns(parseAlignment(md))
   }, [block.content])
@@ -137,24 +149,14 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
     }
   }, [sync, onAction])
 
-  const handleChange = useCallback((r: number, c: number, value: string, el: HTMLTextAreaElement) => {
+  const handleChange = useCallback((r: number, c: number, value: string) => {
     setSelection(null)
     const next = [...cellsRef.current]
     next[r] = [...next[r]]
     while (next[r].length <= c) next[r].push('')
     next[r][c] = value
     commit(next)
-    el.style.height = 'auto'
-    el.style.height = el.scrollHeight + 'px'
   }, [commit])
-
-  // auto-resize 所有 textarea（内容或列宽变化时）
-  useEffect(() => {
-    tableRef.current?.querySelectorAll<HTMLTextAreaElement>('textarea.wem-tableblock-cell-input').forEach((ta) => {
-      ta.style.height = 'auto'
-      ta.style.height = ta.scrollHeight + 'px'
-    })
-  }, [cells, colWidths])
 
   const handleCellMouseDown = useCallback((e: React.MouseEvent, r: number, c: number) => {
     if (readonly) return
@@ -853,7 +855,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
               <tr>
                 {(cells[0] ?? []).map((cell, c) => (
                   <th key={c} className={`wem-tableblock-header${isSelected(0, c) ? ' wem-tableblock-selected' : ''}`}>
-                    <textarea className="wem-tableblock-cell-input" rows={1} data-r={0} data-c={c} value={cell} readOnly={readonly} placeholder={readonly ? '' : 'Header'} onChange={(e) => handleChange(0, c, e.target.value, e.target)} onKeyDown={(e) => handleKeyDown(e, 0, c)} onMouseDown={(e) => handleCellMouseDown(e, 0, c)} style={cellAlignStyle(c)} />
+                    <textarea className="wem-tableblock-cell-input" rows={1} data-r={0} data-c={c} value={cell} readOnly={readonly} placeholder={readonly ? '' : 'Header'} onChange={(e) => handleChange(0, c, e.target.value)} onKeyDown={(e) => handleKeyDown(e, 0, c)} onMouseDown={(e) => handleCellMouseDown(e, 0, c)} style={cellAlignStyle(c)} />
                   </th>
                 ))}
               </tr>
@@ -863,7 +865,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
                 <tr key={r}>
                   {row.map((cell, c) => (
                     <td key={c} className={isSelected(r + 1, c) ? 'wem-tableblock-selected' : undefined}>
-                      <textarea className="wem-tableblock-cell-input" rows={1} data-r={r + 1} data-c={c} value={cell} readOnly={readonly} placeholder=" " onChange={(e) => handleChange(r + 1, c, e.target.value, e.target)} onKeyDown={(e) => handleKeyDown(e, r + 1, c)} onMouseDown={(e) => handleCellMouseDown(e, r + 1, c)} style={cellAlignStyle(c)} />
+                      <textarea className="wem-tableblock-cell-input" rows={1} data-r={r + 1} data-c={c} value={cell} readOnly={readonly} placeholder=" " onChange={(e) => handleChange(r + 1, c, e.target.value)} onKeyDown={(e) => handleKeyDown(e, r + 1, c)} onMouseDown={(e) => handleCellMouseDown(e, r + 1, c)} style={cellAlignStyle(c)} />
                     </td>
                   ))}
                 </tr>
@@ -974,10 +976,10 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
               {alignTargetCols.some(c => aligns[c]) && <button className="wem-tableblock-ctx-item" onClick={() => ctxAction(() => applyAlign(alignTargetCols, ''))}>默认对齐</button>}
               <div className="wem-tableblock-ctx-sep" />
               {colWidths.some(w => w > 0) && <button className="wem-tableblock-ctx-item" onClick={() => ctxAction(() => autoFitColumns())}>自动调整列宽</button>}
-              {ctxMenu.r > 0 && <button className="wem-tableblock-ctx-item destructive" onClick={() => ctxAction(() => deleteRow(ctxMenu.r))}>删除当前行</button>}
-              {colCount > 1 && <button className="wem-tableblock-ctx-item destructive" onClick={() => ctxAction(() => deleteCol(ctxMenu.c))}>删除当前列</button>}
+              {ctxMenu.r > 0 && <button className="wem-tableblock-ctx-item danger" onClick={() => ctxAction(() => deleteRow(ctxMenu.r))}>删除当前行</button>}
+              {colCount > 1 && <button className="wem-tableblock-ctx-item danger" onClick={() => ctxAction(() => deleteCol(ctxMenu.c))}>删除当前列</button>}
               <div className="wem-tableblock-ctx-sep" />
-              <button className="wem-tableblock-ctx-item destructive" onClick={() => ctxAction(() => onAction({ type: 'delete', blockId: block.id }))}>删除表格</button>
+              <button className="wem-tableblock-ctx-item danger" onClick={() => ctxAction(() => onAction({ type: 'delete', blockId: block.id }))}>删除表格</button>
         </div>
       )}
 

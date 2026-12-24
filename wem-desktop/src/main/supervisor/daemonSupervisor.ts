@@ -122,10 +122,14 @@ export class DaemonSupervisor {
     // 重启在途：等它出结果，不再探活也不再另起一个（否则会拉起第二个 sidecar）
     if (this.current.kind === 'starting') return this.awaitSettled()
     if (this.starting) return this.starting
-    this.starting = this.discoverOrStart().finally(() => {
-      this.starting = null
-    })
-    return this.starting
+    // 旧尝试被 restart 作废后仍会收尾；它不能把新一轮的 starting 清掉（清掉后下一次 ensureStarted 会再起一个）
+    const attempt = this.discoverOrStart()
+    const clear = (): void => {
+      if (this.starting === attempt) this.starting = null
+    }
+    void attempt.then(clear, clear)
+    this.starting = attempt
+    return attempt
   }
 
   async restart(): Promise<DaemonStatus> {
@@ -133,9 +137,13 @@ export class DaemonSupervisor {
     this.crashes = []
     this.generation++
     const wasOwned = this.owned
+    // 在途的启动尝试已被 generation 作废：摘掉它，下面的 ensureStarted 才不会被旧 Promise 挡回去
+    // （旧 Promise 只会回来 awaitSettled，结果是 stopped，没人再拉起新 sidecar）
+    this.starting = null
     await this.stopOwned()
-    // 别人的 daemon 重启不了，就直接重新握手（ensureStarted 会认出它还在）
-    if (wasOwned) this.setStatus({ kind: 'stopped' })
+    // 别人的 daemon 重启不了，就直接重新握手（ensureStarted 会认出它还在）；
+    // 自己不拥有但正处在 starting 时也是我们那条尝试，落回 stopped 让等它的人拿到确定结果
+    if (wasOwned || this.current.kind === 'starting') this.setStatus({ kind: 'stopped' })
     return this.ensureStarted()
   }
 
@@ -152,11 +160,14 @@ export class DaemonSupervisor {
   // ─── 探活与启动 ─────────────────────────────────────────────
 
   private async discoverOrStart(): Promise<DaemonStatus> {
+    const generation = this.generation
     this.setStatus({ kind: 'connecting' })
     const found = await findRunningDaemon({
       discoveryFile: this.options.discoveryFile,
       port: this.options.port,
     })
+    // 探活期间被 restart 取代：不拿旧结论去改状态、也不再起 sidecar，等新一轮的结果
+    if (generation !== this.generation) return this.awaitSettled()
     if (found !== null) {
       this.owned = false
       if (found.protocolVersion === PROTOCOL_VERSION) {

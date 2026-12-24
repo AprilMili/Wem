@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fileBaseName, fileExtension, isWithin, joinSegments, parentDir, relativeSegments } from './paths.ts'
+import {
+  fileBaseName,
+  fileExtension,
+  isAbsolutePath,
+  isWithin,
+  joinSegments,
+  parentDir,
+  relativeSegments,
+} from './paths.ts'
 
 test('isWithin：分隔符方向、大小写、长路径前缀、尾斜杠都不影响；兄弟目录的前缀相同不算在内', () => {
   assert.equal(isWithin('L:\\CCSpace\\Wem', 'L:/ccspace/wem/wem-rs/Cargo.toml'), true)
@@ -38,4 +46,13 @@ test('fileBaseName / fileExtension：两种分隔符都认；点开头的文件�
   assert.equal(fileExtension('/a/.gitignore'), '')
   assert.equal(fileExtension('/a/b.TS'), 'ts')
   assert.equal(fileExtension('C:\\a\\notes'), '')
+})
+
+test('isAbsolutePath：盘符根、UNC、POSIX 根算绝对；盘符相对、相对路径、空串不算', () => {
+  for (const path of ['C:\\Users\\me', 'd:/work', '\\\\server\\share\\x', '/home/me', '  /tmp/x  ']) {
+    assert.equal(isAbsolutePath(path), true, path)
+  }
+  for (const path of ['', '  ', 'work\\x', './x', '../x', 'C:relative', 'C:', '\\\\server']) {
+    assert.equal(isAbsolutePath(path), false, path)
+  }
 })

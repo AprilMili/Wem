@@ -57,7 +57,7 @@ pub mod methods {
     /// MCP 来源最近一次没连上的原因（设置界面用它显示「这个源为什么不可用」）
     pub const AGENT_MCP_STATUS: &str = "agent.mcp.status";
 
-    // ─── 知识库（workspaces.* / documents.* / blocks.* / assets.*）──────
+    // ─── 知识库（workspaces.* / documents.* / folders.* / blocks.* / assets.*）──
     // 工作空间是一个文件夹加它的 .wem，和 git 仓库同一个形状。先打开一个文件夹成为工作空间，
     // 拿到它的句柄，下面的方法都带着这个句柄。
     // 一篇文档是一棵块树。打开它拿整棵树；改它用四个块操作，做完把新的树交回来。
@@ -67,6 +67,7 @@ pub mod methods {
     pub const WORKSPACES_OPEN: &str = "workspaces.open";
     pub const WORKSPACES_LIST: &str = "workspaces.list";
     pub const WORKSPACES_DISCOVER: &str = "workspaces.discover";
+    pub const WORKSPACES_CLOSE: &str = "workspaces.close";
 
     pub const DOCUMENTS_LIST: &str = "documents.list";
     pub const DOCUMENTS_GET: &str = "documents.get";
@@ -75,6 +76,9 @@ pub mod methods {
     pub const DOCUMENTS_OPEN_FILE: &str = "documents.open_file";
     pub const DOCUMENTS_SAVE_FILE: &str = "documents.save_file";
     pub const DOCUMENTS_COLLECT: &str = "documents.collect";
+
+    pub const FOLDERS_CREATE: &str = "folders.create";
+    pub const FOLDERS_DELETE: &str = "folders.delete";
 
     pub const BLOCKS_INSERT: &str = "blocks.insert";
     /// 一次插一批块：整批排在同一个位置，一次存盘、一次进索引
@@ -160,6 +164,7 @@ pub mod methods {
         WORKSPACES_OPEN,
         WORKSPACES_LIST,
         WORKSPACES_DISCOVER,
+        WORKSPACES_CLOSE,
         DOCUMENTS_LIST,
         DOCUMENTS_GET,
         DOCUMENTS_CREATE,
@@ -167,6 +172,8 @@ pub mod methods {
         DOCUMENTS_OPEN_FILE,
         DOCUMENTS_SAVE_FILE,
         DOCUMENTS_COLLECT,
+        FOLDERS_CREATE,
+        FOLDERS_DELETE,
         BLOCKS_INSERT,
         BLOCKS_INSERT_MANY,
         BLOCKS_UPDATE,
@@ -228,6 +235,7 @@ mod tests {
     const SESSION_PREFIX: &str = "session.";
     const AGENT_PREFIX: &str = "agent.";
     const DOCUMENTS_PREFIX: &str = "documents.";
+    const FOLDERS_PREFIX: &str = "folders.";
     const BLOCKS_PREFIX: &str = "blocks.";
     const ASSETS_PREFIX: &str = "assets.";
     const WORKSPACES_PREFIX: &str = "workspaces.";
@@ -249,6 +257,7 @@ mod tests {
                 SESSION_PREFIX,
                 AGENT_PREFIX,
                 DOCUMENTS_PREFIX,
+                FOLDERS_PREFIX,
                 BLOCKS_PREFIX,
                 ASSETS_PREFIX,
                 WORKSPACES_PREFIX,

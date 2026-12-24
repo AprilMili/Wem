@@ -146,23 +146,31 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
     setDrag({ id, startX: e.clientX, startY: e.clientY, active: false, x: e.clientX, y: e.clientY })
   }, [])
 
+  // 拖动过程里的坐标/状态只走 ref：监听只在按下和松开之间装一次，不跟着每次 pointermove 重装
+  const dragRef = useRef<DragInfo | null>(null)
+  dragRef.current = drag
+  const dragging = drag !== null
+
   useEffect(() => {
-    if (!drag) return
+    if (!dragging) return
 
     const handleMove = (e: PointerEvent) => {
-      const dx = e.clientX - drag.startX
-      const dy = e.clientY - drag.startY
-      if (!drag.active && Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return
+      const current = dragRef.current
+      if (!current) return
+      const dx = e.clientX - current.startX
+      const dy = e.clientY - current.startY
+      if (!current.active && Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return
       setDrag(d => d ? { ...d, active: true, x: e.clientX, y: e.clientY } : null)
     }
 
     const handleUp = (e: PointerEvent) => {
-      if (!drag) return
-      if (drag.active) {
-        const target = getDropTargetRef.current(e.clientX, e.clientY, drag.id)
-        if (target) moveToSideRef.current(drag.id, target)
+      const current = dragRef.current
+      if (!current) return
+      if (current.active) {
+        const target = getDropTargetRef.current(e.clientX, e.clientY, current.id)
+        if (target) moveToSideRef.current(current.id, target)
       } else {
-        handleToggleRef.current(drag.id)
+        handleToggleRef.current(current.id)
       }
       setDrag(null)
     }
@@ -173,7 +181,7 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
       document.removeEventListener('pointermove', handleMove)
       document.removeEventListener('pointerup', handleUp)
     }
-  }, [drag])
+  }, [dragging])
 
   // ── Derived ──
 

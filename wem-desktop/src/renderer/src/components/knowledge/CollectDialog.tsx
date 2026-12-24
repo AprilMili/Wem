@@ -1,13 +1,16 @@
 /**
  * CollectDialog — 「收录到知识库」：挑收进哪个知识库、哪个文件夹，把一篇单文件 .wemd 移进去
  *
- * 目标知识库默认是当前选中的那个；文件夹留空就是根，已有的文件夹列成候选。收录之后文件和索引都归
- * 知识库，原来那个单文件标签换绑成知识库里的文档标签（见 collect.ts）。
+ * 列表是全局那个加上当前工作台里的全部知识库；目标默认全局，文件夹留空就是根，已有的文件夹（含空文件夹）列成候选，
+ * 也可以就地把这个文件夹新建出来。收录之后文件和索引都归知识库，原来那个单文件标签换绑成知识库里的文档标签（见 collect.ts）。
+ * 知识库列表在弹框打开后才变（例如列表还在加载）时，目标按全局或第一个现推，不会停在「没得选」。
  */
 
 import { useEffect, useState } from 'react'
-import { listDocuments } from '@/api/knowledge'
+import { createFolder, listDocumentsAndFolders } from '@/api/knowledge'
 import { fileBaseName } from '@/lib/paths'
+import { useFolderStore } from '@/stores/folderStore'
+import { basesForCollect } from '@/stores/knowledgeBases'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { Button } from '@/components/ui/button'
 import {
@@ -21,6 +24,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { collectToKnowledge } from './collect'
+import { normalizeFolderPath } from './knowledgeTree'
 import { scopeLabel } from './labels'
 
 function describe(cause: unknown): string {
@@ -28,24 +32,39 @@ function describe(cause: unknown): string {
 }
 
 export function CollectDialog({ path, onClose }: { path: string; onClose(): void }) {
-  const bases = useWorkspaceStore((s) => s.list)
+  const all = useWorkspaceStore((s) => s.list)
   const current = useWorkspaceStore((s) => s.current)
-  const [targetId, setTargetId] = useState<string | null>(current ?? bases[0]?.id ?? null)
+  const workbench = useFolderStore((s) => s.dir)
+  const bases = basesForCollect(all, workbench)
+  const [chosenId, setChosenId] = useState<string | null>(current)
   const [folder, setFolder] = useState('')
   /** 哪个知识库里已经有的文件夹（填的时候可以挑）；还没拉回来的、或者不是这个知识库的不显示 */
   const [listedFolders, setListedFolders] = useState<{ targetId: string; folders: string[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const target = bases.find((base) => base.id === targetId) ?? null
+  const [folderBusy, setFolderBusy] = useState(false)
+  /** 新建文件夹成功后的那句反馈，跟着知识库走：换库不显示上一个库的结果 */
+  const [folderNote, setFolderNote] = useState<{ targetId: string; text: string } | null>(null)
+  // 用户点过哪个就用哪个（它已不在列表里就重新推）；没点时用全局，再没有就是第一个
+  const target =
+    bases.find((base) => base.id === chosenId) ??
+    bases.find((base) => base.id === current) ??
+    bases[0] ??
+    null
+  const targetId = target?.id ?? null
   const folders = listedFolders !== null && listedFolders.targetId === targetId ? listedFolders.folders : []
 
   useEffect(() => {
     if (targetId === null) return
     let cancelled = false
-    listDocuments(targetId)
-      .then((docs) => {
+    listDocumentsAndFolders(targetId)
+      .then(({ documents, folders: listed }) => {
         if (cancelled) return
-        const next = [...new Set(docs.map((doc) => doc.folder).filter((name) => name !== ''))].sort()
+        const next = [
+          ...new Set([...listed.map((folder) => folder.path), ...documents.map((doc) => doc.folder)]),
+        ]
+          .filter((name) => name !== '')
+          .sort()
         setListedFolders({ targetId, folders: next })
       })
       .catch(() => {
@@ -56,6 +75,29 @@ export function CollectDialog({ path, onClose }: { path: string; onClose(): void
       cancelled = true
     }
   }, [targetId])
+
+  const createFolderInTarget = (): void => {
+    if (busy || folderBusy || target === null) return
+    const path = normalizeFolderPath(folder)
+    if (path === '') {
+      setError('文件夹名字不能为空')
+      return
+    }
+    setFolderBusy(true)
+    setError(null)
+    setFolderNote(null)
+    void createFolder(target.id, path)
+      .then(() => {
+        setFolderNote({ targetId: target.id, text: `已新建文件夹「${path}」` })
+        setFolder(path)
+        setListedFolders((previous) => {
+          const base = previous !== null && previous.targetId === target.id ? previous.folders : []
+          return { targetId: target.id, folders: [...new Set([...base, path])].sort() }
+        })
+      })
+      .catch((cause: unknown) => setError(`新建文件夹失败：${describe(cause)}`))
+      .finally(() => setFolderBusy(false))
+  }
 
   const submit = (): void => {
     if (busy || target === null) return
@@ -91,26 +133,29 @@ export function CollectDialog({ path, onClose }: { path: string; onClose(): void
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
-            <Label className="text-sm font-normal">收进哪个知识库</Label>
+            <span className="block text-sm font-normal text-foreground">收进哪个知识库</span>
             {bases.length === 0 ? (
               <p className="text-xs text-muted-foreground">还没有打开任何知识库，先初始化一个</p>
             ) : (
-              <ul className="max-h-40 overflow-y-auto rounded-md border border-border-subtle p-1">
+              <ul aria-label="收进哪个知识库" className="max-h-40 overflow-y-auto rounded-md bg-muted/30 p-1">
                 {bases.map((base) => (
                   <li key={base.id}>
-                    <button
+                    <Button
                       type="button"
-                      onClick={() => setTargetId(base.id)}
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setChosenId(base.id)}
                       title={base.root}
-                      className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors cursor-pointer ${
+                      aria-pressed={base.id === targetId}
+                      className={`w-full justify-start gap-2 px-2 text-sm font-normal ${
                         base.id === targetId
                           ? 'bg-accent text-foreground'
-                          : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
+                          : 'text-muted-foreground'
                       }`}
                     >
-                      <span className="min-w-0 flex-1 truncate">{base.name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{scopeLabel(base)}</span>
-                    </button>
+                      <span className="min-w-0 flex-1 truncate text-left">{base.name}</span>
+                      <span className="shrink-0 text-xs font-normal text-muted-foreground">{scopeLabel(base)}</span>
+                    </Button>
                   </li>
                 ))}
               </ul>
@@ -120,25 +165,50 @@ export function CollectDialog({ path, onClose }: { path: string; onClose(): void
             <Label htmlFor="collect-folder" className="text-sm font-normal">
               文件夹
             </Label>
-            <Input
-              id="collect-folder"
-              list="collect-folders"
-              value={folder}
-              disabled={busy}
-              placeholder="根（留空）"
-              onChange={(event) => {
-                setFolder(event.target.value)
-                setError(null)
-              }}
-            />
+            <div className="flex items-center gap-2">
+              <Input
+                id="collect-folder"
+                list="collect-folders"
+                value={folder}
+                disabled={busy}
+                placeholder="根（留空）"
+                className="min-w-0 flex-1"
+                onChange={(event) => {
+                  setFolder(event.target.value)
+                  setError(null)
+                  setFolderNote(null)
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                className="shrink-0"
+                disabled={busy || folderBusy || target === null || folder.trim() === ''}
+                title="在选中的知识库里新建这个文件夹（可多级）"
+                onClick={createFolderInTarget}
+              >
+                {folderBusy ? '新建中…' : '新建'}
+              </Button>
+            </div>
             <datalist id="collect-folders">
               {folders.map((name) => (
                 <option key={name} value={name} />
               ))}
             </datalist>
-            <p className="text-xs text-muted-foreground">相对知识库根的文件夹，留空就放在根上；不在就建出来。</p>
+            <p className="text-xs text-muted-foreground">
+              相对知识库根的文件夹，留空就放在根上；可以点「新建」先建好，不在就建出来。
+            </p>
+            {folderNote !== null && folderNote.targetId === targetId && (
+              <p role="status" className="text-xs text-muted-foreground">
+                {folderNote.text}
+              </p>
+            )}
           </div>
-          {error !== null && <p className="text-xs text-destructive">{error}</p>}
+          {error !== null && (
+            <p role="alert" className="text-xs text-danger select-text">
+              {error}
+            </p>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
               取消

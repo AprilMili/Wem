@@ -60,7 +60,6 @@ export interface PendingApproval {
   approvalId: string
   toolName: string
   message: string
-  suggestions: unknown[]
 }
 
 /** 单个对话上下文的完整状态（一个会话一份；助手/文件夹各持一份） */

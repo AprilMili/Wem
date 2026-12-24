@@ -1,8 +1,10 @@
 /**
- * FolderPicker — 工作台视图顶部的文件夹选择器：工作台列的是哪个文件夹，只由它决定
+ * FolderPicker — 工作台头部那个可切换的名字：工作台列的是哪个文件夹，只由它决定
  *
- * 列表是打开过的文件夹（最近的在前）；点一个换成它——只影响工作台自己的文件树与对话列表，
- * 窗口区的标签不动。× 从列表移走（不动磁盘），移走的正是选中的就清空选中；「打开文件夹…」再选一个。
+ * 头部只显示名字 + 小箭头（hover 才有底色，没有描边），点了弹这份浮层；没选文件夹时它整个不画，
+ * 头部留给空态里的大按钮去引导。列表是打开过的文件夹（最近的在前）；点一个换成它——只影响
+ * 工作台自己的文件树与对话列表，窗口区的标签不动。× 从列表移走（不动磁盘），移走的正是选中的
+ * 就清空选中；「打开文件夹…」再选一个。
  */
 
 import { useState } from 'react'
@@ -11,6 +13,7 @@ import { fileBaseName } from '@/lib/paths'
 import { isElectron } from '@/api/fs'
 import { pickFolderToOpen } from '@/lib/pickFolderToOpen'
 import { useFolderStore } from '@/stores/folderStore'
+import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 export function FolderPicker() {
@@ -20,13 +23,17 @@ export function FolderPicker() {
   const forget = useFolderStore((s) => s.forget)
   const [open, setOpen] = useState(false)
 
+  // 还没选工作台文件夹：头部不摆「选择文件夹…」占位，空态那边有打开文件夹的按钮
+  if (dir === null) return null
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        title={dir ?? '选一个文件夹'}
-        className="flex min-w-0 shrink-0 items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer"
+        aria-label="切换工作台文件夹"
+        title={dir}
+        className="flex min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
-        <span className="truncate">{dir === null ? '选择文件夹…' : fileBaseName(dir)}</span>
+        <span className="truncate">{fileBaseName(dir)}</span>
         <ChevronDown className="h-3 w-3 shrink-0" />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-72 gap-0 p-1">
@@ -35,42 +42,49 @@ export function FolderPicker() {
         )}
         <ul>
           {recent.map((candidate) => (
-            <li
-              key={candidate}
-              className={`group flex items-center rounded-sm transition-colors ${
-                candidate === dir ? 'bg-accent text-foreground' : 'hover:bg-foreground/[0.06]'
-              }`}
-            >
-              <button
+            <li key={candidate} className="flex items-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => {
                   setOpen(false)
                   setDir(candidate)
                 }}
                 title={candidate}
-                className="min-w-0 flex-1 truncate px-2 py-2 text-left text-sm cursor-pointer"
+                className={`min-w-0 flex-1 justify-start px-2 text-sm font-normal ${
+                  candidate === dir ? 'bg-accent text-foreground' : 'text-foreground'
+                }`}
               >
-                {fileBaseName(candidate)}
-              </button>
-              <button
+                <span className="truncate text-left">{fileBaseName(candidate)}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
                 onClick={() => forget(candidate)}
                 title="从列表移走"
-                className="mr-1 shrink-0 rounded-sm p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 cursor-pointer"
+                aria-label={`从列表移走 ${fileBaseName(candidate)}`}
+                className="mr-1 shrink-0 text-muted-foreground hover:text-danger"
               >
                 <X className="h-3 w-3" />
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
         {isElectron() && (
-          <button
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
             onClick={() => {
               setOpen(false)
               void pickFolderToOpen()
             }}
-            className="mt-1 flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer"
+            className="mt-1 w-full justify-start gap-2 px-2 text-sm font-normal text-muted-foreground"
           >
             <FolderOpen className="h-3.5 w-3.5 shrink-0" /> 打开文件夹…
-          </button>
+          </Button>
         )}
       </PopoverContent>
     </Popover>

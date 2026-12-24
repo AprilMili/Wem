@@ -10,6 +10,7 @@
 import { memo, useState, type ComponentType, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Loader2, Wrench } from 'lucide-react'
 import { blocksText, type ToolEntry } from '@/stores/chat'
+import { Button } from '@/components/ui/button'
 import { BlockView } from './chatBlocks'
 
 export interface ToolCardProps {
@@ -34,12 +35,12 @@ const RESULT_PREVIEW_CHARS = 1200
 /** diff 卡先显示这么多行 */
 const DIFF_PREVIEW_LINES = 200
 
-/** 状态点：运行中琥珀转圈，成功绿点，失败红点——都压着对比度，不抢正文 */
+/** 状态点：运行中转圈、成功点、失败点——都压着对比度，不抢正文 */
 const ToolStatus = memo(function ToolStatus({ tool }: { tool: ToolEntry }) {
-  if (tool.status === 'running') return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-500/80" />
+  if (tool.status === 'running') return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-warning/80" />
   return (
     <span
-      className={`h-1.5 w-1.5 rounded-full shrink-0 ${tool.status === 'done' ? 'bg-emerald-500/70' : 'bg-red-500/80'}`}
+      className={`h-1.5 w-1.5 rounded-full shrink-0 ${tool.status === 'done' ? 'bg-success/70' : 'bg-danger/80'}`}
       title={tool.status === 'done' ? '成功' : '失败'}
     />
   )
@@ -48,24 +49,26 @@ const ToolStatus = memo(function ToolStatus({ tool }: { tool: ToolEntry }) {
 /** 折叠头：展开箭头 + 工具图标 + 工具名 + 参数摘要（一行截断）+ 耗时 + 状态。所有卡片共用 */
 const ToolHeader = memo(function ToolHeader({ tool, onToggle }: ToolCardProps) {
   return (
-    <button
+    <Button
+      variant="ghost"
+      size="xs"
       onClick={() => onToggle(tool.id)}
-      className="flex items-center gap-1.5 text-xs cursor-pointer w-full text-left py-1 px-1.5 rounded-md hover:bg-accent/40 transition-colors min-w-0"
+      className="h-auto w-full min-w-0 justify-start gap-1.5 rounded-md px-1.5 py-1 text-left text-xs font-normal"
     >
       {tool.open ? (
         <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
       ) : (
         <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
       )}
-      <Wrench className="h-3 w-3 shrink-0 text-muted-foreground/70" />
-      <span className="font-medium text-foreground/90 shrink-0">{tool.name}</span>
+      <Wrench className="h-3 w-3 shrink-0 text-subtle-foreground" />
+      <span className="font-medium text-foreground shrink-0">{tool.name}</span>
       {tool.argsSummary && (
-        <span className="text-muted-foreground/80 text-[11px] truncate font-mono min-w-0">{tool.argsSummary}</span>
+        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{tool.argsSummary}</span>
       )}
       <span className="ml-auto flex items-center gap-1.5 shrink-0 pl-2">
         <ToolStatus tool={tool} />
       </span>
-    </button>
+    </Button>
   )
 })
 
@@ -76,7 +79,7 @@ const ArtifactLine = memo(function ArtifactLine({
   artifact: NonNullable<ToolEntry['artifact']>
 }) {
   return (
-    <div className="text-xs text-muted-foreground/70 pt-1">
+    <div className="text-xs text-muted-foreground pt-1">
       完整结果已落盘：{artifact.path}（{artifact.original_bytes} 字节）
     </div>
   )
@@ -88,14 +91,16 @@ const ToolParams = memo(function ToolParams({ args }: { args: string }) {
   if (!args || args === '{}') return null
   return (
     <div className="text-xs">
-      <button
+      <Button
+        variant="ghost"
+        size="xs"
         onClick={() => setOpen((value) => !value)}
-        className="text-muted-foreground/70 hover:text-foreground cursor-pointer"
+        className="-ml-1 px-1 text-muted-foreground"
       >
         {open ? '收起参数' : '查看参数'}
-      </button>
+      </Button>
       {open && (
-        <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-muted/30 border border-border/50 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
+        <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap">
           {args}
         </pre>
       )}
@@ -120,7 +125,7 @@ const ResultBox = memo(function ResultBox({
 }) {
   const [expanded, setExpanded] = useState(false)
   const long = !error && text.length > RESULT_PREVIEW_CHARS
-  const tone = error ? 'border-destructive/30 bg-destructive/5' : 'border-border/50 bg-muted/30'
+  const tone = error ? 'bg-danger/10' : 'bg-muted/40'
   return (
     <div>
       <div
@@ -131,12 +136,14 @@ const ResultBox = memo(function ResultBox({
         {children}
       </div>
       {long && (
-        <button
+        <Button
+          variant="ghost"
+          size="xs"
           onClick={() => setExpanded((value) => !value)}
-          className="text-xs text-muted-foreground/70 hover:text-foreground cursor-pointer pt-1"
+          className="-ml-1 mt-1 px-1 text-muted-foreground"
         >
           {expanded ? '收起' : '查看全文'}
-        </button>
+        </Button>
       )}
     </div>
   )
@@ -148,10 +155,10 @@ export const GenericToolCard = memo(function GenericToolCard({ tool, onToggle }:
     <div className="ml-6 group chat-tool">
       <ToolHeader tool={tool} onToggle={onToggle} />
       {tool.open && (
-        <div className="mt-1 ml-5 space-y-1">
+        <div className="mt-1 space-y-1">
           <ToolParams args={tool.argsJson} />
           {tool.result.length === 0 ? (
-            <div className="text-xs text-muted-foreground/70">{tool.status === 'running' ? '运行中…' : '（无输出）'}</div>
+            <div className="text-xs text-muted-foreground">{tool.status === 'running' ? '运行中…' : '（无输出）'}</div>
           ) : (
             <ResultBox text={blocksText(tool.result)} error={tool.status === 'error'} className="space-y-1">
               {tool.result.map((block, index) => (
@@ -168,10 +175,11 @@ export const GenericToolCard = memo(function GenericToolCard({ tool, onToggle }:
 
 /** unified diff 的行级着色（apply_patch / file_edit） */
 function diffLineClass(line: string): string {
-  if (line.startsWith('@@')) return 'text-sky-500'
-  if (line.startsWith('+++') || line.startsWith('---')) return 'text-foreground/80'
-  if (line.startsWith('+')) return 'text-green-600 bg-green-500/10'
-  if (line.startsWith('-')) return 'text-red-500 bg-red-500/10'
+  // 增删只靠底色变体说话，文字留在中性档：一屏状态色文字不超过两种
+  if (line.startsWith('@@')) return 'text-muted-foreground'
+  if (line.startsWith('+++') || line.startsWith('---')) return 'text-muted-foreground'
+  if (line.startsWith('+')) return 'bg-success/10 text-foreground'
+  if (line.startsWith('-')) return 'bg-danger/10 text-foreground'
   return 'text-muted-foreground'
 }
 
@@ -187,11 +195,11 @@ export const DiffToolCard = memo(function DiffToolCard({ tool, onToggle }: ToolC
     <div className="ml-6 group chat-tool">
       <ToolHeader tool={tool} onToggle={onToggle} />
       {tool.open && (
-        <div className="mt-1 ml-5 space-y-1">
+        <div className="mt-1 space-y-1">
           <ToolParams args={tool.argsJson} />
           <div
-            className={`max-h-64 overflow-y-auto rounded-md p-2 border text-xs font-mono ${
-              tool.status === 'error' ? 'border-destructive/30 bg-destructive/5' : 'border-border/50 bg-muted/30'
+            className={`max-h-64 overflow-y-auto rounded-md p-2 text-xs font-mono ${
+              tool.status === 'error' ? 'bg-danger/10' : 'bg-muted/40'
             }`}
           >
             {shown.map((line, index) => (
@@ -200,16 +208,18 @@ export const DiffToolCard = memo(function DiffToolCard({ tool, onToggle }: ToolC
               </div>
             ))}
             {clipped && !allLines && (
-              <div className="text-muted-foreground/60 pt-1">…（还有 {lines.length - DIFF_PREVIEW_LINES} 行）</div>
+              <div className="text-muted-foreground pt-1">…（还有 {lines.length - DIFF_PREVIEW_LINES} 行）</div>
             )}
           </div>
           {clipped && (
-            <button
+            <Button
+              variant="ghost"
+              size="xs"
               onClick={() => setAllLines((value) => !value)}
-              className="text-xs text-muted-foreground/70 hover:text-foreground cursor-pointer"
+              className="-ml-1 px-1 text-muted-foreground"
             >
               {allLines ? '收起' : '查看全文'}
-            </button>
+            </Button>
           )}
           {tool.result
             .filter((block) => block.kind !== 'text')

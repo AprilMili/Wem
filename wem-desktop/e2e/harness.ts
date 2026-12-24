@@ -17,7 +17,7 @@
  * daemon、删临时目录。任何一步起不来都带着原因抛出，不留半截环境。
  *
  * 环境三件东西：
- * - daemon：wem-rs/target/debug/wem.exe daemon，端口 6931，数据根和家目录都在系统临时
+ * - daemon：wem-rs/target/debug/wem.exe daemon，端口每次现挑一个空闲的，数据根和家目录都在系统临时
  *   目录的沙箱里（细节见 startDaemon）；
  * - 开发服务器：纯浏览器没有 preload，renderer 按页面同源 /ws 连（api/ws.ts 的
  *   buildWsUrl），由 vite 代理转给 daemon。代理配置直接取 electron.vite.config.ts 的
@@ -29,13 +29,14 @@
  *   renderer 仍走上面那个生产构建的预览地址，ELECTRON_RENDERER_URL 交给主进程），再用
  *   puppeteer.connect 接到它的远程调试端口——真机 GPU、真合成器的数字（perf-electron.ts）。
  *
- * 不碰别人的东西：6931 被占直接报错（可能是你自己起的 daemon），不 kill 任何不是自己
+ * 不碰别人的东西：挑中的端口上已经有人在应答就换一个再挑（最多 3 次），不 kill 任何不是自己
  * spawn 的进程，临时目录只删自己的。
  */
 
 import { existsSync } from 'node:fs'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { access, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { createServer as createTcpServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -46,7 +47,8 @@ import { createServer, loadConfigFromFile } from 'vite'
 import { RpcClient } from './rpc.ts'
 
 const DAEMON_HOST = '127.0.0.1'
-const DAEMON_PORT = 6931
+/** 挑端口时最多试几次：每次都是先挑一个空闲端口、再确认上面没人应答 */
+const DAEMON_PORT_ATTEMPTS = 3
 const DAEMON_START_TIMEOUT_MS = 30_000
 const PAGE_START_TIMEOUT_MS = 30_000
 const VIEWPORT = { width: 1440, height: 900 }
@@ -80,10 +82,11 @@ export async function withWem<T>(
   body: (wem: Wem) => Promise<T>,
   options: { renderer?: 'dev' | 'prod'; app?: 'browser' | 'electron' } = {},
 ): Promise<T> {
+  // 几条线并排跑 e2e 时共用写死的端口必撞：每次现挑一个空闲的（挑完还要确认上面没人应答）
+  const daemonPort = await pickDaemonPort()
   // 开发服务器的代理目标和 daemon 子进程的端口是同一个事实：WEM_PORT
   //（electron.vite.config.ts 加载时读它算代理目标，daemon 子进程继承它）
-  process.env['WEM_PORT'] = String(DAEMON_PORT)
-  await assertDaemonPortFree()
+  process.env['WEM_PORT'] = String(daemonPort)
   await mkdir(SHOTS_DIR, { recursive: true })
 
   const cleanup: Array<() => Promise<void>> = []
@@ -93,12 +96,12 @@ export async function withWem<T>(
     // daemon 刚死、杀软正在扫新建的 wem.db 时目录会短暂被占，多等几轮再放弃
     cleanup.push(() => rm(sandbox.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }))
 
-    const daemon = await startDaemon(sandbox)
+    const daemon = await startDaemon(sandbox, daemonPort)
     cleanup.push(daemon.stop)
-    const rpc = await RpcClient.connect(`ws://${DAEMON_HOST}:${DAEMON_PORT}/ws`)
+    const rpc = await RpcClient.connect(`ws://${DAEMON_HOST}:${daemonPort}/ws`)
     cleanup.push(() => rpc.close())
     const tDaemon = performance.now()
-    console.log(`[e2e] daemon 就绪 ${elapsed(t0, tDaemon)}：${DAEMON_HOST}:${DAEMON_PORT}，数据目录 ${sandbox.data}`)
+    console.log(`[e2e] daemon 就绪 ${elapsed(t0, tDaemon)}：${DAEMON_HOST}:${daemonPort}，数据目录 ${sandbox.data}`)
 
     const renderer = options.renderer ?? 'dev'
     const devServer = renderer === 'prod' ? await startProdServer() : await startDevServer()
@@ -120,7 +123,7 @@ export async function withWem<T>(
       commitText: (text) => commitText(app.cdp, text),
       shot: (name) => screenshot(app.page, name),
       origin: devServer.origin,
-      daemonPort: DAEMON_PORT,
+      daemonPort,
       dataDir: sandbox.data,
       workspaceDir: sandbox.workspace,
     })
@@ -147,18 +150,44 @@ interface Sandbox {
   workspace: string
 }
 
-/** 6931 上已经有人在应答就停：那可能是你自己起的 daemon，自测台不动它，也不共用它 */
-async function assertDaemonPortFree(): Promise<void> {
+/** 挑一个空闲端口：让系统给一个（listen 0 再关掉），并且确认上面还没有人在应答 */
+async function pickDaemonPort(): Promise<number> {
+  for (let attempt = 0; attempt < DAEMON_PORT_ATTEMPTS; attempt++) {
+    const port = await freePort()
+    if (await isDaemonPortFree(port)) return port
+    console.warn(`[e2e] 端口 ${port} 上已经有人在应答，换一个再挑`)
+  }
+  throw new Error(`连着 ${DAEMON_PORT_ATTEMPTS} 次挑中的端口上都有人在应答，先停掉别的自测台再跑`)
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createTcpServer()
+    server.once('error', reject)
+    server.listen(0, DAEMON_HOST, () => {
+      const address = server.address()
+      if (address === null || typeof address === 'string') {
+        server.close(() => reject(new Error('拿不到刚挑的空闲端口号')))
+        return
+      }
+      server.close(() => resolve(address.port))
+    })
+  })
+}
+
+/** 这个端口上已经有人在应答就不算空闲：那可能是你自己起的 daemon，自测台不动它，也不共用它 */
+async function isDaemonPortFree(port: number): Promise<boolean> {
   let answer: string
   try {
-    const res = await fetch(`http://${DAEMON_HOST}:${DAEMON_PORT}/api/v1/health`, {
+    const res = await fetch(`http://${DAEMON_HOST}:${port}/api/v1/health`, {
       signal: AbortSignal.timeout(1_000),
     })
     answer = res.ok ? await res.text() : `HTTP ${res.status}`
   } catch {
-    return
+    return true
   }
-  throw new Error(`端口 ${DAEMON_PORT} 已有服务在应答（${answer}），自测台不会动它，请先停掉再跑`)
+  console.warn(`[e2e] 端口 ${port} 已有服务在应答（${answer}），自测台不会动它`)
+  return false
 }
 
 /** 系统临时目录下的沙箱：data 给 WEM_DATA_ROOT，home 给 USERPROFILE / HOME */
@@ -188,13 +217,13 @@ interface Daemon {
  *
  * 启动参数与 Electron 主进程拉 daemon 时一致（daemon --host 127.0.0.1 --port N）。
  */
-async function startDaemon(sandbox: Sandbox): Promise<Daemon> {
+async function startDaemon(sandbox: Sandbox, port: number): Promise<Daemon> {
   const bin = await ensureDaemonBinary()
   await warnIfDaemonStale(bin)
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     WEM_ENV: 'dev',
-    WEM_PORT: String(DAEMON_PORT),
+    WEM_PORT: String(port),
     WEM_DATA_ROOT: sandbox.data,
     USERPROFILE: sandbox.home,
     HOME: sandbox.home,
@@ -203,7 +232,7 @@ async function startDaemon(sandbox: Sandbox): Promise<Daemon> {
   delete env['WEM_CONFIG']
   delete env['WEM_DB_PATH']
 
-  const child = spawn(bin, ['daemon', '--host', DAEMON_HOST, '--port', String(DAEMON_PORT)], {
+  const child = spawn(bin, ['daemon', '--host', DAEMON_HOST, '--port', String(port)], {
     cwd: sandbox.root,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -217,9 +246,9 @@ async function startDaemon(sandbox: Sandbox): Promise<Daemon> {
   child.stdout?.on('data', keep)
   child.stderr?.on('data', keep)
   try {
-    await waitHealthy(child, () => log)
+    await waitHealthy(child, port, () => log)
   } catch (error) {
-    // 起不来也不能把半死的进程留在 6931 上
+    // 起不来也不能把半死的进程留在挑中的端口上
     child.kill()
     throw error
   }
@@ -283,14 +312,14 @@ function run(command: string, args: string[], cwd: string): Promise<void> {
 }
 
 /** 探活与 Electron 主进程同一条路：GET /api/v1/health */
-async function waitHealthy(child: ChildProcess, log: () => string): Promise<void> {
+async function waitHealthy(child: ChildProcess, port: number, log: () => string): Promise<void> {
   const deadline = Date.now() + DAEMON_START_TIMEOUT_MS
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`daemon 启动后立刻退出（${describeExit(child)}）：\n${log()}`)
     }
     try {
-      const res = await fetch(`http://${DAEMON_HOST}:${DAEMON_PORT}/api/v1/health`, {
+      const res = await fetch(`http://${DAEMON_HOST}:${port}/api/v1/health`, {
         signal: AbortSignal.timeout(1_000),
       })
       if (res.ok) return
@@ -299,7 +328,7 @@ async function waitHealthy(child: ChildProcess, log: () => string): Promise<void
     }
     await sleep(150)
   }
-  throw new Error(`daemon ${DAEMON_START_TIMEOUT_MS / 1000} 秒内没在 ${DAEMON_PORT} 应答 health：\n${log()}`)
+  throw new Error(`daemon ${DAEMON_START_TIMEOUT_MS / 1000} 秒内没在 ${port} 应答 health：\n${log()}`)
 }
 
 function describeExit(child: ChildProcess): string {
@@ -317,7 +346,7 @@ interface DevServer {
  * 直接用 electron-vite dev 的 renderer 段（root、插件、别名、/api 与 /ws 代理），代理规则
  * 只有一份。electron-vite 的配置不能整个喂给 vite（main / preload 段会炸），所以先
  * loadConfigFromFile 再只取 renderer。代理目标是加载时由 resolveDaemonPort 读 WEM_PORT
- * 算出的，withWem 已把它设成 6931。端口被占（比如 electron-vite dev 正开着）vite 会顺延。
+ * 算出的，withWem 已把它设成这一次挑的端口。端口被占（比如 electron-vite dev 正开着）vite 会顺延。
  */
 async function startDevServer(): Promise<DevServer> {
   const loaded = await loadConfigFromFile(
@@ -435,7 +464,7 @@ const ELECTRON_DEBUG_PORT_SPAN = 200
 /**
  * 起真正的 Electron 窗口接到生产构建的 renderer 上：主进程用仓库里构建好的 out/main/index.js
  * （先 electron-vite build），ELECTRON_RENDERER_URL 指向预览服务器；daemon 端口和数据根走
- * WEM_PORT / WEM_DATA_ROOT（和自测台同一个沙箱，主进程探到 6931 上有 daemon 就复用它，不另起）。
+ * WEM_PORT / WEM_DATA_ROOT（和自测台同一个沙箱，主进程探到 WEM_PORT 上有 daemon 就复用它，不另起）。
  * 窗口带 --remote-debugging-port，puppeteer.connect 接进去拿 Page，后面的探针和浏览器里完全一样。
  */
 async function openElectronApp(origin: string, sandbox: Sandbox): Promise<App> {
@@ -453,7 +482,7 @@ async function openElectronApp(origin: string, sandbox: Sandbox): Promise<App> {
     env: {
       ...process.env,
       ELECTRON_RENDERER_URL: origin,
-      WEM_PORT: String(DAEMON_PORT),
+      WEM_PORT: String(process.env['WEM_PORT']),
       WEM_DATA_ROOT: sandbox.data,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

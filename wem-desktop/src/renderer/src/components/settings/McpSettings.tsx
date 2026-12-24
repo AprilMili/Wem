@@ -14,16 +14,29 @@
  * 一次没连上的原因，这里按名字对上号显示。
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { Plus, Trash2, Save, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { McpServerConfig } from '@/api/generated/McpServerConfig'
 import { readMcpServers, readMcpStatus, writeMcpServers } from '@/api/agent'
+import { validateMcpRows } from './mcpRules'
+import { SettingsPanelHeader } from './SettingsPanelHeader'
+
+function describe(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
 
 /** 一种形态的字段：url 有值走 HTTP，否则 stdio（与后端配置语义一致） */
 type ServerKind = 'stdio' | 'http'
+
+const KIND_OPTIONS: Array<{ value: ServerKind; label: string }> = [
+  { value: 'stdio', label: 'stdio（本地命令）' },
+  { value: 'http', label: 'HTTP（远程端点，可带鉴权头）' },
+]
+const KIND_ITEMS = KIND_OPTIONS.map((option) => ({ value: option.value, label: option.label }))
 
 /** 表单里的一行。键值对留成有序行，不在编辑途中压成对象——两个空键会互相覆盖 */
 interface ServerRow {
@@ -85,37 +98,52 @@ function toConfig(row: ServerRow): McpServerConfig {
   }
 }
 
+interface Feedback { ok: boolean; text: string }
+
 export function McpSettings() {
   const [rows, setRows] = useState<ServerRow[]>([])
+  const [baseline, setBaseline] = useState<string | null>(null)
   const [failures, setFailures] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
+  const [message, setMessage] = useState<Feedback | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent = false): Promise<void> => {
+    if (!silent) setLoading(true)
     try {
       const [servers, status] = await Promise.all([readMcpServers(), readMcpStatus()])
-      setRows(servers.map(toRow))
+      const next = servers.map(toRow)
+      setRows(next)
+      setBaseline(JSON.stringify(next))
       setFailures(status)
     } catch (e) {
-      setMessage({ ok: false, text: `读取失败: ${e}` })
+      setMessage({ ok: false, text: `读取失败：${describe(e)}` })
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [])
 
   useEffect(() => { void load() }, [load])
 
-  const patchRow = (idx: number, patch: Partial<ServerRow>) => {
-    setRows((all) => all.map((row, i) => (i === idx ? { ...row, ...patch } : row)))
+  const editRows = (updater: (previous: ServerRow[]) => ServerRow[]): void => {
+    setRows(updater)
+    setMessage(null)
   }
 
-  const addRow = () => setRows((all) => [...all, EMPTY_ROW])
+  const patchRow = (idx: number, patch: Partial<ServerRow>): void => {
+    editRows((all) => all.map((row, i) => (i === idx ? { ...row, ...patch } : row)))
+  }
 
-  const removeRow = (idx: number) => setRows((all) => all.filter((_, i) => i !== idx))
+  const addRow = (): void => editRows((all) => [...all, EMPTY_ROW])
 
-  const handleSave = async () => {
+  const removeRow = (idx: number): void => editRows((all) => all.filter((_, i) => i !== idx))
+
+  const handleSave = async (): Promise<void> => {
+    const invalid = validateMcpRows(rows)
+    if (invalid !== null) {
+      setMessage({ ok: false, text: invalid })
+      return
+    }
     setSaving(true)
     setMessage(null)
     try {
@@ -124,52 +152,65 @@ export function McpSettings() {
         ok: true,
         text: '已生效——热重载按新配置对齐了连接，不用重启（连不上的原因见各条下方）',
       })
-      await load()
+      await load(true)
     } catch (e) {
-      setMessage({ ok: false, text: `保存失败: ${e}` })
+      setMessage({ ok: false, text: `保存失败：${describe(e)}` })
     } finally {
       setSaving(false)
     }
   }
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full text-muted-foreground text-sm gap-2">
-        <Loader2 className="h-4 w-4 animate-spin" /> 读取配置中…
-      </div>
-    )
-  }
+  const dirty = baseline !== null && JSON.stringify(rows) !== baseline
 
   return (
-    <div className="h-full overflow-y-auto px-4 py-3 space-y-4">
-      {rows.map((row, idx) => (
-        <ServerCard
-          key={idx}
-          row={row}
-          failure={failures[row.name.trim()]}
-          onChange={(patch) => patchRow(idx, patch)}
-          onRemove={() => removeRow(idx)}
-        />
-      ))}
-
-      <button
-        onClick={addRow}
-        className="w-full flex items-center justify-center gap-2 rounded-md border border-dashed border-border py-2 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors cursor-pointer"
-      >
-        <Plus className="h-3.5 w-3.5" /> 添加 MCP server
-      </button>
-
-      <div className="flex items-center gap-3 pb-1">
-        <Button onClick={() => void handleSave()} disabled={saving} className="h-8 text-xs gap-2">
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-          保存
-        </Button>
-        {message && (
-          <p className={`text-xs ${message.ok ? 'text-green-600' : 'text-destructive'}`}>
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <SettingsPanelHeader title="MCP">
+        {!loading && (
+          <>
+            {dirty && !saving && <span className="text-xs text-muted-foreground">有未保存的修改</span>}
+            <Button onClick={() => void handleSave()} disabled={saving} size="sm" className="gap-2">
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              保存
+            </Button>
+          </>
+        )}
+      </SettingsPanelHeader>
+      <div className="flex min-h-4 shrink-0 items-center gap-3 text-xs">
+        {message !== null && (
+          <p
+            role={message.ok ? 'status' : 'alert'}
+            className={`min-w-0 select-text ${message.ok ? 'text-muted-foreground' : 'text-danger'}`}
+          >
             {message.text}
           </p>
         )}
       </div>
+      {loading ? (
+        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> 读取配置中…
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 pb-1">
+          {rows.map((row, idx) => (
+            <ServerCard
+              key={idx}
+              row={row}
+              failure={failures[row.name.trim()]}
+              onChange={(patch) => patchRow(idx, patch)}
+              onRemove={() => removeRow(idx)}
+            />
+          ))}
+
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full text-xs text-muted-foreground"
+            onClick={addRow}
+          >
+            <Plus /> 添加 MCP server
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
@@ -185,34 +226,39 @@ function ServerCard({
   onChange: (patch: Partial<ServerRow>) => void
   onRemove: () => void
 }) {
+  const uid = useId()
   const shape = row.kind === 'http'
     ? row.url || 'HTTP 地址未填'
     : row.command || 'stdio 命令未填'
 
   return (
-    <div className="rounded-md border border-border p-3 space-y-3 group">
+    <div className="space-y-3 rounded-md bg-muted/30 p-3">
       {/* 一眼看清这是哪个 server、什么形态、上次为什么没连上 */}
       <div className="flex items-baseline justify-between gap-2">
-        <p className="min-w-0 text-xs truncate">
-          <span className="font-medium">{row.name.trim() || '（未命名）'}</span>
+        <p className="min-w-0 truncate text-xs">
+          <span className="font-medium text-foreground">{row.name.trim() || '（未命名）'}</span>
           <span className="text-muted-foreground"> · {row.kind === 'http' ? 'HTTP' : 'stdio'} · {shape}</span>
         </p>
-        <button
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
           onClick={onRemove}
           title="删除此 server"
-          className="shrink-0 flex items-center gap-1 text-xs text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
+          className="shrink-0 text-muted-foreground hover:text-danger"
         >
-          <Trash2 className="h-3.5 w-3.5" /> 删除
-        </button>
+          <Trash2 /> 删除
+        </Button>
       </div>
-      {failure && (
-        <p className="text-xs text-destructive">最近失败: {failure}</p>
+      {failure !== undefined && failure !== '' && (
+        <p className="text-xs text-danger select-text">最近失败：{failure}</p>
       )}
 
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
-          <Label className="text-xs">名字</Label>
+          <Label htmlFor={`${uid}-name`} className="text-xs">名字</Label>
           <Input
+            id={`${uid}-name`}
             value={row.name}
             placeholder="github"
             onChange={(e) => onChange({ name: e.target.value })}
@@ -223,23 +269,30 @@ function ServerCard({
           </p>
         </div>
         <div className="space-y-1">
-          <Label className="text-xs">形态</Label>
-          <select
+          <Label htmlFor={`${uid}-kind`} className="text-xs">形态</Label>
+          <Select
+            items={KIND_ITEMS}
             value={row.kind}
-            onChange={(e) => onChange({ kind: e.target.value as ServerKind })}
-            className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring"
+            onValueChange={(value) => onChange({ kind: (value ?? 'stdio') as ServerKind })}
           >
-            <option value="stdio">stdio（本地命令）</option>
-            <option value="http">HTTP（远程端点，可带鉴权头）</option>
-          </select>
+            <SelectTrigger id={`${uid}-kind`}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {KIND_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
       {row.kind === 'stdio' ? (
         <>
           <div className="space-y-1">
-            <Label className="text-xs">命令</Label>
+            <Label htmlFor={`${uid}-command`} className="text-xs">命令</Label>
             <Input
+              id={`${uid}-command`}
               value={row.command}
               placeholder="npx"
               onChange={(e) => onChange({ command: e.target.value })}
@@ -253,27 +306,35 @@ function ServerCard({
               <div key={i} className="flex items-center gap-2">
                 <Input
                   value={arg}
+                  aria-label="参数"
                   placeholder="-y @modelcontextprotocol/server-github"
                   onChange={(e) =>
                     onChange({ args: row.args.map((a, j) => (j === i ? e.target.value : a)) })
                   }
                   className="font-mono text-xs"
                 />
-                <button
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
                   onClick={() => onChange({ args: row.args.filter((_, j) => j !== i) })}
                   title="删除参数"
-                  className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
+                  aria-label="删除参数"
+                  className="shrink-0 text-muted-foreground hover:text-danger"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                </Button>
               </div>
             ))}
-            <button
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
               onClick={() => onChange({ args: [...row.args, ''] })}
-              className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              className="text-muted-foreground"
             >
-              + 添加参数
-            </button>
+              <Plus /> 添加参数
+            </Button>
           </div>
 
           <div className="space-y-2">
@@ -293,8 +354,9 @@ function ServerCard({
       ) : (
         <>
           <div className="space-y-1">
-            <Label className="text-xs">地址（url）</Label>
+            <Label htmlFor={`${uid}-url`} className="text-xs">地址（url）</Label>
             <Input
+              id={`${uid}-url`}
               value={row.url}
               placeholder="https://mcp.example.com/mcp"
               onChange={(e) => onChange({ url: e.target.value })}
@@ -339,6 +401,7 @@ function KeyValueRows({
         <div key={i} className="flex items-center gap-2">
           <Input
             value={key}
+            aria-label="键"
             placeholder={keyPlaceholder}
             onChange={(e) =>
               onChange(rows.map((row, j) => (j === i ? [e.target.value, row[1]] : row)))
@@ -347,27 +410,35 @@ function KeyValueRows({
           />
           <Input
             value={value}
+            aria-label="值"
             placeholder={valuePlaceholder}
             onChange={(e) =>
               onChange(rows.map((row, j) => (j === i ? [row[0], e.target.value] : row)))
             }
             className="flex-1 font-mono text-xs"
           />
-          <button
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={() => onChange(rows.filter((_, j) => j !== i))}
             title="删除这一行"
-            className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
+            aria-label="删除这一行"
+            className="shrink-0 text-muted-foreground hover:text-danger"
           >
             <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
       ))}
-      <button
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
         onClick={() => onChange([...rows, ['', '']])}
-        className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+        className="text-muted-foreground"
       >
-        + {addLabel}
-      </button>
+        <Plus /> {addLabel}
+      </Button>
     </div>
   )
 }

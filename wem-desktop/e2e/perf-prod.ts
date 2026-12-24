@@ -9,15 +9,14 @@
  * 造文档走 blocks.insert_many：三篇（~1780 个顶层块）各不到一秒。
  */
 import { withWem } from './harness.ts'
-import { LONG_DOC_KINDS } from './longDoc.ts'
-import { measureLongDoc, preparePerfWorkspace } from './perfScenario.ts'
+import { measureLongDoc, preparePerfWorkspace, selectedKinds } from './perfScenario.ts'
 
 const t0 = performance.now()
 
 await withWem(
   async (w) => {
     const { workspace } = await preparePerfWorkspace(w)
-    for (const kind of LONG_DOC_KINDS) {
+    for (const kind of selectedKinds()) {
       await measureLongDoc(w, workspace, kind)
     }
   },

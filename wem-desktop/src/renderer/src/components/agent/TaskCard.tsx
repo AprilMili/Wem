@@ -12,24 +12,25 @@ import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import type { RosterEntryView } from '@/api/generated/RosterEntryView'
 import type { RosterStatus } from '@/api/generated/RosterStatus'
+import { Button } from '@/components/ui/button'
 import { TaskOutput } from './TaskOutput'
 
 /**
- * 状态 → 状态点与文字：点色压着对比度，不抢正文。
+ * 状态 → 状态点与文字：点用状态色，压着对比度，不抢正文。
  * 枚举是执行单元共用的（agent 行也在用）；任务行只会落在下面五档，其余给中性样式
  */
 function statusLook(status: RosterStatus): { dot: string; label: string; pulse: boolean } {
   switch (status) {
     case 'running':
-      return { dot: 'bg-amber-500', label: '在跑', pulse: true }
+      return { dot: 'bg-warning', label: '在跑', pulse: true }
     case 'done':
-      return { dot: 'bg-green-500', label: '完成', pulse: false }
+      return { dot: 'bg-success', label: '完成', pulse: false }
     case 'failed':
-      return { dot: 'bg-destructive', label: '失败', pulse: false }
+      return { dot: 'bg-danger', label: '失败', pulse: false }
     case 'cancelled':
       return { dot: 'bg-muted-foreground', label: '已取消', pulse: false }
     case 'timed_out':
-      return { dot: 'bg-amber-600', label: '超时', pulse: false }
+      return { dot: 'bg-warning', label: '超时', pulse: false }
     default:
       return { dot: 'bg-muted-foreground', label: '', pulse: false }
   }
@@ -72,22 +73,27 @@ export function TaskCard({
   return (
     <div
       data-task-id={task.id}
-      className={`my-1 overflow-hidden rounded-md border border-border/70 transition-colors hover:border-border ${
+      className={`my-1 overflow-hidden rounded-md bg-muted/40 transition-colors hover:bg-muted/60 ${
         hasNew && !expanded ? 'border-l-2 border-l-primary' : ''
       }`}
     >
       <div className="flex items-center gap-2 px-2 py-1 text-xs">
-        <button onClick={toggle} className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer">
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={toggle}
+          className="h-auto min-w-0 flex-1 justify-start gap-2 px-0 py-0 text-left text-xs font-normal"
+        >
           {look.label !== '' && (
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot} ${look.pulse ? 'animate-pulse' : ''}`} />
           )}
-          <span className="min-w-0 truncate font-mono text-foreground/90">{task.summary || task.id}</span>
+          <span className="min-w-0 truncate font-mono text-foreground">{task.summary || task.id}</span>
           <ChevronDown
             className={`h-3 w-3 shrink-0 text-muted-foreground transition-transform ${
               expanded ? 'rotate-180' : ''
             }`}
           />
-        </button>
+        </Button>
         <span
           className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums"
           title={`状态取自 daemon 的任务行（${task.status}）`}
@@ -98,14 +104,15 @@ export function TaskCard({
         </span>
       </div>
 
-      {/* 展开：高度 + 透明度一起过渡（120ms），限高 300、内部滚动 */}
+      {/* 展开：高度 + 透明度一起过渡（120ms），限高 300、内部滚动。
+          输出区用内容底色（不是写死的终端黑）：浅色主题下深底配深字读不了 */}
       <div
-        className={`overflow-hidden transition-[max-height,opacity] ease-out ${
-          expanded ? 'max-h-[300px] opacity-100' : 'max-h-0 opacity-0'
+        className={`overflow-hidden transition-[max-height,opacity] ${
+          expanded ? 'max-h-80 opacity-100' : 'max-h-0 opacity-0'
         }`}
       >
         {mounted && (
-          <div className="h-[300px] border-t border-border/60 bg-[#0d1117] text-xs">
+          <div className="h-80 bg-muted/70 text-xs">
             <TaskOutput task={task} sessionId={sessionId} onGrew={() => setHasNew(true)} />
           </div>
         )}

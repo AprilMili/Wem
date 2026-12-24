@@ -36,9 +36,14 @@ export function SessionList({ folder }: { folder: string | null }) {
   const loading = sessionsAt === null
   const showSkeleton = useDelayed(loading)
   const stale = sessionsAt !== null && isStale(sessionsAt)
-  // 开着的会话：列表里高亮那些（一条会话一个标签，切标签就是切会话）
-  const tabs = useWindowStore((s) => s.panes.tabs)
-  const openIds = new Set(Object.values(tabs).map((tab) => tab.sessionId))
+  // 开着的会话都标出来，当前激活的那个再重一档（一条会话一个标签，切标签就是切会话）
+  const panes = useWindowStore((s) => s.panes)
+  const openIds = new Set(Object.values(panes.tabs).map((tab) => tab.sessionId))
+  const activeSessionId = useWindowStore((s) => {
+    const node = s.panes.nodes[s.panes.activePaneId]
+    if (node === undefined || !('activeTabId' in node) || node.activeTabId === null) return undefined
+    return s.panes.tabs[node.activeTabId]?.sessionId
+  })
 
   useEffect(() => {
     void useAgentStore.getState().init()
@@ -79,34 +84,45 @@ export function SessionList({ folder }: { folder: string | null }) {
           icon={MessagesSquare}
           title="这里还没有对话"
           action={
-            <Button size="sm" onClick={() => openChat(null, folder)}>
-              <Plus /> 新建对话
+            // 次要入口：一屏只有一个主按钮（窗格空态里的那个），这里用链接样式
+            <Button
+              variant="link"
+              size="sm"
+              onClick={() => openChat(null, folder)}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              新建对话
             </Button>
           }
         />
       ) : (
         <>
-        <Button variant="outline" size="sm" className="mb-1 w-full" onClick={() => openChat(null, folder)}>
-          <Plus /> 新建对话
-        </Button>
-        <ul
-          className={stale ? 'opacity-60' : undefined}
+          <Button
+            variant="secondary"
+            size="sm"
+            className="mb-1 w-full text-foreground"
+            onClick={() => openChat(null, folder)}
+          >
+            <Plus /> 新建对话
+          </Button>
+          <ul
+            className={stale ? 'opacity-60' : undefined}
           title={stale ? '这是缓存的旧列表，正在刷新' : undefined}
         >
           {sorted.map((session) => (
             <li key={session.id}>
-              <button
+              <Button
+                variant="ghost"
                 onClick={() => openChat(session.id, folder)}
-                title={session.folder ?? session.id}
-                className={`flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm transition-colors cursor-pointer ${
+                title={session.title || '未命名对话'}
+                className={`h-auto w-full justify-start gap-2 rounded-sm px-2 py-2 text-left text-sm ${
                   openIds.has(session.id)
-                    ? 'bg-accent text-foreground'
-                    : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
+                    ? `bg-accent text-foreground ${session.id === activeSessionId ? 'font-medium' : 'font-normal'}`
+                    : 'font-normal text-muted-foreground'
                 }`}
               >
                 <span className="min-w-0 flex-1 truncate">{session.title || '未命名对话'}</span>
-                <span className="shrink-0 text-xs">{session.message_count} 条</span>
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

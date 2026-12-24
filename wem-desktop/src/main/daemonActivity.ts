@@ -8,11 +8,7 @@
  * 「没有活」，由调用方按超时路径处理（warn 后收走），不许卡死在这里。
  */
 
-/** 与协议里的 DaemonActivity 一一对应；只声明用得到的两个字段（生成产物在渲染进程目录下，主进程的 tsconfig 不含它） */
-export interface DaemonActivity {
-  running_sessions: number
-  running_tasks: number
-}
+import type { DaemonActivityView } from '../renderer/src/api/generated/DaemonActivityView.ts'
 
 /** 一次查询的超时：回环请求，连不上会立刻失败，这个上限只防「连上了不回话」 */
 const QUERY_TIMEOUT_MS = 2000
@@ -23,11 +19,11 @@ const IDLE_POLL_MS = 500
  * 问一次 daemon：现在有几个会话、几个后台任务在跑。
  * 连不上、握手失败、应答不成形都返回 null（判断不了）。
  */
-export function readDaemonActivity(port: number, timeoutMs = QUERY_TIMEOUT_MS): Promise<DaemonActivity | null> {
+export function readDaemonActivity(port: number, timeoutMs = QUERY_TIMEOUT_MS): Promise<DaemonActivityView | null> {
   return new Promise((resolve) => {
     let settled = false
     let socket: WebSocket
-    const finish = (activity: DaemonActivity | null): void => {
+    const finish = (activity: DaemonActivityView | null): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -54,7 +50,7 @@ export function readDaemonActivity(port: number, timeoutMs = QUERY_TIMEOUT_MS): 
 }
 
 /** 从应答里取两个数；形状不对就是 null（不猜） */
-function readActivityResponse(raw: string): DaemonActivity | null {
+function readActivityResponse(raw: string): DaemonActivityView | null {
   try {
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null || !('result' in parsed)) return null
@@ -77,7 +73,7 @@ function readActivityResponse(raw: string): DaemonActivity | null {
  * 退出流程不能因为查不到状态就无限等下去。
  */
 export async function waitForIdle(
-  read: () => Promise<DaemonActivity | null>,
+  read: () => Promise<DaemonActivityView | null>,
   timeoutMs: number,
   pollMs = IDLE_POLL_MS,
 ): Promise<boolean> {

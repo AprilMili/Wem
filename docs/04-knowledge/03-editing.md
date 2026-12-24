@@ -58,21 +58,24 @@ Wem 自己的界面每一步都带。直接调接口时可以不带。给 AI 用
 
 ## 五、接口
 
-三组方法加一组资源，共二十一个。带 `workspace` 的是工作空间里的文档、块和资源，值是打开工作空间时 Wem 给的句柄；工作空间的四个方法带的是一个文件夹的路径，单文件的两个方法带的是一个 `.wemd` 的路径，最后两个只做换算，不碰文档，不带。
+四组方法加一组资源，共二十四个。带 `workspace` 的是工作空间里的文档、文件夹、块和资源，还有 `workspaces.close`，值是打开工作空间时 Wem 给的句柄；工作空间的初始化、打开和发现带的是一个文件夹的路径，`workspaces.list` 不带，单文件的两个方法带的是一个 `.wemd` 的路径，最后两个只做换算，不碰文档，不带。
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
 | `workspaces.init` | `path`，一个文件夹 | 初始化它，返回 `{ "workspace": { "id", "root", "name" } }` |
 | `workspaces.open` | `path`，一个已经初始化过的文件夹 | `{ "workspace": { "id", "root", "name" } }`，没初始化回 `-32004` |
 | `workspaces.list` | 无 | `{ "workspaces": [...] }`，按路径排 |
-| `workspaces.discover` | `path`，一个文件夹 | `{ "workspaces": [{ "path", "name" }] }`，树里找到的全部带 `.wem` 的子文件夹，按路径排 |
-| `documents.list` | `workspace` | `{ "documents": [{ "doc_id", "title", "folder", "path" }] }`，按路径排 |
+| `workspaces.discover` | `path`，一个文件夹 | `{ "workspaces": [{ "path", "name" }] }`，树里找到的全部带 `.wem` 的子文件夹，根自己不算，按路径排 |
+| `workspaces.close` | `workspace`，句柄 | `{}`；停监听、关索引，打开记录里也去掉；句柄对不上回 `-32001` |
+| `documents.list` | `workspace` | `{ "documents": [{ "doc_id", "title", "folder", "path" }], "folders": [{ "path" }] }`，按路径排；`folders` 含空文件夹 |
 | `documents.get` | `workspace`，`doc_id` | 新的树 |
 | `documents.create` | `workspace`，`title`，`folder` 可省 | 新的树 |
-| `documents.rename` | `workspace`，`doc_id`，`title`，`version` 可省 | 新的树 |
+| `documents.rename` | `workspace`，`doc_id`，`title`，`version` 可省，`folder` 可省 | 新的树；带 `folder` 时移到那个已存在的文件夹，目标里已有同名的文档回 `-32602`、不自动加 `(2)` |
 | `documents.open_file` | `path`，一个 `.wemd` 文件 | 新的树；不在知识库里的文档按路径打开，不查索引；在某个打开着的知识库根里回 `-32602` |
 | `documents.save_file` | `path`，`document`，`version` | 新的树；存回原文件，版本对不上回 `-32002`；`version` 必带，缺了回 `-32602` |
 | `documents.collect` | `workspace`，`folder` 可省，`path`，一个 `.wemd` 文件 | 新的树；把文件移进文件夹，索引立刻收进来；已在知识库里、树不合规则、块 ID 撞了回 `-32602`，那时源文件不动 |
+| `folders.create` | `workspace`，`path` | `{}`；在知识库根下建文件夹，多级路径的父目录一起建；路径不合法或文件夹已经在回 `-32602` |
+| `folders.delete` | `workspace`，`path` | `{}`；只删空文件夹；不存在回 `-32001`，非空、目标为根或 `.wem`、路径不合法回 `-32602` |
 | `blocks.insert` | `workspace`，`doc_id`，`block`，`at` 可省，`version` 可省 | 新的树 |
 | `blocks.insert_many` | `workspace`，`doc_id`，`blocks`，`at` 可省，`version` 可省 | 新的树；整批按顺序连续排在同一个位置，一次存盘、一次进索引 |
 | `blocks.update` | `workspace`，`doc_id`，`block_id`，`change`，`version` 可省 | 新的树 |
@@ -85,6 +88,8 @@ Wem 自己的界面每一步都带。直接调接口时可以不带。给 AI 用
 | `blocks.from_markdown` | `markdown` | `{ "blocks": [...] }`，块序列，ID 都是新的 |
 
 「新的树」是整棵块树加版本号。每个改动都把它交回来，调用方不用自己算改动落在了哪里。
+
+`documents.rename` 的 `folder` 可选：给了就把文档移到那个文件夹，空串是根；目标文件夹必须已经存在，目标里已经有同名的文档就回 `-32602`，不自动加 `(2)`，由你决定怎么办。不给就留在原文件夹，只改标题。
 
 往一篇文档里插一段，请求是：
 
@@ -102,16 +107,16 @@ Wem 自己的界面每一步都带。直接调接口时可以不带。给 AI 用
 
 `at` 省略就是放到最外层的末尾。块的 ID 由调用方给，Wem 只查它非空、这一篇里没有重复。`blocks.insert_many` 一次插一批块：`blocks` 里每一项连着它的子树，按数组顺序紧接着排在 `at` 说的那一个位置；整批一次校验、一次存盘、一次重建索引，回一版新的树。空数组回 `-32602`。`data` 是文件的字节按 base64 写成的字符串。
 
-初始化一个文件夹，Wem 在里面建 `.wem` 和索引，交回一个句柄。这个文件夹已经打开着，交回原来的句柄。关掉一个工作空间只是不再打开它，文件夹不动。
+初始化一个文件夹，Wem 在里面建 `.wem` 和索引，交回一个句柄。这个文件夹已经打开着，交回原来的句柄。关掉一个工作空间：停监听、关索引，打开记录里去掉它，文件夹一个字节不动。
 
 出错时错误码分五种：
 
 | 情况 | 错误码 |
 |---|---|
-| 文档不在工作空间里，或者句柄、文件路径对不上 | -32001 |
+| 文档不在工作空间里，或者句柄、文件路径、移动的目标文件夹对不上 | -32001 |
 | 版本旧了 | -32002 |
-| 块、父块或锚点找不到，操作或树不合规则，文件夹不合法，要打开的位置不存在 | -32602 |
-| 读不了文件夹，包打不开，建不了 `.wem`，索引出错，两篇文档用了同一个块 ID | -32603 |
+| 块、父块或锚点找不到，操作或树不合规则，文件夹不合法、已经存在或不是空的，移动时目标里已经有同名的文档，要打开的位置不存在 | -32602 |
+| 读不了文件夹，建不了或删不了文件夹，包打不开，建不了 `.wem`，索引出错，两篇文档用了同一个块 ID | -32603 |
 | 方法名没有 | -32601 |
 
 找不到文档是 -32001。找不到块是 -32602，它算参数给错了。界面凭 -32002 决定重新读一遍，不是当成失败放弃。

@@ -13,6 +13,7 @@ import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { Menu as MenuIcon, Sparkles } from 'lucide-react'
 import { wemBridge } from '@/api/wemBridge'
 import type { WindowState } from '@/api/wemBridge'
+import { Button } from '@/components/ui/button'
 
 /** 还没从主进程读到状态时按最普通的窗口画，读到了立刻换 */
 const UNKNOWN_STATE: WindowState = { maximized: false, fullScreen: false, systemControlsInset: 0 }
@@ -86,7 +87,7 @@ export function TitleBar() {
           if (fullScreen) setRevealed(false)
         }}
         style={{ paddingLeft: fullScreen ? 0 : state.systemControlsInset }}
-        className={`app-drag flex h-9 items-center border-b border-border-subtle bg-surface-2 text-muted-foreground select-none transition-transform duration-200 ${
+        className={`app-drag flex h-9 items-center bg-surface text-muted-foreground select-none transition-transform duration-(--motion-slow) ${
           fullScreen && !revealed ? '-translate-y-full' : ''
         }`}
       >
@@ -95,16 +96,16 @@ export function TitleBar() {
           <span className="text-xs">Wem</span>
         </div>
         {!isMac && (
-          <button
+          <Button
+            variant="ghost"
+            size="icon-xs"
             title="菜单"
             aria-label="菜单"
             onClick={(event) => void openMenu(event.currentTarget)}
-            className={`app-no-drag flex h-6 w-7 shrink-0 items-center justify-center rounded cursor-pointer ${
-              menuOpen ? 'bg-accent text-foreground' : 'hover:bg-accent/40 hover:text-foreground'
-            }`}
+            className={`app-no-drag shrink-0 ${menuOpen ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
           >
-            <MenuIcon className="h-3.5 w-3.5" />
-          </button>
+            <MenuIcon className="size-3.5" />
+          </Button>
         )}
         <div className="flex-1" />
         {!isMac && (
@@ -145,8 +146,8 @@ function CaptionButton({
       title={label}
       aria-label={label}
       onClick={onClick}
-      className={`flex h-full w-[46px] items-center justify-center cursor-pointer ${
-        close ? 'hover:bg-[#c42b1c] hover:text-white' : 'hover:bg-accent/60 hover:text-foreground'
+      className={`flex h-full w-12 cursor-pointer items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 ${
+        close ? 'hover:bg-danger hover:text-danger-foreground' : 'hover:bg-accent/60 hover:text-foreground'
       }`}
     >
       {children}

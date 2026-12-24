@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use wem_protocol::wire::knowledge::{
     DocumentList, DocumentsCollectParams, DocumentsOpenFileParams, DocumentsSaveFileParams,
+    FolderSummary,
 };
 
 use crate::api::error::AppError;
@@ -50,21 +51,32 @@ struct RenameDocumentParams {
     title: String,
     #[serde(default)]
     version: Option<String>,
+    /// 移到哪个文件夹，相对工作空间根；空串是根。不给就留在原文件夹。
+    #[serde(default)]
+    folder: Option<String>,
 }
 
 pub(crate) async fn list(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: WorkspaceParams = decode(params)?;
     let knowledge = knowledge.clone();
-    let documents = crate::api::blocking(move || {
-        knowledge
+    let (documents, folders) = crate::api::blocking(move || {
+        let documents = knowledge
             .list_documents(&p.workspace)
-            .map_err(AppError::from)
+            .map_err(AppError::from)?;
+        let folders = knowledge
+            .list_folders(&p.workspace)
+            .map_err(AppError::from)?;
+        Ok::<_, AppError>((documents, folders))
     })
     .await?;
     to_value(DocumentList {
         documents: documents
             .into_iter()
             .map(outbound::document_summary_view)
+            .collect(),
+        folders: folders
+            .into_iter()
+            .map(|path| FolderSummary { path })
             .collect(),
     })
 }
@@ -144,13 +156,20 @@ pub(crate) async fn create(params: &Value, knowledge: &Arc<Knowledge>) -> Result
     to_value(outbound::document_snapshot_view(snapshot))
 }
 
-/// documents.rename：改标题，文件名跟着走，文档 ID 不变
+/// documents.rename：改标题，文件名跟着走；带 folder 时把文档挪进那个已经存在的
+/// 文件夹，文档 ID 不变
 pub(crate) async fn rename(params: &Value, knowledge: &Arc<Knowledge>) -> Result<Value, AppError> {
     let p: RenameDocumentParams = decode(params)?;
     let knowledge = knowledge.clone();
     let snapshot = crate::api::blocking(move || {
         knowledge
-            .rename_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.title)
+            .rename_document(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                &p.title,
+                p.folder.as_deref(),
+            )
             .map_err(AppError::from)
     })
     .await?;
@@ -165,7 +184,7 @@ mod tests {
     use wem_knowledge::wemd::{Package, parse};
 
     use super::*;
-    use crate::api::methods::blocks;
+    use crate::api::methods::{blocks, folders};
     use crate::knowledge::KnowledgeEvent;
     use crate::tests::{Fixture, insert_block, new_document, paragraph};
 
@@ -296,6 +315,191 @@ mod tests {
             .filter(|event| matches!(event, KnowledgeEvent::Changed { .. }))
             .count();
         assert_eq!(changed, 3, "新建、改名、插入各一条");
+    }
+
+    /// 带 folder 的改名是换文件夹：目标文件夹必须已有，标题不变时文件名只换目录；
+    /// 清单和索引立刻指向新位置，并广播一条 Changed；不给 folder 就留在原文件夹
+    #[tokio::test]
+    async fn a_document_can_be_moved_into_an_existing_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        folders::create(
+            &fixture.with_workspace(json!({ "path": "资料/读书" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        let doc = new_document(&fixture, "笔记").await;
+        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
+        let mut events = fixture.knowledge.subscribe();
+
+        let moved = rename(
+            &fixture.with_workspace(json!({
+                "doc_id": doc_id,
+                "title": "笔记",
+                "folder": "资料/读书",
+            })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved, doc, "标题没变，交回的还是那一版");
+        assert!(root.path().join("资料/读书/笔记.wemd").is_file());
+        assert!(!root.path().join("笔记.wemd").exists(), "旧文件挪走了");
+        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["documents"],
+            json!([{
+                "doc_id": doc_id,
+                "title": "笔记",
+                "folder": "资料/读书",
+                "path": "资料/读书/笔记.wemd",
+            }])
+        );
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("移动文档要发变更通知")
+            .unwrap();
+        assert!(
+            matches!(event, KnowledgeEvent::Changed { ref workspace, doc_id: ref moved_id }
+                if workspace == &fixture.workspace && moved_id == &doc_id),
+            "{event:?}"
+        );
+
+        // 空串是根
+        let home = rename(
+            &fixture.with_workspace(json!({
+                "doc_id": doc_id,
+                "title": "笔记",
+                "folder": "",
+            })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(home, doc);
+        assert!(root.path().join("笔记.wemd").is_file());
+        assert_eq!(
+            list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+                .await
+                .unwrap()["documents"][0]["path"],
+            "笔记.wemd"
+        );
+
+        // 不带 folder 的老调用：留在原文件夹，只改标题
+        let renamed = rename(
+            &fixture.with_workspace(json!({ "doc_id": doc_id, "title": "笔记二" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_eq!(renamed["document"]["title"], "笔记二");
+        assert!(root.path().join("笔记二.wemd").is_file());
+    }
+
+    /// 换文件夹被拒的几种：版本旧回 -32002，目标文件夹不存在回 -32001，路径不合法和
+    /// 撞名回 -32602；被拒时源文件不动，不替用户建文件夹，也不自动加 (2)
+    #[tokio::test]
+    async fn moving_a_document_refuses_bad_targets_and_leaves_the_file_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(root.path());
+        folders::create(
+            &fixture.with_workspace(json!({ "path": "资料" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        let doc = new_document(&fixture, "笔记").await;
+        let doc_id = doc["document"]["id"].as_str().unwrap().to_string();
+        let before = std::fs::read(root.path().join("笔记.wemd")).unwrap();
+
+        let stale = rename(
+            &fixture.with_workspace(json!({
+                "doc_id": doc_id,
+                "title": "笔记",
+                "version": "旧版本",
+                "folder": "资料",
+            })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(stale, AppError::VersionConflict(_)), "{stale}");
+        assert_eq!(stale.to_string(), format!("文档 {doc_id} 有了新版本"));
+        assert!(root.path().join("笔记.wemd").is_file());
+
+        let missing = rename(
+            &fixture.with_workspace(json!({
+                "doc_id": doc_id,
+                "title": "笔记",
+                "folder": "没有这个文件夹",
+            })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing, AppError::NotFound(_)), "{missing}");
+        assert!(missing.to_string().contains("没有这个文件夹"), "{missing}");
+        assert!(
+            !root.path().join("没有这个文件夹").exists(),
+            "不替用户建文件夹"
+        );
+
+        for bad in ["..", ".", ".隐藏", "资料/./读书"] {
+            let error = rename(
+                &fixture.with_workspace(json!({
+                    "doc_id": doc_id,
+                    "title": "笔记",
+                    "folder": bad,
+                })),
+                &fixture.knowledge,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(error, AppError::BadRequest(_)), "{bad}: {error}");
+        }
+
+        // 目标里已经有同名的另一篇：拒绝、不自动加 (2)，源和目标都不动
+        let other = create(
+            &fixture.with_workspace(json!({ "title": "笔记", "folder": "资料" })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap();
+        assert_ne!(other["document"]["id"], doc_id.as_str());
+        let taken = rename(
+            &fixture.with_workspace(json!({
+                "doc_id": doc_id,
+                "title": "笔记",
+                "folder": "资料",
+            })),
+            &fixture.knowledge,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(taken, AppError::BadRequest(_)), "{taken}");
+        assert_eq!(taken.to_string(), "文件夹 资料 里已经有同名的文档了");
+        assert!(
+            !root.path().join("资料/笔记 (2).wemd").exists(),
+            "不自动加 (2)"
+        );
+        assert_eq!(
+            std::fs::read(root.path().join("笔记.wemd")).unwrap(),
+            before,
+            "被拒的移动没碰源文件"
+        );
+        let listed = list(&fixture.with_workspace(json!({})), &fixture.knowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["documents"],
+            json!([
+                { "doc_id": doc_id, "title": "笔记", "folder": "", "path": "笔记.wemd" },
+                { "doc_id": other["document"]["id"], "title": "笔记", "folder": "资料", "path": "资料/笔记.wemd" },
+            ])
+        );
     }
 
     #[tokio::test]

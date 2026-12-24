@@ -9,7 +9,6 @@ import { Copy, FileImage } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
-import 'highlight.js/styles/github-dark.css'
 import { BlockActionLayer, type BlockAction as BlockLayerAction } from '@/components/block/BlockActionLayer'
 import { BlockThemeProvider, type BlockTheme } from '@/components/block/BlockTheme'
 import { BlockTreeView, type BlockDecorator } from '@/components/block/BlockTreeView'
@@ -30,7 +29,8 @@ export type BlockMode = 'markdown' | 'blocks' | 'plain' | 'mono'
 
 const Prose = memo(function Prose({ text }: { text: string }) {
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 prose-pre:bg-muted prose-pre:rounded-md prose-code:text-xs prose-p:my-2">
+    // 不用 typography 插件的 prose：这份工程没接 @plugin，那些类名是空的，段落之间会没有缝
+    <div className="text-base leading-relaxed [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_p]:my-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-code-bg [&_pre]:p-3 [&_code]:font-mono [&_code]:text-xs [&_a]:text-primary [&_a]:underline">
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
         {text}
       </ReactMarkdown>
@@ -38,7 +38,8 @@ const Prose = memo(function Prose({ text }: { text: string }) {
   )
 })
 
-const STATIC_FEATURES = { editing: false, streaming: false }
+/** 对话里的块一律只读（可编辑的实现只在笔记编辑器里） */
+const STATIC_FEATURES = { editing: false }
 /** 一句提示停留的时间 */
 const NOTICE_MS = 2500
 
@@ -179,7 +180,7 @@ const Blocks = memo(function Blocks({ text }: { text: string }) {
       {notice && (
         <div
           role="status"
-          className="fixed bottom-6 left-1/2 z-[9999] -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-1.5 text-xs text-popover-foreground shadow-md"
+          className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-md border border-border-subtle bg-surface-raised px-3 py-1.5 text-xs text-foreground shadow-md"
         >
           {notice}
         </div>
@@ -199,7 +200,7 @@ async function copyMarkdown(block: BlockNodeView, notify: (message: string) => v
 }
 
 const Plain = memo(function Plain({ text }: { text: string }) {
-  return <p className="text-sm text-foreground/90 whitespace-pre-wrap leading-relaxed">{text}</p>
+  return <p className="text-base text-foreground whitespace-pre-wrap leading-relaxed">{text}</p>
 })
 
 const Mono = memo(function Mono({ text }: { text: string }) {
@@ -211,12 +212,12 @@ const ImageBlock = memo(function ImageBlock({ path }: { path: string }) {
   const name = path.split(/[\\/]/).pop() || path
   return (
     <div
-      className="inline-flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2 py-1 text-xs text-muted-foreground"
+      className="inline-flex items-center gap-2 rounded-md bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
       title={path}
     >
       <FileImage className="h-3 w-3 shrink-0" />
-      <span className="max-w-[220px] truncate">{name}</span>
-      <span className="shrink-0 text-muted-foreground/60">图片</span>
+      <span className="max-w-56 truncate">{name}</span>
+      <span className="shrink-0 text-muted-foreground">图片</span>
     </div>
   )
 })
@@ -224,8 +225,8 @@ const ImageBlock = memo(function ImageBlock({ path }: { path: string }) {
 /** 不认识的块：摊出原始 JSON，宁可难看也不静默少一段 */
 const RawBlock = memo(function RawBlock({ blockType, json }: { blockType: string; json: string }) {
   return (
-    <div className="rounded-md border border-border/60 bg-muted/20 px-2 py-1">
-      <div className="text-xs text-muted-foreground/70">{blockType}（本版本不认识的块）</div>
+    <div className="rounded-md bg-muted/40 px-2 py-1">
+      <div className="text-xs text-muted-foreground">{blockType}（本版本不认识的块）</div>
       <div className="text-xs font-mono whitespace-pre-wrap break-all text-muted-foreground">
         {json.length > 2000 ? json.slice(0, 2000) + '…' : json}
       </div>

@@ -372,6 +372,22 @@ test('侧边栏坏字段各回各的默认，不连累窗口区', () => {
   assert.deepEqual(restored.pane, layout.pane)
 })
 
+test('标签表里的键与标签自己的 id 对不上（手改坏的配置）时丢弃这个标签，不留下关不掉的标签', () => {
+  const raw = JSON.stringify({
+    pane: {
+      nodes: { 'pane-1': { id: 'pane-1', tabs: ['a', 'b'], activeTabId: 'a' } },
+      rootId: 'pane-1',
+      activePaneId: 'pane-1',
+      // a 那一条的 id 写成了别的：窗格引的是 a，表里的对象却叫 z
+      tabs: { a: { id: 'z', kind: 'code', title: 'a', filePath: 'a' }, b: code('b') },
+    },
+  })
+  const doc = deserializeLayout(raw)
+  assert.deepEqual(pane(doc.pane, 'pane-1').tabs, ['b'], '键与 id 不一致的标签不算数')
+  assert.equal(activeTab(doc.pane)?.id, 'b', '激活位回落到还在的那个标签')
+  assertInvariants(doc.pane)
+})
+
 test('对话标签：一条会话一个标签 id；空白对话每次一个新 id；标签绑上会话只填 sessionId 与标题，id 不动', () => {
   assert.equal(chatTabId('s1'), 'chat:s1')
   const tab = chatTabFor({ id: 's1', title: '' })

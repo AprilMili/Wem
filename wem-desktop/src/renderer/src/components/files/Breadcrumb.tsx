@@ -9,6 +9,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { fileBaseName, joinSegments, relativeSegments } from '@/lib/paths'
 import { useFolderStore } from '@/stores/folderStore'
+import { Button } from '@/components/ui/button'
 
 export function Breadcrumb({ folder, filePath }: { folder: string | null; filePath: string }) {
   const segments = folder === null ? null : relativeSegments(folder, filePath)
@@ -43,7 +44,7 @@ export function Breadcrumb({ folder, filePath }: { folder: string | null; filePa
       {hiddenCount > 0 && (
         <>
           <span
-            className="shrink-0 px-1 text-muted-foreground/70"
+            className="shrink-0 px-1 text-muted-foreground"
             title={directories.slice(0, hiddenCount).join(' › ')}
           >
             …
@@ -56,15 +57,18 @@ export function Breadcrumb({ folder, filePath }: { folder: string | null; filePa
         const absolute = folder === null ? null : joinSegments(folder, directories.slice(0, hiddenCount + index + 1))
         return (
           <Fragment key={absolute ?? directory}>
-            <button
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
               onClick={() => {
                 if (absolute !== null) useFolderStore.getState().setDir(absolute)
               }}
               title={absolute === null ? undefined : `${absolute}（点一下把工作台的文件夹换成它）`}
-              className="shrink-0 cursor-pointer rounded px-1 text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+              className="h-auto shrink-0 rounded-sm px-1 py-0 text-xs font-normal text-muted-foreground"
             >
               {directory}
-            </button>
+            </Button>
             <Chevron />
           </Fragment>
         )
@@ -75,5 +79,5 @@ export function Breadcrumb({ folder, filePath }: { folder: string | null; filePa
 }
 
 function Chevron() {
-  return <span className="shrink-0 px-1 text-muted-foreground/60">›</span>
+  return <span className="shrink-0 px-1 text-muted-foreground">›</span>
 }

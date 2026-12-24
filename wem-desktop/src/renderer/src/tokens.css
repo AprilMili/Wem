@@ -1,121 +1,121 @@
 /*
- * Wem Design Tokens — Notion-inspired
+ * Wem 内置主题 wem —— 颜色 31 个角色，亮暗成对；另有圆角、阴影、动效、字体这些随主题变的值。
  *
- * 特征：暖灰调、极淡边框、柔和对比、内容优先。
- * 亮色 → :root，暗色 → .dark。
- *
- * 这里只放随主题变的值：颜色（三层背景 surface-1/2/3、两类边框）与滚动条色。
- * 不随主题变的那几样（字号、圆角、阴影、过渡时长）定在 index.css 的 @theme 里，Tailwind 的工具类从那里取。
+ * 亮色在 :root，暗色在 :root[data-mode="dark"]；切换到哪一半由 data-mode 属性决定（applyTheme）。
+ * 数值与 docs/06-clients/desktop/09-标签页与主题设计.md 的 token 全表一致：
+ * 浅色是暖纸上的暖墨，暗色是暖黑上的纸白；层级靠表面明度差，边框只在必须看清的边界上。
+ * 不随主题变的东西（字号）定在 index.css 的 @theme inline 里。
  * 间距不设令牌：一律 4 的倍数，直接用 Tailwind 的 4px 刻度。
  */
 
 :root {
   color-scheme: light;
 
-  /* 三层背景：1 是内容区，2 是侧栏/活动栏/标签栏这类外壳，3 是浮在内容上的卡片与弹层 */
-  --surface-1: oklch(0.995 0.002 90);
-  --surface-2: oklch(0.972 0.003 90);
-  --surface-3: oklch(1 0 0);
+  /* 表面 3：内容区 / 外壳 / 浮层 */
+  --background: oklch(0.985 0.004 75);
+  --surface: oklch(0.955 0.006 75);
+  --surface-raised: oklch(1 0 0);
 
-  --background: var(--surface-1);
-  --foreground: oklch(0.185 0.015 55);
+  /* 文字 3：正文 / 次要 / 弱（占位符、角标、次要图标） */
+  --foreground: oklch(0.22 0.012 65);
+  --muted-foreground: oklch(0.43 0.012 65);
+  --subtle-foreground: oklch(0.53 0.01 65);
 
-  --card: var(--surface-3);
-  --card-foreground: oklch(0.185 0.015 55);
+  /* 操作 4：主操作底与字、弱底、悬停与选中底 */
+  --primary: oklch(0.235 0.012 65);
+  --primary-foreground: oklch(0.985 0.003 80);
+  --muted: oklch(0.93 0.006 75);
+  --accent: oklch(0.905 0.008 72);
 
-  --popover: var(--surface-3);
-  --popover-foreground: oklch(0.185 0.015 55);
+  /* 状态 4：红只有 danger 与压在它上面的 danger-foreground */
+  --success: oklch(0.46 0.1 152);
+  --warning: oklch(0.47 0.09 70);
+  --danger: oklch(0.47 0.15 27);
+  --danger-foreground: oklch(0.985 0.003 80);
 
-  --primary: oklch(0.235 0.015 55);
-  --primary-foreground: oklch(0.98 0.005 90);
+  /* 线、焦点、选区、遮罩 5 */
+  --border: oklch(0.81 0.008 75);
+  --border-subtle: oklch(0.905 0.006 75);
+  --ring: oklch(0.6 0.012 65);
+  --selection: oklch(0.35 0.012 65 / 0.18);
+  --overlay: oklch(0.2 0.012 65 / 0.32);
 
-  --secondary: oklch(0.955 0.008 85);
-  --secondary-foreground: oklch(0.235 0.015 55);
+  /* 代码底与九类语法色 */
+  --code-bg: oklch(0.95 0.006 75);
+  --syntax-keyword: oklch(0.42 0.13 285);
+  --syntax-string: oklch(0.45 0.09 145);
+  --syntax-number: oklch(0.47 0.1 65);
+  --syntax-comment: oklch(0.5 0.008 70);
+  --syntax-variable: oklch(0.42 0.09 250);
+  --syntax-type: oklch(0.44 0.08 195);
+  --syntax-property: oklch(0.45 0.1 25);
+  --syntax-operator: oklch(0.38 0.008 65);
+  --syntax-meta: oklch(0.45 0.1 330);
 
-  --muted: oklch(0.96 0.006 85);
-  --muted-foreground: oklch(0.52 0.012 55);
+  /* 滚动条 2：默认半透明，悬停才显出来 */
+  --scrollbar-thumb: oklch(0.35 0.01 65 / 0.18);
+  --scrollbar-thumb-hover: oklch(0.35 0.01 65 / 0.32);
 
-  --accent: oklch(0.952 0.01 85);
-  --accent-foreground: oklch(0.235 0.015 55);
+  /* 圆角 3 档（主题只给一个 radius，派生 sm = radius - 2、md = lg = radius） */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
 
-  --destructive: oklch(0.58 0.2 25);
+  /* 阴影 2 级：sm 给浮在页面上的轻层（标签、药丸），md 给弹层 */
+  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.08), 0 1px 3px oklch(0 0 0 / 0.05);
+  --shadow-md: 0 4px 16px oklch(0 0 0 / 0.12), 0 2px 4px oklch(0 0 0 / 0.06);
 
-  /* border 画输入框与需要看清的边界；border-subtle 画分隔线（不要纯黑，比背景只深一点） */
-  --border: oklch(0.925 0.005 85);
-  --border-subtle: oklch(0.945 0.004 90);
-  --input: oklch(0.925 0.005 85);
-  --ring: oklch(0.72 0.012 55);
+  /* 动效 2 档时长：反馈 120ms、开合 200ms；曲线统一 ease-in-out */
+  --motion-fast: 120ms;
+  --motion-slow: 200ms;
 
-  --chart-1: oklch(0.72 0.1 200);
-  --chart-2: oklch(0.62 0.12 280);
-  --chart-3: oklch(0.65 0.14 30);
-  --chart-4: oklch(0.6 0.1 150);
-  --chart-5: oklch(0.55 0.08 340);
-
-  /* 滚动条：默认半透明，悬停才显出来 */
-  --scrollbar-thumb: rgb(0 0 0 / 0.12);
-  --scrollbar-thumb-hover: rgb(0 0 0 / 0.3);
-
-  --sidebar: oklch(0.972 0 0);
-  --sidebar-foreground: oklch(0.185 0 0);
-  --sidebar-primary: oklch(0.235 0 0);
-  --sidebar-primary-foreground: oklch(0.98 0 0);
-  --sidebar-accent: oklch(0.945 0 0);
-  --sidebar-accent-foreground: oklch(0.235 0 0);
-  --sidebar-border: oklch(0.912 0 0);
-  --sidebar-ring: oklch(0.72 0 0);
+  /* 字体：三支随构建产物打包的本地字体（离线可用），中文落到思源黑体 */
+  --font-sans: 'Geist Variable', 'Noto Sans SC Variable', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
 }
 
-.dark {
+:root[data-mode='dark'] {
   color-scheme: dark;
 
-  --surface-1: oklch(0.155 0.012 55);
-  --surface-2: oklch(0.135 0.012 55);
-  --surface-3: oklch(0.185 0.012 55);
+  --background: oklch(0.19 0.008 70);
+  --surface: oklch(0.16 0.008 70);
+  --surface-raised: oklch(0.285 0.009 70);
 
-  --background: var(--surface-1);
-  --foreground: oklch(0.92 0.008 85);
+  --foreground: oklch(0.93 0.006 75);
+  --muted-foreground: oklch(0.76 0.008 75);
+  --subtle-foreground: oklch(0.66 0.008 75);
 
-  --card: var(--surface-3);
-  --card-foreground: oklch(0.92 0.008 85);
+  --primary: oklch(0.92 0.006 75);
+  --primary-foreground: oklch(0.2 0.01 70);
+  --muted: oklch(0.245 0.009 70);
+  --accent: oklch(0.32 0.009 70);
 
-  --popover: var(--surface-3);
-  --popover-foreground: oklch(0.92 0.008 85);
+  --success: oklch(0.78 0.1 152);
+  --warning: oklch(0.8 0.09 80);
+  --danger: oklch(0.73 0.12 27);
+  --danger-foreground: oklch(0.18 0.01 70);
 
-  --primary: oklch(0.92 0.008 85);
-  --primary-foreground: oklch(0.185 0.012 55);
+  --border: oklch(0.415 0.008 70);
+  --border-subtle: oklch(0.34 0.008 70);
+  --ring: oklch(0.63 0.01 75);
+  --selection: oklch(0.92 0.006 75 / 0.22);
+  --overlay: oklch(0.05 0.004 70 / 0.64);
 
-  --secondary: oklch(0.235 0.012 55);
-  --secondary-foreground: oklch(0.92 0.008 85);
+  --code-bg: oklch(0.23 0.008 70);
+  --syntax-keyword: oklch(0.78 0.1 285);
+  --syntax-string: oklch(0.78 0.09 145);
+  --syntax-number: oklch(0.81 0.09 70);
+  --syntax-comment: oklch(0.65 0.008 70);
+  --syntax-variable: oklch(0.78 0.07 250);
+  --syntax-type: oklch(0.79 0.07 195);
+  --syntax-property: oklch(0.78 0.09 25);
+  --syntax-operator: oklch(0.85 0.006 75);
+  --syntax-meta: oklch(0.78 0.09 330);
 
-  --muted: oklch(0.235 0.012 55);
-  --muted-foreground: oklch(0.62 0.01 70);
+  --scrollbar-thumb: oklch(0.92 0.006 75 / 0.18);
+  --scrollbar-thumb-hover: oklch(0.92 0.006 75 / 0.34);
 
-  --accent: oklch(0.235 0.012 55);
-  --accent-foreground: oklch(0.92 0.008 85);
-
-  --destructive: oklch(0.68 0.16 25);
-
-  --border: oklch(0.28 0.008 55);
-  --border-subtle: oklch(0.24 0.008 55);
-  --input: oklch(0.28 0.008 55);
-  --ring: oklch(0.55 0.01 70);
-
-  --chart-1: oklch(0.72 0.1 200);
-  --chart-2: oklch(0.62 0.12 280);
-  --chart-3: oklch(0.65 0.14 30);
-  --chart-4: oklch(0.6 0.1 150);
-  --chart-5: oklch(0.55 0.08 340);
-
-  --scrollbar-thumb: rgb(255 255 255 / 0.12);
-  --scrollbar-thumb-hover: rgb(255 255 255 / 0.3);
-
-  --sidebar: oklch(0.135 0 0);
-  --sidebar-foreground: oklch(0.92 0 0);
-  --sidebar-primary: oklch(0.65 0.12 250);
-  --sidebar-primary-foreground: oklch(0.98 0.005 90);
-  --sidebar-accent: oklch(0.205 0 0);
-  --sidebar-accent-foreground: oklch(0.92 0 0);
-  --sidebar-border: oklch(0.255 0 0);
-  --sidebar-ring: oklch(0.55 0 0);
+  /* 暗色阴影压重：层级仍主要靠表面明度，影子只是让浮层离开底部 */
+  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.32), 0 1px 3px oklch(0 0 0 / 0.2);
+  --shadow-md: 0 8px 24px oklch(0 0 0 / 0.45), 0 2px 6px oklch(0 0 0 / 0.3);
 }

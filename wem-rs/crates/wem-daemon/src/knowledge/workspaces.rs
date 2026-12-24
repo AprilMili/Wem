@@ -10,6 +10,7 @@ use tokio::sync::broadcast;
 use wem_knowledge::workspace::{Workspace, WorkspaceError};
 use wem_protocol::wire::knowledge::WorkspaceInfoView;
 
+use super::UseCaseError;
 use super::knowledge_event::KnowledgeEvent;
 
 /// 事件通道能攒多少条。没有人在收的时候，攒满了就丢最旧的。
@@ -106,6 +107,36 @@ impl Knowledge {
         let info = self.open_inner(root)?;
         self.persist();
         Ok(info)
+    }
+
+    /// 关掉一个打开着的工作空间：从打开表里摘掉，停监听，等在手上的改动做完，
+    /// 索引连接随后随引用放手关掉；清单里同步去掉它，下次启动不再恢复。
+    ///
+    /// 同一个根的打开与关闭靠 opening 名额排队，不引入新的锁序。句柄对不上时和
+    /// 别的按句柄找的地方同一个说法，报找不到。
+    pub(crate) fn close(&self, handle: &str) -> Result<(), UseCaseError> {
+        let missing = || UseCaseError::NotFound(format!("没有打开句柄是 {handle} 的工作空间"));
+        let opened = self.opened(handle).ok_or_else(missing)?;
+        let root = opened.workspace.root().to_path_buf();
+        // 关闭期间同一个根的打开等到这里收拾完再扫、再进表，不会拿到正在拆的句柄
+        let _opening = self.begin_opening(&root);
+        let opened = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(handle)
+            .ok_or_else(missing)?;
+        // 先停监听：回调线程不再往里塞事件，弱引用任务也就扫不到这个工作空间
+        let watcher = opened
+            .watcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(watcher);
+        // 正在进行的 edit 或扫描拿着 gate：等它做完再返回，索引连接随后关掉
+        drop(opened.gate.lock().unwrap_or_else(PoisonError::into_inner));
+        self.persist();
+        Ok(())
     }
 
     /// 打开着的工作空间，按文件夹的路径排。
@@ -312,11 +343,13 @@ fn read_registry(path: &Path) -> Vec<PathBuf> {
 mod tests {
     use std::path::Path;
     use std::sync::{Arc, Barrier};
+    use std::time::Duration;
 
     use wem_knowledge::wemd::{Package, parse};
     use wem_knowledge::workspace::Workspace;
 
     use super::{Knowledge, WorkspaceManifest};
+    use crate::knowledge::KnowledgeEvent;
 
     /// 打开过的工作空间记在清单里：重启照着它再打开一遍。清单里的文件夹这会儿
     /// 打不开就记一条警告照常起，清单不动它，下次还在
@@ -459,5 +492,139 @@ mod tests {
                 .save(&folder.join(format!("文档{index}.wemd")))
                 .unwrap();
         }
+    }
+
+    /// 往文件夹里放一篇指定身份与标题的合法包
+    fn add_package(folder: &Path, name: &str, id: &str, title: &str) {
+        let text = format!(
+            "{{\"id\":\"{id}\",\"type\":\"doc\",\"title\":\"{title}\",\"children\":[\n  {{\"id\":\"{id}-p\",\"type\":\"paragraph\",\"content\":\"正文\"}}\n]}}\n"
+        );
+        Package::new(parse(&text).unwrap())
+            .save(&folder.join(name))
+            .unwrap();
+    }
+
+    /// 关闭：列表里没有它、句柄不再认、清单同步去掉、监听停掉；再打开是新句柄，
+    /// 关闭期间写进去的文档靠重新扫一遍收进来
+    #[tokio::test]
+    async fn closing_a_workspace_stops_its_watcher_and_reopening_scans_again() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("笔记");
+        std::fs::create_dir_all(&folder).unwrap();
+        Workspace::init(&folder).unwrap();
+        let registry = home.path().join("workspaces.json");
+        let knowledge = Knowledge::load(&registry);
+        let handle = knowledge.open(&folder).unwrap().id;
+        let mut events = knowledge.subscribe();
+
+        // 监听开着的时候：外面放进一篇文档，能收到变更
+        add_package(&folder, "一.wemd", "d-one", "一");
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("监听应发变更")
+            .unwrap();
+        assert!(
+            matches!(event, KnowledgeEvent::Changed { ref doc_id, .. } if doc_id == "d-one"),
+            "{event:?}"
+        );
+
+        knowledge.close(&handle).unwrap();
+        assert!(knowledge.list().is_empty(), "关掉后列表里没有它");
+        assert!(knowledge.opened(&handle).is_none(), "这个句柄不再认");
+        assert!(
+            knowledge.list_documents(&handle).is_err(),
+            "拿旧句柄列文档也找不到"
+        );
+        let manifest: WorkspaceManifest =
+            serde_json::from_str(&std::fs::read_to_string(&registry).unwrap()).unwrap();
+        assert!(
+            manifest.workspaces.is_empty(),
+            "清单里同步去掉，下次启动不再恢复"
+        );
+
+        // 监听停了：关掉之后再放一篇文档，不再有变更通知
+        add_package(&folder, "二.wemd", "d-two", "二");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(800), events.recv())
+                .await
+                .is_err(),
+            "关掉后外部改动不再发通知"
+        );
+
+        // 再打开同一个文件夹：新句柄，重新扫出关闭期间写进去的文档
+        let reopened = knowledge.open(&folder).unwrap();
+        assert_ne!(reopened.id, handle, "再打开是新句柄");
+        let mut paths: Vec<String> = knowledge
+            .list_documents(&reopened.id)
+            .unwrap()
+            .into_iter()
+            .map(|doc| doc.path)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, vec!["一.wemd", "二.wemd"], "再开就重新扫");
+
+        // 旧句柄在重新打开之后也还是找不到
+        let stale = knowledge.list_documents(&handle).unwrap_err();
+        assert!(
+            matches!(stale, crate::knowledge::UseCaseError::NotFound(_)),
+            "{stale}"
+        );
+    }
+
+    /// 同一个根同时关闭和重新打开：靠 opening 名额排队，不卡死，留下来或重新建的状态
+    /// 与清单一致，最终拿到的句柄能用
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn closing_and_reopening_the_same_folder_at_once_does_not_deadlock() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("笔记");
+        std::fs::create_dir_all(&folder).unwrap();
+        Workspace::init(&folder).unwrap();
+        add_packages(&folder, 8);
+        let registry = home.path().join("workspaces.json");
+        let knowledge = Knowledge::load(&registry);
+        let handle = knowledge.open(&folder).unwrap().id;
+        let barrier = Arc::new(Barrier::new(2));
+
+        let close = {
+            let knowledge = knowledge.clone();
+            let barrier = barrier.clone();
+            let handle = handle.clone();
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                knowledge.close(&handle)
+            })
+        };
+        let reopen = {
+            let knowledge = knowledge.clone();
+            let barrier = barrier.clone();
+            let folder = folder.clone();
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                knowledge.open(&folder)
+            })
+        };
+        let (closed, reopened) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(close, reopen)
+        })
+        .await
+        .expect("并发关闭和打开不该卡死");
+        closed.unwrap().expect("关闭应成功");
+        let reopened = reopened.unwrap().expect("打开应成功");
+
+        let listed = knowledge.list();
+        let manifest: WorkspaceManifest =
+            serde_json::from_str(&std::fs::read_to_string(&registry).unwrap()).unwrap();
+        assert_eq!(listed.len(), manifest.workspaces.len(), "打开表和清单一致");
+        if let Some(info) = listed.first() {
+            assert_eq!(info.root, reopened.root, "留下的就是重新打开的那个");
+        }
+        let handle_now = match listed.first() {
+            Some(info) => info.id.clone(),
+            None => knowledge.open(&folder).unwrap().id,
+        };
+        assert!(
+            knowledge.list_documents(&handle_now).is_ok(),
+            "最终拿到的句柄能用"
+        );
     }
 }

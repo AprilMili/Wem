@@ -7,6 +7,7 @@
  */
 
 import type { DaemonStatus } from './daemonStatus'
+import type { ThemeSetting } from './themeDocument'
 
 export const IPC_CHANNELS = {
   daemonStatus: 'daemon.status',
@@ -25,6 +26,9 @@ export const IPC_CHANNELS = {
   appEnsureDir: 'app.ensureDir',
   layoutRead: 'layout.read',
   layoutWrite: 'layout.write',
+  themeRead: 'theme.read',
+  themeWrite: 'theme.write',
+  themeBootstrap: 'theme.bootstrap',
 } as const
 
 /** 选文件/目录的参数：只要路径，不返回内容 */
@@ -83,5 +87,12 @@ export interface WemBridge {
   layout: {
     read(): Promise<string | null>
     write(json: string): Promise<void>
+  }
+  /** 主题与模式（存在 desktop-config.json，与布局同一份文件） */
+  theme: {
+    read(): Promise<ThemeSetting>
+    write(setting: ThemeSetting): Promise<void>
+    /** 首屏同步引导：页面 <head> 在首次绘制前调用，拿到当前主题与模式 */
+    bootstrap(): ThemeSetting
   }
 }

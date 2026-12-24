@@ -58,6 +58,29 @@ pub enum WorkspaceError {
         folder: String,
         reason: &'static str,
     },
+    #[error("文件夹 {path} 已经存在")]
+    FolderExists { path: String },
+    /// 换文件夹时目标位置已经有别的文件。不自动加序号：加不加、改成什么名字由用户决定
+    #[error("{place}里已经有同名的文档了")]
+    NameTaken { place: String },
+    #[error("工作空间里没有 {0} 这个文件夹")]
+    UnknownFolder(String),
+    #[error("文件夹 {path} 里有 {contents}，只能删空文件夹")]
+    FolderNotEmpty { path: String, contents: String },
+    #[error("工作空间的根目录不能当文件夹目标")]
+    FolderIsRoot,
+    #[error("建不了文件夹 {path}: {source}")]
+    FolderCreate {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("删不了文件夹 {path}: {source}")]
+    FolderRemove {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("改 {path} 失败: {source}")]
     Op {
         path: String,

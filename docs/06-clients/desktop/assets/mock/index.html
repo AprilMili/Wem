@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Wem 主题提案样张</title>
+    <link rel="stylesheet" href="../../../../../wem-desktop/node_modules/@fontsource-variable/geist/index.css" />
+    <link rel="stylesheet" href="../../../../../wem-desktop/node_modules/@fontsource-variable/noto-sans-sc/index.css" />
+    <link rel="stylesheet" href="../../../../../wem-desktop/node_modules/@fontsource-variable/jetbrains-mono/index.css" />
+    <link rel="stylesheet" href="tokens-proposal.css" />
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; }
+      body {
+        font-family: 'Geist Variable', 'Noto Sans SC Variable', 'Microsoft YaHei', sans-serif;
+        font-size: 14px;
+        line-height: 1.6;
+        letter-spacing: -0.01em;
+        color: var(--foreground);
+        background: var(--background);
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+      svg.icon { width: 16px; height: 16px; flex-shrink: 0; display: block; }
+      button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: default; }
+      .mono { font-family: 'JetBrains Mono Variable', ui-monospace, monospace; letter-spacing: 0; }
+
+      .app { width: 1440px; height: 900px; display: flex; flex-direction: column; overflow: hidden; background: var(--background); }
+
+      /* ─── 标题栏（surface，无下边框：与外壳同底） ─── */
+      .titlebar { height: 36px; flex: 0 0 36px; display: flex; align-items: center; background: var(--surface); color: var(--muted-foreground); }
+      .titlebar .brand { display: flex; align-items: center; gap: 8px; padding-left: 12px; padding-right: 4px; font-size: 12px; color: var(--foreground); }
+      .titlebar .brand .icon { width: 14px; height: 14px; color: var(--muted-foreground); }
+      .titlebar .menu-btn { width: 28px; height: 24px; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); }
+      .titlebar .menu-btn:hover { background: var(--accent); color: var(--foreground); }
+      .titlebar .menu-btn .icon { width: 14px; height: 14px; }
+      .titlebar .grow { flex: 1; }
+      .caption-btns { display: flex; align-self: stretch; }
+      .caption-btn { width: 46px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); }
+      .caption-btn:hover { background: var(--accent); color: var(--foreground); }
+      .caption-btn.close:hover { background: var(--danger); color: var(--danger-foreground); }
+
+      .body { flex: 1; min-height: 0; min-width: 0; display: flex; }
+
+      /* ─── 活动栏 ─── */
+      .rail { width: 48px; flex: 0 0 48px; background: var(--surface); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; }
+      .rail .spacer { flex: 1; }
+      .rail-btn { width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); transition: background var(--fast), color var(--fast); }
+      .rail-btn .icon { width: 16px; height: 16px; }
+      .rail-btn:hover { background: var(--accent); color: var(--foreground); }
+      .rail-btn.lit { background: var(--accent); color: var(--foreground); }
+
+      /* ─── 侧栏 ─── */
+      .sidebar { width: 240px; flex: 0 0 240px; background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
+      .sidebar-head { height: 36px; flex: 0 0 36px; display: flex; align-items: center; gap: 4px; padding: 0 8px; color: var(--muted-foreground); }
+      .sidebar-head .title { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .icon-btn { width: 24px; height: 24px; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); flex-shrink: 0; }
+      .icon-btn:hover { background: var(--accent); color: var(--foreground); }
+      .icon-btn .icon { width: 14px; height: 14px; }
+      .side-body { flex: 1; min-height: 0; overflow: hidden; padding: 0 8px 8px; display: flex; flex-direction: column; }
+      .btn-secondary { height: 28px; width: 100%; border-radius: 4px; background: var(--muted); color: var(--foreground); font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 4px; margin-bottom: 4px; transition: background var(--fast); }
+      .btn-secondary:hover { background: var(--accent); }
+      .btn-secondary .icon { width: 12px; height: 12px; }
+      .list { display: flex; flex-direction: column; gap: 2px; }
+      .list-row { height: 36px; border-radius: 4px; padding: 0 8px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); transition: background var(--fast), color var(--fast); }
+      .list-row:hover { background: var(--accent); color: var(--foreground); }
+      .list-row.selected { background: var(--accent); color: var(--foreground); }
+      .list-row .icon { width: 14px; height: 14px; }
+      .list-row .label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .list-row .count { font-size: 12px; color: var(--subtle-foreground); font-variant-numeric: tabular-nums; }
+      .side-meta { padding: 6px 8px 0; font-size: 12px; color: var(--subtle-foreground); }
+
+      /* ─── 窗口区 / 窗格 / 标签栏 ─── */
+      .window-area { flex: 1; min-width: 0; min-height: 0; display: flex; background: var(--background); }
+      .pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--background); }
+
+      .tabstrip { height: 40px; flex: 0 0 40px; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--surface); overflow: hidden; }
+      .tabs-viewport { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; height: 28px; overflow: hidden; }
+      .tabs-viewport::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 20px; background: linear-gradient(to right, transparent, var(--surface) 85%); pointer-events: none; }
+      .tab { height: 28px; flex: 0 0 auto; max-width: 208px; min-width: 96px; display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; border-radius: 6px; color: var(--muted-foreground); font-size: 13px; font-weight: 500; transition: background var(--fast), color var(--fast), box-shadow var(--fast); position: relative; }
+      .tab .icon { width: 16px; height: 16px; color: var(--muted-foreground); }
+      .tab .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tab .close { width: 20px; height: 20px; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); flex-shrink: 0; opacity: 0; transition: opacity var(--fast), background var(--fast), color var(--fast); }
+      .tab .close .icon { width: 12px; height: 12px; color: inherit; }
+      .tab:hover, .tab.hover { background: var(--accent); color: var(--foreground); }
+      .tab:hover .icon, .tab.hover .icon { color: var(--foreground); }
+      .tab:hover .close, .tab:focus-within .close { opacity: 1; }
+      .tab.active { background: var(--background); color: var(--foreground); font-weight: 600; box-shadow: 0 0 0 1px var(--border-subtle), var(--shadow-sm); }
+      .tab.active .icon { color: var(--foreground); }
+      .tab.active .close { opacity: 1; }
+      .tab.active .close:hover, .tab .close:hover { background: color-mix(in oklab, var(--foreground) 10%, transparent); color: var(--foreground); }
+      .tab:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+      .tab .close:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
+      .tab.dragging { opacity: 0.4; }
+      .tab .status-dot { width: 6px; height: 6px; border-radius: 9999px; flex-shrink: 0; margin-left: 1px; }
+      .tab .status-dot.dirty { background: var(--warning); }
+      .tab .status-dot.running { background: var(--primary); }
+      .tab .insert-marker { display: none; }
+
+      .overflow-btn { width: 28px; height: 28px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); flex-shrink: 0; }
+      .overflow-btn:hover { background: var(--accent); color: var(--foreground); }
+      .overflow-btn .icon { width: 14px; height: 14px; }
+
+      /* ─── 对话内容 ─── */
+      .chat-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 12px 24px 4px; display: flex; flex-direction: column; }
+      .chat-col { width: 576px; max-width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+      .chat-meta { font-size: 12px; color: var(--subtle-foreground); }
+      .user-bubble { align-self: flex-end; max-width: 78%; background: var(--accent); color: var(--foreground); border-radius: 6px; padding: 7px 12px; font-size: 13px; line-height: 1.55; }
+      .assistant-text { font-size: 14px; line-height: 1.65; color: var(--foreground); }
+      .assistant-text p { margin: 0; }
+      .assistant-text .link { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+      .thinking-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); }
+      .thinking-row .icon { width: 12px; height: 12px; }
+
+      .tool-card { background: var(--muted); border-radius: 6px; padding: 7px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+      .tool-head { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+      .tool-head .icon { width: 12px; height: 12px; color: var(--muted-foreground); }
+      .tool-head .name { font-weight: 500; color: var(--foreground); flex-shrink: 0; }
+      .tool-head .args { font-size: 12px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+      .tool-head .state-dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--success); flex-shrink: 0; }
+      .tool-label { font-size: 12px; color: var(--muted-foreground); padding-left: 2px; }
+      .code { background: var(--code-bg); border-radius: 6px; padding: 8px 10px; font-family: 'JetBrains Mono Variable', ui-monospace, monospace; font-size: 12px; line-height: 1.5; color: var(--foreground); white-space: pre; overflow: hidden; letter-spacing: 0; }
+      .kw { color: var(--syntax-keyword); }
+      .str { color: var(--syntax-string); }
+      .num { color: var(--syntax-number); }
+      .com { color: var(--syntax-comment); font-style: normal; }
+      .vary { color: var(--syntax-variable); }
+      .ty { color: var(--syntax-type); }
+      .prop { color: var(--syntax-property); }
+      .op { color: var(--syntax-operator); }
+      .meta { color: var(--syntax-meta); }
+      .diff-line { display: block; margin: 0 -10px; padding: 0 10px; }
+      .diff-line.add { color: var(--success); background: color-mix(in oklab, var(--success) 10%, transparent); }
+      .diff-line.del { color: var(--danger); background: color-mix(in oklab, var(--danger) 10%, transparent); }
+      .diff-line.hunk { color: var(--syntax-meta); }
+
+      .system-note { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); }
+      .system-note .icon { width: 12px; height: 12px; color: var(--success); }
+
+      .approval-card { background: var(--muted); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+      .approval-card .tool-head .icon { color: var(--muted-foreground); }
+      .approval-card .prompt { font-size: 12px; color: var(--muted-foreground); padding-left: 18px; }
+      .approval-actions { display: flex; gap: 8px; padding-left: 18px; }
+      .btn-sm { height: 26px; padding: 0 10px; border-radius: 4px; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
+      .btn-sm .icon { width: 12px; height: 12px; }
+      .btn-primary { background: var(--primary); color: var(--primary-foreground); }
+      .btn-danger-soft { background: color-mix(in oklab, var(--danger) 10%, transparent); color: var(--danger); }
+      .btn-ghost-sm { color: var(--muted-foreground); }
+
+      .readiness { display: flex; flex-direction: column; gap: 2px; border-radius: 6px; padding: 8px 10px; font-size: 12px; background: color-mix(in oklab, var(--warning) 10%, transparent); }
+      .readiness .line1 { display: flex; align-items: center; gap: 6px; color: var(--warning); font-weight: 500; }
+      .readiness .line1 .icon { width: 13px; height: 13px; }
+      .readiness .line2 { color: var(--danger); padding-left: 19px; }
+
+      /* ─── 输入区 ─── */
+      .composer-wrap { flex: 0 0 auto; padding: 4px 24px 8px; }
+      .composer-col { width: 576px; max-width: 100%; margin: 0 auto; }
+      .composer { background: var(--surface-raised); border: 1px solid var(--border); border-radius: 6px; padding: 8px 8px 6px; display: flex; flex-direction: column; gap: 8px; box-shadow: var(--shadow-sm); }
+      .composer .placeholder { font-size: 14px; color: var(--subtle-foreground); padding: 0 2px; }
+      .composer .row { display: flex; align-items: center; gap: 6px; }
+      .composer .row .grow { flex: 1; }
+      .chip { height: 24px; padding: 0 7px; border-radius: 4px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; color: var(--muted-foreground); background: var(--muted); }
+      .chip .icon { width: 12px; height: 12px; }
+      .chip.warn { color: var(--warning); background: color-mix(in oklab, var(--warning) 10%, transparent); }
+      .chip.model { color: var(--muted-foreground); background: transparent; }
+      .meter { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+      .meter .track { width: 28px; height: 4px; border-radius: 9999px; background: var(--muted); overflow: hidden; }
+      .meter .fill { display: block; width: 11px; height: 100%; border-radius: 9999px; background: var(--success); }
+      .send-btn { width: 28px; height: 28px; border-radius: 9999px; display: flex; align-items: center; justify-content: center; background: var(--muted); color: var(--muted-foreground); }
+      .send-btn .icon { width: 14px; height: 14px; }
+      .hint { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); text-align: center; }
+
+      /* ─── 右侧知识库面板 ─── */
+      .sidebar.right { width: 260px; flex: 0 0 260px; }
+      .right .side-body { padding-top: 0; }
+      .tree-head { display: flex; align-items: center; gap: 4px; padding: 0 8px 4px; color: var(--muted-foreground); font-size: 12px; }
+      .tree-head .icon { width: 12px; height: 12px; }
+      .doc-row { height: 36px; border-radius: 4px; padding: 0 8px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); transition: background var(--fast), color var(--fast); }
+      .doc-row:hover { background: var(--accent); color: var(--foreground); }
+      .doc-row.selected { background: var(--accent); color: var(--foreground); }
+      .doc-row .icon { width: 14px; height: 14px; }
+      .doc-row .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .doc-folder { padding-left: 16px; }
+      .kb-name { padding: 8px 8px 4px; font-size: 12px; font-weight: 500; color: var(--foreground); }
+      .add-doc { height: 28px; border-radius: 4px; padding: 0 8px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); }
+      .add-doc:hover { background: var(--accent); color: var(--foreground); }
+      .add-doc .icon { width: 12px; height: 12px; }
+    </style>
+    <script defer src="icons.js"></script>
+  </head>
+  <body data-mode="light">
+    <div class="app" id="app">
+      <!-- 标题栏 -->
+      <div class="titlebar">
+        <div class="brand">
+          <svg class="icon"><use href="#i-sparkles"></use></svg>
+          <span>Wem</span>
+        </div>
+        <button class="menu-btn" title="菜单"><svg class="icon"><use href="#i-menu"></use></svg></button>
+        <div class="grow"></div>
+        <div class="caption-btns">
+          <button class="caption-btn" title="最小化"><svg width="10" height="10"><path d="M0 5.5h10" stroke="currentColor" /></svg></button>
+          <button class="caption-btn" title="最大化"><svg width="10" height="10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" /></svg></button>
+          <button class="caption-btn close" title="关闭"><svg width="10" height="10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" /></svg></button>
+        </div>
+      </div>
+
+      <div class="body">
+        <!-- 左活动栏 -->
+        <div class="rail">
+          <button class="rail-btn lit" title="个人空间"><svg class="icon"><use href="#i-user-round"></use></svg></button>
+          <button class="rail-btn" title="工作台"><svg class="icon"><use href="#i-folder-tree"></use></svg></button>
+          <div class="spacer"></div>
+          <button class="rail-btn" title="设置"><svg class="icon"><use href="#i-settings"></use></svg></button>
+        </div>
+
+        <!-- 左侧栏 -->
+        <div class="sidebar left">
+          <div class="sidebar-head">
+            <span class="title">个人空间</span>
+            <button class="icon-btn" title="收起侧边栏"><svg class="icon"><use href="#i-chevron-left"></use></svg></button>
+          </div>
+          <div class="side-body">
+            <button class="btn-secondary"><svg class="icon"><use href="#i-plus"></use></svg><span>新建对话</span></button>
+            <div class="list">
+              <div class="list-row"><span class="label">整理桌面端视觉原则</span></div>
+              <div class="list-row selected"><span class="label">标签栏与主题设计</span><span class="count">7</span></div>
+              <div class="list-row"><span class="label">读一下窗口模型</span></div>
+              <div class="list-row"><span class="label">工作台文件树对齐</span></div>
+              <div class="list-row"><span class="label">知识库收录的入口</span></div>
+              <div class="list-row"><span class="label">把焦点环补上</span></div>
+              <div class="list-row"><span class="label">深色主题的层级</span></div>
+            </div>
+            <div class="side-meta">共 7 条对话</div>
+          </div>
+        </div>
+
+        <!-- 窗口区 -->
+        <div class="window-area">
+          <div class="pane">
+            <div class="tabstrip">
+              <div class="tabs-viewport">
+                <div class="tab">
+                  <svg class="icon"><use href="#i-message-square"></use></svg>
+                  <span class="title">整理桌面端视觉原则</span>
+                  <span class="close"><svg class="icon"><use href="#i-x"></use></svg></span>
+                </div>
+                <div class="tab active">
+                  <svg class="icon"><use href="#i-message-square"></use></svg>
+                  <span class="title">标签栏与主题设计</span>
+                  <span class="close"><svg class="icon"><use href="#i-x"></use></svg></span>
+                </div>
+                <div class="tab">
+                  <svg class="icon"><use href="#i-message-square"></use></svg>
+                  <span class="title">读一下窗口模型</span>
+                  <span class="close"><svg class="icon"><use href="#i-x"></use></svg></span>
+                </div>
+                <div class="tab">
+                  <svg class="icon"><use href="#i-file-code"></use></svg>
+                  <span class="status-dot dirty"></span>
+                  <span class="title">paths.ts</span>
+                  <span class="close"><svg class="icon"><use href="#i-x"></use></svg></span>
+                </div>
+                <div class="tab">
+                  <svg class="icon"><use href="#i-message-square"></use></svg>
+                  <span class="status-dot running"></span>
+                  <span class="title">知识库收录的入口</span>
+                  <span class="close"><svg class="icon"><use href="#i-x"></use></svg></span>
+                </div>
+                <div class="tab">
+                  <svg class="icon"><use href="#i-file-text"></use></svg>
+                  <span class="title">周会记录</span>
+                  <span class="close"><svg class="icon"><use href="#i-x"></use></svg></span>
+                </div>
+                <div class="tab">
+                  <svg class="icon"><use href="#i-message-square"></use></svg>
+                  <span class="title">把焦点环补上</span>
+                  <span class="close"><svg class="icon"><use href="#i-x"></use></svg></span>
+                </div>
+              </div>
+              <button class="overflow-btn" title="全部标签"><svg class="icon"><use href="#i-chevron-down"></use></svg></button>
+            </div>
+
+            <div class="chat-scroll">
+              <div class="chat-col">
+                <div class="chat-meta">对话 · workspace</div>
+                <div class="user-bubble">陪我一起把标签页和两套主题定下来。</div>
+                <div class="tool-card">
+                  <div class="tool-head">
+                    <svg class="icon"><use href="#i-wrench"></use></svg>
+                    <span class="name">read_file</span>
+                    <span class="args mono">path: src/renderer/src/tokens.css</span>
+                    <span class="state-dot"></span>
+                  </div>
+                  <div class="tool-label">查看参数</div>
+                  <div class="code"><span class="kw">export</span> <span class="kw">function</span> <span class="vary">fileBaseName</span><span class="op">(</span>file<span class="op">:</span> <span class="ty">string</span><span class="op">)</span><span class="op">:</span> <span class="ty">string</span> <span class="op">{</span>
+  <span class="kw">const</span> name <span class="op">=</span> fileBaseName<span class="op">(</span>path<span class="op">)</span>
+  <span class="kw">return</span> name <span class="com">// 取路径最后一段</span>
+<span class="op">}</span></div>
+                </div>
+                <div class="assistant-text"><p>看完了。暖纸与暖墨保持不变，表面只留三层，标签页改成浮在条上的药丸；<a class="link" href="#">token 全表</a>里是 32 个角色，先过对比度再拍板。</p></div>
+                <div class="thinking-row"><svg class="icon"><use href="#i-chevron-right"></use></svg><span>思考</span></div>
+                <div class="tool-card">
+                  <div class="tool-head">
+                    <svg class="icon"><use href="#i-wrench"></use></svg>
+                    <span class="name">apply_patch</span>
+                    <span class="args mono">path: tokens.css</span>
+                    <span class="state-dot"></span>
+                  </div>
+                  <div class="code"><span class="diff-line hunk">@@ -6,7 +6,7 @@</span><span class="diff-line">   <span class="kw">const</span> name <span class="op">=</span> fileBaseName<span class="op">(</span>path<span class="op">)</span></span><span class="diff-line del">-  return name</span><span class="diff-line add">+  return name === '' ? joinSegments(path, []) : name</span><span class="diff-line"> }</span></div>
+                </div>
+                <div class="system-note"><svg class="icon"><use href="#i-circle-check"></use></svg><span>后台任务「构建」已完成（退出码 0）。</span></div>
+                <div class="approval-card">
+                  <div class="tool-head">
+                    <svg class="icon"><use href="#i-wrench"></use></svg>
+                    <span class="name">shell_exec</span>
+                    <span class="args mono">command: npm run build</span>
+                  </div>
+                  <div class="prompt">要执行命令 npm run build</div>
+                  <div class="approval-actions">
+                    <button class="btn-sm btn-primary"><svg class="icon"><use href="#i-check"></use></svg><span>允许</span></button>
+                    <button class="btn-sm btn-danger-soft"><svg class="icon"><use href="#i-x"></use></svg><span>拒绝</span></button>
+                  </div>
+                </div>
+                <div class="readiness">
+                  <div class="line1"><svg class="icon"><use href="#i-triangle-alert"></use></svg><span>装配自检有发现</span></div>
+                  <div class="line2">配置里还没有可用模型：先在 [agent].endpoints 里给端点声明模型（要带 capabilities）。</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="composer-wrap">
+              <div class="composer-col">
+                <div class="composer">
+                  <div class="placeholder">发送消息…（ / 命令 · @ 引用）</div>
+                  <div class="row">
+                    <span class="chip warn"><svg class="icon"><use href="#i-shield-check"></use></svg>完全访问</span>
+                    <div class="grow"></div>
+                    <span class="meter"><span>41%</span><span class="track"><span class="fill"></span></span></span>
+                    <span class="chip model"><svg class="icon"><use href="#i-cpu"></use></svg>未配置模型</span>
+                    <span class="chip model"><svg class="icon"><use href="#i-brain"></use></svg>默认</span>
+                    <button class="send-btn" title="发送"><svg class="icon"><use href="#i-arrow-up"></use></svg></button>
+                  </div>
+                </div>
+                <div class="hint">Enter 发送 · Shift+Enter 换行 · ↑ 历史 · @ 引用文档/文件 · / 命令</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右侧知识库面板 -->
+        <div class="sidebar right">
+          <div class="sidebar-head">
+            <span class="title">知识库</span>
+            <button class="icon-btn" title="收起右侧边栏"><svg class="icon"><use href="#i-chevron-right"></use></svg></button>
+          </div>
+          <div class="side-body">
+            <button class="add-doc"><svg class="icon"><use href="#i-plus"></use></svg><span>新建文档</span></button>
+            <div class="kb-name">WemNotes</div>
+            <div class="tree-head"><svg class="icon"><use href="#i-folder"></use></svg><span>资料</span></div>
+            <div class="list">
+              <div class="doc-row doc-folder"><svg class="icon"><use href="#i-file-text"></use></svg><span class="label">读书笔记</span></div>
+              <div class="doc-row doc-folder selected"><svg class="icon"><use href="#i-file-text"></use></svg><span class="label">接口备忘</span></div>
+            </div>
+            <div class="list" style="margin-top:2px">
+              <div class="doc-row"><svg class="icon"><use href="#i-file-text"></use></svg><span class="label">周会记录</span></div>
+              <div class="doc-row"><svg class="icon"><use href="#i-file-text"></use></svg><span class="label">主题系统设计</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右活动栏 -->
+        <div class="rail">
+          <button class="rail-btn lit" title="知识库"><svg class="icon"><use href="#i-book-open"></use></svg></button>
+        </div>
+      </div>
+    </div>
+    <script>
+      // 调试用：?mode=dark 或 body.dataset.mode
+      const mode = new URLSearchParams(location.search).get('mode')
+      if (mode === 'dark' || mode === 'light') {
+        document.documentElement.dataset.mode = mode
+      }
+      const sync = () => {
+        document.body.dataset.mode = document.documentElement.dataset.mode
+      }
+      sync()
+      new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ['data-mode'] })
+    </script>
+  </body>
+</html>

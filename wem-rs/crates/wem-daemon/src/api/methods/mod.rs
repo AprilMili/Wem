@@ -11,6 +11,7 @@ pub(crate) mod assets;
 pub(crate) mod audio;
 pub(crate) mod blocks;
 pub(crate) mod documents;
+pub(crate) mod folders;
 pub(crate) mod fs;
 pub(crate) mod info;
 pub(crate) mod secrets;

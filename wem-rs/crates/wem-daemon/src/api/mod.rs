@@ -24,7 +24,8 @@ use wem_protocol::wire::jsonrpc::{Request, Response};
 use wem_protocol::wire::rpc::methods as m;
 
 use methods::{
-    agent, assets, audio, blocks, documents, fs, info, session, sessions, settings, workspaces,
+    agent, assets, audio, blocks, documents, folders, fs, info, session, sessions, settings,
+    workspaces,
 };
 use wire::connection::Connection;
 use wire::{reply, stream};
@@ -96,6 +97,9 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::WORKSPACES_DISCOVER => {
             reply::answer(id, workspaces::discover(&params, &state.knowledge).await)
         }
+        m::WORKSPACES_CLOSE => {
+            reply::answer(id, workspaces::close(&params, &state.knowledge).await)
+        }
         m::DOCUMENTS_LIST => reply::answer(id, documents::list(&params, &state.knowledge).await),
         m::DOCUMENTS_GET => reply::answer(id, documents::get(&params, &state.knowledge).await),
         m::DOCUMENTS_CREATE => {
@@ -113,6 +117,8 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::DOCUMENTS_COLLECT => {
             reply::answer(id, documents::collect(&params, &state.knowledge).await)
         }
+        m::FOLDERS_CREATE => reply::answer(id, folders::create(&params, &state.knowledge).await),
+        m::FOLDERS_DELETE => reply::answer(id, folders::delete(&params, &state.knowledge).await),
         m::BLOCKS_INSERT => reply::answer(id, blocks::insert(&params, &state.knowledge).await),
         m::BLOCKS_INSERT_MANY => {
             reply::answer(id, blocks::insert_many(&params, &state.knowledge).await)
